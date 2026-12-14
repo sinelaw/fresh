@@ -55,10 +55,12 @@ impl Instances {
         self.lines.extend_from_slice(&color.to_ne_bytes());
     }
 
-    /// A glyph tile at `rect`, from the atlas at `atlas`.
-    pub fn glyph(&mut self, rect: [f32; 4], atlas: [u32; 2], color: u32) {
+    /// A glyph tile at `rect`, from the atlas at `atlas`: monochrome (drawn
+    /// in `color`) or in its own colors (`color`'s alpha only).
+    pub fn glyph(&mut self, rect: [f32; 4], atlas: [u32; 2], color: u32, color_glyph: bool) {
         push_rect(&mut self.glyphs, rect);
-        for v in [atlas[0], atlas[1], color] {
+        let x = atlas[0] | if color_glyph { 1 << 31 } else { 0 };
+        for v in [x, atlas[1], color] {
             self.glyphs.extend_from_slice(&v.to_ne_bytes());
         }
     }
@@ -172,7 +174,7 @@ impl GpuText {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
+            format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -267,7 +269,7 @@ impl GpuText {
         queue.write_buffer(&self.uniforms, 0, &uniform_bytes(width, height));
     }
 
-    /// Put a glyph's coverage (one byte a pixel, `rect`'s size) at `rect`.
+    /// Put a glyph's tile (premultiplied RGBA, `rect`'s size) at `rect`.
     pub fn upload(&self, queue: &wgpu::Queue, rect: AtlasRect, coverage: &[u8]) {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -283,7 +285,7 @@ impl GpuText {
             coverage,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(rect.width),
+                bytes_per_row: Some(rect.width * 4),
                 rows_per_image: Some(rect.height),
             },
             wgpu::Extent3d {

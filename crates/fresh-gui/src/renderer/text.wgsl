@@ -1,6 +1,7 @@
 // The cell grid's text texture: solid rectangles (cell backgrounds,
-// underlines, strike-throughs) and glyph tiles (coverage from the atlas,
-// drawn in a color). Each instance is one rectangle in the texture's pixels;
+// underlines, strike-throughs) and glyph tiles from the atlas: a monochrome
+// glyph's coverage (in alpha) drawn in the text color, or a color glyph's
+// premultiplied RGBA (flagged by the top bit of its atlas x). Each instance is one rectangle in the texture's pixels;
 // a glyph tile maps 1:1 onto its place in the atlas. Colors are sRGB values
 // blended as they are, as a terminal does.
 
@@ -70,6 +71,11 @@ fn glyph_vs(
 @fragment
 fn glyph_fs(in: GlyphOut) -> @location(0) vec4<f32> {
     let local = vec2<u32>(floor(in.position.xy - in.origin));
-    let coverage = textureLoad(atlas, in.atlas_origin + local, 0).r;
-    return vec4<f32>(in.color.rgb, in.color.a * coverage);
+    let color_glyph = (in.atlas_origin.x & 0x80000000u) != 0u;
+    let at = vec2<u32>(in.atlas_origin.x & 0x7fffffffu, in.atlas_origin.y) + local;
+    let texel = textureLoad(atlas, at, 0);
+    if color_glyph {
+        return vec4<f32>(texel.rgb / max(texel.a, 1e-5), texel.a * in.color.a);
+    }
+    return vec4<f32>(in.color.rgb, in.color.a * texel.a);
 }

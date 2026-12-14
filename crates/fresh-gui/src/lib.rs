@@ -61,9 +61,10 @@ const FONT_DATA: &[u8] = include_bytes!("../fonts/JetBrainsMonoNLNerdFontMono-Re
 /// (`fonts/subset_fallback.py`): symbols terminal programs print (U+23F5 ⏵,
 /// U+273B ✻, U+23BF ⎿, ★, ✔…), which were drawn as a box. Monospaced, with
 /// the main font's line height, so its glyphs come out the main font's size
-/// and on its baseline (with FreeMono's own, the renderer would draw them
-/// smaller: it scales each font so its line height fills the row). The
-/// renderer tries the main font first and this one after it.
+/// and on its baseline (the renderer draws every fallback font at the main
+/// font's size per em and on its baseline anyway). The renderer tries the
+/// main font first, this one after it, and the system's fonts last (CJK,
+/// color emoji).
 const FALLBACK_FONT_DATA: &[u8] = include_bytes!("../fonts/FreeMonoFallback.ttf");
 
 /// The row height in pixels. `fonts/fit_main.py` fits the main font to it:

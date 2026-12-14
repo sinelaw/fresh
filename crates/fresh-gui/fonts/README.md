@@ -27,8 +27,8 @@ Debian's `fonts-freefont-ttf_20211204+svn4273-2`), cut down by
 `subset_fallback.py` to the 5,559 characters the main font lacks: symbols
 terminal programs print (U+23F5 ⏵, U+273B ✻, U+23BF ⎿, ★, ✔, ⏸ …), which
 were drawn as a box. The script also gives it the main font's line height,
-so its glyphs come out at the main font's size and on its baseline (with
-FreeMono's own, `ratatui-wgpu`, the renderer before, drew them wider than
+so its metrics match what the renderer draws it as, the main font's size and
+baseline (with FreeMono's own, `ratatui-wgpu`, the renderer before, drew them wider than
 the cell, then shrank them and cut off their left side), and centers the ballot boxes the menus
 use (☐ ☑ ☒) where the main font centers its □, a tenth larger.
 

@@ -1,12 +1,18 @@
 //! Fonts, the cell size they make, and which font draws a cell.
 //!
-//! Each font is scaled so its line height (ascent + descent + line gap)
-//! fills the row; its baseline is its ascent below the row's top. The cell
-//! is as wide as the narrowest font's advance at that scale (the advance of
-//! its `m`, or of its `.notdef` when it has none), rounded down.
+//! The primary font is scaled so its line height (ascent + descent + line
+//! gap) fills the row; its baseline is its ascent below the row's top. Every
+//! other font is drawn at the primary's size (the same pixels per em) and on
+//! its baseline. The cell is as wide as the narrowest given font's advance
+//! at that scale (the advance of its `m`, or of its `.notdef` when it has
+//! none), rounded down.
+
+use std::collections::HashMap;
 
 use ratatui_core::style::Modifier;
 use rustybuzz::Face;
+
+use super::system::SystemFonts;
 
 /// A font the grid can draw with.
 #[derive(Clone)]
@@ -20,7 +26,12 @@ impl<'a> Font<'a> {
     /// The font in `data` (the first face of a collection), or `None` when it
     /// cannot be read.
     pub fn new(data: &'a [u8]) -> Option<Self> {
-        let face = Face::from_slice(data, 0)?;
+        Self::from_collection(data, 0)
+    }
+
+    /// Face `index` of the font collection in `data` (0 for a lone font).
+    pub fn from_collection(data: &'a [u8], index: u32) -> Option<Self> {
+        let face = Face::from_slice(data, index)?;
         let m = face.glyph_index('m').unwrap_or_default();
         let advance = f32::from(face.glyph_hor_advance(m).unwrap_or_default());
         Some(Self { face, advance })
@@ -37,6 +48,7 @@ impl<'a> Font<'a> {
 
     /// The width of a cell drawn with this font in a row `height_px` tall:
     /// its advance at that scale, rounded down.
+    #[cfg(test)]
     pub(crate) fn cell_width(&self, height_px: u32) -> u32 {
         (self.advance * self.scale(height_px)) as u32
     }
@@ -110,24 +122,33 @@ pub(crate) struct FontChoice {
 /// a cluster no font covers is drawn with (as its `.notdef` box). The others
 /// are fallbacks, tried in the order given, each in the list for its own
 /// style (bold, italic, bold italic or regular, from the font's flags).
+/// After them, if enabled, the system's fonts ([`SystemFonts`]).
 pub(crate) struct FontSet<'a> {
     fonts: Vec<Font<'a>>,
+    /// How many of `fonts` were given (the rest came from the system).
+    given: usize,
     regular: Vec<u16>,
     bold: Vec<u16>,
     italic: Vec<u16>,
     bold_italic: Vec<u16>,
     height_px: u32,
+    system: Option<SystemFonts>,
+    /// System faces loaded, by their index there.
+    loaded: HashMap<usize, u16>,
 }
 
 impl<'a> FontSet<'a> {
     pub fn new(primary: Font<'a>, fallbacks: Vec<Font<'a>>, height_px: u32) -> Self {
         let mut set = Self {
             fonts: vec![primary],
+            given: 1,
             regular: vec![0],
             bold: Vec::new(),
             italic: Vec::new(),
             bold_italic: Vec::new(),
             height_px: height_px.max(1),
+            system: None,
+            loaded: HashMap::new(),
         };
         for font in fallbacks {
             let index = set.fonts.len() as u16;
@@ -141,7 +162,14 @@ impl<'a> FontSet<'a> {
             list.push(index);
             set.fonts.push(font);
         }
+        set.given = set.fonts.len();
         set
+    }
+
+    /// Fall back on the system's fonts for what the given ones lack.
+    pub fn with_system_fonts(mut self) -> Self {
+        self.system = Some(SystemFonts::default());
+        self
     }
 
     pub fn font(&self, index: u16) -> &Font<'a> {
@@ -156,11 +184,28 @@ impl<'a> FontSet<'a> {
         self.height_px
     }
 
-    /// The cell's width: the narrowest font's (at least 1 pixel).
+    /// Pixels per font unit for font `index`: the primary's line height
+    /// fills the row, the others have the primary's pixels per em.
+    pub fn scale(&self, index: u16) -> f32 {
+        let primary = self.primary();
+        let scale = primary.scale(self.height_px);
+        if index == 0 {
+            return scale;
+        }
+        let em = |f: &Font<'_>| (f.face().units_per_em() as f32).max(1.0);
+        scale * em(primary) / em(self.font(index))
+    }
+
+    /// The baseline, in pixels from the row's top: the primary font's.
+    pub fn baseline(&self) -> f32 {
+        self.primary().baseline(self.height_px)
+    }
+
+    /// The cell's width: the narrowest given font's advance (at least 1
+    /// pixel).
     pub fn cell_width(&self) -> u32 {
-        self.fonts
-            .iter()
-            .map(|f| f.cell_width(self.height_px))
+        (0..self.given as u16)
+            .map(|i| (self.font(i).advance * self.scale(i)) as u32)
             .min()
             .unwrap_or(1)
             .max(1)
@@ -176,9 +221,16 @@ impl<'a> FontSet<'a> {
     /// italic ones (bold faked), the bold ones (italic faked) and the regular
     /// ones (both faked); for bold or italic, those fonts, then the regular
     /// ones (the style faked); otherwise the regular ones.
-    pub fn choose(&self, symbol: &str, modifier: Modifier) -> FontChoice {
+    pub fn choose(&mut self, symbol: &str, modifier: Modifier) -> FontChoice {
         let bold = modifier.contains(Modifier::BOLD);
         let italic = modifier.contains(Modifier::ITALIC);
+        // An emoji presentation selector asks for the color emoji, which
+        // only a system font has (the given fonts' symbol is monochrome).
+        if symbol.contains('\u{FE0F}') {
+            if let Some(choice) = self.choose_system(symbol, 0, bold, italic, true) {
+                return choice;
+            }
+        }
         let lists: &[(&[u16], bool, bool)] = match (bold, italic) {
             (true, true) => &[
                 (&self.bold_italic, false, false),
@@ -211,6 +263,11 @@ impl<'a> FontSet<'a> {
                 }
             }
         }
+        if let Some(choice) =
+            self.choose_system(symbol, best.map_or(0, |(n, _)| n), bold, italic, false)
+        {
+            return choice;
+        }
         match best {
             Some((n, choice)) if n > 0 => choice,
             // Nothing has any of it: the primary's box, styled as the
@@ -221,6 +278,54 @@ impl<'a> FontSet<'a> {
                 fake_italic: italic,
             },
         }
+    }
+}
+
+impl FontSet<'_> {
+    /// A system font with more of `symbol` than `covered` characters (the
+    /// best a given font has), if there is one: the one with its first
+    /// character the given fonts lack (`emoji`: its first character, from an
+    /// emoji font by preference).
+    fn choose_system(
+        &mut self,
+        symbol: &str,
+        covered: usize,
+        bold: bool,
+        italic: bool,
+        emoji: bool,
+    ) -> Option<FontChoice> {
+        let system = self.system.as_mut()?;
+        let given = &self.fonts[..self.given];
+        let missing = symbol
+            .chars()
+            .find(|&c| !is_ignorable(c) && (emoji || !given.iter().any(|f| f.covers(c))))?;
+        let face = system.find(missing)?;
+        let count = symbol
+            .chars()
+            .filter(|&c| !is_ignorable(c) && system.covers(face, c))
+            .count();
+        if count <= covered {
+            return None;
+        }
+        let font = match self.loaded.get(&face) {
+            Some(&font) => font,
+            None => {
+                let loaded = system.load(face)?;
+                let font = self.fonts.len() as u16;
+                self.fonts.push(loaded);
+                self.loaded.insert(face, font);
+                font
+            }
+        };
+        let face = self.font(font).face();
+        let color = face.tables().colr.is_some()
+            || face.tables().cbdt.is_some()
+            || face.tables().sbix.is_some();
+        Some(FontChoice {
+            font,
+            fake_bold: bold && !color && !face.is_bold(),
+            fake_italic: italic && !color && !face.is_italic(),
+        })
     }
 }
 
@@ -300,7 +405,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fallback_order() {
-        let fonts = fonts();
+        let mut fonts = fonts();
         let none = Modifier::empty();
         assert_eq!(fonts.choose("a", none).font, 0);
         // The main font has no Hebrew, the fallback has.
@@ -315,7 +420,7 @@ pub(crate) mod tests {
 
     #[test]
     fn styles_without_their_own_font_are_faked() {
-        let fonts = fonts();
+        let mut fonts = fonts();
         let bold = fonts.choose("a", Modifier::BOLD);
         assert_eq!(
             (bold.font, bold.fake_bold, bold.fake_italic),

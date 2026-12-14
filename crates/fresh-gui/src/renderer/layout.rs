@@ -101,7 +101,7 @@ impl Shaper {
     /// in pixels; the row is `fonts.height_px()` tall.
     pub fn layout_row(
         &mut self,
-        fonts: &FontSet<'_>,
+        fonts: &mut FontSet<'_>,
         cells: &[Cell],
         mode: BidiMode,
         cell_width: u32,
@@ -184,7 +184,7 @@ impl Shaper {
     }
 
     /// Cut the row into logical slots, and note each one's text and font.
-    fn split_into_slots(&mut self, fonts: &FontSet<'_>, cells: &[Cell]) {
+    fn split_into_slots(&mut self, fonts: &mut FontSet<'_>, cells: &[Cell]) {
         self.logical.clear();
         self.text.clear();
         self.byte_slot.clear();
@@ -259,11 +259,9 @@ impl Shaper {
             }
             return;
         };
-        let font = fonts.font(choice.font);
-        let face = font.face();
-        let height = fonts.height_px();
-        let scale = font.scale(height);
-        let baseline = font.baseline(height);
+        let face = fonts.font(choice.font).face();
+        let scale = fonts.scale(choice.font);
+        let baseline = fonts.baseline();
 
         let mut buffer = std::mem::take(&mut self.buffer);
         buffer.clear();
@@ -361,10 +359,11 @@ mod tests {
     }
 
     fn layout(symbols: &[&str], mode: BidiMode) -> RowLayout {
-        let fonts = fonts();
+        let mut fonts = fonts();
         let mut shaper = Shaper::default();
         let mut out = RowLayout::default();
-        shaper.layout_row(&fonts, &row(symbols), mode, fonts.cell_width(), &mut out);
+        let cw = fonts.cell_width();
+        shaper.layout_row(&mut fonts, &row(symbols), mode, cw, &mut out);
         out
     }
 

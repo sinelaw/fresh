@@ -2,7 +2,7 @@
 //!
 //! Self-contained: it depends on nothing else in this crate, so it can
 //! become a crate of its own. It needs wgpu, ratatui-core, rustybuzz (and
-//! its ttf-parser), unicode-bidi, unicode-width and tracing.
+//! its ttf-parser), unicode-bidi, unicode-width, fontdb, png and tracing.
 //!
 //! # How a frame is drawn
 //!
@@ -19,27 +19,31 @@
 //!
 //! # Cells
 //!
-//! Every font is scaled so its line height (ascent + descent + line gap)
-//! fills the row, with its baseline its ascent below the row's top. A cell
-//! is as wide as the narrowest font's advance at that scale, rounded down.
+//! The primary font is scaled so its line height (ascent + descent + line
+//! gap) fills the row, with its baseline its ascent below the row's top;
+//! the others are drawn at its size (pixels per em) and on its baseline. A
+//! cell is as wide as the narrowest given font's advance, rounded down.
 //! The cell a character is in is drawn by the first font that has it
-//! ([`Builder::with_fonts`]); bold and italic without a font for them are
-//! faked.
+//! ([`Builder::with_fonts`]), or, failing them, by an installed system font
+//! ([`Builder::with_system_fonts`]); bold and italic without a font for them
+//! are faked. Color glyphs are drawn in their colors: COLR v0 and v1, and
+//! CBDT/sbix bitmaps (emoji).
 //!
 //! # Not supported
 //!
-//! Color glyphs (COLR, CBDT, sbix: emoji come out as the font's outlines or
-//! its box), blinking, a hardware cursor, ligatures across cells.
+//! SVG glyphs, blinking, a hardware cursor, ligatures across cells.
 
 mod atlas;
 mod backend;
 mod builder;
 mod color;
+mod color_glyph;
 mod font;
 mod gpu;
 mod layout;
 mod paint;
 mod raster;
+mod system;
 
 use std::fmt;
 use std::num::NonZeroU32;

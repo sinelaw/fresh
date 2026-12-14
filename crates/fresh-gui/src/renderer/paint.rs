@@ -8,6 +8,7 @@ use ratatui_core::style::Modifier;
 
 use super::atlas::{Atlas, AtlasRect, Lookup};
 use super::color::{pack, CellColors, ColorTable, Rgb};
+use super::color_glyph::{is_color, rasterize_color};
 use super::font::{Decorations, FontChoice, FontSet};
 use super::gpu::Instances;
 use super::layout::{BidiMode, PlacedGlyph, RowLayout, Shaper};
@@ -23,12 +24,21 @@ pub(crate) struct GlyphKey {
     x: i32,
     baseline: i32,
     scale: u16,
+    /// Drawn in its own colors (COLR, or a color bitmap).
+    color: bool,
 }
 
 impl GlyphKey {
-    fn new(glyph: &PlacedGlyph, cols: u16) -> Self {
+    fn new(fonts: &FontSet<'_>, glyph: &PlacedGlyph, cols: u16) -> Self {
+        let color = is_color(fonts.font(glyph.font.font).face(), glyph.glyph);
+        let mut font = glyph.font;
+        if color {
+            font.fake_bold = false;
+            font.fake_italic = false;
+        }
         Self {
-            font: glyph.font,
+            font,
+            color,
             glyph: glyph.glyph,
             cols,
             x: (glyph.x * 8.0).round() as i32,
@@ -46,7 +56,7 @@ impl GlyphKey {
             height: cell_height,
             x: self.x as f32 / 8.0,
             baseline: self.baseline as f32 / 8.0,
-            scale: fonts.font(self.font.font).scale(cell_height) * f32::from(self.scale) / 1024.0,
+            scale: fonts.scale(self.font.font) * f32::from(self.scale) / 1024.0,
             fake_bold: self.font.fake_bold,
             fake_italic: self.font.fake_italic,
         }
@@ -121,7 +131,7 @@ impl<'f> Painter<'f> {
                 .map(|c| CellColors::of(c, &palette.table, palette.reset_fg, palette.reset_bg)),
         );
         self.shaper
-            .layout_row(&self.fonts, row, self.bidi, cw, &mut self.layout);
+            .layout_row(&mut self.fonts, row, self.bidi, cw, &mut self.layout);
 
         for slot in &self.layout.slots {
             let rect = [
@@ -163,7 +173,7 @@ impl<'f> Painter<'f> {
             if colors.alpha == 0 {
                 continue;
             }
-            let key = GlyphKey::new(glyph, slot.cols);
+            let key = GlyphKey::new(&self.fonts, glyph, slot.cols);
             if self.blank.contains(&key) {
                 continue;
             }
@@ -172,9 +182,19 @@ impl<'f> Painter<'f> {
                 Some(Lookup::Miss(rect)) => {
                     let params = key.params(&self.fonts, cw, ch);
                     let face = self.fonts.font(key.font.font).face();
-                    match rasterize(face, key.glyph, &params) {
-                        Some(coverage) => {
-                            self.uploads.push((rect, coverage));
+                    let tile = if key.color {
+                        rasterize_color(face, key.glyph, &params)
+                    } else {
+                        rasterize(face, key.glyph, &params).map(|coverage| {
+                            coverage
+                                .into_iter()
+                                .flat_map(|c| [255, 255, 255, c])
+                                .collect()
+                        })
+                    };
+                    match tile {
+                        Some(tile) => {
+                            self.uploads.push((rect, tile));
                             rect
                         }
                         None => {
@@ -201,6 +221,7 @@ impl<'f> Painter<'f> {
                 ],
                 [rect.x, rect.y],
                 pack(colors.fg, colors.alpha),
+                key.color,
             );
         }
     }

@@ -17,8 +17,8 @@ use super::{Dimensions, Error, PostProcessor};
 ///
 /// Defaults: 24 px rows, a 1×1 surface (size it with
 /// [`with_width_and_height`](Self::with_width_and_height)), the
-/// [`ColorTable::SVG`] colors, black on white for [`Color::Reset`], and
-/// [`BidiMode::Row`].
+/// [`ColorTable::SVG`] colors, black on white for [`Color::Reset`],
+/// [`BidiMode::Row`], and the system's fonts as a last fallback.
 pub struct Builder<'a, P: PostProcessor> {
     user_data: P::UserData,
     primary: Font<'a>,
@@ -30,6 +30,7 @@ pub struct Builder<'a, P: PostProcessor> {
     reset_fg: Color,
     reset_bg: Color,
     bidi: BidiMode,
+    system_fonts: bool,
     present_mode: Option<wgpu::PresentMode>,
 }
 
@@ -58,6 +59,7 @@ impl<'a, P: PostProcessor> Builder<'a, P> {
             reset_fg: Color::Black,
             reset_bg: Color::White,
             bidi: BidiMode::default(),
+            system_fonts: true,
             present_mode: None,
         }
     }
@@ -124,6 +126,15 @@ impl<'a, P: PostProcessor> Builder<'a, P> {
         self
     }
 
+    /// Whether to fall back on the system's installed fonts for characters
+    /// the given fonts lack (CJK, emoji...); on by default. They are looked
+    /// for the first time a character is missing.
+    #[must_use]
+    pub fn with_system_fonts(mut self, enabled: bool) -> Self {
+        self.system_fonts = enabled;
+        self
+    }
+
     /// The surface's present mode (default: the surface's own default,
     /// vsync).
     #[must_use]
@@ -170,7 +181,10 @@ impl<'a, P: PostProcessor> Builder<'a, P> {
         }
         surface.configure(&device, &surface_config);
 
-        let fonts = FontSet::new(self.primary, self.fallbacks, self.font_size_px);
+        let mut fonts = FontSet::new(self.primary, self.fallbacks, self.font_size_px);
+        if self.system_fonts {
+            fonts = fonts.with_system_fonts();
+        }
         let painter = Painter::new(fonts, self.bidi, ATLAS_SIZE.min(max));
         let cell = painter.cell;
         tracing::info!("cell size: {}x{} px", cell.0, cell.1);
