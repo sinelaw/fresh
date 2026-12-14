@@ -113,12 +113,16 @@ pub(crate) fn compose_lsp_status(
     let own_language_running = lsp_server_statuses.iter().any(|((lang, _), status)| {
         lang == current_language && !matches!(status, LspServerStatus::Shutdown)
     });
-    let speaks_for = |reported: &str| speaks_for(reported, current_language, own_language_running);
-    let language_has_running_server = lsp_server_statuses.iter().any(|((lang, _), status)| {
+    let speaks_for_buffer =
+        |reported: &str| speaks_for(reported, current_language, own_language_running);
+    // Asked twice below: once for the "LSP (n/a)" reading, which only makes
+    // sense while something is running, and once as the "LSP (on)" reading
+    // itself. The two have to agree.
+    let has_running = lsp_server_statuses.iter().any(|((lang, _), status)| {
         serves(lang, current_language) && !matches!(status, LspServerStatus::Shutdown)
     });
     if buffer_lsp_disabled_reason.is_some()
-        && language_has_running_server
+        && has_running
         && lsp_config
             .get(current_language)
             .is_some_and(|cfg| cfg.as_slice().iter().any(|c| !c.command.is_empty()))
@@ -133,7 +137,10 @@ pub(crate) fn compose_lsp_status(
     //    hundred milliseconds.  Instead, show a stable "LSP " plus a 1-cell
     //    Braille spinner advanced by wall-clock time.  The popup surfaces
     //    the live progress text (see `show_lsp_status_popup`).
-    if lsp_progress.values().any(|info| speaks_for(&info.language)) {
+    if lsp_progress
+        .values()
+        .any(|info| speaks_for_buffer(&info.language))
+    {
         const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
         // ~100ms per frame.  Using SystemTime (not Instant) keeps this a
         // pure function of "now" — tests that control wall-clock time can
@@ -154,7 +161,7 @@ pub(crate) fn compose_lsp_status(
     //    so the indicator surfaces trouble even when another server is fine.
     let has_error = lsp_server_statuses
         .iter()
-        .any(|((lang, _), status)| speaks_for(lang) && *status == LspServerStatus::Error);
+        .any(|((lang, _), status)| speaks_for_buffer(lang) && *status == LspServerStatus::Error);
     if has_error {
         return (centered("LSP (error)"), LspIndicatorState::Error);
     }
@@ -162,9 +169,9 @@ pub(crate) fn compose_lsp_status(
     // 2b. A server that is alive but not answering: "ready" would be a
     //     lie while every request expires after 30s (issue #2197), so the
     //     indicator says so and takes a warning colour.
-    let has_unresponsive = lsp_server_statuses
-        .iter()
-        .any(|((lang, _), status)| speaks_for(lang) && *status == LspServerStatus::Unresponsive);
+    let has_unresponsive = lsp_server_statuses.iter().any(|((lang, _), status)| {
+        speaks_for_buffer(lang) && *status == LspServerStatus::Unresponsive
+    });
     if has_unresponsive {
         return (centered("LSP (stuck)"), LspIndicatorState::Warning);
     }
@@ -172,9 +179,6 @@ pub(crate) fn compose_lsp_status(
     // 3. At least one running (non-Shutdown) server for this language.
     //    Starting/Initializing also counts as "on" — the user has opted in
     //    and it's making progress.
-    let has_running = lsp_server_statuses.iter().any(|((lang, _), status)| {
-        serves(lang, current_language) && !matches!(status, LspServerStatus::Shutdown)
-    });
     if has_running {
         return (centered("LSP (on)"), LspIndicatorState::On);
     }
