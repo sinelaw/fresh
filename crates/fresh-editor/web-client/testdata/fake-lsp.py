@@ -12,14 +12,21 @@ time, and lets a test drive it through `workspace/executeCommand`:
   fake.received [method]       the params of every notification of `method`
                                it was sent, in order
   fake.text [uri]              the document's text as it holds it
+  fake.forget [uri]            drop the document, as a client that lost a
+                               change leaves it: its copy is gone until the
+                               client sends the whole text again
 
 Its capabilities are the defaults below, with the JSON object given as its
-first argument merged over them (a capability set to null is left out).
+first argument merged over them (a capability set to null is left out). A
+second argument is how many seconds it stops reading its stdin for when it
+is told a document was saved — which is how a test fills the client's queue
+to it without racing anything.
 """
 
 import json
 import re
 import sys
+import time
 
 CAPABILITIES = {
     "textDocumentSync": {"openClose": True, "change": 2, "save": True},
@@ -41,7 +48,8 @@ CAPABILITIES = {
                                "full": True},
     "diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False},
     "executeCommandProvider": {
-        "commands": ["fake.apply", "fake.request", "fake.notify", "fake.received", "fake.text"]
+        "commands": ["fake.apply", "fake.request", "fake.notify", "fake.received", "fake.text",
+                     "fake.forget"]
     },
 }
 
@@ -298,6 +306,9 @@ def answer(method, p):
             return [n["params"] for n in received if n["method"] == args[0]]
         if cmd == "fake.text":
             return docs.get(args[0])
+        if cmd == "fake.forget":
+            docs.pop(args[0], None)
+            return None
     return None
 
 
@@ -323,6 +334,9 @@ def handle(msg):
     received.append({"method": method, "params": p})
     if method == "exit":
         sys.exit(0)
+    if method == "textDocument/didSave" and len(sys.argv) > 2:
+        # Reads nothing meanwhile: the client's queue backs up behind this.
+        time.sleep(float(sys.argv[2]))
     if method == "textDocument/didOpen":
         docs[p["textDocument"]["uri"]] = p["textDocument"]["text"]
     elif method == "textDocument/didChange":

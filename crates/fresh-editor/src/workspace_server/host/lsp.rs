@@ -64,6 +64,12 @@ pub enum ServerEvent<'a> {
     /// report replaces its own), open or not: what the editor's
     /// `getAllDiagnostics` reads.
     Published(&'a str, &'a [Value]),
+    /// A server's copy of the document at this path has diverged from it and
+    /// has to be replaced with the whole text. Raised until it is: the
+    /// client holds a change it could not pass on, so from here on that
+    /// server describes text the document no longer holds, and the editor
+    /// discards its diagnostics while it is in this state (#3038).
+    Desynced(&'a Path),
 }
 
 /// How long a notification waits for room in the client's queue to a
@@ -75,6 +81,12 @@ const QUEUE_WAIT: Duration = Duration::from_secs(2);
 /// ones (a server answering tends to say more), less often while quiet.
 const PUMP_SOON: Duration = Duration::from_millis(1);
 const PUMP_QUIET: Duration = Duration::from_millis(20);
+
+/// How often the servers are looked over for a document whose copy has
+/// diverged (see [`ServerEvent::Desynced`]). Rare: on the healthy path it is
+/// one lock and an `is_empty` per server, and a repair that cannot be queued
+/// is simply tried again at the next one.
+const RESYNC_EVERY: Duration = Duration::from_millis(500);
 
 /// The versions a document was sent with, as the editor's client numbers
 /// them (0 at `didOpen`, one more for each `didChange`), paired with the
@@ -330,6 +342,41 @@ impl Shared {
                 self.handle(m);
             }
             None => send_to(editor, m),
+        }
+    }
+
+    /// Ask for every document whose copy on one of these servers has
+    /// diverged to be sent again, whole.
+    ///
+    /// The client flags a document when it has to drop a change for it — its
+    /// queue to a server that stopped reading its stdin is bounded — and
+    /// nothing else here would put that right until the document is edited
+    /// again: the editor's own repair pass covers the servers it holds
+    /// itself, not a workspace server's. A user who stops typing after the
+    /// burst would otherwise leave the server holding text the document no
+    /// longer has, with its diagnostics discarded for as long as it does
+    /// (#3038, #3970).
+    fn resync_diverged_documents(&self) {
+        let servers: Vec<Arc<Server>> = self
+            .slots
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(Slot::running)
+            .collect();
+        for server in servers {
+            let stale = {
+                let manager = self.manager.lock().unwrap();
+                manager
+                    .all_handles()
+                    .iter()
+                    .find(|sh| sh.handle.id() == server.handle_id)
+                    .map(|sh| sh.handle.desynced_documents())
+                    .unwrap_or_default()
+            };
+            for path in stale {
+                (self.on_notify)(&server.language, ServerEvent::Desynced(&path));
+            }
         }
     }
 
@@ -631,11 +678,16 @@ impl Shared {
 /// workspace's servers go.
 fn pump(shared: Weak<Shared>, bridge: AsyncBridge) {
     let mut wait = PUMP_SOON;
+    let mut resync_due = Instant::now() + RESYNC_EVERY;
     loop {
         let messages = bridge.try_recv_all();
         let Some(s) = shared.upgrade() else {
             return;
         };
+        if Instant::now() >= resync_due {
+            s.resync_diverged_documents();
+            resync_due = Instant::now() + RESYNC_EVERY;
+        }
         if messages.is_empty() {
             drop(s);
             std::thread::sleep(wait);
@@ -808,7 +860,7 @@ impl Server {
     /// `didChange`, `didSave`, `didClose`) go through the client's own
     /// calls, which number their versions; anything else is sent as given.
     pub fn notify(&self, method: &str, params: Value) {
-        self.notify_with_text(method, params, None);
+        self.notify_with_text(method, params, None, false);
     }
 
     /// Tell it of a document's edits (`textDocument/didChange`).
@@ -820,10 +872,23 @@ impl Server {
     /// sent nothing at all rather than ranges it would read as the whole
     /// document.
     pub fn notify_change(&self, params: Value, full_text: Option<String>) {
-        self.notify_with_text("textDocument/didChange", params, full_text);
+        self.notify_with_text("textDocument/didChange", params, full_text, false);
     }
 
-    fn notify_with_text(&self, method: &str, params: Value, full_text: Option<String>) {
+    /// Replace the whole of a document's text on the servers whose copy of it
+    /// has diverged, leaving the ones that are in step alone
+    /// ([`ServerEvent::Desynced`]).
+    pub fn resync(&self, params: Value, full_text: String) {
+        self.notify_with_text("textDocument/didChange", params, Some(full_text), true);
+    }
+
+    fn notify_with_text(
+        &self,
+        method: &str,
+        params: Value,
+        full_text: Option<String>,
+        resync: bool,
+    ) {
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
@@ -874,6 +939,9 @@ impl Server {
                 let path = PathBuf::from(uri.path().as_str());
                 let sent = self.on_language_handles(&shared, |sh| {
                     match (change_to_send(sh, &path, full_text.is_some()), &full_text) {
+                        // A repair is for the servers that have diverged; one
+                        // that is in step is told of edits, not of this.
+                        (ChangeToSend::Incremental, _) if resync => Ok(()),
                         (ChangeToSend::Incremental, _) => {
                             sh.handle.did_change(uri.clone(), changes.clone())
                         }
@@ -1500,6 +1568,20 @@ impl Lsp {
             .is_some_and(|(_, ok)| *ok);
         known.insert(program.to_string(), found);
         found
+    }
+
+    /// Flag `language`'s server's copy of the document at `path` as diverged,
+    /// as a change the client could not queue for it does.
+    #[cfg(test)]
+    pub fn mark_desynced(&self, language: &str, path: &std::path::Path) -> bool {
+        let manager = self.shared.manager.lock().unwrap();
+        match manager.get_handles(language).first() {
+            Some(sh) => {
+                sh.handle.mark_desynced(path);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Whether the host was probed for servers yet.

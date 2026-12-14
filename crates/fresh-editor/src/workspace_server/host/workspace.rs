@@ -224,6 +224,13 @@ impl Workspace {
                             s.pull_language(lang);
                         }
                     }
+                    // Its copy of a document has diverged: send it again,
+                    // whole, while the document is still open here.
+                    lsp::ServerEvent::Desynced(path) => {
+                        if let Some(s) = weak.upgrade() {
+                            s.lsp_resync(lang, path);
+                        }
+                    }
                     // Its viewers stop asking it (it stays failed until
                     // restarted; `lsp.status` says why).
                     lsp::ServerEvent::Ended => room.broadcast(&json!({
@@ -2284,6 +2291,40 @@ impl Workspace {
         Ok(())
     }
 
+    /// Send `language`'s servers the whole text of the document at `path`
+    /// again, for the ones whose copy of it has diverged
+    /// ([`lsp::ServerEvent::Desynced`]).
+    ///
+    /// A document that is no longer open here has nothing to send: the
+    /// client's own repair closes it on the server instead.
+    fn lsp_resync(&self, language: &str, path: &Path) {
+        let Some(server) = self.lsp.running(language) else {
+            return;
+        };
+        let mut docs = self.docs.lock().unwrap();
+        let Some(id) = docs.by_path(path) else {
+            return;
+        };
+        let Ok(d) = docs.get(id) else {
+            return;
+        };
+        if d.buffer.is_large_file() || d.buffer.is_binary() {
+            return;
+        }
+        let (Some(uri), Ok(text)) = (d.uri(), d.full_text()) else {
+            return;
+        };
+        tracing::info!(
+            "Sending the whole text of {} to the {} language server again: its copy diverged",
+            path.display(),
+            language
+        );
+        server.resync(
+            json!({"textDocument": {"uri": uri, "version": d.version}, "contentChanges": []}),
+            text,
+        );
+    }
+
     fn lsp_close(&self, d: &docs::Doc) {
         if let Some((server, uri)) = self.lsp_of(d) {
             server.notify(
@@ -3920,6 +3961,14 @@ mod tests {
         ]
     }
 
+    /// [`fake_lsp`], stopping its reads for `stall` seconds whenever it is
+    /// told a document was saved.
+    fn fake_lsp_stalling_on_save(caps: Value, stall: f32) -> Vec<String> {
+        let mut cmd = fake_lsp(caps);
+        cmd.push(stall.to_string());
+        cmd
+    }
+
     /// Ask the fake python server to run `command` with `arguments`.
     fn fake_command(orch: &Orchestrator, c: &C, command: &str, arguments: Value) -> Value {
         orch.ask(
@@ -4093,6 +4142,71 @@ mod tests {
             json!("a\n# x = 1\n"),
             "the server's copy must catch up with the document"
         );
+    }
+
+    /// #3038/#3970: the client's queue to a server is bounded, so a server
+    /// that stops reading its stdin backs it up until a change cannot be
+    /// queued. That change carries ranges, so losing it leaves the server's
+    /// copy diverged from the document for the rest of its life — and while
+    /// it is diverged the editor discards that server's diagnostics. The
+    /// editor's own repair pass covers the servers it holds itself, so a
+    /// document shared through a workspace server needs this one: without it
+    /// the divergence waits for the next edit, and a user who stops typing
+    /// after the burst waits for ever.
+    ///
+    /// The drop itself is the client's and is covered where that queue is
+    /// filled for real (`e2e::lsp_dropped_change_desync`, and
+    /// `async_handler`'s own tests); what is under test here is that the
+    /// workspace server puts the divergence right on its own, with no
+    /// further edit. So the state a drop leaves is set directly: the flag on
+    /// the client's handle, and a server that has lost the document.
+    #[test]
+    fn a_diverged_document_is_sent_again_without_another_edit() {
+        let (_dir, orch, s) = app(true);
+        let root = s.ws.root.clone();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        let uri = |f: &str| path_to_file_uri(&root.join(f)).unwrap();
+        let (c, mut rx) = client(&orch);
+        orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
+        assert!(event(&mut rx, "lsp.status", Duration::from_secs(10)).is_some());
+        let a = orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap()["doc"]
+            .as_u64()
+            .unwrap();
+        orch.ask(
+            &c,
+            "doc.edit",
+            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["# "]}]}),
+        )
+        .unwrap();
+        let want = json!("# x = 1\n");
+        assert_eq!(
+            fake_command(&orch, &c, "fake.text", json!([uri("a.py")])),
+            want
+        );
+
+        // What a dropped change leaves: the server without the document, and
+        // the client holding a note that its copy has to be replaced.
+        fake_command(&orch, &c, "fake.forget", json!([uri("a.py")]));
+        assert_eq!(
+            fake_command(&orch, &c, "fake.text", json!([uri("a.py")])),
+            Value::Null
+        );
+        assert!(s.lsp.mark_desynced("python", &root.join("a.py")));
+
+        // No further edit, and no save: the repair pass is the only thing
+        // that can put this right.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if fake_command(&orch, &c, "fake.text", json!([uri("a.py")])) == want {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the server's copy was never sent to it again"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]

@@ -5367,6 +5367,12 @@ impl LspHandle {
             .map(crate::services::lsp::sync_policy::ServerSync::from_capabilities)
     }
 
+    /// Flag `path` as diverged, as a change this handle could not queue does.
+    #[cfg(test)]
+    pub fn mark_desynced(&self, path: &std::path::Path) {
+        self.desynced.lock().unwrap().insert(path.to_path_buf());
+    }
+
     /// Whether the server's copy of `path` is known to have diverged from the
     /// buffer, so the next notification for it must replace the whole text.
     pub fn needs_full_resync(&self, path: &std::path::Path) -> bool {
