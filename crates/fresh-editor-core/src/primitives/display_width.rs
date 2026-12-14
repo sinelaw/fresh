@@ -16,7 +16,9 @@
 // in `fresh-core`, shared with the plugin runtime's `charWidth` /
 // `stringWidth` APIs so plugins measure width exactly the way the editor lays
 // out cells. The editor-specific byte/column helpers below build on them.
-pub use fresh_core::display_width::{char_width, cluster_width, clusters, str_width};
+pub use fresh_core::display_width::{
+    char_width, cluster_width, clusters, prefix_within_cols, str_width,
+};
 
 /// Extension trait for convenient width calculation on string types.
 pub trait DisplayWidth {
@@ -101,16 +103,9 @@ pub fn byte_offset_at_visual_column(s: &str, visual_col: usize) -> usize {
 /// Past the end of the string, returns the string's length.
 #[inline]
 pub fn grapheme_byte_at_visual_column(s: &str, visual_col: usize) -> usize {
-    let mut col = 0usize;
-    let mut end = 0usize;
-    for (byte, cluster, w) in clusters(s) {
-        if col + w > visual_col {
-            return byte;
-        }
-        col += w;
-        end = byte + cluster.len();
-    }
-    end
+    // The cluster containing a column is the one the prefix that fits within
+    // it stops before, so this is where that prefix ends.
+    prefix_within_cols(s, visual_col).0.len()
 }
 
 /// Visual column of a byte offset in its line, wide-char aware.

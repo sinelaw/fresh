@@ -2219,22 +2219,8 @@ pub fn dual_sanitize_included(options: &[DualListOption], included: &[String]) -
 /// beside it out of line. A wide glyph that would straddle the edge is
 /// left out and its column padded, so the cell is never wider than asked.
 pub fn cell(s: &str, width: usize) -> String {
-    use crate::primitives::display_width::clusters;
-    let mut out = String::new();
-    let mut used = 0;
-    // Per grapheme cluster: a cell holds a cluster, and measuring the
-    // codepoints instead gave a base character plus `U+FE0F` one column where
-    // it is drawn in two, so the cell came out wider than asked and pushed
-    // whatever is beside it along (issue #3956). Stepping clusters also keeps
-    // a cluster whole — the glyph is kept or dropped, never cut between its
-    // base and its marks.
-    for (_, cluster, w) in clusters(s) {
-        if used + w > width {
-            break;
-        }
-        out.push_str(cluster);
-        used += w;
-    }
+    let (body, used) = crate::primitives::display_width::prefix_within_cols(s, width);
+    let mut out = String::from(body);
     out.extend(std::iter::repeat_n(' ', width - used));
     out
 }
@@ -2391,15 +2377,9 @@ fn byte_of_char(s: &str, n: usize) -> usize {
 /// issue #3956. `window_row_body`'s other two measures, `total` and
 /// `slice_start`, are per cluster, so this was also the odd one out here.
 fn byte_after_cols(s: &str, from: usize, budget: usize) -> usize {
-    use crate::primitives::display_width::clusters;
-    let mut used = 0usize;
-    for (i, _, w) in clusters(&s[from..]) {
-        if used + w > budget {
-            return from + i;
-        }
-        used += w;
-    }
-    s.len()
+    from + crate::primitives::display_width::prefix_within_cols(&s[from..], budget)
+        .0
+        .len()
 }
 
 /// The column this row would rest at with no panning: far enough right that

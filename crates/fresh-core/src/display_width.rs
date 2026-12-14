@@ -102,6 +102,28 @@ pub fn clusters(s: &str) -> impl Iterator<Item = (usize, &str, usize)> {
     }
 }
 
+/// The longest prefix of `s` that fits in `cols` columns, with the columns it
+/// uses, measured per cluster.
+///
+/// A cluster that would straddle the edge is left out whole: the prefix never
+/// ends between a base character and the marks or variation selector that
+/// share its cell, and is never wider than asked. Both are what a caller
+/// cutting text to a budget wants — a label, a padded cell, a window into a
+/// row — and measuring the codepoints instead let a base plus `U+FE0F` in at
+/// one column where it is drawn in two, so the result came back a column over
+/// its budget for every such sequence (issue #3956).
+#[inline]
+pub fn prefix_within_cols(s: &str, cols: usize) -> (&str, usize) {
+    let mut used = 0;
+    for (at, _, width) in clusters(s) {
+        if used + width > cols {
+            return (&s[..at], used);
+        }
+        used += width;
+    }
+    (s, used)
+}
+
 /// The two ways to walk [`clusters`].
 ///
 /// Segmentation is the general answer and costs around 14 ns a cluster, which
@@ -299,6 +321,29 @@ mod tests {
         ] {
             assert!(s.is_ascii(), "{s:?}");
             assert_eq!(walked(s), segmented(s), "{s:?}");
+        }
+    }
+
+    /// A budget is in cells, so the prefix that fits one is measured per
+    /// cluster, and a cluster that would straddle the edge is left out whole.
+    #[test]
+    fn a_prefix_fits_its_budget_in_whole_clusters() {
+        let row = "ab\u{26A0}\u{FE0F}cd";
+        // The glyph covers columns 2 and 3, so a budget of 2 or 3 stops
+        // before it and a budget of 4 takes it.
+        assert_eq!(prefix_within_cols(row, 2), ("ab", 2));
+        assert_eq!(prefix_within_cols(row, 3), ("ab", 2));
+        assert_eq!(prefix_within_cols(row, 4), ("ab\u{26A0}\u{FE0F}", 4));
+        assert_eq!(prefix_within_cols(row, 0), ("", 0));
+        assert_eq!(prefix_within_cols(row, 99), (row, 6));
+        // Never between a base and its selector, whatever the budget.
+        for cols in 0..=8 {
+            let (prefix, used) = prefix_within_cols(row, cols);
+            assert!(used <= cols, "{cols}: {used} columns used");
+            assert!(
+                !prefix.ends_with('\u{26A0}'),
+                "{cols}: cut off the selector"
+            );
         }
     }
 }

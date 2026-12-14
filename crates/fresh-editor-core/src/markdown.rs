@@ -701,7 +701,7 @@ mod tests {
         for glyph in ["\u{26A0}\u{FE0F}", "\u{1F600}", "\u{4E2D}"] {
             // Eight two-column glyphs as separate words: each row of a
             // 10-column wrap holds at most five of them.
-            let text = vec![glyph; 8].join(" ");
+            let text = [glyph; 8].join(" ");
             for row in wrap_text_line(&text, 10) {
                 assert!(
                     str_width(&row) <= 10,

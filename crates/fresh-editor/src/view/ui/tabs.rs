@@ -9,7 +9,7 @@
 
 use crate::app::BufferMetadata;
 use crate::model::event::{BufferId, LeafId};
-use crate::primitives::display_width::{clusters, str_width};
+use crate::primitives::display_width::{prefix_within_cols, str_width};
 use crate::state::EditorState;
 use crate::view::split::TabTarget;
 use std::collections::HashMap;
@@ -123,20 +123,9 @@ pub fn elided_tab_name(name: &str, max_cols: usize) -> String {
         return elided;
     }
     let budget = max_cols.saturating_sub(str_width(TAB_NAME_ELLIPSIS));
-    let mut width = 0;
-    let mut body = String::new();
-    // **Per grapheme cluster, the same unit the gate above measures in.**
-    // Summing codepoints let a base character plus `U+FE0F` in at one column
-    // where it is drawn in two, so the label came back wider than `max_cols` —
-    // one column over per such sequence — and the strip fitted fewer tabs than
-    // it had room for (issue #3956).
-    for (_, cluster, w) in clusters(name) {
-        if width + w > budget {
-            break;
-        }
-        width += w;
-        body.push_str(cluster);
-    }
+    // In cells, the same unit the gate above measures in: a label measured by
+    // its codepoints came back wider than `max_cols` (issue #3956).
+    let mut body = prefix_within_cols(name, budget).0.to_string();
     body.push_str(TAB_NAME_ELLIPSIS);
     body
 }
