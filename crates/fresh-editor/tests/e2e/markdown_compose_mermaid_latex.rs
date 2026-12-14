@@ -236,6 +236,41 @@ fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
     h.wait_until(|h| screen_has(h, notice)).unwrap();
 }
 
+/// The notice has a button beside its link that puts it away: the install
+/// notice's "Don't show again" stops it naming those programs (the help can
+/// bring it back), and "Markdown: Hide Document Notice" does the same from
+/// the keyboard.
+#[test]
+fn the_install_notice_can_be_put_away() {
+    let md = "# Title\n\n```mermaid\ngraph TD\n```\n\n```dot\na\n```\n";
+    let (mut h, _tmp) = harness_with_renderers(
+        md,
+        serde_json::json!({
+            "mermaid": { "command": "fresh-test-no-such-renderer", "args": ["{file}"] },
+            "dot": { "command": "fresh-test-no-such-dot", "args": ["{file}"] },
+        }),
+    );
+    run(&mut h, "Markdown: Toggle Compose");
+    let notice = "Not installed, so these blocks are shown as written";
+    h.wait_until(|h| screen_has(h, notice) && screen_has(h, "Don't show again"))
+        .unwrap();
+    click_text(&mut h, "Don't show again");
+    h.wait_until(|h| !screen_has(h, notice) && screen_has(h, "graph TD"))
+        .unwrap();
+
+    // Shown again from the help, then put away from the keyboard.
+    run(&mut h, "Markdown: Install Help for Renderers");
+    h.wait_until(|h| screen_has(h, "Show the notice for"))
+        .unwrap();
+    click_text(&mut h, "Show the notice for");
+    h.wait_until(|h| screen_has(h, notice)).unwrap();
+    run(&mut h, "Markdown: Hide Document Notice");
+    h.wait_until(|h| !screen_has(h, notice)).unwrap();
+    run(&mut h, "Markdown: Hide Document Notice");
+    h.wait_until(|h| h.get_status_bar().contains("No notice is shown"))
+        .unwrap();
+}
+
 #[cfg(unix)]
 mod with_stub_tools {
     use super::*;
@@ -627,7 +662,8 @@ printf 'RESULT 42\n'"#,
     /// text is the document's to write. A folder Fresh trusted by itself (no
     /// project files) isn't enough — the block is code, and one notice at the
     /// top of the document names the tool and links to Workspace Trust, which
-    /// a click opens — and choosing to trust it draws the block.
+    /// a click opens, and its "Dismiss" takes it away — and choosing to trust
+    /// it draws the block.
     #[test]
     fn tools_wait_until_the_user_trusts_the_folder() {
         let tools = tempfile::TempDir::new().unwrap();
@@ -662,6 +698,11 @@ printf 'RESULT 42\n'"#,
         h.wait_until(|h| screen_has(h, "Trust folder & Allow Tooling"))
             .unwrap();
         h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+
+        // "Dismiss" takes the notice off the document; the blocks still wait.
+        click_text(&mut h, "Dismiss");
+        h.wait_until(|h| !screen_has(h, notice) && screen_has(h, "A --> B"))
+            .unwrap();
 
         h.editor_mut()
             .dispatch_action_for_tests(fresh::input::keybindings::Action::WorkspaceTrustTrust);

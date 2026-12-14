@@ -10,7 +10,11 @@
  *     a link that opens the install help (see `install.ts`).
  *
  * One notice says so for the whole document, in either dialect, rather
- * than one under each block. What its blocks are is read from the whole
+ * than one under each block. Beside its link, a second one puts it away:
+ * "Dismiss" takes the trust notice off the document until it is opened
+ * again, "Don't show again" stops the notice naming those programs (as the
+ * install help's row does). "Markdown: Hide Document Notice" does the same
+ * from the keyboard. What its blocks are is read from the whole
  * text (the dialect's `drawnLanguages`), since the lines a batch draws are
  * only some of the document.
  */
@@ -26,6 +30,12 @@ const TRUST_LINK = "Workspace Trust…";
 
 /** The words in the notice that open the install help. */
 const INSTALL_LINK = "Install help…";
+
+/** The words that take the trust notice off the document. */
+const DISMISS_LINK = "Dismiss";
+
+/** The words that stop the notice naming the programs not installed. */
+const HIDE_LINK = "Don't show again";
 
 /** How long typing settles before the document is read again. */
 const TRUST_READ_SETTLE_MS = 400;
@@ -57,10 +67,12 @@ export interface TrustHost {
   probe(langs: string[]): Promise<void>;
   /** Open the install help for a buffer's missing programs. */
   openInstallHelp(bufferId: number): void;
+  /** Stop the notice naming these programs, in every document. */
+  hidePrograms(programs: string[]): void;
   /** A frame as wide as a page `measure` columns wide, titled `label`, with
-   * `text` wrapped in it and then `link` on a row of its own, shown as a
-   * link. */
-  frame(measure: number, label: string, text: string, link: string): NoticeLine[];
+   * `text` wrapped in it and then `links` on a row of their own, each shown
+   * as a link. */
+  frame(measure: number, label: string, text: string, links: string[]): NoticeLine[];
 }
 
 export interface TrustNotice {
@@ -71,8 +83,12 @@ export interface TrustNotice {
   /** Draw the notice above the buffer's first line, or take it away, for
    * a batch that starts there. */
   draw(bufferId: number, measure: number): void;
-  /** A click: on the notice's link, open Workspace Trust or the install help. */
+  /** A click: on the notice's links, open Workspace Trust or the install
+   * help, or put the notice away. */
   click(ev: MouseClickHookArgs): Promise<void>;
+  /** Put a buffer's notice away, as its "Dismiss" or "Don't show again"
+   * does; false when it shows none. */
+  hide(bufferId: number): boolean;
   /** Take the notice off a buffer no longer composed. */
   clear(bufferId: number): void;
   /** Forget a buffer (closed). */
@@ -133,8 +149,20 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
     return { trust: false, commands: [...new Set(commands)], langs: missing };
   }
 
-  /** Which notice is on a buffer, for a click. */
+  /** Which notice is on a buffer, and the programs it names, for a click. */
   const shownKind = new Map<number, "trust" | "install">();
+  const shownCommands = new Map<number, string[]>();
+  /** Buffers whose trust notice was dismissed: off until they're opened again. */
+  const dismissed = new Set<number>();
+
+  function hide(bufferId: number): boolean {
+    const kind = shownKind.get(bufferId);
+    if (kind === "trust") dismissed.add(bufferId);
+    else if (kind === "install") host.hidePrograms(shownCommands.get(bufferId) ?? []);
+    else return false;
+    getEditor().refreshLines(bufferId);
+    return true;
+  }
 
   return {
     refresh,
@@ -155,12 +183,12 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       // yet): read it now; the notice comes with the redraw.
       if (!languages.has(bufferId)) void refresh(bufferId);
       const { trust, commands, langs } = waiting(bufferId);
-      if (commands.length === 0) return;
+      if (commands.length === 0 || (trust && dismissed.has(bufferId))) return;
       const frame = trust
-        ? host.frame(measure, commands.join(", "), editor.t("trust.notice"), TRUST_LINK)
+        ? host.frame(measure, commands.join(", "), editor.t("trust.notice"), [TRUST_LINK, DISMISS_LINK])
         : host.frame(
           measure, commands.join(", "),
-          editor.t("install.notice", { langs: langs.join(", ") }), INSTALL_LINK,
+          editor.t("install.notice", { langs: langs.join(", ") }), [INSTALL_LINK, HIDE_LINK],
         );
       const lines = [...frame, { text: "", options: {} }];
       lines.forEach(({ text, options }, i) => {
@@ -168,6 +196,7 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       });
       shown.add(bufferId);
       shownKind.set(bufferId, trust ? "trust" : "install");
+      shownCommands.set(bufferId, commands);
     },
     async click(ev) {
       if (ev.button !== "left" || ev.modifiers !== "" || ev.buffer_id === null) return;
@@ -188,6 +217,8 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
           editor.executeAction("workspace_trust_prompt");
         } else if (kind === "install" && linkAt(row.cells, col, INSTALL_LINK)) {
           host.openInstallHelp(ev.buffer_id);
+        } else if (linkAt(row.cells, col, kind === "trust" ? DISMISS_LINK : HIDE_LINK)) {
+          hide(ev.buffer_id);
         }
       } catch (e) {
         editor.debug(`A click on the notice not read: ${e}`);
@@ -197,14 +228,18 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       getEditor().clearVirtualTextNamespace(bufferId, TRUST_NS);
       shown.delete(bufferId);
       shownKind.delete(bufferId);
+      shownCommands.delete(bufferId);
       languages.delete(bufferId);
     },
     forget(bufferId) {
       shown.delete(bufferId);
       shownKind.delete(bufferId);
+      shownCommands.delete(bufferId);
+      dismissed.delete(bufferId);
       languages.delete(bufferId);
       edits.delete(bufferId);
     },
+    hide,
     languagesOf,
   };
 }

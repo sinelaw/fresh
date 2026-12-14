@@ -94,7 +94,10 @@
     "install.choose": "Инсталирайте тези програми от сайтовете им (изберете една, за да копирате връзката), после се върнете в документа, за да се изобразят блоковете му.",
     "install.unhide": "Отново показвай известие за %{programs}",
     "install.not_on_path": "не е в PATH",
-    "install.unknown": "%{program} не е програма, която Fresh познава: инсталирайте я така, че да е в PATH, или задайте пълния ѝ път като команда на инструмента в настройката renderer_tools."
+    "install.unknown": "%{program} не е програма, която Fresh познава: инсталирайте я така, че да е в PATH, или задайте пълния ѝ път като команда на инструмента в настройката renderer_tools.",
+    "cmd.hide_notice": "Markdown: Скриване на известието в документа",
+    "cmd.hide_notice_desc": "Премахва известието в началото на документа (Затвори или Без повторно показване)",
+    "notice.none": "В началото на този документ няма известие."
   },
   "cs": {
     "cmd.toggle_compose": "Markdown: Prepnout Compose/Preview",
@@ -150,7 +153,10 @@
     "install.choose": "Nainstalujte tyto programy z jejich webů (výběrem zkopírujete odkaz) a pak se vraťte do dokumentu, aby se jeho bloky vykreslily.",
     "install.unhide": "Znovu zobrazovat upozornění pro %{programs}",
     "install.not_on_path": "není v PATH",
-    "install.unknown": "%{program} není program, který Fresh zná: nainstalujte ho tak, aby byl v PATH, nebo zadejte jeho úplnou cestu jako příkaz nástroje v nastavení renderer_tools."
+    "install.unknown": "%{program} není program, který Fresh zná: nainstalujte ho tak, aby byl v PATH, nebo zadejte jeho úplnou cestu jako příkaz nástroje v nastavení renderer_tools.",
+    "cmd.hide_notice": "Markdown: Skrýt upozornění v dokumentu",
+    "cmd.hide_notice_desc": "Odstraní upozornění na začátku dokumentu (Zavřít nebo Už nezobrazovat)",
+    "notice.none": "Na začátku tohoto dokumentu není žádné upozornění."
   },
   "de": {
     "cmd.toggle_compose": "Markdown: Compose/Preview umschalten",
@@ -206,7 +212,10 @@
     "install.choose": "Installieren Sie diese Programme von ihren Websites (Auswahl kopiert den Link) und wechseln Sie dann zurück zum Dokument, damit seine Blöcke gezeichnet werden.",
     "install.unhide": "Hinweis für %{programs} wieder zeigen",
     "install.not_on_path": "nicht im PATH",
-    "install.unknown": "%{program} ist kein Programm, das Fresh kennt: Installieren Sie es so, dass es im PATH liegt, oder geben Sie seinen vollen Pfad als Befehl des Werkzeugs in der Einstellung renderer_tools an."
+    "install.unknown": "%{program} ist kein Programm, das Fresh kennt: Installieren Sie es so, dass es im PATH liegt, oder geben Sie seinen vollen Pfad als Befehl des Werkzeugs in der Einstellung renderer_tools an.",
+    "cmd.hide_notice": "Markdown: Hinweis im Dokument ausblenden",
+    "cmd.hide_notice_desc": "Blendet den Hinweis oben im Dokument aus (Schließen oder Nicht mehr zeigen)",
+    "notice.none": "Oben in diesem Dokument wird kein Hinweis angezeigt."
   },
   "en": {
     "cmd.toggle_compose": "Markdown: Toggle Compose/Preview",
@@ -262,7 +271,10 @@
     "install.choose": "Install these programs from their sites (choose one to copy its link), then switch back to the document to draw its blocks.",
     "install.unhide": "Show the notice for %{programs} again",
     "install.not_on_path": "not on your PATH",
-    "install.unknown": "%{program} isn't a program Fresh knows: install it so it is on your PATH, or give its full path as the tool's command in the renderer_tools setting."
+    "install.unknown": "%{program} isn't a program Fresh knows: install it so it is on your PATH, or give its full path as the tool's command in the renderer_tools setting.",
+    "cmd.hide_notice": "Markdown: Hide Document Notice",
+    "cmd.hide_notice_desc": "Put away the notice at the top of the document (Dismiss, or Don't show again)",
+    "notice.none": "No notice is shown at the top of this document."
   },
   "es": {
     "cmd.toggle_compose": "Markdown: Alternar Compose/Preview",
@@ -318,7 +330,10 @@
     "install.choose": "Instale estos programas desde sus sitios (elija uno para copiar su enlace) y vuelva al documento para dibujar sus bloques.",
     "install.unhide": "Volver a mostrar el aviso para %{programs}",
     "install.not_on_path": "no está en el PATH",
-    "install.unknown": "%{program} no es un programa que Fresh conozca: instálelo para que esté en su PATH, o indique su ruta completa como comando de la herramienta en el ajuste renderer_tools."
+    "install.unknown": "%{program} no es un programa que Fresh conozca: instálelo para que esté en su PATH, o indique su ruta completa como comando de la herramienta en el ajuste renderer_tools.",
+    "cmd.hide_notice": "Markdown: Ocultar aviso del documento",
+    "cmd.hide_notice_desc": "Quita el aviso de la parte superior del documento (Cerrar o No volver a mostrar)",
+    "notice.none": "No hay ningún aviso en la parte superior de este documento."
   },
   "fr": {
     "cmd.toggle_compose": "Markdown: Basculer Compose/Preview",
@@ -374,7 +389,10 @@
     "install.choose": "Installez ces programmes depuis leurs sites (choisissez-en un pour copier son lien), puis revenez au document pour dessiner ses blocs.",
     "install.unhide": "Afficher de nouveau l'avis pour %{programs}",
     "install.not_on_path": "absent du PATH",
-    "install.unknown": "%{program} n'est pas un programme que Fresh connaît : installez-le pour qu'il soit dans votre PATH, ou indiquez son chemin complet comme commande de l'outil dans le réglage renderer_tools."
+    "install.unknown": "%{program} n'est pas un programme que Fresh connaît : installez-le pour qu'il soit dans votre PATH, ou indiquez son chemin complet comme commande de l'outil dans le réglage renderer_tools.",
+    "cmd.hide_notice": "Markdown: Masquer l'avis du document",
+    "cmd.hide_notice_desc": "Retire l'avis en haut du document (Fermer ou Ne plus afficher)",
+    "notice.none": "Aucun avis n'est affiché en haut de ce document."
   },
   "he": {
     "cmd.toggle_compose": "Markdown: הפעלה/כיבוי של מצב חיבור/תצוגה מקדימה",
@@ -471,7 +489,10 @@
     "install.choose": "Installa questi programmi dai loro siti (scegline uno per copiarne il link), poi torna al documento per disegnarne i blocchi.",
     "install.unhide": "Mostra di nuovo l'avviso per %{programs}",
     "install.not_on_path": "non nel PATH",
-    "install.unknown": "%{program} non è un programma che Fresh conosce: installalo in modo che sia nel PATH, o indica il suo percorso completo come comando dello strumento nell'impostazione renderer_tools."
+    "install.unknown": "%{program} non è un programma che Fresh conosce: installalo in modo che sia nel PATH, o indica il suo percorso completo come comando dello strumento nell'impostazione renderer_tools.",
+    "cmd.hide_notice": "Markdown: Nascondi avviso del documento",
+    "cmd.hide_notice_desc": "Toglie l'avviso in cima al documento (Chiudi o Non mostrare più)",
+    "notice.none": "Nessun avviso in cima a questo documento."
   },
   "ja": {
     "cmd.toggle_compose": "Markdown: Compose/Preview 切り替え",
@@ -527,7 +548,10 @@
     "install.choose": "これらのプログラムを公式サイトからインストールしてください (選ぶとリンクをコピー)。その後、文書に戻るとブロックが描画されます。",
     "install.unhide": "%{programs} の通知を再び表示する",
     "install.not_on_path": "PATH にありません",
-    "install.unknown": "%{program} は Fresh が知らないプログラムです: PATH に入るようにインストールするか、renderer_tools 設定でツールのコマンドにフルパスを指定してください。"
+    "install.unknown": "%{program} は Fresh が知らないプログラムです: PATH に入るようにインストールするか、renderer_tools 設定でツールのコマンドにフルパスを指定してください。",
+    "cmd.hide_notice": "Markdown: 文書の通知を隠す",
+    "cmd.hide_notice_desc": "文書の先頭の通知を隠します (閉じる、または今後表示しない)",
+    "notice.none": "この文書の先頭に通知はありません。"
   },
   "ko": {
     "cmd.toggle_compose": "Markdown: Compose/Preview 전환",
@@ -583,7 +607,10 @@
     "install.choose": "이 프로그램들을 공식 사이트에서 설치하세요 (선택하면 링크 복사). 그런 다음 문서로 돌아가면 블록이 그려집니다.",
     "install.unhide": "%{programs} 알림 다시 표시",
     "install.not_on_path": "PATH에 없음",
-    "install.unknown": "%{program}은(는) Fresh가 모르는 프로그램입니다: PATH에 있도록 설치하거나, renderer_tools 설정에서 도구의 명령으로 전체 경로를 지정하세요."
+    "install.unknown": "%{program}은(는) Fresh가 모르는 프로그램입니다: PATH에 있도록 설치하거나, renderer_tools 설정에서 도구의 명령으로 전체 경로를 지정하세요.",
+    "cmd.hide_notice": "Markdown: 문서 알림 숨기기",
+    "cmd.hide_notice_desc": "문서 맨 위의 알림을 치웁니다 (닫기 또는 다시 표시 안 함)",
+    "notice.none": "이 문서 맨 위에 표시된 알림이 없습니다."
   },
   "pt-BR": {
     "cmd.toggle_compose": "Markdown: Alternar Compose/Preview",
@@ -639,7 +666,10 @@
     "install.choose": "Instale estes programas pelos sites deles (escolha um para copiar o link) e volte ao documento para desenhar seus blocos.",
     "install.unhide": "Mostrar novamente o aviso para %{programs}",
     "install.not_on_path": "fora do PATH",
-    "install.unknown": "%{program} não é um programa que o Fresh conhece: instale-o para que esteja no seu PATH, ou informe o caminho completo como comando da ferramenta na configuração renderer_tools."
+    "install.unknown": "%{program} não é um programa que o Fresh conhece: instale-o para que esteja no seu PATH, ou informe o caminho completo como comando da ferramenta na configuração renderer_tools.",
+    "cmd.hide_notice": "Markdown: Ocultar aviso do documento",
+    "cmd.hide_notice_desc": "Remove o aviso do topo do documento (Fechar ou Não mostrar novamente)",
+    "notice.none": "Nenhum aviso é mostrado no topo deste documento."
   },
   "ru": {
     "cmd.toggle_compose": "Markdown: Переключить Compose/Preview",
@@ -695,7 +725,10 @@
     "install.choose": "Установите эти программы с их сайтов (выберите одну, чтобы скопировать ссылку), затем вернитесь к документу, чтобы его блоки были нарисованы.",
     "install.unhide": "Снова показывать уведомление для %{programs}",
     "install.not_on_path": "нет в PATH",
-    "install.unknown": "Fresh не знает программу %{program}: установите её так, чтобы она была в PATH, или укажите полный путь как команду инструмента в настройке renderer_tools."
+    "install.unknown": "Fresh не знает программу %{program}: установите её так, чтобы она была в PATH, или укажите полный путь как команду инструмента в настройке renderer_tools.",
+    "cmd.hide_notice": "Markdown: Скрыть уведомление документа",
+    "cmd.hide_notice_desc": "Убирает уведомление в начале документа (Закрыть или Больше не показывать)",
+    "notice.none": "В начале этого документа нет уведомления."
   },
   "th": {
     "cmd.toggle_compose": "Markdown: สลับ Compose/Preview",
@@ -751,7 +784,10 @@
     "install.choose": "ติดตั้งโปรแกรมเหล่านี้จากเว็บไซต์ (เลือกเพื่อคัดลอกลิงก์) แล้วกลับไปที่เอกสารเพื่อวาดบล็อก",
     "install.unhide": "แสดงประกาศสำหรับ %{programs} อีกครั้ง",
     "install.not_on_path": "ไม่อยู่ใน PATH",
-    "install.unknown": "%{program} ไม่ใช่โปรแกรมที่ Fresh รู้จัก: ติดตั้งให้อยู่ใน PATH หรือระบุพาธเต็มเป็นคำสั่งของเครื่องมือในการตั้งค่า renderer_tools"
+    "install.unknown": "%{program} ไม่ใช่โปรแกรมที่ Fresh รู้จัก: ติดตั้งให้อยู่ใน PATH หรือระบุพาธเต็มเป็นคำสั่งของเครื่องมือในการตั้งค่า renderer_tools",
+    "cmd.hide_notice": "Markdown: ซ่อนประกาศของเอกสาร",
+    "cmd.hide_notice_desc": "ซ่อนประกาศที่ด้านบนของเอกสาร (ปิด หรือไม่ต้องแสดงอีก)",
+    "notice.none": "ไม่มีประกาศที่ด้านบนของเอกสารนี้"
   },
   "uk": {
     "cmd.toggle_compose": "Markdown: Перемкнути Compose/Preview",
@@ -807,7 +843,10 @@
     "install.choose": "Встановіть ці програми з їхніх сайтів (виберіть одну, щоб скопіювати посилання), потім поверніться до документа, щоб його блоки було намальовано.",
     "install.unhide": "Знову показувати сповіщення для %{programs}",
     "install.not_on_path": "немає в PATH",
-    "install.unknown": "Fresh не знає програми %{program}: встановіть її так, щоб вона була в PATH, або вкажіть повний шлях як команду інструмента в налаштуванні renderer_tools."
+    "install.unknown": "Fresh не знає програми %{program}: встановіть її так, щоб вона була в PATH, або вкажіть повний шлях як команду інструмента в налаштуванні renderer_tools.",
+    "cmd.hide_notice": "Markdown: Сховати сповіщення документа",
+    "cmd.hide_notice_desc": "Прибирає сповіщення на початку документа (Закрити або Більше не показувати)",
+    "notice.none": "На початку цього документа немає сповіщення."
   },
   "vi": {
     "cmd.toggle_compose": "Markdown: Bật/tắt Compose/Preview",
@@ -863,7 +902,10 @@
     "install.choose": "Cài các chương trình này từ trang web của chúng (chọn để sao chép liên kết), rồi quay lại tài liệu để vẽ các khối.",
     "install.unhide": "Hiện lại thông báo cho %{programs}",
     "install.not_on_path": "không có trong PATH",
-    "install.unknown": "%{program} không phải chương trình Fresh biết: hãy cài nó để có trong PATH, hoặc ghi đường dẫn đầy đủ làm lệnh của công cụ trong cài đặt renderer_tools."
+    "install.unknown": "%{program} không phải chương trình Fresh biết: hãy cài nó để có trong PATH, hoặc ghi đường dẫn đầy đủ làm lệnh của công cụ trong cài đặt renderer_tools.",
+    "cmd.hide_notice": "Markdown: Ẩn thông báo của tài liệu",
+    "cmd.hide_notice_desc": "Ẩn thông báo ở đầu tài liệu (Đóng, hoặc Không hiện lại)",
+    "notice.none": "Không có thông báo nào ở đầu tài liệu này."
   },
   "zh-CN": {
     "cmd.toggle_compose": "Markdown: 切换 Compose/Preview",
@@ -919,6 +961,9 @@
     "install.choose": "请从官方网站安装这些程序（选择一项可复制链接），然后切回此文档即可绘制其中的块。",
     "install.unhide": "重新为 %{programs} 显示提示",
     "install.not_on_path": "不在 PATH 中",
-    "install.unknown": "%{program} 不是 Fresh 认识的程序：请安装它并确保在 PATH 中，或在 renderer_tools 设置中把完整路径填为工具的命令。"
+    "install.unknown": "%{program} 不是 Fresh 认识的程序：请安装它并确保在 PATH 中，或在 renderer_tools 设置中把完整路径填为工具的命令。",
+    "cmd.hide_notice": "Markdown: 隐藏文档提示",
+    "cmd.hide_notice_desc": "收起文档顶部的提示（关闭，或不再显示）",
+    "notice.none": "此文档顶部没有提示。"
   }
 }

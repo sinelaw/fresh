@@ -331,7 +331,8 @@ const trustNotice = createTrustNotice({
   missingCommands: (lang) => missingPrograms(lang).filter((p) => !hiddenPrograms().has(p)),
   probe: (langs) => probeLanguages(langs),
   openInstallHelp: (bufferId) => void showInstallHelp(bufferId, true),
-  frame: (measure, label, text, link) => noticeFrame(measure, label, text, link),
+  hidePrograms: (programs) => setProgramsHidden(programs, true),
+  frame: (measure, label, text, links) => noticeFrame(measure, label, text, links),
 });
 
 /** The dialect files at `path` are written in, or null for none. */
@@ -1210,11 +1211,16 @@ function toolWaitingForTrust(lang: string): NamedTool | null {
 /** A notice's frame, as wide as a code block's on a page `measure` columns
  * wide: titled `label`, `text` wrapped inside it, and `link` on a row of its
  * own, shown as a link. */
-function noticeFrame(measure: number, label: string, text: string, link: string): NoticeLine[] {
-  const linkRow: ToolRow = {
-    text: link,
-    spans: [{ start: 0, end: link.length, fg: "syntax.link", underline: true }],
-  };
+function noticeFrame(measure: number, label: string, text: string, links: string[]): NoticeLine[] {
+  // The links on one row, apart enough to tell (and click) one from another.
+  const gap = "    ";
+  const spans: ToolRow["spans"] = [];
+  let at = 0;
+  for (const link of links) {
+    spans.push({ start: at, end: at + link.length, fg: "syntax.link", underline: true });
+    at += link.length + gap.length;
+  }
+  const linkRow: ToolRow = { text: links.join(gap), spans };
   const rows = [...wrappedRows(text, codeInnerWidth(measure)), linkRow].map((row) => buildDiagramRow(row, measure, 0));
   return [
     { text: buildCodeFrameLineWithLabel(measure, "┌", "┐", label), options: codeFrameStyle },
@@ -1455,15 +1461,26 @@ editor.on("action_popup_result", (data) => {
   } else if (id.startsWith("unknown:")) {
     editor.setStatus(editor.t("install.unknown", { program: id.slice("unknown:".length) }));
   } else if (id === "hide" || id === "unhide") {
-    const hidden = hiddenPrograms();
-    for (const n of state.needed) {
-      if (id === "hide") hidden.add(n.program);
-      else hidden.delete(n.program);
-    }
-    editor.setGlobalState(HIDDEN_PROGRAMS_KEY, [...hidden].sort());
-    redrawNotices();
+    setProgramsHidden(state.needed.map((n) => n.program), id === "hide");
   }
 });
+
+/** Stop the notice naming `programs` (`hide`), or let it again. */
+function setProgramsHidden(programs: string[], hide: boolean): void {
+  const hidden = hiddenPrograms();
+  for (const p of programs) {
+    if (hide) hidden.add(p);
+    else hidden.delete(p);
+  }
+  editor.setGlobalState(HIDDEN_PROGRAMS_KEY, [...hidden].sort());
+  redrawNotices();
+}
+
+/** The notice's "Dismiss" or "Don't show again", from the keyboard. */
+function markdownHideNotice(): void {
+  if (!trustNotice.hide(editor.getActiveBufferId())) editor.setStatus(editor.t("notice.none"));
+}
+registerHandler("markdownHideNotice", markdownHideNotice);
 
 function markdownInstallHelp(): void {
   const bufferId = editor.getActiveBufferId();
@@ -7562,6 +7579,13 @@ editor.registerCommand(
   "%cmd.toggle_dual",
   "%cmd.toggle_dual_desc",
   "markdownToggleDual",
+  null
+);
+
+editor.registerCommand(
+  "%cmd.hide_notice",
+  "%cmd.hide_notice_desc",
+  "markdownHideNotice",
   null
 );
 
