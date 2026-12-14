@@ -4,7 +4,7 @@
 //! render-time "mega struct" and only uses ratatui + a narrow set of crate
 //! primitives. Every helper takes typed inputs and returns typed outputs.
 
-use crate::primitives::display_width::{char_width, str_width};
+use crate::primitives::display_width::{clusters, str_width};
 use crate::primitives::highlighter::HighlightSpan;
 use crate::view::overlay::{Overlay, OverlayFace};
 use ratatui::style::{Color, Modifier, Style};
@@ -104,9 +104,14 @@ pub(super) fn push_debug_tag(
     if text.is_empty() {
         return;
     }
-    // Debug tags don't map to source positions - they're visual-only
-    for ch in text.chars() {
-        let width = char_width(ch);
+    // Debug tags don't map to source positions - they're visual-only. One
+    // entry per visual column all the same, measured per grapheme cluster as
+    // `push_span_with_map` does, so the row's map stays as long as the row is
+    // wide: a tag holding a base character plus `U+FE0F` would otherwise be a
+    // column short and every column after it on the row would be read back
+    // one cell left (issue #3956). Every tag the editor builds today is
+    // ASCII, so this pins the contract rather than fixing a seen symptom.
+    for (_, _, width) in clusters(&text) {
         for _ in 0..width {
             map.push(None);
         }
@@ -494,6 +499,23 @@ mod tests {
             map,
             vec![Some(0), Some(1), Some(2), Some(2), Some(8), Some(9)]
         );
+    }
+
+    /// A debug tag contributes one map entry per visual column, so the row's
+    /// map stays as long as the row is wide. Measured per codepoint a tag
+    /// holding a base character plus `U+FE0F` was a column short and every
+    /// column after it on the row read back one cell left. Every tag the
+    /// editor builds today is ASCII, so this pins the contract rather than a
+    /// symptom anyone can reach.
+    #[test]
+    fn a_debug_tag_contributes_one_map_entry_per_column() {
+        for tag in ["[42]", "\u{26A0}\u{FE0F}", "\u{1F600}", "\u{4E2D}x"] {
+            let mut spans = Vec::new();
+            let mut map = Vec::new();
+            push_debug_tag(&mut spans, &mut map, tag.to_string());
+            assert_eq!(map.len(), str_width(tag), "{tag:?}");
+            assert!(map.iter().all(|e| e.is_none()), "{tag:?}: no source bytes");
+        }
     }
 
     /// Both cells of a wide cluster name the cluster, whichever codepoint of
