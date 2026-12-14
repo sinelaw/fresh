@@ -3961,14 +3961,6 @@ mod tests {
         ]
     }
 
-    /// [`fake_lsp`], stopping its reads for `stall` seconds whenever it is
-    /// told a document was saved.
-    fn fake_lsp_stalling_on_save(caps: Value, stall: f32) -> Vec<String> {
-        let mut cmd = fake_lsp(caps);
-        cmd.push(stall.to_string());
-        cmd
-    }
-
     /// Ask the fake python server to run `command` with `arguments`.
     fn fake_command(orch: &Orchestrator, c: &C, command: &str, arguments: Value) -> Value {
         orch.ask(

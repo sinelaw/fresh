@@ -17,16 +17,12 @@ time, and lets a test drive it through `workspace/executeCommand`:
                                client sends the whole text again
 
 Its capabilities are the defaults below, with the JSON object given as its
-first argument merged over them (a capability set to null is left out). A
-second argument is how many seconds it stops reading its stdin for when it
-is told a document was saved — which is how a test fills the client's queue
-to it without racing anything.
+first argument merged over them (a capability set to null is left out).
 """
 
 import json
 import re
 import sys
-import time
 
 CAPABILITIES = {
     "textDocumentSync": {"openClose": True, "change": 2, "save": True},
@@ -334,9 +330,6 @@ def handle(msg):
     received.append({"method": method, "params": p})
     if method == "exit":
         sys.exit(0)
-    if method == "textDocument/didSave" and len(sys.argv) > 2:
-        # Reads nothing meanwhile: the client's queue backs up behind this.
-        time.sleep(float(sys.argv[2]))
     if method == "textDocument/didOpen":
         docs[p["textDocument"]["uri"]] = p["textDocument"]["text"]
     elif method == "textDocument/didChange":
