@@ -3802,25 +3802,14 @@ pub fn render_text_input(
             // window's width of characters.
             let chars: Vec<(usize, char)> = value.char_indices().collect();
             let n = chars.len();
-            // **The column cost of each character: its cluster's width on the
-            // cluster's first codepoint, 0 on the rest.** The window still
-            // steps characters — its start is remembered across frames as a
+            // The column cost of each character. The window still steps
+            // characters — its start is remembered across frames as a
             // character count — but the columns it measures are cells, and a
-            // cell holds a cluster. Per codepoint, a base character plus
-            // `U+FE0F` cost one column where it is drawn in two, so the window
-            // fitted one more column of text than the field has and the `]`
-            // was pushed out of line (issue #3956). A continuation costing
-            // nothing also keeps a cluster whole in both walks below: it is
-            // always taken alongside its base.
-            let mut widths = vec![0usize; n];
-            {
-                let mut at = 0usize;
-                for (_, cluster, cluster_width) in crate::primitives::display_width::clusters(value)
-                {
-                    widths[at] = cluster_width;
-                    at += cluster.chars().count();
-                }
-            }
+            // cell holds a cluster, so the cost per character comes from
+            // `cluster_char_widths` (issue #3956).
+            let widths: Vec<usize> = crate::primitives::display_width::cluster_char_widths(value)
+                .map(|(_, width)| width)
+                .collect();
             let w = |i: usize| widths.get(i).copied().unwrap_or(0);
             // The first codepoint of the cluster holding character `i`: a
             // window may not start on a continuation, which has no cell.

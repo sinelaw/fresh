@@ -119,28 +119,21 @@ pub(super) fn append_fold_placeholder(line: &mut ViewLine, text: &str, style: &V
         }
     }
 
-    // **A cluster's width goes on its first codepoint and 0 on the rest**,
-    // which is how the view pipeline fills these same arrays. Giving each
-    // codepoint its own width made a placeholder holding a base character
-    // plus `U+FE0F` one column narrower than it is painted, so every column
-    // after it on that row mapped to the wrong character (issue #3956).
+    // A character's column cost comes from `cluster_char_widths`, which is how
+    // the view pipeline fills these same arrays: per codepoint, a placeholder
+    // holding a base character plus `U+FE0F` came out one column narrower than
+    // it is painted (issue #3956).
     let mut col = line.visual_to_char.len();
-    for (_, cluster, cluster_width) in crate::primitives::display_width::clusters(text) {
-        for (i, ch) in cluster.chars().enumerate() {
-            let char_idx = line.char_source_bytes.len();
-            let width = match i {
-                0 => cluster_width,
-                _ => 0,
-            };
-            line.text.push(ch);
-            line.char_source_bytes.push(None);
-            line.char_styles.push(Some(style.clone()));
-            line.char_visual_cols.push(col);
-            for _ in 0..width {
-                line.visual_to_char.push(char_idx);
-            }
-            col += width;
+    for (ch, width) in crate::primitives::display_width::cluster_char_widths(text) {
+        let char_idx = line.char_source_bytes.len();
+        line.text.push(ch);
+        line.char_source_bytes.push(None);
+        line.char_styles.push(Some(style.clone()));
+        line.char_visual_cols.push(col);
+        for _ in 0..width {
+            line.visual_to_char.push(char_idx);
         }
+        col += width;
     }
 
     if let Some((ch, source, style)) = removed_newline {

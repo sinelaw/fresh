@@ -124,6 +124,25 @@ pub fn prefix_within_cols(s: &str, cols: usize) -> (&str, usize) {
     (s, used)
 }
 
+/// Each `char` of `s` with the column cost of the cluster it belongs to: the
+/// cluster's width on the cluster's first codepoint, and 0 on the rest.
+///
+/// For walks whose index is a character but whose running total is a column —
+/// an array with one entry per codepoint, a window remembered as a character
+/// count. Giving each codepoint its own width instead counted a base character
+/// plus `U+FE0F` as one column where it is drawn in two (issue #3956); a
+/// continuation costing nothing also keeps a cluster whole in such a walk,
+/// because it is always taken alongside its base.
+#[inline]
+pub fn cluster_char_widths(s: &str) -> impl Iterator<Item = (char, usize)> + '_ {
+    clusters(s).flat_map(|(_, cluster, width)| {
+        cluster.chars().enumerate().map(move |(i, ch)| match i {
+            0 => (ch, width),
+            _ => (ch, 0),
+        })
+    })
+}
+
 /// The two ways to walk [`clusters`].
 ///
 /// Segmentation is the general answer and costs around 14 ns a cluster, which

@@ -17,7 +17,7 @@
 // `stringWidth` APIs so plugins measure width exactly the way the editor lays
 // out cells. The editor-specific byte/column helpers below build on them.
 pub use fresh_core::display_width::{
-    char_width, cluster_width, clusters, prefix_within_cols, str_width,
+    char_width, cluster_char_widths, cluster_width, clusters, prefix_within_cols, str_width,
 };
 
 /// Extension trait for convenient width calculation on string types.
