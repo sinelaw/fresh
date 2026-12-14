@@ -2430,5 +2430,21 @@
   "dialog.title.large_file": "ไฟล์ขนาดใหญ่",
   "dialog.title.go_to_line": "ไปที่บรรทัด",
   "prompt.cancelled": "ยกเลิกแล้ว",
-  "explorer.title": "โปรแกรมสำรวจไฟล์"
+  "explorer.title": "โปรแกรมสำรวจไฟล์",
+  "action.bidi_cycle_paragraph_direction": "Bidi: สลับทิศทางย่อหน้า",
+  "action.bidi_toggle_ui_direction": "Bidi: สลับ UI ขวาไปซ้าย",
+  "action.bidi_toggle": "Bidi: สลับข้อความสองทิศทาง",
+  "cmd.bidi_cycle_paragraph_direction": "Bidi: สลับทิศทางย่อหน้า",
+  "cmd.bidi_cycle_paragraph_direction_desc": "สลับวิธีเลือกทิศทางหลักของบรรทัด: อัตโนมัติ (ตัวอักษรที่มีทิศทางชัดตัวแรก), ขวาไปซ้าย, ซ้ายไปขวา",
+  "cmd.bidi_toggle_ui_direction": "Bidi: สลับ UI ขวาไปซ้าย",
+  "cmd.bidi_toggle_ui_direction_desc": "กลับด้านเค้าโครงของตัวแก้ไขสำหรับภาษาที่เขียนจากขวาไปซ้าย",
+  "cmd.bidi_toggle": "Bidi: สลับข้อความสองทิศทาง",
+  "cmd.bidi_toggle_desc": "เปิดหรือปิดการจัดลำดับข้อความขวาไปซ้ายและข้อความผสมใหม่",
+  "status.bidi_paragraph_direction": "ทิศทางย่อหน้า: %{mode}",
+  "status.bidi_ui_direction": "ทิศทาง UI: %{dir}",
+  "status.bidi_enabled": "ข้อความสองทิศทาง: %{state}",
+  "action.bidi_toggle_control_markers": "Bidi: สลับเครื่องหมายอักขระควบคุม",
+  "cmd.bidi_toggle_control_markers": "Bidi: สลับเครื่องหมายอักขระควบคุม",
+  "cmd.bidi_toggle_control_markers_desc": "แสดงอักขระควบคุม bidi (RLO, LRI, RLM...) เป็นเครื่องหมายที่มองเห็นได้",
+  "status.bidi_control_markers": "เครื่องหมายอักขระควบคุม bidi: %{state}"
 }

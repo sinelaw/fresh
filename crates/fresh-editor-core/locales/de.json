@@ -2439,5 +2439,21 @@
   "dialog.title.large_file": "Große Datei",
   "dialog.title.go_to_line": "Gehe zu Zeile",
   "prompt.cancelled": "Abgebrochen",
-  "explorer.title": "Datei-Explorer"
+  "explorer.title": "Datei-Explorer",
+  "action.bidi_cycle_paragraph_direction": "Bidi: Absatzrichtung wechseln",
+  "action.bidi_toggle_ui_direction": "Bidi: Rechts-nach-links-Oberfläche umschalten",
+  "action.bidi_toggle": "Bidi: Bidirektionalen Text umschalten",
+  "cmd.bidi_cycle_paragraph_direction": "Bidi: Absatzrichtung wechseln",
+  "cmd.bidi_cycle_paragraph_direction_desc": "Wechselt, wie die Grundrichtung einer Zeile bestimmt wird: automatisch (erster starker Buchstabe), rechts nach links, links nach rechts",
+  "cmd.bidi_toggle_ui_direction": "Bidi: Rechts-nach-links-Oberfläche umschalten",
+  "cmd.bidi_toggle_ui_direction_desc": "Spiegelt das Layout des Editors für Sprachen, die von rechts nach links geschrieben werden",
+  "cmd.bidi_toggle": "Bidi: Bidirektionalen Text umschalten",
+  "cmd.bidi_toggle_desc": "Schaltet die Umordnung von Rechts-nach-links- und gemischtem Text ein oder aus",
+  "status.bidi_paragraph_direction": "Absatzrichtung: %{mode}",
+  "status.bidi_ui_direction": "Richtung der Oberfläche: %{dir}",
+  "status.bidi_enabled": "Bidirektionaler Text: %{state}",
+  "action.bidi_toggle_control_markers": "Bidi: Markierungen für Steuerzeichen umschalten",
+  "cmd.bidi_toggle_control_markers": "Bidi: Markierungen für Steuerzeichen umschalten",
+  "cmd.bidi_toggle_control_markers_desc": "Zeigt Bidi-Steuerzeichen (RLO, LRI, RLM...) als sichtbare Markierungen an",
+  "status.bidi_control_markers": "Markierungen für Bidi-Steuerzeichen: %{state}"
 }

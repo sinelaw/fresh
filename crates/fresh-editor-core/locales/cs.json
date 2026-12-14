@@ -2448,5 +2448,21 @@
   "dialog.title.large_file": "Velký soubor",
   "dialog.title.go_to_line": "Přejít na řádek",
   "prompt.cancelled": "Zrušeno",
-  "explorer.title": "Průzkumník souborů"
+  "explorer.title": "Průzkumník souborů",
+  "action.bidi_cycle_paragraph_direction": "Bidi: přepnout směr odstavce",
+  "action.bidi_toggle_ui_direction": "Bidi: přepnout rozhraní zprava doleva",
+  "action.bidi_toggle": "Bidi: přepnout obousměrný text",
+  "cmd.bidi_cycle_paragraph_direction": "Bidi: Přepnout směr odstavce",
+  "cmd.bidi_cycle_paragraph_direction_desc": "Přepíná, jak se určuje základní směr řádku: automaticky (první silné písmeno), zprava doleva, zleva doprava",
+  "cmd.bidi_toggle_ui_direction": "Bidi: Přepnout rozhraní zprava doleva",
+  "cmd.bidi_toggle_ui_direction_desc": "Zrcadlí rozvržení editoru pro jazyky psané zprava doleva",
+  "cmd.bidi_toggle": "Bidi: Přepnout obousměrný text",
+  "cmd.bidi_toggle_desc": "Zapne nebo vypne přeuspořádání textu zprava doleva a smíšeného textu",
+  "status.bidi_paragraph_direction": "Směr odstavce: %{mode}",
+  "status.bidi_ui_direction": "Směr rozhraní: %{dir}",
+  "status.bidi_enabled": "Obousměrný text: %{state}",
+  "action.bidi_toggle_control_markers": "Bidi: přepnout značky řídicích znaků",
+  "cmd.bidi_toggle_control_markers": "Bidi: Přepnout značky řídicích znaků",
+  "cmd.bidi_toggle_control_markers_desc": "Zobrazí řídicí znaky bidi (RLO, LRI, RLM...) jako viditelné značky",
+  "status.bidi_control_markers": "Značky řídicích znaků bidi: %{state}"
 }

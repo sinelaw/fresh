@@ -2439,5 +2439,21 @@
   "dialog.title.large_file": "Голям файл",
   "dialog.title.go_to_line": "Отиди на ред",
   "prompt.cancelled": "Отменено",
-  "explorer.title": "Файлов браузър"
+  "explorer.title": "Файлов браузър",
+  "action.bidi_cycle_paragraph_direction": "Bidi: смяна на посоката на абзаца",
+  "action.bidi_toggle_ui_direction": "Bidi: превключване на интерфейс отдясно наляво",
+  "action.bidi_toggle": "Bidi: превключване на двупосочен текст",
+  "cmd.bidi_cycle_paragraph_direction": "Bidi: Смяна на посоката на абзаца",
+  "cmd.bidi_cycle_paragraph_direction_desc": "Сменя как се избира основната посока на реда: автоматично (първа силна буква), отдясно наляво, отляво надясно",
+  "cmd.bidi_toggle_ui_direction": "Bidi: Превключване на интерфейс отдясно наляво",
+  "cmd.bidi_toggle_ui_direction_desc": "Огледално обръщане на оформлението на редактора за езици, които се пишат отдясно наляво",
+  "cmd.bidi_toggle": "Bidi: Превключване на двупосочен текст",
+  "cmd.bidi_toggle_desc": "Включва или изключва пренареждането на текст отдясно наляво и смесен текст",
+  "status.bidi_paragraph_direction": "Посока на абзаца: %{mode}",
+  "status.bidi_ui_direction": "Посока на интерфейса: %{dir}",
+  "status.bidi_enabled": "Двупосочен текст: %{state}",
+  "action.bidi_toggle_control_markers": "Bidi: превключване на маркерите за управляващи знаци",
+  "cmd.bidi_toggle_control_markers": "Bidi: Превключване на маркерите за управляващи знаци",
+  "cmd.bidi_toggle_control_markers_desc": "Показва управляващите bidi знаци (RLO, LRI, RLM...) като видими маркери",
+  "status.bidi_control_markers": "Маркери за bidi управляващи знаци: %{state}"
 }

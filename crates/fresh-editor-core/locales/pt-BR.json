@@ -2439,5 +2439,21 @@
   "dialog.title.large_file": "Arquivo grande",
   "dialog.title.go_to_line": "Ir para a linha",
   "prompt.cancelled": "Cancelado",
-  "explorer.title": "Explorador de arquivos"
+  "explorer.title": "Explorador de arquivos",
+  "action.bidi_cycle_paragraph_direction": "Bidi: alternar a direção do parágrafo",
+  "action.bidi_toggle_ui_direction": "Bidi: alternar a interface da direita para a esquerda",
+  "action.bidi_toggle": "Bidi: alternar o texto bidirecional",
+  "cmd.bidi_cycle_paragraph_direction": "Bidi: Alternar direção do parágrafo",
+  "cmd.bidi_cycle_paragraph_direction_desc": "Alterna como a direção base de uma linha é escolhida: automática (primeira letra forte), da direita para a esquerda, da esquerda para a direita",
+  "cmd.bidi_toggle_ui_direction": "Bidi: Alternar interface da direita para a esquerda",
+  "cmd.bidi_toggle_ui_direction_desc": "Espelha o layout do editor para idiomas escritos da direita para a esquerda",
+  "cmd.bidi_toggle": "Bidi: Alternar texto bidirecional",
+  "cmd.bidi_toggle_desc": "Ativa ou desativa a reordenação de texto da direita para a esquerda e de texto misto",
+  "status.bidi_paragraph_direction": "Direção do parágrafo: %{mode}",
+  "status.bidi_ui_direction": "Direção da interface: %{dir}",
+  "status.bidi_enabled": "Texto bidirecional: %{state}",
+  "action.bidi_toggle_control_markers": "Bidi: alternar os marcadores de caracteres de controle",
+  "cmd.bidi_toggle_control_markers": "Bidi: Alternar marcadores de caracteres de controle",
+  "cmd.bidi_toggle_control_markers_desc": "Mostra os caracteres de controle bidi (RLO, LRI, RLM...) como marcadores visíveis",
+  "status.bidi_control_markers": "Marcadores de controle bidi: %{state}"
 }

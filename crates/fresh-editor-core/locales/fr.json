@@ -2439,5 +2439,21 @@
   "dialog.title.large_file": "Fichier volumineux",
   "dialog.title.go_to_line": "Aller à la ligne",
   "prompt.cancelled": "Annulé",
-  "explorer.title": "Explorateur de fichiers"
+  "explorer.title": "Explorateur de fichiers",
+  "action.bidi_cycle_paragraph_direction": "Bidi : changer la direction du paragraphe",
+  "action.bidi_toggle_ui_direction": "Bidi : basculer l'interface de droite à gauche",
+  "action.bidi_toggle": "Bidi : basculer le texte bidirectionnel",
+  "cmd.bidi_cycle_paragraph_direction": "Bidi : Changer la direction du paragraphe",
+  "cmd.bidi_cycle_paragraph_direction_desc": "Change la façon dont la direction de base d'une ligne est choisie : automatique (première lettre forte), de droite à gauche, de gauche à droite",
+  "cmd.bidi_toggle_ui_direction": "Bidi : Basculer l'interface de droite à gauche",
+  "cmd.bidi_toggle_ui_direction_desc": "Inverse la mise en page de l'éditeur pour les langues qui s'écrivent de droite à gauche",
+  "cmd.bidi_toggle": "Bidi : Basculer le texte bidirectionnel",
+  "cmd.bidi_toggle_desc": "Active ou désactive le réordonnancement du texte de droite à gauche et du texte mixte",
+  "status.bidi_paragraph_direction": "Direction du paragraphe : %{mode}",
+  "status.bidi_ui_direction": "Direction de l'interface : %{dir}",
+  "status.bidi_enabled": "Texte bidirectionnel : %{state}",
+  "action.bidi_toggle_control_markers": "Bidi : basculer les marqueurs de caractères de contrôle",
+  "cmd.bidi_toggle_control_markers": "Bidi : Basculer les marqueurs de caractères de contrôle",
+  "cmd.bidi_toggle_control_markers_desc": "Affiche les caractères de contrôle bidi (RLO, LRI, RLM...) sous forme de marqueurs visibles",
+  "status.bidi_control_markers": "Marqueurs de contrôle bidi : %{state}"
 }

@@ -2430,5 +2430,21 @@
   "dialog.title.large_file": "大きなファイル",
   "dialog.title.go_to_line": "行へ移動",
   "prompt.cancelled": "キャンセルしました",
-  "explorer.title": "ファイルエクスプローラー"
+  "explorer.title": "ファイルエクスプローラー",
+  "action.bidi_cycle_paragraph_direction": "Bidi: 段落の方向を切り替え",
+  "action.bidi_toggle_ui_direction": "Bidi: 右から左のUIを切り替え",
+  "action.bidi_toggle": "Bidi: 双方向テキストを切り替え",
+  "cmd.bidi_cycle_paragraph_direction": "Bidi: 段落の方向を切り替え",
+  "cmd.bidi_cycle_paragraph_direction_desc": "行の基本方向の決め方を切り替えます: 自動 (最初の強い文字)、右から左、左から右",
+  "cmd.bidi_toggle_ui_direction": "Bidi: 右から左のUIを切り替え",
+  "cmd.bidi_toggle_ui_direction_desc": "右から左に書く言語向けにエディターのレイアウトを反転します",
+  "cmd.bidi_toggle": "Bidi: 双方向テキストを切り替え",
+  "cmd.bidi_toggle_desc": "右から左のテキストと混在テキストの並べ替えをオン/オフします",
+  "status.bidi_paragraph_direction": "段落の方向: %{mode}",
+  "status.bidi_ui_direction": "UIの方向: %{dir}",
+  "status.bidi_enabled": "双方向テキスト: %{state}",
+  "action.bidi_toggle_control_markers": "Bidi: 制御文字マーカーを切り替え",
+  "cmd.bidi_toggle_control_markers": "Bidi: 制御文字マーカーを切り替え",
+  "cmd.bidi_toggle_control_markers_desc": "bidi 制御文字 (RLO、LRI、RLM...) を見えるマーカーとして表示します",
+  "status.bidi_control_markers": "bidi 制御文字マーカー: %{state}"
 }

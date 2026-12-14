@@ -2457,5 +2457,21 @@
   "dialog.title.large_file": "Большой файл",
   "dialog.title.go_to_line": "Перейти к строке",
   "prompt.cancelled": "Отменено",
-  "explorer.title": "Проводник файлов"
+  "explorer.title": "Проводник файлов",
+  "action.bidi_cycle_paragraph_direction": "Bidi: сменить направление абзаца",
+  "action.bidi_toggle_ui_direction": "Bidi: переключить интерфейс справа налево",
+  "action.bidi_toggle": "Bidi: переключить двунаправленный текст",
+  "cmd.bidi_cycle_paragraph_direction": "Bidi: Сменить направление абзаца",
+  "cmd.bidi_cycle_paragraph_direction_desc": "Меняет способ выбора основного направления строки: автоматически (первая сильная буква), справа налево, слева направо",
+  "cmd.bidi_toggle_ui_direction": "Bidi: Переключить интерфейс справа налево",
+  "cmd.bidi_toggle_ui_direction_desc": "Зеркально отражает раскладку редактора для языков с письмом справа налево",
+  "cmd.bidi_toggle": "Bidi: Переключить двунаправленный текст",
+  "cmd.bidi_toggle_desc": "Включает или выключает переупорядочивание текста справа налево и смешанного текста",
+  "status.bidi_paragraph_direction": "Направление абзаца: %{mode}",
+  "status.bidi_ui_direction": "Направление интерфейса: %{dir}",
+  "status.bidi_enabled": "Двунаправленный текст: %{state}",
+  "action.bidi_toggle_control_markers": "Bidi: переключить маркеры управляющих символов",
+  "cmd.bidi_toggle_control_markers": "Bidi: Переключить маркеры управляющих символов",
+  "cmd.bidi_toggle_control_markers_desc": "Показывает управляющие символы bidi (RLO, LRI, RLM...) в виде видимых маркеров",
+  "status.bidi_control_markers": "Маркеры управляющих символов bidi: %{state}"
 }
