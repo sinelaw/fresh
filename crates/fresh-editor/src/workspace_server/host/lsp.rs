@@ -64,12 +64,19 @@ pub enum ServerEvent<'a> {
     /// report replaces its own), open or not: what the editor's
     /// `getAllDiagnostics` reads.
     Published(&'a str, &'a [Value]),
-    /// A server's copy of the document at this path has diverged from it and
+    /// A server's copy of the document with this URI has diverged from it and
     /// has to be replaced with the whole text. Raised until it is: the
     /// client holds a change it could not pass on, so from here on that
     /// server describes text the document no longer holds, and the editor
     /// discards its diagnostics while it is in this state (#3038).
-    Desynced(&'a Path),
+    ///
+    /// The URI is the host's name for the document, so that it can be found
+    /// among the open ones. A handle keys its diverged documents by the path
+    /// it *sends* them under instead — a URI's path component, which is no
+    /// OS path (`/C:/…` on Windows) and, for a remote workspace, names the
+    /// file as the far host spells it — so that key is put back into the
+    /// host's terms before it leaves here.
+    Desynced(&'a str),
 }
 
 /// How long a notification waits for room in the client's queue to a
@@ -375,7 +382,18 @@ impl Shared {
                     .unwrap_or_default()
             };
             for path in stale {
-                (self.on_notify)(&server.language, ServerEvent::Desynced(&path));
+                // Back to the URI it was sent under: the path component is
+                // already percent-encoded, so it is pasted back rather than
+                // re-encoded, and then named as this host names the file.
+                let Some(component) = path.to_str() else {
+                    continue;
+                };
+                let mut named = Value::String(format!("file://{component}"));
+                self.to_host_paths(&mut named);
+                let Some(uri) = named.as_str() else {
+                    continue;
+                };
+                (self.on_notify)(&server.language, ServerEvent::Desynced(uri));
             }
         }
     }
@@ -1550,14 +1568,18 @@ impl Lsp {
         found
     }
 
-    /// Flag `language`'s server's copy of the document at `path` as diverged,
+    /// Flag `language`'s server's copy of the document at `uri` as diverged,
     /// as a change the client could not queue for it does.
+    ///
+    /// Keyed off the URI the way [`LspHandle::did_change`] keys it, so that a
+    /// test sets the state the real drop sets rather than one that only
+    /// matches it on the platform the test was written on.
     #[cfg(test)]
-    pub fn mark_desynced(&self, language: &str, path: &std::path::Path) -> bool {
+    pub fn mark_desynced(&self, language: &str, uri: &lsp_types::Uri) -> bool {
         let manager = self.shared.manager.lock().unwrap();
         match manager.get_handles(language).first() {
             Some(sh) => {
-                sh.handle.mark_desynced(path);
+                sh.handle.mark_desynced(&PathBuf::from(uri.path().as_str()));
                 true
             }
             None => false,

@@ -226,9 +226,9 @@ impl Workspace {
                     }
                     // Its copy of a document has diverged: send it again,
                     // whole, while the document is still open here.
-                    lsp::ServerEvent::Desynced(path) => {
+                    lsp::ServerEvent::Desynced(uri) => {
                         if let Some(s) = weak.upgrade() {
-                            s.lsp_resync(lang, path);
+                            s.lsp_resync(lang, uri);
                         }
                     }
                     // Its viewers stop asking it (it stays failed until
@@ -2297,12 +2297,15 @@ impl Workspace {
     ///
     /// A document that is no longer open here has nothing to send: the
     /// client's own repair closes it on the server instead.
-    fn lsp_resync(&self, language: &str, path: &Path) {
+    fn lsp_resync(&self, language: &str, uri: &str) {
         let Some(server) = self.lsp.running(language) else {
             return;
         };
         let mut docs = self.docs.lock().unwrap();
-        let Some(id) = docs.by_path(path) else {
+        // By the URI, which is how the document is named here: the server's
+        // own name for it is neither an OS path on every platform nor this
+        // host's path for a remote workspace.
+        let Some(id) = docs.by_uri(uri) else {
             return;
         };
         let Ok(d) = docs.get(id) else {
@@ -2316,7 +2319,7 @@ impl Workspace {
         };
         tracing::info!(
             "Sending the whole text of {} to the {} language server again: its copy diverged",
-            path.display(),
+            uri,
             language
         );
         server.resync(
@@ -4184,7 +4187,7 @@ mod tests {
             fake_command(&orch, &c, "fake.text", json!([uri("a.py")])),
             Value::Null
         );
-        assert!(s.lsp.mark_desynced("python", &root.join("a.py")));
+        assert!(s.lsp.mark_desynced("python", &uri("a.py").parse().unwrap()));
 
         // No further edit, and no save: the repair pass is the only thing
         // that can put this right.
