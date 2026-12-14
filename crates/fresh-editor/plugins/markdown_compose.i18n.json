@@ -91,11 +91,10 @@
     "install.none_missing": "Всички програми, които блоковете на документа използват, са инсталирани.",
     "install.no_blocks": "В документа няма блокове, които програма изобразява.",
     "install.title_untrusted": "Програми, които блоковете на документа използват",
-    "install.choose": "Тези програми изобразяват блоковете на документа. Изберете една, за да видите как да я инсталирате.",
-    "install.program_title": "Инсталиране на %{program}",
-    "install.back": "← Назад",
-    "install.after": "След инсталиране се върнете в документа, за да се изобразят блоковете му.",
-    "install.unhide": "Отново показвай известие за %{programs}"
+    "install.choose": "Инсталирайте тези програми от сайтовете им (изберете една, за да копирате връзката), после се върнете в документа, за да се изобразят блоковете му.",
+    "install.unhide": "Отново показвай известие за %{programs}",
+    "install.not_on_path": "не е в PATH",
+    "install.unknown": "%{program} не е програма, която Fresh познава: инсталирайте я така, че да е в PATH, или задайте пълния ѝ път като команда на инструмента в настройката renderer_tools."
   },
   "cs": {
     "cmd.toggle_compose": "Markdown: Prepnout Compose/Preview",
@@ -148,11 +147,10 @@
     "install.none_missing": "Všechny programy, které bloky dokumentu používají, jsou nainstalovány.",
     "install.no_blocks": "Dokument nemá žádné bloky, které vykresluje program.",
     "install.title_untrusted": "Programy, které používají bloky dokumentu",
-    "install.choose": "Tyto programy vykreslují bloky dokumentu. Vyberte jeden a uvidíte, jak ho nainstalovat.",
-    "install.program_title": "Instalace %{program}",
-    "install.back": "← Zpět",
-    "install.after": "Po instalaci se vraťte do dokumentu a jeho bloky se vykreslí.",
-    "install.unhide": "Znovu zobrazovat upozornění pro %{programs}"
+    "install.choose": "Nainstalujte tyto programy z jejich webů (výběrem zkopírujete odkaz) a pak se vraťte do dokumentu, aby se jeho bloky vykreslily.",
+    "install.unhide": "Znovu zobrazovat upozornění pro %{programs}",
+    "install.not_on_path": "není v PATH",
+    "install.unknown": "%{program} není program, který Fresh zná: nainstalujte ho tak, aby byl v PATH, nebo zadejte jeho úplnou cestu jako příkaz nástroje v nastavení renderer_tools."
   },
   "de": {
     "cmd.toggle_compose": "Markdown: Compose/Preview umschalten",
@@ -205,11 +203,10 @@
     "install.none_missing": "Alle Programme, die die Blöcke dieses Dokuments verwenden, sind installiert.",
     "install.no_blocks": "Dieses Dokument hat keine Blöcke, die ein Programm zeichnet.",
     "install.title_untrusted": "Programme, die die Blöcke des Dokuments verwenden",
-    "install.choose": "Diese Programme zeichnen die Blöcke des Dokuments. Wählen Sie eines, um zu sehen, wie man es installiert.",
-    "install.program_title": "%{program} installieren",
-    "install.back": "← Zurück",
-    "install.after": "Wechseln Sie nach der Installation zurück zum Dokument, damit seine Blöcke gezeichnet werden.",
-    "install.unhide": "Hinweis für %{programs} wieder zeigen"
+    "install.choose": "Installieren Sie diese Programme von ihren Websites (Auswahl kopiert den Link) und wechseln Sie dann zurück zum Dokument, damit seine Blöcke gezeichnet werden.",
+    "install.unhide": "Hinweis für %{programs} wieder zeigen",
+    "install.not_on_path": "nicht im PATH",
+    "install.unknown": "%{program} ist kein Programm, das Fresh kennt: Installieren Sie es so, dass es im PATH liegt, oder geben Sie seinen vollen Pfad als Befehl des Werkzeugs in der Einstellung renderer_tools an."
   },
   "en": {
     "cmd.toggle_compose": "Markdown: Toggle Compose/Preview",
@@ -262,11 +259,10 @@
     "install.none_missing": "Every program this document's blocks use is installed.",
     "install.no_blocks": "This document has no blocks a program draws.",
     "install.title_untrusted": "Programs this document's blocks use",
-    "install.choose": "These programs draw this document's blocks. Choose one to see how to install it.",
-    "install.program_title": "Install %{program}",
-    "install.back": "← Back",
-    "install.after": "Once it is installed, switch back to the document to draw its blocks.",
-    "install.unhide": "Show the notice for %{programs} again"
+    "install.choose": "Install these programs from their sites (choose one to copy its link), then switch back to the document to draw its blocks.",
+    "install.unhide": "Show the notice for %{programs} again",
+    "install.not_on_path": "not on your PATH",
+    "install.unknown": "%{program} isn't a program Fresh knows: install it so it is on your PATH, or give its full path as the tool's command in the renderer_tools setting."
   },
   "es": {
     "cmd.toggle_compose": "Markdown: Alternar Compose/Preview",
@@ -319,11 +315,10 @@
     "install.none_missing": "Todos los programas que usan los bloques de este documento están instalados.",
     "install.no_blocks": "Este documento no tiene bloques que dibuje un programa.",
     "install.title_untrusted": "Programas que usan los bloques del documento",
-    "install.choose": "Estos programas dibujan los bloques del documento. Elija uno para ver cómo instalarlo.",
-    "install.program_title": "Instalar %{program}",
-    "install.back": "← Atrás",
-    "install.after": "Una vez instalado, vuelva al documento para dibujar sus bloques.",
-    "install.unhide": "Volver a mostrar el aviso para %{programs}"
+    "install.choose": "Instale estos programas desde sus sitios (elija uno para copiar su enlace) y vuelva al documento para dibujar sus bloques.",
+    "install.unhide": "Volver a mostrar el aviso para %{programs}",
+    "install.not_on_path": "no está en el PATH",
+    "install.unknown": "%{program} no es un programa que Fresh conozca: instálelo para que esté en su PATH, o indique su ruta completa como comando de la herramienta en el ajuste renderer_tools."
   },
   "fr": {
     "cmd.toggle_compose": "Markdown: Basculer Compose/Preview",
@@ -376,11 +371,10 @@
     "install.none_missing": "Tous les programmes utilisés par les blocs de ce document sont installés.",
     "install.no_blocks": "Ce document n'a aucun bloc dessiné par un programme.",
     "install.title_untrusted": "Programmes utilisés par les blocs du document",
-    "install.choose": "Ces programmes dessinent les blocs du document. Choisissez-en un pour voir comment l'installer.",
-    "install.program_title": "Installer %{program}",
-    "install.back": "← Retour",
-    "install.after": "Une fois installé, revenez au document pour dessiner ses blocs.",
-    "install.unhide": "Afficher de nouveau l'avis pour %{programs}"
+    "install.choose": "Installez ces programmes depuis leurs sites (choisissez-en un pour copier son lien), puis revenez au document pour dessiner ses blocs.",
+    "install.unhide": "Afficher de nouveau l'avis pour %{programs}",
+    "install.not_on_path": "absent du PATH",
+    "install.unknown": "%{program} n'est pas un programme que Fresh connaît : installez-le pour qu'il soit dans votre PATH, ou indiquez son chemin complet comme commande de l'outil dans le réglage renderer_tools."
   },
   "he": {
     "cmd.toggle_compose": "Markdown: הפעלה/כיבוי של מצב חיבור/תצוגה מקדימה",
@@ -474,11 +468,10 @@
     "install.none_missing": "Tutti i programmi usati dai blocchi di questo documento sono installati.",
     "install.no_blocks": "Questo documento non ha blocchi disegnati da un programma.",
     "install.title_untrusted": "Programmi usati dai blocchi del documento",
-    "install.choose": "Questi programmi disegnano i blocchi del documento. Scegline uno per vedere come installarlo.",
-    "install.program_title": "Installa %{program}",
-    "install.back": "← Indietro",
-    "install.after": "Una volta installato, torna al documento per disegnarne i blocchi.",
-    "install.unhide": "Mostra di nuovo l'avviso per %{programs}"
+    "install.choose": "Installa questi programmi dai loro siti (scegline uno per copiarne il link), poi torna al documento per disegnarne i blocchi.",
+    "install.unhide": "Mostra di nuovo l'avviso per %{programs}",
+    "install.not_on_path": "non nel PATH",
+    "install.unknown": "%{program} non è un programma che Fresh conosce: installalo in modo che sia nel PATH, o indica il suo percorso completo come comando dello strumento nell'impostazione renderer_tools."
   },
   "ja": {
     "cmd.toggle_compose": "Markdown: Compose/Preview 切り替え",
@@ -531,11 +524,10 @@
     "install.none_missing": "この文書のブロックが使うプログラムはすべてインストールされています。",
     "install.no_blocks": "この文書にはプログラムが描画するブロックがありません。",
     "install.title_untrusted": "この文書のブロックが使うプログラム",
-    "install.choose": "これらのプログラムが文書のブロックを描画します。選ぶとインストール方法が表示されます。",
-    "install.program_title": "%{program} をインストール",
-    "install.back": "← 戻る",
-    "install.after": "インストール後、文書に戻るとブロックが描画されます。",
-    "install.unhide": "%{programs} の通知を再び表示する"
+    "install.choose": "これらのプログラムを公式サイトからインストールしてください (選ぶとリンクをコピー)。その後、文書に戻るとブロックが描画されます。",
+    "install.unhide": "%{programs} の通知を再び表示する",
+    "install.not_on_path": "PATH にありません",
+    "install.unknown": "%{program} は Fresh が知らないプログラムです: PATH に入るようにインストールするか、renderer_tools 設定でツールのコマンドにフルパスを指定してください。"
   },
   "ko": {
     "cmd.toggle_compose": "Markdown: Compose/Preview 전환",
@@ -588,11 +580,10 @@
     "install.none_missing": "이 문서의 블록이 사용하는 프로그램이 모두 설치되어 있습니다.",
     "install.no_blocks": "이 문서에는 프로그램이 그리는 블록이 없습니다.",
     "install.title_untrusted": "이 문서의 블록이 사용하는 프로그램",
-    "install.choose": "이 프로그램들이 문서의 블록을 그립니다. 하나를 선택하면 설치 방법이 표시됩니다.",
-    "install.program_title": "%{program} 설치",
-    "install.back": "← 뒤로",
-    "install.after": "설치한 뒤 문서로 돌아가면 블록이 그려집니다.",
-    "install.unhide": "%{programs} 알림 다시 표시"
+    "install.choose": "이 프로그램들을 공식 사이트에서 설치하세요 (선택하면 링크 복사). 그런 다음 문서로 돌아가면 블록이 그려집니다.",
+    "install.unhide": "%{programs} 알림 다시 표시",
+    "install.not_on_path": "PATH에 없음",
+    "install.unknown": "%{program}은(는) Fresh가 모르는 프로그램입니다: PATH에 있도록 설치하거나, renderer_tools 설정에서 도구의 명령으로 전체 경로를 지정하세요."
   },
   "pt-BR": {
     "cmd.toggle_compose": "Markdown: Alternar Compose/Preview",
@@ -645,11 +636,10 @@
     "install.none_missing": "Todos os programas usados pelos blocos deste documento estão instalados.",
     "install.no_blocks": "Este documento não tem blocos desenhados por um programa.",
     "install.title_untrusted": "Programas usados pelos blocos do documento",
-    "install.choose": "Estes programas desenham os blocos do documento. Escolha um para ver como instalá-lo.",
-    "install.program_title": "Instalar %{program}",
-    "install.back": "← Voltar",
-    "install.after": "Depois de instalar, volte ao documento para desenhar seus blocos.",
-    "install.unhide": "Mostrar novamente o aviso para %{programs}"
+    "install.choose": "Instale estes programas pelos sites deles (escolha um para copiar o link) e volte ao documento para desenhar seus blocos.",
+    "install.unhide": "Mostrar novamente o aviso para %{programs}",
+    "install.not_on_path": "fora do PATH",
+    "install.unknown": "%{program} não é um programa que o Fresh conhece: instale-o para que esteja no seu PATH, ou informe o caminho completo como comando da ferramenta na configuração renderer_tools."
   },
   "ru": {
     "cmd.toggle_compose": "Markdown: Переключить Compose/Preview",
@@ -702,11 +692,10 @@
     "install.none_missing": "Все программы, которые используют блоки этого документа, установлены.",
     "install.no_blocks": "В этом документе нет блоков, которые рисует программа.",
     "install.title_untrusted": "Программы, которые используют блоки документа",
-    "install.choose": "Эти программы рисуют блоки документа. Выберите одну, чтобы узнать, как её установить.",
-    "install.program_title": "Установка %{program}",
-    "install.back": "← Назад",
-    "install.after": "После установки вернитесь к документу, чтобы его блоки были нарисованы.",
-    "install.unhide": "Снова показывать уведомление для %{programs}"
+    "install.choose": "Установите эти программы с их сайтов (выберите одну, чтобы скопировать ссылку), затем вернитесь к документу, чтобы его блоки были нарисованы.",
+    "install.unhide": "Снова показывать уведомление для %{programs}",
+    "install.not_on_path": "нет в PATH",
+    "install.unknown": "%{program} — программа, которую Fresh не знает: установите её так, чтобы она была в PATH, или укажите полный путь как команду инструмента в настройке renderer_tools."
   },
   "th": {
     "cmd.toggle_compose": "Markdown: สลับ Compose/Preview",
@@ -759,11 +748,10 @@
     "install.none_missing": "ติดตั้งโปรแกรมทั้งหมดที่บล็อกของเอกสารนี้ใช้แล้ว",
     "install.no_blocks": "เอกสารนี้ไม่มีบล็อกที่โปรแกรมวาด",
     "install.title_untrusted": "โปรแกรมที่บล็อกของเอกสารนี้ใช้",
-    "install.choose": "โปรแกรมเหล่านี้วาดบล็อกของเอกสาร เลือกหนึ่งรายการเพื่อดูวิธีติดตั้ง",
-    "install.program_title": "ติดตั้ง %{program}",
-    "install.back": "← กลับ",
-    "install.after": "เมื่อติดตั้งแล้ว ให้กลับไปที่เอกสารเพื่อวาดบล็อก",
-    "install.unhide": "แสดงประกาศสำหรับ %{programs} อีกครั้ง"
+    "install.choose": "ติดตั้งโปรแกรมเหล่านี้จากเว็บไซต์ (เลือกเพื่อคัดลอกลิงก์) แล้วกลับไปที่เอกสารเพื่อวาดบล็อก",
+    "install.unhide": "แสดงประกาศสำหรับ %{programs} อีกครั้ง",
+    "install.not_on_path": "ไม่อยู่ใน PATH",
+    "install.unknown": "%{program} ไม่ใช่โปรแกรมที่ Fresh รู้จัก: ติดตั้งให้อยู่ใน PATH หรือระบุพาธเต็มเป็นคำสั่งของเครื่องมือในการตั้งค่า renderer_tools"
   },
   "uk": {
     "cmd.toggle_compose": "Markdown: Перемкнути Compose/Preview",
@@ -816,11 +804,10 @@
     "install.none_missing": "Усі програми, які використовують блоки цього документа, встановлено.",
     "install.no_blocks": "У цьому документі немає блоків, які малює програма.",
     "install.title_untrusted": "Програми, які використовують блоки документа",
-    "install.choose": "Ці програми малюють блоки документа. Виберіть одну, щоб побачити, як її встановити.",
-    "install.program_title": "Встановлення %{program}",
-    "install.back": "← Назад",
-    "install.after": "Після встановлення поверніться до документа, щоб його блоки було намальовано.",
-    "install.unhide": "Знову показувати сповіщення для %{programs}"
+    "install.choose": "Встановіть ці програми з їхніх сайтів (виберіть одну, щоб скопіювати посилання), потім поверніться до документа, щоб його блоки було намальовано.",
+    "install.unhide": "Знову показувати сповіщення для %{programs}",
+    "install.not_on_path": "немає в PATH",
+    "install.unknown": "%{program} — програма, якої Fresh не знає: встановіть її так, щоб вона була в PATH, або вкажіть повний шлях як команду інструмента в налаштуванні renderer_tools."
   },
   "vi": {
     "cmd.toggle_compose": "Markdown: Bật/tắt Compose/Preview",
@@ -873,11 +860,10 @@
     "install.none_missing": "Mọi chương trình mà các khối của tài liệu này dùng đều đã được cài đặt.",
     "install.no_blocks": "Tài liệu này không có khối nào do chương trình vẽ.",
     "install.title_untrusted": "Các chương trình mà các khối của tài liệu dùng",
-    "install.choose": "Các chương trình này vẽ các khối của tài liệu. Chọn một để xem cách cài đặt.",
-    "install.program_title": "Cài đặt %{program}",
-    "install.back": "← Quay lại",
-    "install.after": "Sau khi cài đặt, quay lại tài liệu để vẽ các khối của nó.",
-    "install.unhide": "Hiện lại thông báo cho %{programs}"
+    "install.choose": "Cài các chương trình này từ trang web của chúng (chọn để sao chép liên kết), rồi quay lại tài liệu để vẽ các khối.",
+    "install.unhide": "Hiện lại thông báo cho %{programs}",
+    "install.not_on_path": "không có trong PATH",
+    "install.unknown": "%{program} không phải chương trình Fresh biết: hãy cài nó để có trong PATH, hoặc ghi đường dẫn đầy đủ làm lệnh của công cụ trong cài đặt renderer_tools."
   },
   "zh-CN": {
     "cmd.toggle_compose": "Markdown: 切换 Compose/Preview",
@@ -930,10 +916,9 @@
     "install.none_missing": "本文档各块用到的程序都已安装。",
     "install.no_blocks": "本文档没有由程序绘制的块。",
     "install.title_untrusted": "本文档各块用到的程序",
-    "install.choose": "这些程序绘制本文档的块。选择一个以查看安装方法。",
-    "install.program_title": "安装 %{program}",
-    "install.back": "← 返回",
-    "install.after": "安装完成后，切回此文档即可绘制其中的块。",
-    "install.unhide": "重新为 %{programs} 显示提示"
+    "install.choose": "请从官方网站安装这些程序（选择一项可复制链接），然后切回此文档即可绘制其中的块。",
+    "install.unhide": "重新为 %{programs} 显示提示",
+    "install.not_on_path": "不在 PATH 中",
+    "install.unknown": "%{program} 不是 Fresh 认识的程序：请安装它并确保在 PATH 中，或在 renderer_tools 设置中把完整路径填为工具的命令。"
   }
 }

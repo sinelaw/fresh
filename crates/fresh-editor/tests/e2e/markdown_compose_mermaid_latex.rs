@@ -168,21 +168,19 @@ fn a_missing_program_is_named_at_the_top_with_install_help() {
         "{screen}"
     );
 
-    // One program: its own popup at once.
     click_text(&mut h, "Install help…");
-    h.wait_until(|h| {
-        screen_has(h, "Install fresh-test-no-such-renderer")
-            && screen_has(h, "was not found")
-            && screen_has(h, "renderer_tools")
-    })
-    .unwrap();
+    h.wait_until(|h| screen_has(h, "fresh-test-no-such-renderer — not on your PATH"))
+        .unwrap();
+    click_text(&mut h, "fresh-test-no-such-renderer — not on your PATH");
+    h.wait_until(|h| h.get_status_bar().contains("isn't a program Fresh knows"))
+        .unwrap();
 }
 
 /// The programs the built-in tools run are asked whether they are installed
 /// as soon as a document uses them, so the notice names one before its
-/// block is scrolled to; the help lists each program, and a program's
-/// popup copies a command that installs it. "Don't show" takes the notice
-/// away, and the help from the palette can bring it back.
+/// block is scrolled to; the help shows each program's official site, and
+/// copies the link when chosen. "Don't show" takes the notice away, and the
+/// help from the palette can bring it back.
 #[test]
 fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
     let filler: String = (1..=80).map(|i| format!("Line {i}.\n\n")).collect();
@@ -210,18 +208,19 @@ fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
     assert!(!screen_has(&h, "graph TD"), "{}", h.screen_to_string());
 
     click_text(&mut h, "Install help…");
-    h.wait_until(|h| screen_has(h, "termaid — mermaid") && screen_has(h, "typst — typst"))
-        .unwrap();
-    click_text(&mut h, "termaid — mermaid");
+    let termaid = "termaid — https://github.com/fasouto/termaid";
     h.wait_until(|h| {
-        screen_has(h, "Install termaid") && screen_has(h, "Copy (pip): pip install termaid")
+        screen_has(h, termaid) && screen_has(h, "typst — https://github.com/typst/typst")
     })
     .unwrap();
-    click_text(&mut h, "Copy (pip): pip install termaid");
-    h.wait_until(|h| h.get_status_bar().contains("Copied: pip install termaid"))
-        .unwrap();
+    click_text(&mut h, termaid);
+    h.wait_until(|h| {
+        h.get_status_bar()
+            .contains("Copied: https://github.com/fasouto/termaid")
+    })
+    .unwrap();
 
-    // Back to the list, then no more notice for these programs.
+    // No more notice for these programs.
     click_text(&mut h, "Install help…");
     h.wait_until(|h| screen_has(h, "Don't show the notice for termaid, typst"))
         .unwrap();

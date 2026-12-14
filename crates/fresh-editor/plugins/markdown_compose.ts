@@ -14,7 +14,7 @@ import {
 } from "./markdown_compose/lines.ts";
 import { abcMarks, abcTranslation } from "./markdown_compose/abc.ts";
 import { createTrustNotice, type NoticeLine } from "./markdown_compose/trust.ts";
-import { type Needed, programHelp, programPopup } from "./markdown_compose/install.ts";
+import { installRows, type Needed, programSite } from "./markdown_compose/install.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import type {
   Dialect, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine, TextRange,
@@ -1254,7 +1254,7 @@ function noteNotRun(lang: string, command: string, reason: string): void {
   if (/os error 2\b|not found|cannot find/i.test(reason)) {
     notFoundForStatus.add(name);
     scheduleNotFoundStatus();
-  } else if (programHelp(command)) {
+  } else if (programSite(command)) {
     void probeCommand(command).then((there) => {
       if (there === false) {
         notFoundForStatus.add(name);
@@ -1319,7 +1319,7 @@ const PROBE_TIMEOUT_MS = 5000;
  * or a folder not trusted). A program not there joins the unavailable ones;
  * one that is leaves them. */
 function probeCommand(command: string): Promise<boolean | null> {
-  if (!programHelp(command) || !toolsMayRun()) return Promise.resolve(null);
+  if (!programSite(command) || !toolsMayRun()) return Promise.resolve(null);
   if (presentCommands.has(command)) return Promise.resolve(true);
   const running = probes.get(command);
   if (running) return running;
@@ -1373,9 +1373,9 @@ function hiddenPrograms(): Set<string> {
 }
 
 const INSTALL_POPUP_ID = "markdown-compose-install";
-/** What the open install popup's rows do: the programs listed (`needed`),
- * and, in one program's popup, which one and what its rows copy. */
-let installPopupState: { needed: Needed[]; untrusted: boolean; program?: Needed; copies?: string[] } | null = null;
+/** What the open install popup's rows do: the programs listed, and the
+ * sites their rows copy. */
+let installPopupState: { needed: Needed[]; sites: string[] } | null = null;
 
 /** The languages of the blocks in a buffer's whole text. */
 async function bufferLanguages(bufferId: number): Promise<string[]> {
@@ -1389,7 +1389,7 @@ async function bufferLanguages(bufferId: number): Promise<string[]> {
 /** The install help for a buffer's blocks: the programs they need that are
  * not installed (`fromNotice`: those its notice names). Asked for from the
  * palette, it says so too when nothing is missing, and what would run once
- * the folder is trusted. One program goes straight to its own popup. */
+ * the folder is trusted. */
 async function showInstallHelp(bufferId: number, fromNotice: boolean): Promise<void> {
   const langs = await bufferLanguages(bufferId);
   if (toolsMayRun()) await probeLanguages(langs);
@@ -1417,49 +1417,26 @@ async function showInstallHelp(bufferId: number, fromNotice: boolean): Promise<v
     editor.setStatus(editor.t(langs.length > 0 ? "install.none_missing" : "install.no_blocks"));
     return;
   }
-  if (needed.length === 1 && !untrusted) showProgramHelp(needed, false, needed[0]);
-  else showProgramList(needed, untrusted);
+  showInstallPopup(needed, untrusted);
 }
 
-/** The popup listing the programs: a row each, which opens its own. */
-function showProgramList(needed: Needed[], untrusted: boolean): void {
-  const actions = needed.map((n, i) => ({ id: `program:${i}`, label: `${n.program} — ${n.languages.join(", ")}` }));
+/** The popup: a row per program showing its official site, which copies
+ * the link when chosen; then the rows that hide or show the notice. */
+function showInstallPopup(needed: Needed[], untrusted: boolean): void {
+  const { rows, sites } = installRows(needed, editor.t("install.not_on_path"));
   if (!untrusted) {
     const hidden = hiddenPrograms();
     const shown = needed.filter((n) => !hidden.has(n.program)).map((n) => n.program);
     const quiet = needed.filter((n) => hidden.has(n.program)).map((n) => n.program);
-    if (shown.length > 0) actions.push({ id: "hide", label: editor.t("install.hide", { programs: shown.join(", ") }) });
-    if (quiet.length > 0) actions.push({ id: "unhide", label: editor.t("install.unhide", { programs: quiet.join(", ") }) });
+    if (shown.length > 0) rows.push({ id: "hide", label: editor.t("install.hide", { programs: shown.join(", ") }) });
+    if (quiet.length > 0) rows.push({ id: "unhide", label: editor.t("install.unhide", { programs: quiet.join(", ") }) });
   }
-  actions.push({ id: "dismiss", label: editor.t("install.dismiss") });
-  installPopupState = { needed, untrusted };
+  rows.push({ id: "dismiss", label: editor.t("install.dismiss") });
+  installPopupState = { needed, sites };
   editor.showActionPopup({
     id: INSTALL_POPUP_ID,
     title: editor.t(untrusted ? "install.title_untrusted" : "install.title"),
-    message: untrusted ? editor.t("install.untrusted") : editor.t("install.choose") + " " + editor.t("install.after"),
-    actions,
-  });
-}
-
-/** The popup for one program: rows that copy the commands installing it. */
-function showProgramHelp(needed: Needed[], untrusted: boolean, program: Needed): void {
-  const { message, actions, copies } = programPopup(program);
-  const rows = [...actions];
-  if (needed.length > 1) rows.push({ id: "back", label: editor.t("install.back") });
-  else if (!untrusted) {
-    const quiet = hiddenPrograms().has(program.program);
-    rows.push({
-      id: quiet ? "unhide" : "hide",
-      label: editor.t(quiet ? "install.unhide" : "install.hide", { programs: program.program }),
-    });
-  }
-  rows.push({ id: "dismiss", label: editor.t("install.dismiss") });
-  installPopupState = { needed, untrusted, program, copies };
-  editor.showActionPopup({
-    id: INSTALL_POPUP_ID,
-    title: editor.t("install.program_title", { program: program.program }),
-    // Said in the list, when there is one: a popup is a few rows high.
-    message: needed.length > 1 ? message : message + "\n\n" + editor.t("install.after"),
+    message: untrusted ? editor.t("install.untrusted") : editor.t("install.choose"),
     actions: rows,
   });
 }
@@ -1469,20 +1446,17 @@ editor.on("action_popup_result", (data) => {
   const state = installPopupState;
   installPopupState = null;
   const id = data.action_id;
-  if (id.startsWith("program:")) {
-    const program = state.needed[Number(id.slice("program:".length))];
-    if (program) showProgramHelp(state.needed, state.untrusted, program);
-  } else if (id.startsWith("copy:")) {
-    const value = state.copies?.[Number(id.slice("copy:".length))];
-    if (value !== undefined) {
-      editor.setClipboard(value);
-      editor.setStatus(editor.t("install.copied", { command: value }));
+  if (id.startsWith("site:")) {
+    const site = state.sites[Number(id.slice("site:".length))];
+    if (site !== undefined) {
+      editor.setClipboard(site);
+      editor.setStatus(editor.t("install.copied", { command: site }));
     }
-  } else if (id === "back") {
-    showProgramList(state.needed, state.untrusted);
+  } else if (id.startsWith("unknown:")) {
+    editor.setStatus(editor.t("install.unknown", { program: id.slice("unknown:".length) }));
   } else if (id === "hide" || id === "unhide") {
     const hidden = hiddenPrograms();
-    for (const n of state.program ? [state.program] : state.needed) {
+    for (const n of state.needed) {
       if (id === "hide") hidden.add(n.program);
       else hidden.delete(n.program);
     }
@@ -1562,7 +1536,7 @@ const unavailableCommands = new Set<string>();
  * kept unavailable until it answers: its notice doesn't come and go. */
 function retryUnavailableCommands(): void {
   for (const command of [...unavailableCommands]) {
-    if (programHelp(command) && toolsMayRun()) {
+    if (programSite(command) && toolsMayRun()) {
       presentCommands.delete(command);
       void probeCommand(command);
     } else {
