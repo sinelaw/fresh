@@ -1456,6 +1456,11 @@ impl Editor {
             .finish_frame(frame.buffer_mut(), &self.graphics_host);
         self.graphics_output.extend(images);
 
+        // Nothing writes the cells a wide glyph covers. Last, because which
+        // cells those are can only be read off the finished frame — every
+        // pass above may have put a different cluster beside them.
+        crate::view::wide_cells::reserve_wide_glyph_cells(frame.buffer_mut());
+
         // **What this frame's settle decided reaches the editor with this
         // frame**, not with the next input. The settle moves the tree's focus
         // on its own — a layer opening takes it, a layer closing hands it back

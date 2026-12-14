@@ -83,7 +83,7 @@ pub(super) fn tint_columns_in_lines(
     default_fg: Style,
     rows: usize,
 ) {
-    use unicode_width::UnicodeWidthChar;
+    use crate::primitives::display_width::clusters;
 
     if columns.is_empty() {
         return;
@@ -97,21 +97,31 @@ pub(super) fn tint_columns_in_lines(
         let mut col = 0usize;
         for span in std::mem::take(&mut line.spans) {
             let style = span.style;
-            for ch in span.content.chars() {
-                // **A combining mark shares its base's column**, because it
-                // shares its cell: `width()` is 0 for one, so rounding it up
-                // to 1 would push every column after an accent one cell right,
-                // and recording it at the running column would file it under
-                // the *next* cell — which then styles the two halves of one
-                // grapheme differently and splits it across two cells.
-                let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            // **The column advances once per grapheme cluster**, by the
+            // cluster's width — the measure ratatui uses when it re-segments
+            // this span onto the screen. Summing per-codepoint widths instead
+            // under-counted every cluster wider than its codepoints (a base
+            // plus `U+FE0F` is two cells, its codepoints one), so each column
+            // after one landed on the wrong cell and a ruler missed the row
+            // altogether (#3956).
+            //
+            // **A combining mark shares its base's column**, because it shares
+            // its cell. A cluster that is nothing but marks has no cell of its
+            // own and joins the one before it: giving it a column of its own
+            // would push every column after an accent one cell right, and
+            // recording it at the running column would file it under the
+            // *next* cell — which then styles the two halves of one grapheme
+            // differently and splits it across two cells.
+            for (_, cluster, w) in clusters(&span.content) {
                 let start = match w {
                     0 => starts.last().copied().unwrap_or(col),
                     _ => col,
                 };
-                starts.push(start);
+                for ch in cluster.chars() {
+                    starts.push(start);
+                    chars.push((ch, style));
+                }
                 col += w;
-                chars.push((ch, style));
             }
         }
         // The ground where there is no text: a short line is padded out to the
@@ -130,14 +140,13 @@ pub(super) fn tint_columns_in_lines(
                 continue;
             };
             let first = start_of(&starts, last);
-            let start = starts[last];
-            let width = chars[first..=last]
-                .iter()
-                .map(|(ch, _)| UnicodeWidthChar::width(*ch).unwrap_or(0))
-                .max()
-                .unwrap_or(0)
-                .max(1);
-            if start + width > column {
+            // Where the next cell begins. `last` is the final char at or
+            // before `column`, so the char after it starts a *later* column —
+            // a char sharing this start would have been `last` instead — and
+            // the column each cluster starts at is the one before it plus its
+            // width. Past the end, the running column is where the row stops.
+            let next = starts.get(last + 1).copied().unwrap_or(col);
+            if next > column {
                 for (_, style) in chars[first..=last].iter_mut() {
                     *style = style.patch(tint);
                 }

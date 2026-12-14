@@ -551,15 +551,24 @@ pub(crate) fn selected_spans(
 /// Zero-width characters are stepped over rather than landed on: a combining
 /// mark has no cell, so the answer after its base character is the end of the
 /// whole cluster, which is where a caret goes.
+///
+/// **The walk is by grapheme cluster**, measured with
+/// [`glyph::width`](crate::render::glyph::width) — the unit and the measure
+/// the painter advances by. Stepping per `char` instead gave a different total
+/// for any cluster wider than its codepoints add up to, so a press anywhere
+/// after one named a byte to its left (issue #3956). [`cell_of`] measures a
+/// whole prefix with `unicode-width` instead, which agrees with this for that
+/// family but not for a ligature that forms across a cluster boundary — a
+/// disagreement older than this walk and not one it introduces.
 pub fn byte_of(rows: &[Row], whole: &str, row: usize, col: i32) -> Option<usize> {
-    use unicode_width::UnicodeWidthChar;
+    use unicode_segmentation::UnicodeSegmentation;
     let r = rows.get(row)?;
     if col < r.indent as i32 {
         return Some(r.src.start);
     }
     let mut at = r.indent as i32;
-    for (i, c) in whole[r.src.clone()].char_indices() {
-        let cw = UnicodeWidthChar::width(c).unwrap_or(0) as i32;
+    for (i, cluster) in whole[r.src.clone()].grapheme_indices(true) {
+        let cw = i32::from(crate::render::glyph::width(cluster));
         if cw > 0 && at + cw > col {
             return Some(r.src.start + i);
         }
@@ -2473,6 +2482,27 @@ mod byte_mapping_tests {
         // And every cell of that indent addresses it back.
         for col in 0..=4 {
             assert_eq!(byte_of(&rows, text, 1, col), Some(18), "column {col}");
+        }
+    }
+
+    /// A base character followed by `U+FE0F` paints in two cells — `U+FE0F`
+    /// asks for emoji presentation — and the two directions of the mapping
+    /// must both count it that way. `byte_of` stepped per `char`, whose widths
+    /// sum to one for the same sequence, so it named a byte one cell left of
+    /// the press for everything after it (issue #3956). The natively-wide
+    /// `U+1F600`, which needs no selector, is the control.
+    #[test]
+    fn an_emoji_presentation_sequence_is_two_cells_in_both_directions() {
+        for (text, glyph_len) in [("ab\u{26A0}\u{FE0F}cd", 6), ("ab\u{1F600}cd", 4)] {
+            let rows = rows_of(text, 40, Wrap::Word);
+            let after = 2 + glyph_len; // the byte of `c`
+                                       // `ab` then a two-cell glyph, so `c` is drawn at column 4.
+            assert_eq!(cell_of(&rows, text, after), (0, 4), "{text:?}");
+            // Both cells of the glyph address the glyph; the next cell is `c`.
+            assert_eq!(byte_of(&rows, text, 0, 2), Some(2), "{text:?}");
+            assert_eq!(byte_of(&rows, text, 0, 3), Some(2), "{text:?}");
+            assert_eq!(byte_of(&rows, text, 0, 4), Some(after), "{text:?}");
+            assert_eq!(byte_of(&rows, text, 0, 5), Some(after + 1), "{text:?}");
         }
     }
 

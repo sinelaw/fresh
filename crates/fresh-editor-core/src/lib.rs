@@ -50,6 +50,8 @@ pub mod process_limits;
 pub mod recovery_types;
 pub mod runtime_flags;
 #[cfg(any(feature = "runtime", feature = "wasm"))]
+pub mod wide_cells;
+#[cfg(any(feature = "runtime", feature = "wasm"))]
 pub mod wrap_machine;
 
 #[cfg(feature = "runtime")]

@@ -29,31 +29,33 @@ fn is_lsp_status_popup(popup: &crate::view::popup::Popup) -> bool {
 /// than `width` (e.g. a long, space-less config-file path) so they never
 /// overflow a popup's border. Whitespace-separated where possible.
 fn hard_wrap(text: &str, width: usize) -> Vec<String> {
-    use unicode_width::UnicodeWidthChar;
+    use crate::primitives::display_width::{clusters, str_width};
 
     if width == 0 {
         return vec![text.to_string()];
     }
-    let ch_width = |c: char| UnicodeWidthChar::width(c).unwrap_or(1);
 
     let mut lines = Vec::new();
     let mut cur = String::new();
     let mut cur_w = 0usize;
 
+    // Per cluster, because the width is in cells: a row measured by its
+    // codepoints came out wider than the popup it was wrapped for and
+    // overflowed its border (issue #3956). Stepping clusters also breaks a
+    // long word between cells rather than inside a glyph.
     let push_word = |word: &str, lines: &mut Vec<String>, cur: &mut String, cur_w: &mut usize| {
-        for c in word.chars() {
-            let w = ch_width(c);
+        for (_, cluster, w) in clusters(word) {
             if *cur_w + w > width && !cur.is_empty() {
                 lines.push(std::mem::take(cur));
                 *cur_w = 0;
             }
-            cur.push(c);
+            cur.push_str(cluster);
             *cur_w += w;
         }
     };
 
     for word in text.split(' ') {
-        let word_w: usize = word.chars().map(ch_width).sum();
+        let word_w: usize = str_width(word);
         if cur.is_empty() {
             push_word(word, &mut lines, &mut cur, &mut cur_w);
         } else if cur_w + 1 + word_w <= width {
@@ -92,24 +94,14 @@ const LSP_PROGRESS_LINE_MAX: usize = 7 + LSP_PROGRESS_FIELD_MAX + 3 + LSP_PROGRE
 /// if truncation happened (the ellipsis is included in the budget, so the
 /// result is ≤ `max_cells` wide regardless of input).
 fn truncate_to_cells(s: &str, max_cells: usize) -> String {
-    use unicode_width::UnicodeWidthChar;
-    let w = unicode_width::UnicodeWidthStr::width(s);
-    if w <= max_cells {
+    use crate::primitives::display_width::{prefix_within_cols, str_width};
+    if str_width(s) <= max_cells {
         return s.to_string();
     }
+    // In cells, the same unit the gate above measures in: a result measured by
+    // its codepoints came back over its budget (issue #3956).
     let budget = max_cells.saturating_sub(1);
-    let mut used = 0;
-    let mut out = String::new();
-    for ch in s.chars() {
-        let cw = ch.width().unwrap_or(0);
-        if used + cw > budget {
-            break;
-        }
-        used += cw;
-        out.push(ch);
-    }
-    out.push('…');
-    out
+    format!("{}…", prefix_within_cols(s, budget).0)
 }
 
 /// A language's configured + running LSP servers, gathered once up-front so
@@ -1923,5 +1915,47 @@ impl Editor {
             .get(&self.active_buffer())?;
         let cursor_pos = self.active_cursors().primary().position;
         Some(state.text_properties.get_at(cursor_pos))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::primitives::display_width::str_width;
+
+    /// A popup's wrap and its field truncation both count cells, and a cell
+    /// holds a grapheme cluster. Summing codepoints gave a base character plus
+    /// `U+FE0F` one column where it is drawn in two, so a row came back wider
+    /// than the popup it was measured for and overflowed its border
+    /// (issue #3956). The natively-wide `U+1F600` and a CJK character are the
+    /// controls.
+    #[test]
+    fn a_popup_measures_an_emoji_presentation_sequence_at_two_columns() {
+        for glyph in ["\u{26A0}\u{FE0F}", "\u{1F600}", "\u{4E2D}"] {
+            // Words of one two-column glyph each: five fit a 10-column popup.
+            let text = [glyph; 8].join(" ");
+            for row in hard_wrap(&text, 10) {
+                assert!(
+                    str_width(&row) <= 10,
+                    "{glyph:?}: row {} columns wide: {row:?}",
+                    str_width(&row)
+                );
+            }
+            // And one space-less run, which takes the word-breaking path.
+            for row in hard_wrap(&glyph.repeat(8), 10) {
+                assert!(
+                    str_width(&row) <= 10,
+                    "{glyph:?} unbroken: row {} columns wide: {row:?}",
+                    str_width(&row)
+                );
+            }
+            // The field truncation keeps its own budget, ellipsis included.
+            let out = truncate_to_cells(&glyph.repeat(8), 7);
+            assert!(
+                str_width(&out) <= 7,
+                "{glyph:?}: truncated to {} columns: {out:?}",
+                str_width(&out)
+            );
+        }
     }
 }

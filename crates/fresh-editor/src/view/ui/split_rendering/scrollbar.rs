@@ -339,7 +339,7 @@ pub(crate) fn visible_lines_overflow(
     viewport: &Viewport,
     visible: usize,
 ) -> bool {
-    use unicode_width::UnicodeWidthChar;
+    use crate::primitives::display_width::clusters;
     let tab = state.buffer_settings.display_tab_size().max(1);
     let mut iter = state.buffer.line_iterator(viewport.top_byte(), 80);
     for _ in 0..viewport.height as usize + 5 {
@@ -347,11 +347,13 @@ pub(crate) fn visible_lines_overflow(
             break;
         };
         let mut col = 0usize;
-        for c in content.chars() {
-            col += match c {
-                '\t' => tab - col % tab,
-                '\n' | '\r' => 0,
-                c => c.width().unwrap_or(0),
+        // Per cluster: a line measured by its codepoints that overflowed only
+        // because of such a sequence did not raise the bar (issue #3956).
+        for (_, cluster, width) in clusters(&content) {
+            col += match cluster {
+                "\t" => tab - col % tab,
+                "\n" | "\r" | "\r\n" => 0,
+                _ => width,
             };
             if col > visible {
                 return true;
@@ -395,7 +397,8 @@ mod tests {
         scrollbar_marker::bucket(&rows, basis.total(), track_height)
     }
 
-    fn state_with_wrapping_lines(n: usize) -> EditorState {
+    /// A buffer holding exactly `text`.
+    fn state_with_text(text: &str) -> EditorState {
         let fs: Arc<dyn crate::model::filesystem::FileSystem + Send + Sync> =
             Arc::new(crate::model::filesystem::StdFileSystem);
         let mut state = EditorState::new(
@@ -404,13 +407,7 @@ mod tests {
             crate::config::LARGE_FILE_THRESHOLD_BYTES as usize,
             fs,
         );
-        // Each line is long enough to wrap to several visual rows at width 40.
-        let line = "the quick brown fox jumps over the lazy dog and keeps going\n";
-        let mut text = String::with_capacity(n * line.len());
-        for _ in 0..n {
-            text.push_str(line);
-        }
-        state.buffer.insert(0, &text);
+        state.buffer.insert(0, text);
         // Stand in for a file just opened from disk: content present, nothing
         // unsaved. Without this the buffer would carry an unsaved-change diff
         // covering all of it, and every projection here would start with the
@@ -419,10 +416,44 @@ mod tests {
         state
     }
 
+    fn state_with_wrapping_lines(n: usize) -> EditorState {
+        // Each line is long enough to wrap to several visual rows at width 40.
+        let line = "the quick brown fox jumps over the lazy dog and keeps going\n";
+        state_with_text(&line.repeat(n))
+    }
+
     fn narrow_wrapped_viewport() -> Viewport {
         let mut vp = Viewport::new(40, 24);
         vp.line_wrap_enabled = true;
         vp
+    }
+
+    /// A buffer of one line, for the overflow check.
+    fn state_with_line(text: &str) -> EditorState {
+        state_with_text(&format!("{text}\n"))
+    }
+
+    /// The auto-hiding horizontal bar asks whether a line is wider than the
+    /// columns on screen, and a cell holds a grapheme cluster. Summing the
+    /// codepoints gave a base character plus `U+FE0F` one column where it is
+    /// drawn in two, so a line that overflows only because of such a sequence
+    /// did not raise the bar (issue #3956). The natively-wide `U+1F600` is the
+    /// control: it has always counted two.
+    #[test]
+    fn a_line_overflowing_by_an_emoji_presentation_sequence_raises_the_bar() {
+        let vp = Viewport::new(80, 24);
+        for glyph in ["\u{26A0}\u{FE0F}", "\u{1F600}", "\u{4E2D}"] {
+            // Eight narrow characters and one two-cell glyph: ten columns.
+            let mut state = state_with_line(&format!("abcdefgh{glyph}"));
+            assert!(
+                visible_lines_overflow(&mut state, &vp, 9),
+                "{glyph:?}: ten columns must overflow nine"
+            );
+            assert!(
+                !visible_lines_overflow(&mut state, &vp, 10),
+                "{glyph:?}: ten columns must fit in ten"
+            );
+        }
     }
 
     /// Small wrapped buffers keep the exact visual-row scrollbar: total counts

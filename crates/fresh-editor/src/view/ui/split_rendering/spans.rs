@@ -4,7 +4,7 @@
 //! render-time "mega struct" and only uses ratatui + a narrow set of crate
 //! primitives. Every helper takes typed inputs and returns typed outputs.
 
-use crate::primitives::display_width::{char_width, str_width};
+use crate::primitives::display_width::str_width;
 use crate::primitives::highlighter::HighlightSpan;
 use crate::view::overlay::{Overlay, OverlayFace};
 use ratatui::style::{Color, Modifier, Style};
@@ -101,17 +101,15 @@ pub(super) fn push_debug_tag(
     map: &mut Vec<Option<usize>>,
     text: String,
 ) {
-    if text.is_empty() {
-        return;
-    }
-    // Debug tags don't map to source positions - they're visual-only
-    for ch in text.chars() {
-        let width = char_width(ch);
-        for _ in 0..width {
-            map.push(None);
-        }
-    }
-    spans.push(Span::styled(text, debug_tag_style()));
+    // A debug tag maps to no source position — it is visual-only — but it
+    // still takes columns on the row, and the map has to stay as long as the
+    // row is wide: measured per codepoint, a tag holding a base character plus
+    // `U+FE0F` was a column short and every column after it on the row read
+    // back one cell left (issue #3956). That is what `push_span_with_map`
+    // already measures, so this is that function with the tag's style and no
+    // source. Every tag the editor builds today is ASCII, so this pins the
+    // contract rather than fixing a seen symptom.
+    push_span_with_map(spans, map, text, debug_tag_style(), None);
 }
 
 /// Accumulator for building spans - collects characters with the same style
@@ -122,6 +120,12 @@ pub(super) struct SpanAccumulator {
     text: String,
     style: Style,
     first_source: Option<usize>,
+    /// Byte index in `text` where its last grapheme cluster begins — what
+    /// [`Self::extends_last_cluster`] measures a candidate against.
+    cluster_start: usize,
+    /// The source byte of that cluster's *first* codepoint, which is the byte
+    /// every column of the cluster maps back to.
+    cluster_source: Option<usize>,
 }
 
 impl SpanAccumulator {
@@ -130,7 +134,32 @@ impl SpanAccumulator {
             text: String::new(),
             style: Style::default(),
             first_source: None,
+            cluster_start: 0,
+            cluster_source: None,
         }
+    }
+
+    /// Whether `ch` belongs to the grapheme cluster the span already ends
+    /// with, rather than starting one of its own.
+    ///
+    /// ASCII never extends a cluster here: the two rules under which it could
+    /// — `\r\n`, and a GB9b Prepend before a digit — cannot reach a span,
+    /// because `Buffer::set_stringn` drops any symbol holding a control
+    /// character and every Prepend character is followed by a non-ASCII digit.
+    /// So the common path answers without segmenting.
+    fn extends_last_cluster(&mut self, ch: char) -> bool {
+        if ch.is_ascii() || self.text.is_empty() {
+            return false;
+        }
+        // Only the last cluster can grow, so only it has to be re-segmented.
+        // Appended and taken off again rather than copied into a scratch
+        // buffer: the string already holds the capacity, so asking does not
+        // allocate once per character of a non-ASCII row.
+        self.text.push(ch);
+        let extends =
+            crate::primitives::grapheme::grapheme_count(&self.text[self.cluster_start..]) == 1;
+        self.text.pop();
+        extends
     }
 
     /// Add a character. If the style matches, append to current span.
@@ -143,8 +172,18 @@ impl SpanAccumulator {
         spans: &mut Vec<Span<'static>>,
         map: &mut Vec<Option<usize>>,
     ) {
-        // If we have accumulated text and the style changed, flush first
-        if !self.text.is_empty() && style != self.style {
+        // **A grapheme cluster is never cut by a style run.** A span is what
+        // reaches the painter, and it measures and paints each span on its
+        // own: a base character in one span and the mark or variation
+        // selector that completes it in the next leaves the second a cluster
+        // of nothing but marks, which has no cell of its own and is dropped —
+        // the glyph loses its selector, the row loses the column that
+        // selector had widened it by, and everything after it is drawn and
+        // mapped one cell left (issue #3956). A continuation keeps the
+        // cluster's style, which is the base's: it is one glyph, so it can
+        // only have one.
+        let extends = self.extends_last_cluster(ch);
+        if !self.text.is_empty() && style != self.style && !extends {
             self.flush(spans, map);
         }
 
@@ -152,6 +191,10 @@ impl SpanAccumulator {
         if self.text.is_empty() {
             self.style = style;
             self.first_source = source;
+        }
+        if !extends {
+            self.cluster_start = self.text.len();
+            self.cluster_source = source;
         }
 
         // Update map for this character's contribution to the visual
@@ -164,12 +207,26 @@ impl SpanAccumulator {
         // for a four-emoji family cluster whose real on-screen width is
         // 2. `char_width(ch)` summed per codepoint gets that wrong
         // (issue #1577).
+        //
+        // **Every column of a cluster maps back to the cluster's first
+        // byte**, not to whichever codepoint happened to widen it. This map
+        // is what a mouse press is resolved through, and a press is a press
+        // on a *glyph*: `U+FE0F` widens its base from one cell to two, so
+        // attributing the second cell to the selector's own byte put the
+        // caret between the base and the selector — typing there split the
+        // glyph and left an orphan selector behind (issue #3956). It is the
+        // same guarantee `grapheme_byte_at_visual_column` states for a click
+        // resolved through the buffer instead of through this map.
         let width_before = str_width(&self.text);
         self.text.push(ch);
         let width_after = str_width(&self.text);
         let delta = width_after.saturating_sub(width_before);
+        let at = match extends {
+            true => self.cluster_source,
+            false => source,
+        };
         for _ in 0..delta {
-            map.push(source);
+            map.push(at);
         }
     }
 
@@ -178,6 +235,8 @@ impl SpanAccumulator {
         if !self.text.is_empty() {
             spans.push(Span::styled(std::mem::take(&mut self.text), self.style));
             self.first_source = None;
+            self.cluster_start = 0;
+            self.cluster_source = None;
         }
     }
 }
@@ -369,4 +428,135 @@ pub(super) fn compress_chars(chars: Vec<(char, Style)>) -> Vec<Span<'static>> {
 
     spans.push(Span::styled(current_text, current_style));
     spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Push each `(char, style, source)` through a [`SpanAccumulator`] and
+    /// return the spans and per-visual-column map it produced.
+    fn accumulate(cells: &[(char, Style, usize)]) -> (Vec<Span<'static>>, Vec<Option<usize>>) {
+        let mut acc = SpanAccumulator::new();
+        let mut spans = Vec::new();
+        let mut map = Vec::new();
+        for &(ch, style, source) in cells {
+            acc.push(ch, style, Some(source), &mut spans, &mut map);
+        }
+        acc.flush(&mut spans, &mut map);
+        (spans, map)
+    }
+
+    /// A style that applies to only part of a grapheme cluster must not cut
+    /// the cluster in two.
+    ///
+    /// A span is what reaches the painter, and it paints each span on its own:
+    /// `⚠` in one span and the `U+FE0F` that completes it in the next leaves
+    /// the second span a cluster of nothing but a selector, which has no cell
+    /// and is dropped — the glyph loses its emoji presentation, the row loses
+    /// the column that presentation widened it by, and the view map that the
+    /// caret is read off loses an entry (issue #3956). The editor does put a
+    /// different style on the selector: it shares the base's cell but records
+    /// the column *past* the cluster, which is what a column-keyed style (the
+    /// cursor's cell, a column ruler) matches on.
+    #[test]
+    fn a_style_change_inside_a_cluster_does_not_split_it() {
+        let plain = Style::default();
+        let other = Style::default().bg(ratatui::style::Color::Rgb(88, 88, 88));
+
+        // `ab` + `⚠️` + `cd`, with the selector and `c` carrying `other` —
+        // the shape the cursor's own cell produces.
+        let (spans, map) = accumulate(&[
+            ('a', plain, 0),
+            ('b', plain, 1),
+            ('\u{26A0}', plain, 2),
+            ('\u{FE0F}', other, 5),
+            ('c', other, 8),
+            ('d', plain, 9),
+        ]);
+
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "ab\u{26A0}\u{FE0F}cd", "no codepoint may be lost");
+        assert!(
+            spans.iter().any(|s| s.content.contains("\u{26A0}\u{FE0F}")),
+            "the cluster must stay inside one span, got {:?}",
+            spans.iter().map(|s| s.content.as_ref()).collect::<Vec<_>>()
+        );
+
+        // One map entry per visual column: `a`, `b`, the glyph's two cells,
+        // `c`, `d` — six columns. **Both of the glyph's cells map to the
+        // cluster's first byte**, so a press on either half of it puts the
+        // caret before the glyph rather than between its codepoints.
+        assert_eq!(
+            map,
+            vec![Some(0), Some(1), Some(2), Some(2), Some(8), Some(9)]
+        );
+    }
+
+    /// A debug tag contributes one map entry per visual column, so the row's
+    /// map stays as long as the row is wide. Measured per codepoint a tag
+    /// holding a base character plus `U+FE0F` was a column short and every
+    /// column after it on the row read back one cell left. Every tag the
+    /// editor builds today is ASCII, so this pins the contract rather than a
+    /// symptom anyone can reach.
+    #[test]
+    fn a_debug_tag_contributes_one_map_entry_per_column() {
+        for tag in ["[42]", "\u{26A0}\u{FE0F}", "\u{1F600}", "\u{4E2D}x"] {
+            let mut spans = Vec::new();
+            let mut map = Vec::new();
+            push_debug_tag(&mut spans, &mut map, tag.to_string());
+            assert_eq!(map.len(), str_width(tag), "{tag:?}");
+            assert!(map.iter().all(|e| e.is_none()), "{tag:?}: no source bytes");
+        }
+    }
+
+    /// Both cells of a wide cluster name the cluster, whichever codepoint of
+    /// it widened the span and whatever the style does across it. This map is
+    /// what a mouse press on a row is resolved through.
+    #[test]
+    fn every_column_of_a_cluster_maps_to_its_first_byte() {
+        let plain = Style::default();
+
+        // A natively-wide emoji: one codepoint, so both cells always named
+        // it — the control.
+        let (_, map) = accumulate(&[('a', plain, 0), ('\u{1F600}', plain, 1), ('c', plain, 5)]);
+        assert_eq!(map, vec![Some(0), Some(1), Some(1), Some(5)]);
+
+        // An emoji-presentation sequence under one style: the second cell is
+        // the base's, not the selector's.
+        let (_, map) = accumulate(&[
+            ('a', plain, 0),
+            ('\u{26A0}', plain, 1),
+            ('\u{FE0F}', plain, 4),
+            ('c', plain, 7),
+        ]);
+        assert_eq!(map, vec![Some(0), Some(1), Some(1), Some(7)]);
+
+        // A ZWJ sequence: four codepoints, one glyph, two cells, both the
+        // first codepoint's.
+        let (_, map) = accumulate(&[
+            ('\u{1F468}', plain, 0),
+            ('\u{200D}', plain, 4),
+            ('\u{1F4BB}', plain, 7),
+            ('x', plain, 11),
+        ]);
+        assert_eq!(map, vec![Some(0), Some(0), Some(11)]);
+    }
+
+    /// The control: a natively-wide emoji, which needs no selector, is one
+    /// codepoint and so cannot be split — and a style change between two
+    /// separate clusters still starts a new span.
+    #[test]
+    fn a_style_change_between_clusters_still_splits() {
+        let plain = Style::default();
+        let other = Style::default().bg(ratatui::style::Color::Rgb(88, 88, 88));
+
+        let (spans, map) = accumulate(&[('a', plain, 0), ('\u{1F600}', plain, 1), ('c', other, 5)]);
+
+        assert_eq!(
+            spans.iter().map(|s| s.content.as_ref()).collect::<Vec<_>>(),
+            vec!["a\u{1F600}", "c"]
+        );
+        assert_eq!(map, vec![Some(0), Some(1), Some(1), Some(5)]);
+    }
 }

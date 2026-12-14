@@ -119,10 +119,13 @@ pub(super) fn append_fold_placeholder(line: &mut ViewLine, text: &str, style: &V
         }
     }
 
+    // A character's column cost comes from `cluster_char_widths`, which is how
+    // the view pipeline fills these same arrays: per codepoint, a placeholder
+    // holding a base character plus `U+FE0F` came out one column narrower than
+    // it is painted (issue #3956).
     let mut col = line.visual_to_char.len();
-    for ch in text.chars() {
+    for (ch, width) in crate::primitives::display_width::cluster_char_widths(text) {
         let char_idx = line.char_source_bytes.len();
-        let width = char_width(ch);
         line.text.push(ch);
         line.char_source_bytes.push(None);
         line.char_styles.push(Some(style.clone()));
@@ -367,5 +370,47 @@ mod tests {
         assert!(!matches!(fg(1), Some(TokenColor::Named(ref n)) if n == "Red"));
         assert!(!matches!(fg(4), Some(TokenColor::Named(ref n)) if n == "Red"));
         assert!(!styles[4].as_ref().unwrap().italic);
+    }
+
+    /// A fold placeholder is appended into the same per-character column
+    /// arrays the view pipeline builds, so it has to fill them the same way:
+    /// a cluster's width on its first codepoint and 0 on the rest. Per
+    /// codepoint, a placeholder holding a base character plus `U+FE0F` came
+    /// out a column narrower than it is painted and every column after it on
+    /// the row mapped to the wrong character (issue #3956).
+    #[test]
+    fn a_fold_placeholder_measures_its_clusters_as_the_pipeline_does() {
+        use crate::primitives::display_width::str_width;
+
+        for glyph in ["\u{26A0}\u{FE0F}", "\u{1F600}", "\u{4E2D}"] {
+            let placeholder = format!("{glyph}X");
+            let mut line = ViewLine {
+                text: "ab".into(),
+                source_start_byte: Some(0),
+                char_source_bytes: vec![Some(0), Some(1)],
+                char_styles: vec![None, None],
+                char_visual_cols: vec![0, 1],
+                visual_to_char: vec![0, 1],
+                tab_starts: Default::default(),
+                line_start: crate::view::ui::view_pipeline::LineStart::Beginning,
+                ends_with_newline: false,
+                virtual_gutter_glyph: None,
+                virtual_line_style: None,
+            };
+            append_fold_placeholder(&mut line, &placeholder, &ViewTokenStyle::default());
+
+            assert_eq!(
+                line.visual_width(),
+                2 + str_width(&placeholder),
+                "{glyph:?}: the row is as wide as what it draws"
+            );
+            // The `X` after the glyph starts in the column after both of the
+            // glyph's cells.
+            let x_idx = line.text.chars().position(|c| c == 'X').unwrap();
+            assert_eq!(
+                line.char_visual_cols[x_idx], 4,
+                "{glyph:?}: the column of the character after the glyph"
+            );
+        }
     }
 }

@@ -206,11 +206,10 @@ impl crate::app::window::Window {
 }
 
 /// Visual column for `cursor_pos` on its source line. Best-effort:
-/// counts terminal cell widths via `UnicodeWidthChar` (matching what
-/// the layout-aware viewport math uses). Tabs collapse to 1 since
-/// this layer doesn't have the buffer's tab-width setting handy.
+/// counts terminal cell widths with the shared display-width helper
+/// (matching what the layout-aware viewport math uses). Tabs are not expanded
+/// since this layer doesn't have the buffer's tab-width setting handy.
 fn visual_column_of(buffer: &mut crate::model::buffer::Buffer, cursor_pos: usize) -> usize {
-    use unicode_width::UnicodeWidthChar;
     let cursor_line = buffer.get_line_number(cursor_pos);
     let line_start = buffer.line_start_offset(cursor_line).unwrap_or(cursor_pos);
     if cursor_pos <= line_start {
@@ -225,11 +224,9 @@ fn visual_column_of(buffer: &mut crate::model::buffer::Buffer, cursor_pos: usize
         Ok(s) => s,
         Err(_) => return 0,
     };
-    let mut col = 0usize;
-    for ch in s.chars() {
-        col += UnicodeWidthChar::width(ch).unwrap_or(0);
-    }
-    col
+    // This column is compared against the viewport's, so it has to be
+    // measured the way the renderer measures: per cluster (#3956).
+    crate::primitives::display_width::visual_column_at_byte(s, s.len())
 }
 
 /// Approximate visibility check using line numbers. False negatives only —
