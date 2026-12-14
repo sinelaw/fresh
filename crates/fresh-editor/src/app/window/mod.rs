@@ -3916,6 +3916,27 @@ impl Window {
             .collect()
     }
 
+    /// Show `group` in `host`, focused on `panel`, and remember that choice.
+    ///
+    /// **The one place a group's focused panel changes.** It lives in two
+    /// records: the host pane's view state, which says what is on screen
+    /// now, and the group's own node, which is what a tab-away/back round
+    /// trip restores from. Writing only the first left them disagreeing —
+    /// a *click* into a comparison's right-hand side updated the screen and
+    /// not the node, so leaving the comparison and coming back silently put
+    /// the cursor back on the left-hand file.
+    pub(crate) fn show_group_panel(&mut self, host: LeafId, group: LeafId, panel: LeafId) {
+        if let Some(vs) = self.split_view_states_mut().get_mut(&host) {
+            vs.show_group(group, panel);
+        }
+        if let Some(crate::view::split::SplitNode::Grouped {
+            active_inner_leaf, ..
+        }) = self.grouped_subtrees.get_mut(&group)
+        {
+            *active_inner_leaf = panel;
+        }
+    }
+
     /// Whether this window shows exactly one pane with at most one tab in
     /// it, counting tabs the way the tab bar does (hidden buffers and the
     /// gone don't count).

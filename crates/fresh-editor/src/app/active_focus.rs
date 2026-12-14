@@ -316,9 +316,9 @@ impl Window {
 
             if let Some((host, group_leaf_id)) = host_split {
                 self.split_manager_mut().set_active_split(host);
-                if let Some(vs) = self.split_view_states_mut().get_mut(&host) {
-                    vs.show_group(group_leaf_id, split_id);
-                }
+                // Remembered as well as shown, so a tab-away/back round trip
+                // comes back to the panel this click focused.
+                self.show_group_panel(host, group_leaf_id, split_id);
                 if let Some(inner_vs) = self.split_view_states_mut().get_mut(&split_id) {
                     inner_vs.set_buffer_tab(buffer_id);
                 }

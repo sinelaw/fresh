@@ -1135,3 +1135,44 @@ fn cycling_onto_the_comparisons_tab_away_from_a_terminal_types_into_it() {
     h.wait_until(|h| h.screen_to_string().contains("Zcharlie") && tabs(h).contains("left.txt*"))
         .unwrap();
 }
+
+/// Clicking into the right-hand side and then leaving the comparison and
+/// coming back lands on the right-hand side again — the panel the user
+/// chose, not the one the comparison opened on.
+///
+/// A group remembers its focused panel on its own node so a tab-away/back
+/// round trip can restore it, and the plugin path that moves the focus
+/// writes it. A *click* into a panel did not: it updated what the pane shows
+/// and left the remembered panel saying "left", so coming back silently put
+/// the cursor on the other file.
+#[test]
+fn a_clicked_side_is_still_the_focused_side_after_a_tab_round_trip() {
+    let Compare { mut h, _tmp, .. } = compare(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+
+    // Click into the right-hand panel, past the end of the line the two
+    // sides differ in: `Ln 3, Col 16` is the end of `CHARLIE changed`, a
+    // position only the right-hand file has, so it pins which panel the
+    // click focused.
+    let changed = row_of(&h, "CHARLIE changed").unwrap();
+    h.mouse_click(110, changed).unwrap();
+    h.wait_until(|h| status_has(h, "Ln 3, Col 16")).unwrap();
+
+    // Leave the comparison for a new file, then click its tab to come back.
+    h.send_key(KeyCode::Char('n'), KeyModifiers::CONTROL)
+        .unwrap();
+    h.wait_until(|h| tabs(h).contains("[No Name]")).unwrap();
+    h.mouse_click(comparison_tab_col(&h), 1).unwrap();
+    h.wait_until(|h| level(h, "alpha")).unwrap();
+
+    // Typing marks the side it lands on, and it must be the right one.
+    h.type_text("Q").unwrap();
+    h.wait_until(|h| tabs(h).contains('*')).unwrap();
+    let tab_bar = tabs(&h);
+    let (left, right) = tab_bar.split_once('↔').unwrap();
+    assert!(
+        right.contains('*') && !left.contains('*'),
+        "the clicked side is the one that takes the edit: {tab_bar:?}"
+    );
+}

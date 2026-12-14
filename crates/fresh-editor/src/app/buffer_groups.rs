@@ -1066,25 +1066,10 @@ impl super::Editor {
             if let Some(buffer) = tab {
                 self.active_window_mut().set_pane_buffer(host_split, buffer);
             }
-            if let Some(vs) = self
-                .active_window_mut()
-                .split_view_states_mut()
-                .get_mut(&host_split)
-            {
-                vs.show_group(group_leaf_id, inner_leaf);
-            }
-            // Persist the choice on the SplitNode so a tab-away/back round
-            // trip restores the same panel — `activate_group_tab` reads
-            // this field when re-focusing the group.
-            if let Some(crate::view::split::SplitNode::Grouped {
-                active_inner_leaf, ..
-            }) = self
-                .active_window_mut()
-                .grouped_subtrees
-                .get_mut(&group_leaf_id)
-            {
-                *active_inner_leaf = inner_leaf;
-            }
+            // Shown and remembered together, so a tab-away/back round trip
+            // restores the same panel — `activate_group_tab` reads that back.
+            self.active_window_mut()
+                .show_group_panel(host_split, group_leaf_id, inner_leaf);
             // Transfer focus away from File Explorer (or any other context)
             // to the editor, since we're explicitly focusing a panel.
             self.active_window_mut().key_context = crate::input::keybindings::KeyContext::Normal;
@@ -1313,13 +1298,8 @@ impl super::Editor {
         // only exists inside the stashed Grouped subtree — so focus is
         // routed via the shown group's focused panel rather than
         // `focus_split`.
-        if let Some(vs) = self
-            .active_window_mut()
-            .split_view_states_mut()
-            .get_mut(&split_id)
-        {
-            vs.show_group(group_leaf, inner_leaf);
-        }
+        self.active_window_mut()
+            .show_group_panel(split_id, group_leaf, inner_leaf);
 
         // **The one fork that activates a group tab owns the key context.**
         // Focus arrives here through the split manager, not through
