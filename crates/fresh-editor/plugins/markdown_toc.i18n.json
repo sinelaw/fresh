@@ -1,4 +1,19 @@
 {
+  "ar": {
+    "cmd.toggle_toc": "Markdown: تبديل جدول المحتويات",
+    "cmd.toggle_toc_desc": "إظهار قسم المحتويات أو إخفاؤه في الشريط الجانبي لمخزن Markdown المؤقت النشط",
+    "cmd.toggle_follow": "Markdown: المحتويات — تتبُّع المؤشر/التمرير",
+    "cmd.toggle_follow_desc": "تبديل ما إذا كان العنوان المحدد يتبع المؤشر أو أعلى منطقة العرض",
+    "panel.title": "المحتويات",
+    "panel.title_stale": "المحتويات (قديمة)",
+    "status.not_markdown_file": "ليس ملف Markdown",
+    "status.toc_on": "محتويات Markdown: تشغيل",
+    "status.toc_off": "محتويات Markdown: إيقاف",
+    "status.follow_cursor": "محتويات Markdown: تتبُّع المؤشر",
+    "status.follow_scroll": "محتويات Markdown: تتبُّع موضع التمرير",
+    "cmd.focus_toc": "Markdown: التركيز على المحتويات",
+    "cmd.focus_toc_desc": "إظهار قسم المحتويات ونقل تركيز لوحة المفاتيح إليه"
+  },
   "bg": {
     "cmd.toggle_toc": "Markdown: Превключване на съдържанието",
     "cmd.toggle_toc_desc": "Показване или скриване на секцията „Съдържание“ в страничната лента за активния Markdown буфер",
@@ -90,19 +105,19 @@
     "cmd.focus_toc_desc": "Afficher la section Sommaire et y placer le clavier"
   },
   "he": {
-    "cmd.toggle_toc": "Markdown: Toggle Table of Contents",
-    "cmd.toggle_toc_desc": "Show or hide the Contents section in the sidebar for the active Markdown buffer",
-    "cmd.toggle_follow": "Markdown: Contents — Follow Cursor/Scroll",
-    "cmd.toggle_follow_desc": "Toggle whether the selected heading follows the cursor or the top of the viewport",
-    "panel.title": "Contents",
-    "panel.title_stale": "Contents (stale)",
-    "status.not_markdown_file": "Not a Markdown file",
-    "status.toc_on": "Markdown Contents: ON",
-    "status.toc_off": "Markdown Contents: OFF",
-    "status.follow_cursor": "Markdown Contents: following the cursor",
-    "status.follow_scroll": "Markdown Contents: following the scroll position",
-    "cmd.focus_toc": "Markdown: Focus Contents",
-    "cmd.focus_toc_desc": "Show the Contents section and move the keyboard into it"
+    "cmd.toggle_toc": "Markdown: הצגה/הסתרה של תוכן העניינים",
+    "cmd.toggle_toc_desc": "הצגה או הסתרה של מקטע תוכן העניינים בסרגל הצד עבור חוצץ ה-Markdown הפעיל",
+    "cmd.toggle_follow": "Markdown: תוכן העניינים — מעקב אחר הסמן/הגלילה",
+    "cmd.toggle_follow_desc": "הפעלה/כיבוי של מעקב הכותרת הנבחרת אחר הסמן או אחר ראש אזור התצוגה",
+    "panel.title": "תוכן העניינים",
+    "panel.title_stale": "תוכן העניינים (לא עדכני)",
+    "status.not_markdown_file": "זה אינו קובץ Markdown",
+    "status.toc_on": "תוכן העניינים של Markdown: מופעל",
+    "status.toc_off": "תוכן העניינים של Markdown: כבוי",
+    "status.follow_cursor": "תוכן העניינים של Markdown: מעקב אחר הסמן",
+    "status.follow_scroll": "תוכן העניינים של Markdown: מעקב אחר מיקום הגלילה",
+    "cmd.focus_toc": "Markdown: מעבר אל תוכן העניינים",
+    "cmd.focus_toc_desc": "הצגת מקטע תוכן העניינים והעברת המקלדת אליו"
   },
   "it": {
     "cmd.toggle_toc": "Markdown: Attiva/disattiva indice",

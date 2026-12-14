@@ -118,6 +118,7 @@ pub fn available_locales() -> Vec<&'static str> {
 /// Returns None if the locale is not recognized.
 pub fn locale_display_name(locale: &str) -> Option<(&'static str, &'static str)> {
     match locale {
+        "ar" => Some(("Arabic", "العربية")),
         "bg" => Some(("Bulgarian", "Български")),
         "cs" => Some(("Czech", "Čeština")),
         "de" => Some(("German", "Deutsch")),

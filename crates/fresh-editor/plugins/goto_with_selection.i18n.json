@@ -1,4 +1,8 @@
 {
+  "ar": {
+    "cmd.goto_line_with_selection": "الانتقال إلى سطر مع التحديد",
+    "cmd.goto_line_with_selection_desc": "التحديد من الموضع الحالي إلى السطر الهدف"
+  },
   "bg": {
     "cmd.goto_line_with_selection": "Към ред с Избор",
     "cmd.goto_line_with_selection_desc": "Избор от текуща позиция до целеви ред"
@@ -24,8 +28,8 @@
     "cmd.goto_line_with_selection_desc": "Sélectionner de la position actuelle jusqu'à la ligne cible"
   },
   "he": {
-    "cmd.goto_line_with_selection": "Go to Line with Selection",
-    "cmd.goto_line_with_selection_desc": "Select from current position to target line"
+    "cmd.goto_line_with_selection": "מעבר לשורה עם בחירה",
+    "cmd.goto_line_with_selection_desc": "בחירה מהמיקום הנוכחי ועד לשורת היעד"
   },
   "it": {
     "cmd.goto_line_with_selection": "Vai alla riga con selezione",

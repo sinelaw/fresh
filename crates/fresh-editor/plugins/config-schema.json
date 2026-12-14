@@ -420,6 +420,7 @@
       "description": "UI locale (language). Use null for auto-detection from environment.",
       "enum": [
         null,
+        "ar",
         "bg",
         "cs",
         "de",

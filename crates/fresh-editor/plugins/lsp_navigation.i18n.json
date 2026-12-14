@@ -1,4 +1,8 @@
 {
+  "ar": {
+    "cmd.goto_lsp_symbol": "الانتقال إلى رمز LSP",
+    "cmd.goto_lsp_symbol_desc": "سرد رموز المستند من LSP والانتقال إلى الرمز المحدد"
+  },
   "bg": {
     "cmd.goto_lsp_symbol": "Към LSP символ",
     "cmd.goto_lsp_symbol_desc": "Дай списък на символи от LSP и премини към избран"
@@ -24,8 +28,8 @@
     "cmd.goto_lsp_symbol_desc": "Lister les symboles du document depuis LSP et naviguer vers le sélectionné"
   },
   "he": {
-    "cmd.goto_lsp_symbol": "Go to LSP Symbol",
-    "cmd.goto_lsp_symbol_desc": "List document symbols from LSP and navigate to selected"
+    "cmd.goto_lsp_symbol": "מעבר לסמל LSP",
+    "cmd.goto_lsp_symbol_desc": "הצגת רשימת סמלי המסמך מ-LSP ומעבר לסמל הנבחר"
   },
   "it": {
     "cmd.goto_lsp_symbol": "Vai al simbolo LSP",

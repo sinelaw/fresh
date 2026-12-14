@@ -1,4 +1,10 @@
 {
+  "ar": {
+    "status.loaded": "تم تحميل المكوِّن الإضافي لإكمال المسارات بنجاح",
+    "suggestion.directory": "مجلد",
+    "suggestion.new_file": "%{filename} (ملف جديد)",
+    "suggestion.new_file_desc": "الملف غير موجود بعد"
+  },
   "bg": {
     "status.loaded": "Плъгин за завършване на спецификазия е зареден успешно",
     "suggestion.directory": "директория",
@@ -36,10 +42,10 @@
     "suggestion.new_file_desc": "Le fichier n'existe pas encore"
   },
   "he": {
-    "status.loaded": "Path completion plugin loaded successfully",
-    "suggestion.directory": "directory",
-    "suggestion.new_file": "%{filename} (new file)",
-    "suggestion.new_file_desc": "File does not exist yet"
+    "status.loaded": "תוסף השלמת הנתיבים נטען בהצלחה",
+    "suggestion.directory": "תיקייה",
+    "suggestion.new_file": "%{filename} (קובץ חדש)",
+    "suggestion.new_file_desc": "הקובץ עדיין לא קיים"
   },
   "it": {
     "status.loaded": "Plugin completamento percorsi caricato con successo",

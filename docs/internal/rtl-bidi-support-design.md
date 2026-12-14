@@ -830,7 +830,11 @@ purpose. Screenshots are in [`rtl-bidi-poc/`](rtl-bidi-poc/).
   - The menu bar, dropdowns, tabs, status bar, palette and scrollbars come
     out mirrored from this.
 - **Locale.**
-  - `he` locale: partial, and missing keys fall back to `en`.
+  - `he` and `ar` locales: complete, editor and plugin strings, translated
+    against researched glossaries (Microsoft terminology, the language
+    academies, GNOME/KDE/LibreOffice). Commands use the verbal noun; Arabic
+    count messages carry all six plural forms. Prompt answer letters
+    (`prompt.key.*`) stay Latin: they are compared with what is typed.
   - Hebrew and Arabic plural rules.
   - An RTL locale (or `FRESH_UI_DIRECTION=rtl|ltr`) sets the UI direction.
 

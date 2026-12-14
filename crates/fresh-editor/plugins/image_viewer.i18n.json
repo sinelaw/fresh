@@ -1,4 +1,7 @@
 {
+  "ar": {
+    "status.not_drawn": "تعذّر عرض %{name} كصورة: %{error}"
+  },
   "bg": {
     "status.not_drawn": "%{name} не е показан като картина: %{error}"
   },
@@ -18,7 +21,7 @@
     "status.not_drawn": "%{name} n'est pas affiché comme image : %{error}"
   },
   "he": {
-    "status.not_drawn": "%{name} not shown as a picture: %{error}"
+    "status.not_drawn": "הקובץ %{name} לא מוצג כתמונה: %{error}"
   },
   "it": {
     "status.not_drawn": "%{name} non viene mostrato come immagine: %{error}"

@@ -1,4 +1,21 @@
 {
+  "ar": {
+    "cmd.grep": "البحث في Git (grep)",
+    "cmd.grep_desc": "البحث عن نص في الملفات التي يتعقبها git",
+    "prompt.grep": "البحث في Git (grep): ",
+    "status.ready": "المكوِّن الإضافي «البحث في Git (grep)» جاهز",
+    "status.type_to_search": "اكتب للبحث...",
+    "status.found": "التطابقات التي تم العثور عليها: %{count}",
+    "status.no_matches": "لم يتم العثور على تطابقات",
+    "status.not_in_git": "ليس ضمن git",
+    "status.error": "خطأ في git grep: %{error}",
+    "status.opened": "تم فتح %{location}",
+    "status.no_selection": "لم يتم تحديد ملف",
+    "status.cancelled": "تم إلغاء git grep",
+    "mode.case": "حالة الأحرف",
+    "cmd.git_grep_toggle_case": "البحث في Git (grep): تبديل مطابقة حالة الأحرف",
+    "cmd.git_grep_toggle_case_desc": "مطابقة الأحرف الكبيرة والصغيرة تمامًا في git grep"
+  },
   "bg": {
     "cmd.grep": "Git Grep",
     "cmd.grep_desc": "Търсене на текст във файлове проследявани с git",
@@ -102,21 +119,21 @@
     "cmd.git_grep_toggle_case_desc": "Distinguer les majuscules des minuscules dans git grep"
   },
   "he": {
-    "cmd.grep": "Git Grep",
-    "cmd.grep_desc": "Search for text in git-tracked files",
-    "prompt.grep": "Git grep: ",
-    "status.ready": "Git Grep plugin ready",
-    "status.type_to_search": "Type to search...",
-    "status.found": "Found %{count} matches",
-    "status.no_matches": "No matches found",
-    "status.not_in_git": "Not in git",
-    "status.error": "Git grep error: %{error}",
-    "status.opened": "Opened %{location}",
-    "status.no_selection": "No file selected",
-    "status.cancelled": "Git grep cancelled",
-    "mode.case": "Case",
-    "cmd.git_grep_toggle_case": "Git Grep: Toggle Case Sensitive",
-    "cmd.git_grep_toggle_case_desc": "Match upper and lower case exactly in git grep"
+    "cmd.grep": "חיפוש בקבצי Git (grep)",
+    "cmd.grep_desc": "חיפוש טקסט בקבצים שנמצאים במעקב git",
+    "prompt.grep": "חיפוש ב-Git (grep): ",
+    "status.ready": "התוסף Git Grep מוכן",
+    "status.type_to_search": "יש להקליד כדי לחפש...",
+    "status.found": "נמצאו %{count} התאמות",
+    "status.no_matches": "לא נמצאו התאמות",
+    "status.not_in_git": "לא בתוך git",
+    "status.error": "שגיאת git grep: %{error}",
+    "status.opened": "נפתח %{location}",
+    "status.no_selection": "לא נבחר קובץ",
+    "status.cancelled": "ה-git grep בוטל",
+    "mode.case": "רישיות",
+    "cmd.git_grep_toggle_case": "Git Grep: הפעלה/כיבוי של תלות ברישיות",
+    "cmd.git_grep_toggle_case_desc": "התאמה מדויקת של אותיות גדולות וקטנות ב-git grep"
   },
   "it": {
     "cmd.grep": "Git Grep",

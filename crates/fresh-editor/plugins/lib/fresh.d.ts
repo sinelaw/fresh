@@ -5777,7 +5777,7 @@ type LineEndingOption = "lf" | "crlf" | "cr";
 	/**
 	* UI locale (language). Use null for auto-detection from environment.
 	*/
-type LocaleOptions = null | "bg" | "cs" | "de" | "en" | "es" | "fr" | "he" | "it" | "ja" | "ko" | "pt-BR" | "ru" | "th" | "uk" | "vi" | "zh-CN";
+type LocaleOptions = null | "ar" | "bg" | "cs" | "de" | "en" | "es" | "fr" | "he" | "it" | "ja" | "ko" | "pt-BR" | "ru" | "th" | "uk" | "vi" | "zh-CN";
 	/**
 	* Language server feature, for routing features to servers when a language has
 	* several. "Merged" features combine results from all servers; "exclusive" ones use the first.
