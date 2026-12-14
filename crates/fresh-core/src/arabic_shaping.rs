@@ -123,6 +123,17 @@ fn join_type(c: char) -> Join {
     }
 }
 
+/// The lam-alef ligature for a lam followed by alef `c`: (isolated, final).
+fn lam_alef(c: Option<char>) -> Option<(u32, u32)> {
+    match c? {
+        '\u{0622}' => Some((0xFEF5, 0xFEF6)),
+        '\u{0623}' => Some((0xFEF7, 0xFEF8)),
+        '\u{0625}' => Some((0xFEF9, 0xFEFA)),
+        '\u{0627}' => Some((0xFEFB, 0xFEFC)),
+        _ => None,
+    }
+}
+
 /// Whether `text` has a letter this module shapes.
 pub fn needs_shaping(text: &str) -> bool {
     text.chars().any(|c| ('\u{0620}'..='\u{06FF}').contains(&c) && forms(c).is_some())
@@ -140,6 +151,29 @@ pub fn shape_units(units: &[&str]) -> Option<Vec<String>> {
     let jt: Vec<Join> = base.iter().map(|c| c.map_or(Join::None, join_type)).collect();
     let mut out = Vec::with_capacity(units.len());
     for (i, u) in units.iter().enumerate() {
+        // Lam-alef: the ligature takes the lam's cell (with the lam's
+        // marks) and the alef's cell is left blank, so the grid keeps its
+        // columns. Alef joins nothing on its left, so the blank reads as the
+        // gap that follows any alef.
+        if i > 0 && base[i - 1] == Some('\u{0644}') && lam_alef(base[i]).is_some() {
+            out.push(" ".to_string());
+            continue;
+        }
+        if let (Some('\u{0644}'), Some(next)) = (base[i], base.get(i + 1).copied().flatten()) {
+            if let Some((iso, fin)) = lam_alef(Some(next)) {
+                let prev = (0..i).rev().map(|k| jt[k]).find(|j| *j != Join::Transparent);
+                let joined = matches!(prev, Some(Join::Dual | Join::Causing));
+                let lig = char::from_u32(if joined { fin } else { iso }).unwrap_or('\u{0644}');
+                let mut s = String::with_capacity(u.len() + 2);
+                s.push(lig);
+                s.push_str(&u['\u{0644}'.len_utf8()..]);
+                // The alef's own marks (hamza, madda as combining marks) ride
+                // on the ligature too.
+                s.push_str(&units[i + 1][next.len_utf8()..]);
+                out.push(s);
+                continue;
+            }
+        }
         let (Some(c), Some((iso, fin, ini, med))) = (base[i], base[i].and_then(forms)) else {
             out.push((*u).to_string());
             continue;

@@ -250,6 +250,17 @@ function joinOf(u) {
   return f[3] !== 0 ? "D" : "R";
 }
 
+// The lam-alef ligature for lam followed by alef `cp`: [isolated, final]
+// (none for another letter).
+/** function lamAlef(cp: Number) => Number[] */
+function lamAlef(cp) {
+  if (cp === 0x622) return [0xfef5, 0xfef6];
+  if (cp === 0x623) return [0xfef7, 0xfef8];
+  if (cp === 0x625) return [0xfef9, 0xfefa];
+  if (cp === 0x627) return [0xfefb, 0xfefc];
+  return [];
+}
+
 // The units (logical order) with each Arabic letter in its joined form;
 // the units themselves when there is nothing to shape.
 /** function shapeUnits(units: String[]) => String[] */
@@ -258,6 +269,19 @@ export function shapeUnits(units) {
   const jt = units.map(joinOf);
   return units.map((u, i) => {
     const cp = u.codePointAt(0) ?? 0;
+    // Lam-alef: the ligature in the lam's cell (with both letters' marks),
+    // the alef's cell blank (as the terminal editor draws it).
+    if (i > 0 && (units[i - 1].codePointAt(0) ?? 0) === 0x644 && lamAlef(cp).length > 0) return " ";
+    if (cp === 0x644 && i + 1 < units.length) {
+      const next = units[i + 1].codePointAt(0) ?? 0;
+      const lig = lamAlef(next);
+      if (lig.length > 0) {
+        let p = i - 1;
+        while (p >= 0 && jt[p] === "T") p--;
+        const joined = p >= 0 && (jt[p] === "D" || jt[p] === "C");
+        return String.fromCodePoint(joined ? lig[1] : lig[0]) + u.slice(1) + units[i + 1].slice(String.fromCodePoint(next).length);
+      }
+    }
     const f = formsOf(cp);
     if (f.length === 0) return u;
     let p = i - 1;

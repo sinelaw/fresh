@@ -987,7 +987,7 @@ pub(crate) fn gutter_logical_col(x: u16, width: u16, gutter: u16) -> u16 {
 /// Move each row's gutter from the left of the text to its right, mirrored
 /// (the separator next to the text, the indicators on the outside), keeping
 /// a line number's digits in reading order.
-fn mirror_gutter(buf: &mut ratatui::buffer::Buffer, area: Rect, gutter: u16) {
+pub(crate) fn mirror_gutter(buf: &mut ratatui::buffer::Buffer, area: Rect, gutter: u16) {
     let w = area.width;
     if gutter == 0 || gutter >= w {
         return;

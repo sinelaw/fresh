@@ -104,6 +104,43 @@ pub(crate) fn render_composite_buffer(
             theme,
         );
     }
+    // Right to left the panes run from the right: the first (OLD) pane is
+    // drawn on the right. Each pane's block of columns moves whole.
+    if fresh_core::bidi::ui_rtl() && layout.pane_count() > 1 {
+        mirror_panes(buf, area, &layout);
+    }
+}
+
+/// Move every pane's columns (headers included) to where they go when the
+/// panes run right to left.
+fn mirror_panes(buf: &mut ratatui::buffer::Buffer, area: Rect, layout: &PaneLayout) {
+    let bounds = buf.area;
+    for y in area.y..area.y.saturating_add(area.height) {
+        if y < bounds.y || y >= bounds.y + bounds.height {
+            continue;
+        }
+        let row: Vec<_> = (0..area.width)
+            .map(|dx| buf[(area.x + dx, y)].clone())
+            .collect();
+        for (dx, cell) in row.into_iter().enumerate() {
+            let vx = layout.rtl_visual_x(dx as u16);
+            if vx < area.width {
+                buf[(area.x + vx, y)] = cell;
+            }
+        }
+    }
+    // And inside each pane its line numbers stand on the right of its text,
+    // as the editor's own gutter does right to left.
+    for i in 0..layout.pane_count() {
+        let rows = Rect::new(
+            area.x + layout.visual_pane_x(i),
+            area.y + 1,
+            layout.widths[i],
+            area.height.saturating_sub(1),
+        )
+        .intersection(bounds);
+        super::render_buffer::mirror_gutter(buf, rows, PANE_GUTTER_WIDTH);
+    }
 }
 /// Render the one-row header bar for each pane (the source label), with the
 /// focused pane drawn in the active-tab style.
@@ -129,7 +166,11 @@ fn render_pane_headers(
                 .theme_bg(theme, "ui.tab_inactive_bg")
         };
         let header_text = format!(" {} ", source.label);
-        let header = Paragraph::new(header_text).style(header_style);
+        let mut header = Paragraph::new(header_text).style(header_style);
+        // Right to left a pane's label starts at its right.
+        if fresh_core::bidi::ui_rtl() {
+            header = header.alignment(ratatui::layout::Alignment::Right);
+        }
         header.render(header_area, buf);
         x_offset += width + layout.separator_width;
     }

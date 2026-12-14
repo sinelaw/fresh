@@ -92,6 +92,51 @@ impl PaneLayout {
         self.pane_count().saturating_sub(1)
     }
 
+    /// Where pane `index` is drawn when the panes run right to left (an RTL
+    /// UI): the first pane on the right.
+    pub fn visual_pane_x(&self, index: usize) -> u16 {
+        self.widths
+            .iter()
+            .skip(index + 1)
+            .map(|w| w + self.separator_width)
+            .sum()
+    }
+
+    /// The columns the panes and separators cover.
+    fn used_width(&self) -> u16 {
+        let n = self.pane_count() as u16;
+        self.widths.iter().sum::<u16>() + n.saturating_sub(1) * self.separator_width
+    }
+
+    /// Column `x` of the left-to-right layout, as drawn when the panes run
+    /// right to left. A pane keeps its own columns in order (its text is
+    /// reordered on its own); a separator stays between the same two panes.
+    pub fn rtl_visual_x(&self, x: u16) -> u16 {
+        if x >= self.used_width() {
+            return x;
+        }
+        for i in 0..self.pane_count() {
+            let start = self.pane_x(i);
+            let w = self.widths[i];
+            if x < start + w {
+                return self.visual_pane_x(i) + (x - start);
+            }
+            if x < start + w + self.separator_width {
+                // Between pane i and i + 1: right of pane i + 1.
+                return self.visual_pane_x(i + 1) + self.widths[i + 1] + (x - start - w);
+            }
+        }
+        x
+    }
+
+    /// The inverse of [`Self::rtl_visual_x`]: a column as drawn right to
+    /// left → the left-to-right layout's column.
+    pub fn rtl_logical_x(&self, x: u16) -> u16 {
+        (0..self.used_width())
+            .find(|&l| self.rtl_visual_x(l) == x)
+            .unwrap_or(x)
+    }
+
     /// How many columns of text pane `index` shows beside its gutter.
     pub fn text_width(&self, index: usize) -> usize {
         usize::from(

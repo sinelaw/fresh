@@ -645,8 +645,26 @@ pub(crate) fn click(
     // Which pane, and where in it: the painter's layout, built from the
     // same two inputs it was built from.
     let layout = PaneLayout::new(composite, width);
+    // Right to left the panes are drawn mirrored (render_composite).
+    let x = if fresh_core::bidi::ui_rtl() && layout.pane_count() > 1 {
+        layout.rtl_logical_x(x)
+    } else {
+        x
+    };
     let pane_idx = layout.pane_at(x);
     let pane_start_x = layout.pane_x(pane_idx);
+    // Right to left each pane's gutter is on its right (render_composite).
+    let x = if fresh_core::bidi::ui_rtl() && layout.pane_count() > 1 {
+        let w = layout.widths.get(pane_idx).copied().unwrap_or(0);
+        pane_start_x
+            + crate::view::ui::split_rendering::gutter_logical_col(
+                x.saturating_sub(pane_start_x),
+                w,
+                PANE_GUTTER_WIDTH,
+            )
+    } else {
+        x
+    };
     let left_column = vs
         .pane_viewports
         .get(pane_idx)

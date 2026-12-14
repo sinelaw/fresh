@@ -799,7 +799,12 @@ impl Editor {
         };
 
         // Check if mouse is past the end of line content - don't trigger hover for empty space
-        let content_col = col.saturating_sub(content_rect.x);
+        let content_col = super::click_geometry::logical_content_col(
+            col,
+            content_rect,
+            gutter_width,
+            compose_width,
+        );
         let text_col = content_col.saturating_sub(gutter_width) as usize;
         let visual_row = row.saturating_sub(content_rect.y) as usize;
 
