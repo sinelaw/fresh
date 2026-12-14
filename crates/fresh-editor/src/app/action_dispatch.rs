@@ -667,16 +667,22 @@ impl Editor {
                 let on = !fresh_core::bidi::ui_rtl();
                 crate::i18n::set_ui_rtl(on);
                 self.set_status_message(
-                    t!("status.bidi_ui_direction", dir = if on { "rtl" } else { "ltr" })
-                        .to_string(),
+                    t!(
+                        "status.bidi_ui_direction",
+                        dir = if on { "rtl" } else { "ltr" }
+                    )
+                    .to_string(),
                 );
             }
             Action::BidiToggleControlMarkers => {
                 let on = !fresh_core::bidi::show_controls();
                 fresh_core::bidi::set_show_controls(on);
                 self.set_status_message(
-                    t!("status.bidi_control_markers", state = if on { "on" } else { "off" })
-                        .to_string(),
+                    t!(
+                        "status.bidi_control_markers",
+                        state = if on { "on" } else { "off" }
+                    )
+                    .to_string(),
                 );
             }
             Action::BidiToggle => {

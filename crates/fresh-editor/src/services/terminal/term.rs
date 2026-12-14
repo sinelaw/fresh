@@ -1313,7 +1313,10 @@ impl TerminalState {
             let underline = flags.contains(Flags::UNDERLINE);
             let inverse = flags.contains(Flags::INVERSE);
 
-            let marks: String = cell.zerowidth().map(|z| z.iter().collect()).unwrap_or_default();
+            let marks: String = cell
+                .zerowidth()
+                .map(|z| z.iter().collect())
+                .unwrap_or_default();
             cells.push(TerminalCell {
                 c,
                 marks,

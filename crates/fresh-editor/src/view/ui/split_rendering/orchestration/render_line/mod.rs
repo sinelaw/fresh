@@ -1260,10 +1260,7 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
         // Bidi: a caret at the logical end of an RTL paragraph's row sits
         // at the text's visual (left) end, not after its last screen cell.
         if let (Some(br), Some(eol)) = (&bidi_row, bidi_eol_byte) {
-            if para_rtl
-                && eol == primary_cursor_position
-                && cursor.found
-                && cursor.y == current_row
+            if para_rtl && eol == primary_cursor_position && cursor.found && cursor.y == current_row
             {
                 // A drawn line-ending indicator carries the byte itself and
                 // was reordered to the visual end; otherwise use the padding

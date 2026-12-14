@@ -1481,7 +1481,11 @@ impl Editor {
                 // For vertical splits, we move the separator left/right (col changes)
                 let delta = col as i32 - start_col as i32;
                 // Mirrored UI: the first pane is the right one.
-                let delta = if fresh_core::bidi::ui_rtl() { -delta } else { delta };
+                let delta = if fresh_core::bidi::ui_rtl() {
+                    -delta
+                } else {
+                    delta
+                };
                 let total = editor_area.width as i32;
                 (delta, total)
             }

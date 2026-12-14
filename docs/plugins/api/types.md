@@ -3143,7 +3143,7 @@ type LineEndingOption = "lf" | "crlf" | "cr";
 UI locale (language). Use null for auto-detection from environment.
 
 ```typescript
-type LocaleOptions = null | "bg" | "cs" | "de" | "en" | "es" | "fr" | "it" | "ja" | "ko" | "pt-BR" | "ru" | "th" | "uk" | "vi" | "zh-CN";
+type LocaleOptions = null | "bg" | "cs" | "de" | "en" | "es" | "fr" | "he" | "it" | "ja" | "ko" | "pt-BR" | "ru" | "th" | "uk" | "vi" | "zh-CN";
 ```
 
 ### `FreshConfig.LspFeature`
@@ -5736,6 +5736,8 @@ type ViewTokenWireKind = {
   "Text": string;
 } | "Newline" | "Space" | "Break" | {
   "BinaryByte": number;
+} | {
+  "Marker": string;
 };
 ```
 

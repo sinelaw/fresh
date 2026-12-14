@@ -2949,7 +2949,8 @@ impl Window {
         // shown where that cell went.
         let cursor_pos = match content.get(cursor_pos.1 as usize) {
             Some(row) if fresh_core::bidi::enabled() => {
-                let glyphs: Vec<String> = row.iter().map(|c| format!("{}{}", c.c, c.marks)).collect();
+                let glyphs: Vec<String> =
+                    row.iter().map(|c| format!("{}{}", c.c, c.marks)).collect();
                 let units: Vec<&str> = glyphs.iter().map(|s| s.as_str()).collect();
                 match fresh_core::bidi::reorder_units(&units, false) {
                     Some(v) => match v.order.iter().position(|&l| l == cursor_pos.0 as usize) {
@@ -3141,7 +3142,8 @@ pub mod render {
             // right-to-left runs are drawn reversed (and mirrored). The
             // program still sees, and the cursor still names, logical cells.
             let visual = if fresh_core::bidi::enabled() {
-                let glyphs: Vec<String> = row.iter().map(|c| format!("{}{}", c.c, c.marks)).collect();
+                let glyphs: Vec<String> =
+                    row.iter().map(|c| format!("{}{}", c.c, c.marks)).collect();
                 let units: Vec<&str> = glyphs.iter().map(|s| s.as_str()).collect();
                 fresh_core::bidi::reorder_units(&units, false)
                     .map(|v| (v, fresh_core::arabic_shaping::shape_units(&units)))

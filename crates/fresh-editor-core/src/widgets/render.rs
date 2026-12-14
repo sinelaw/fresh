@@ -3117,7 +3117,11 @@ pub fn render_tree_row(
     // taken after the marks are pushed, so hit targets and overlays still
     // name the same text.
     let rtl = fresh_core::bidi::ui_rtl();
-    let (fsi, pdi) = if rtl { ("\u{2068}", "\u{2069}") } else { ("", "") };
+    let (fsi, pdi) = if rtl {
+        ("\u{2068}", "\u{2069}")
+    } else {
+        ("", "")
+    };
     let disclosure_glyph: &str = if node.has_children {
         if expanded {
             "▼"

@@ -136,7 +136,8 @@ fn lam_alef(c: Option<char>) -> Option<(u32, u32)> {
 
 /// Whether `text` has a letter this module shapes.
 pub fn needs_shaping(text: &str) -> bool {
-    text.chars().any(|c| ('\u{0620}'..='\u{06FF}').contains(&c) && forms(c).is_some())
+    text.chars()
+        .any(|c| ('\u{0620}'..='\u{06FF}').contains(&c) && forms(c).is_some())
 }
 
 /// Shape a row given as cell units in logical order (a unit is a cluster: a
@@ -148,7 +149,10 @@ pub fn shape_units(units: &[&str]) -> Option<Vec<String>> {
         return None;
     }
     let base: Vec<Option<char>> = units.iter().map(|u| u.chars().next()).collect();
-    let jt: Vec<Join> = base.iter().map(|c| c.map_or(Join::None, join_type)).collect();
+    let jt: Vec<Join> = base
+        .iter()
+        .map(|c| c.map_or(Join::None, join_type))
+        .collect();
     let mut out = Vec::with_capacity(units.len());
     for (i, u) in units.iter().enumerate() {
         // Lam-alef: the ligature takes the lam's cell (with the lam's
@@ -161,7 +165,10 @@ pub fn shape_units(units: &[&str]) -> Option<Vec<String>> {
         }
         if let (Some('\u{0644}'), Some(next)) = (base[i], base.get(i + 1).copied().flatten()) {
             if let Some((iso, fin)) = lam_alef(Some(next)) {
-                let prev = (0..i).rev().map(|k| jt[k]).find(|j| *j != Join::Transparent);
+                let prev = (0..i)
+                    .rev()
+                    .map(|k| jt[k])
+                    .find(|j| *j != Join::Transparent);
                 let joined = matches!(prev, Some(Join::Dual | Join::Causing));
                 let lig = char::from_u32(if joined { fin } else { iso }).unwrap_or('\u{0644}');
                 let mut s = String::with_capacity(u.len() + 2);
@@ -178,11 +185,16 @@ pub fn shape_units(units: &[&str]) -> Option<Vec<String>> {
             out.push((*u).to_string());
             continue;
         };
-        let prev = (0..i).rev().map(|k| jt[k]).find(|j| *j != Join::Transparent);
-        let next = (i + 1..units.len()).map(|k| jt[k]).find(|j| *j != Join::Transparent);
+        let prev = (0..i)
+            .rev()
+            .map(|k| jt[k])
+            .find(|j| *j != Join::Transparent);
+        let next = (i + 1..units.len())
+            .map(|k| jt[k])
+            .find(|j| *j != Join::Transparent);
         let before = matches!(prev, Some(Join::Dual | Join::Causing));
-        let after = jt[i] == Join::Dual
-            && matches!(next, Some(Join::Dual | Join::Right | Join::Causing));
+        let after =
+            jt[i] == Join::Dual && matches!(next, Some(Join::Dual | Join::Right | Join::Causing));
         let form = match (before, after) {
             (true, true) if med != 0 => med,
             (true, _) if fin != 0 => fin,

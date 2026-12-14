@@ -41,6 +41,7 @@ struct Unit {
 /// `align_cols` is the width to right-align an RTL row into (None: do not
 /// align); `eol_byte` is the byte a caret at the row's logical end sits on.
 /// Returns `None` when the row is left exactly as it was.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn reorder_row(
     line_spans: &mut Vec<Span<'static>>,
     line_view_map: &mut Vec<Option<usize>>,
@@ -162,7 +163,9 @@ pub(crate) fn reorder_row(
         {
             continue;
         }
-        let base = shaped.as_ref().map_or(unit.text.as_str(), |s| s[li].as_str());
+        let base = shaped
+            .as_ref()
+            .map_or(unit.text.as_str(), |s| s[li].as_str());
         let text = if order.is_rtl_at(li) {
             bidi::mirror_str(base)
         } else {
@@ -197,7 +200,9 @@ pub(crate) fn reorder_row(
 /// The base direction of every view row's paragraph. A paragraph is a run of
 /// rows joined by soft wraps; its direction comes from its whole visible
 /// text under the current paragraph mode.
-pub(super) fn paragraph_directions(view_lines: &[crate::view::ui::view_pipeline::ViewLine]) -> Vec<bool> {
+pub(super) fn paragraph_directions(
+    view_lines: &[crate::view::ui::view_pipeline::ViewLine],
+) -> Vec<bool> {
     use crate::view::ui::view_pipeline::LineStart;
     let mode = bidi::paragraph_mode();
     let mut out = vec![false; view_lines.len()];

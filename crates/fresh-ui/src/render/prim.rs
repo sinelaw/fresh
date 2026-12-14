@@ -493,7 +493,10 @@ pub fn cell_of(rows: &[Row], whole: &str, byte: usize) -> (usize, u16) {
     let row = &rows[i];
     let end = byte.clamp(row.src.start, row.src.end);
     if let Some(l) = row_bidi(row, whole) {
-        return (i, l.caret_col(end, row.indent.min(u16::MAX as usize) as u16));
+        return (
+            i,
+            l.caret_col(end, row.indent.min(u16::MAX as usize) as u16),
+        );
     }
     let col = row.indent + UnicodeWidthStr::width(&whole[row.src.start..end]);
     (i, col.min(u16::MAX as usize) as u16)
@@ -506,7 +509,10 @@ fn caret_cell(rows: &[Row], whole: &str, byte: usize) -> (usize, i32) {
     if let Some(row) = rows.get(i) {
         if let Some(l) = row_bidi(row, whole) {
             let end = byte.clamp(row.src.start, row.src.end);
-            return (i, l.caret_cell(end, row.indent.min(u16::MAX as usize) as i32));
+            return (
+                i,
+                l.caret_cell(end, row.indent.min(u16::MAX as usize) as i32),
+            );
         }
     }
     (i, col as i32)
@@ -2763,7 +2769,12 @@ fn paint_bidi_row(row: &[Frag], para_rtl: bool, g: Geom, i: usize, out: &mut Dra
         at += f.text.len();
         frag_end.push(at);
     }
-    let frag_of = |b: usize| frag_end.iter().position(|&e| b < e).unwrap_or(row.len() - 1);
+    let frag_of = |b: usize| {
+        frag_end
+            .iter()
+            .position(|&e| b < e)
+            .unwrap_or(row.len() - 1)
+    };
     let mut pending: Option<(usize, u16, String, u16)> = None; // (frag, col, text, width)
     let flush = |p: Option<(usize, u16, String, u16)>, out: &mut DrawList| {
         if let Some((fi, col, s, w)) = p {

@@ -101,7 +101,12 @@ pub struct RowLayout {
 /// Lay out `text[range]` visually, columns starting at `start_col`. `rtl`:
 /// the paragraph direction, when the caller already knows it. `None` when
 /// the row displays in logical order.
-pub fn layout(text: &str, range: Range<usize>, start_col: u16, rtl: Option<bool>) -> Option<RowLayout> {
+pub fn layout(
+    text: &str,
+    range: Range<usize>,
+    start_col: u16,
+    rtl: Option<bool>,
+) -> Option<RowLayout> {
     if !ENABLED.load(Ordering::Relaxed) {
         return None;
     }

@@ -91,7 +91,8 @@ export function levelsOf(units, rtl) {
     if (u === "(" || u === "[" || u === "{") { open.push(i); continue; }
     const want = u === ")" ? "(" : u === "]" ? "[" : u === "}" ? "{" : "";
     if (want === "") continue;
-    const at = open.findLastIndex((o) => units[o] === want);
+    let at = open.length - 1;
+    while (at >= 0 && units[open[at]] !== want) at--;
     if (at < 0) continue;
     const o = open[at];
     open = open.slice(0, at);

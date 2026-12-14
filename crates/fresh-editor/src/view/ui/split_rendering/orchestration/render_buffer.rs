@@ -995,7 +995,8 @@ pub(crate) fn mirror_gutter(buf: &mut ratatui::buffer::Buffer, area: Rect, gutte
     for y in area.y..area.y + area.height {
         let row: Vec<ratatui::buffer::Cell> =
             (0..w).map(|x| buf[(area.x + x, y)].clone()).collect();
-        let mut g: Vec<ratatui::buffer::Cell> = row[..gutter as usize].iter().rev().cloned().collect();
+        let mut g: Vec<ratatui::buffer::Cell> =
+            row[..gutter as usize].iter().rev().cloned().collect();
         // Runs of digits read left to right again.
         let mut i = 0;
         while i < g.len() {

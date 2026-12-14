@@ -265,8 +265,12 @@ impl TerminalModes {
         // Bidi: the terminal shows cells as written (Fresh reorders itself).
         {
             let mut out = stdout();
-            let _ = out.write_all(sequences::BIDI_EXPLICIT);
-            let _ = out.flush();
+            if let Err(e) = out
+                .write_all(sequences::BIDI_EXPLICIT)
+                .and_then(|()| out.flush())
+            {
+                tracing::debug!("Failed to put the terminal in explicit bidi mode: {}", e);
+            }
         }
 
         // Enable bracketed paste
@@ -333,8 +337,12 @@ impl TerminalModes {
         // Bidi: hand the terminal back its own bidi handling.
         {
             let mut out = stdout();
-            let _ = out.write_all(sequences::BIDI_RESTORE);
-            let _ = out.flush();
+            if let Err(e) = out
+                .write_all(sequences::BIDI_RESTORE)
+                .and_then(|()| out.flush())
+            {
+                tracing::debug!("Failed to restore the terminal's bidi mode: {}", e);
+            }
         }
 
         // Disable bracketed paste

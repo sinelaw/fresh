@@ -809,6 +809,16 @@ fn grapheme_width(grapheme: &str, col: usize, tab_size: usize) -> usize {
     }
 }
 
+/// Columns an atomic escape token takes: `<XX>` for a byte, the marker's
+/// own text for a marker.
+fn token_cells(kind: &ViewTokenWireKind) -> usize {
+    match kind {
+        ViewTokenWireKind::BinaryByte(_) => 4,
+        ViewTokenWireKind::Marker(m) => m.chars().count(),
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1220,15 +1230,5 @@ mod tests {
         };
         assert_eq!(WrapMachine::run(tokenize(&line), rule(4)).rows.len(), 1);
         assert!(WrapMachine::run(tokenize(&line), rule(8)).rows.len() > 1);
-    }
-}
-
-/// Columns an atomic escape token takes: `<XX>` for a byte, the marker's
-/// own text for a marker.
-fn token_cells(kind: &ViewTokenWireKind) -> usize {
-    match kind {
-        ViewTokenWireKind::BinaryByte(_) => 4,
-        ViewTokenWireKind::Marker(m) => m.chars().count(),
-        _ => 0,
     }
 }

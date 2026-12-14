@@ -80,7 +80,13 @@ function diagKey(severity) { return ["diagnostic.error", "diagnostic.warning", "
 // printable ASCII character is drawn in a box exactly its columns wide, so
 // a fallback font that draws it wider cannot move the columns after it.
 /** type Run = {key: String, style: Drawn, html: String} */
-/** function rowHtml(cls: String, fill: String | Null, cells: Cell[], col0: Number, rtl: Boolean) => String */
+/** function rowHtml(
+ *   cls: String,
+ *   fill: String | Null,
+ *   cells: Cell[],
+ *   col0: Number,
+ *   rtl: Boolean,
+ * ) => String */
 function rowHtml(cls, fill, cells, col0, rtl) {
   /** const runs: Run[] */
   const runs = [];
