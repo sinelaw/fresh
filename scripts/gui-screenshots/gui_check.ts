@@ -47,7 +47,7 @@ async function run(): Promise<void> {
 
   // A program drawing with the kitty graphics protocol in a terminal pane.
   const python = editor.getEnv("FRESH_GUI_CHECK_PYTHON") ?? "python";
-  await editor.createTerminal({
+  const term = await editor.createTerminal({
     command: [python, editor.pathJoin(dir!, "kitty_demo.py")],
     title: "kitty demo",
     direction: "vertical",
@@ -58,6 +58,17 @@ async function run(): Promise<void> {
 
   editor.executeAction("menu_activate");
   await scene(5, "menu-over-pictures");
+
+  // Right-to-left text: Hebrew (with niqqud), Arabic (with harakat), and
+  // lines mixing them with English and numbers. Then the same with the UI
+  // mirrored for a right-to-left language.
+  editor.executeAction("menu_close");
+  if (term.splitId !== null) editor.closeSplit(term.splitId);
+  editor.openFile(editor.pathJoin(dir!, "rtl.txt"));
+  await scene(6, "rtl-text");
+
+  editor.executeAction("bidi_toggle_ui_direction");
+  await scene(7, "rtl-ui");
 }
 
 if (dir) {

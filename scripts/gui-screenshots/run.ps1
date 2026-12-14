@@ -1,7 +1,8 @@
 # Run the GUI build on Windows and screenshot the scenes gui_check.ts sets up:
 # a Rust file in the quiet theme (font), Nerd Font icons, pictures read from
-# PNG files, a program's kitty graphics in a terminal pane, and a menu over
-# them. Used by .github/workflows/gui-windows-screenshots.yml.
+# PNG files, a program's kitty graphics in a terminal pane, a menu over
+# them, and right-to-left text (Hebrew, Arabic, mixed) with the UI left to
+# right and mirrored. Used by .github/workflows/gui-windows-screenshots.yml.
 #
 #   run.ps1 -Fresh target\debug\fresh.exe -Out screenshots
 #
@@ -25,7 +26,7 @@ $work = Join-Path $env:RUNNER_TEMP 'gui-check'
 if (-not $env:RUNNER_TEMP) { $work = Join-Path $env:TEMP 'gui-check' }
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $work | Out-Null
-Copy-Item (Join-Path $here 'kitty_demo.py'), (Join-Path $here 'icons.txt') $work
+Copy-Item (Join-Path $here 'kitty_demo.py'), (Join-Path $here 'icons.txt'), (Join-Path $here 'rtl.txt') $work
 Copy-Item (Join-Path $repo 'crates\fresh-editor\src\main.rs') $work
 $python = (Get-Command python).Source
 & $python (Join-Path $here 'make_images.py') $work
@@ -71,7 +72,7 @@ $failed = $null
 try {
     $proc = Start-Process -FilePath $Fresh -WorkingDirectory $work -PassThru `
         -ArgumentList '--gui', '--no-session', '--log-file', "`"$log`""
-    foreach ($n in 1..5) {
+    foreach ($n in 1..7) {
         $ready = Join-Path $work "$n.ready"
         $deadline = (Get-Date).AddSeconds($StageTimeoutSec)
         while (-not (Test-Path $ready)) {

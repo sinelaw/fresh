@@ -2,7 +2,8 @@
 # few scenes with a test plugin and screenshot each (scripts/gui-screenshots/
 # run.ps1): a Rust file in the quiet theme (the font), Nerd Font icons,
 # pictures read from PNG files, a program's kitty graphics in a terminal pane,
-# and a menu over them. The runner has no GPU, so wgpu draws with what Windows
+# a menu over them, and right-to-left text (Hebrew with niqqud, Arabic with
+# harakat, mixed with English) in a left-to-right and a mirrored UI. The runner has no GPU, so wgpu draws with what Windows
 # offers in its place (WARP). The screenshots are uploaded as the run's
 # artifacts, to look at; nothing compares them.
 name: GUI Windows screenshots
@@ -19,6 +20,9 @@ on:
       # Reading the PNG files the pictures scene shows (`loadImageFile`).
       - crates/fresh-editor/src/services/terminal/image_file.rs
       - crates/fresh-editor/src/app/buffer_images.rs
+      # Right-to-left text: the bidi engine and Arabic letter forms.
+      - crates/fresh-core/src/bidi.rs
+      - crates/fresh-core/src/arabic_shaping.rs
       # wgpu, winit, rustybuzz and the other renderer dependencies' versions.
       - Cargo.lock
   workflow_dispatch:
