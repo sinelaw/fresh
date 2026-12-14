@@ -1130,13 +1130,15 @@ impl Editor {
     pub(super) fn handle_focus_split(&mut self, split_id: SplitId) {
         // Plugin sends arbitrary SplitId — convert to LeafId at the boundary
         let leaf_id = LeafId(split_id);
-        // Get the buffer for this split
-        if let Some(buffer_id) = self
-            .active_window()
-            .split_manager()
-            .buffer_for_split(leaf_id)
-        {
-            self.focus_split(leaf_id, buffer_id);
+        // `focusSplit` means "work in this pane", so focus it on the tab it
+        // already shows. Naming the pane by the split tree's buffer gave a
+        // file a comparison had borrowed a tab of its own (#3960): a plugin
+        // restoring the pane that had focus — the code tour's `focusSplit`
+        // after its panel closes — left a stray tab beside the comparison.
+        //
+        // The focus call answers whether it found anything, so "not found"
+        // is decided once rather than by a probe that can disagree with it.
+        if self.focus_split_active_tab(leaf_id) {
             tracing::info!("Focused split {:?}", split_id);
         } else {
             tracing::warn!("Split {:?} not found", split_id);

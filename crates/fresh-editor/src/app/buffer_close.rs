@@ -928,6 +928,10 @@ impl Editor {
                     {
                         view_state.remove_buffer(buffer_id);
                     }
+                    // Activated through the split manager, bypassing the
+                    // buffer-focus path; restore terminal mode for it. The
+                    // group arm gets this inside `activate_group_tab`.
+                    self.sync_terminal_mode_to_active_buffer();
                 }
                 TabTarget::Group(group_leaf) => {
                     // Drop the closed buffer's tab before activating the group,
@@ -940,12 +944,10 @@ impl Editor {
                         view_state.remove_buffer(buffer_id);
                     }
                     self.activate_group_tab(split_id, group_leaf);
+                    // The key context follows inside `activate_group_tab`.
                 }
             }
 
-            // The replacement tab was activated through the split manager,
-            // bypassing the buffer-focus path; restore terminal mode for it.
-            self.sync_terminal_mode_to_active_buffer();
             self.set_status_message(t!("buffer.tab_closed").to_string());
         }
         true

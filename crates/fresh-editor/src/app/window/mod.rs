@@ -3917,9 +3917,72 @@ impl Window {
             .collect()
     }
 
+    /// The tab `pane` is on, as the strip names it.
+    ///
+    /// **The one answer to "what is this pane showing".** The question has
+    /// several others — `SplitManager::buffer_for_split` answers with the
+    /// pane's housekeeping buffer, `panes()` with the group even when the
+    /// group sits in a buffer's tab — and reaching for the first of those
+    /// from focus code is the bug this branch fixes. Focus and the window
+    /// title ask here instead. `None` when there is no split layout, or no
+    /// view state for the pane.
+    ///
+    /// Not what [`Self::shows_a_single_tab`] asks: that folds the pane's
+    /// whole tab list rather than the one it is on.
+    pub(crate) fn shown_tab(&self, pane: LeafId) -> Option<crate::view::split::TabTarget> {
+        let (_, vs_map) = self.buffers.splits()?;
+        Some(vs_map.get(&pane)?.active_target())
+    }
+
+    /// The name of the buffer group whose tab is `group`, if it is one.
+    ///
+    /// The single-leaf sibling of [`Self::group_names`], for the readers
+    /// that want one group rather than the strip's whole map.
+    pub(crate) fn group_name(&self, group: LeafId) -> Option<&str> {
+        match self.grouped_subtrees.get(&group)? {
+            crate::view::split::SplitNode::Grouped { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Show `group` in `host`, focused on `panel`, and remember that choice.
+    ///
+    /// A group's focused panel lives in two records: the host pane's view
+    /// state, which says what is on screen now, and the group's own node,
+    /// which is what a tab-away/back round trip restores from. Writing only
+    /// the first left them disagreeing — a *click* into a comparison's
+    /// right-hand side updated the screen and not the node, so leaving the
+    /// comparison and coming back silently put the cursor back on the
+    /// left-hand file.
+    ///
+    /// Every path that *moves* the focused panel goes through here. One
+    /// other place still writes both records itself: the panel-visibility
+    /// change in `set_buffer_group_panel_visible` repairs them together
+    /// when the remembered leaf stops being rendered, which is a different
+    /// job on a different shape. Collapsing the two records into one is the
+    /// change that would make disagreement unrepresentable; see the PR.
+    pub(crate) fn show_group_panel(&mut self, host: LeafId, group: LeafId, panel: LeafId) {
+        if let Some(vs) = self.split_view_states_mut().get_mut(&host) {
+            vs.show_group(group, panel);
+        }
+        if let Some(crate::view::split::SplitNode::Grouped {
+            active_inner_leaf, ..
+        }) = self.grouped_subtrees.get_mut(&group)
+        {
+            *active_inner_leaf = panel;
+        }
+    }
+
     /// Whether this window shows exactly one pane with at most one tab in
     /// it, counting tabs the way the tab bar does (hidden buffers and the
     /// gone don't count).
+    ///
+    /// A lone *group* tab does not count: auto-hide drops the strip because
+    /// a window showing one file names that file in its content, so the
+    /// strip says nothing the screen does not. A buffer group's tab is the
+    /// one place its panels are named — a `fresh --diff` comparison showed
+    /// neither compared file anywhere else, so hiding the strip hid both
+    /// (#3961).
     fn shows_a_single_tab(&self) -> bool {
         use crate::view::split::TabTarget;
         let Some((mgr, vs_map)) = self.buffers.splits() else {
@@ -3932,21 +3995,51 @@ impl Window {
         let Some(vs) = vs_map.get(leaf) else {
             return true;
         };
-        let tabs = vs
-            .open_buffers
-            .iter()
-            .filter(|t| match t {
-                TabTarget::Group(_) => true,
-                TabTarget::Buffer(id) => {
-                    (self.buffers.get(id).is_some() || self.composite_buffers.contains_key(id))
-                        && !self
-                            .buffer_metadata
-                            .get(id)
-                            .is_some_and(|m| m.hidden_from_tabs)
-                }
-            })
-            .count();
-        tabs <= 1
+        let mut tabs = vs.open_buffers.iter().filter(|t| match t {
+            TabTarget::Group(_) => true,
+            TabTarget::Buffer(id) => {
+                (self.buffers.get(id).is_some() || self.composite_buffers.contains_key(id))
+                    && !self
+                        .buffer_metadata
+                        .get(id)
+                        .is_some_and(|m| m.hidden_from_tabs)
+            }
+        });
+        match tabs.next() {
+            // Nothing to name.
+            None => true,
+            // A lone group tab is the only place its panels are named, so
+            // the strip still earns its row (#3961).
+            Some(TabTarget::Group(_)) => false,
+            Some(TabTarget::Buffer(_)) => tabs.next().is_none(),
+        }
+    }
+
+    /// The name the active pane's tab carries, for the window title.
+    ///
+    /// **The tab, not the buffer behind it.** `active_buffer()` routes a pane
+    /// showing a buffer group to whichever panel holds the focus, so a
+    /// `fresh --diff` comparison put the left-hand file alone in the title and
+    /// left the right one unnamed (#3961). The pane's active tab is what the
+    /// strip names, and it answers for every pane: a group's own tab with the
+    /// group's name, and a group shown *in a buffer's tab* (`inTabOf`) with
+    /// that buffer — which `active_buffer()` would again answer with a panel.
+    ///
+    /// `None` when there is no layout to read, or when the tab's own name is
+    /// empty; the caller falls back to the active buffer. Plain, undecorated
+    /// names: the strip's duplicate-name numbering and its per-side unsaved
+    /// marks tell two tabs apart within one strip, which a window title
+    /// naming a single pane has no use for.
+    pub(crate) fn active_tab_name(&self) -> Option<String> {
+        use crate::view::split::TabTarget;
+        let (mgr, _) = self.buffers.splits()?;
+        let name = match self.shown_tab(mgr.active_split())? {
+            TabTarget::Group(group_leaf) => self.group_name(group_leaf)?.to_string(),
+            TabTarget::Buffer(buffer_id) => {
+                self.buffer_metadata.get(&buffer_id)?.display_name.clone()
+            }
+        };
+        (!name.is_empty()).then_some(name)
     }
 
     /// Whether `split` is viewing terminal `buffer_id` in read-only scrollback.

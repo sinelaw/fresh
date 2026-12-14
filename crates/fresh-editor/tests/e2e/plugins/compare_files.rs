@@ -9,11 +9,18 @@
 //! (CONTRIBUTING.md Testing §2), and each step waits for the screen it
 //! expects (§3).
 
+use crate::common::global_state::{pin_posix_shell, PathPin};
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
+use portable_pty::{native_pty_system, PtySize};
 use std::fs;
 use std::path::PathBuf;
+
+/// The tab strip's glyphs, as the default theme draws them: a tab's (and a
+/// pane control cluster's) close button, and the cluster's maximize button.
+const CLOSE: char = '×';
+const MAXIMIZE: char = '□';
 
 const LEFT: &str = "alpha\nbravo\ncharlie\ndelta\necho\nfoxtrot\n";
 const RIGHT: &str = "alpha\nbravo\nCHARLIE changed\ndelta\nfoxtrot\nextra one\nextra two\n";
@@ -31,8 +38,12 @@ fn compare(left: &[u8], right: &[u8]) -> Compare {
 }
 
 fn compare_sized(left: &[u8], right: &[u8], width: u16, height: u16) -> Compare {
-    let c = launch(left, right, width, height);
-    let mut c = c;
+    awaiting_comparison(launch(left, right, width, height))
+}
+
+/// Wait for the comparison to be on screen. The one spelling of "it opened",
+/// so a change to the group's title has one place to land.
+fn awaiting_comparison(mut c: Compare) -> Compare {
     c.h.wait_until(|h| h.screen_to_string().contains("left.txt ↔ right.txt"))
         .unwrap();
     c
@@ -46,12 +57,60 @@ fn launch(left: &[u8], right: &[u8], width: u16, height: u16) -> Compare {
 /// The launch over files named `left.0` and `right.0` (relative paths under
 /// the work directory) holding `left.1` and `right.1`.
 fn launch_files(left: (&str, &[u8]), right: (&str, &[u8]), width: u16, height: u16) -> Compare {
+    launch_files_with_config(left, right, width, height, Config::default())
+}
+
+/// Start the comparison with the `test_refocus_pane` probe plugin alongside,
+/// for the tests that need a plugin to call `focusSplit`.
+fn compare_with_probe(left: &[u8], right: &[u8]) -> Compare {
+    awaiting_comparison(launch_files_inner(
+        ("left.txt", left),
+        ("right.txt", right),
+        120,
+        30,
+        Config::default(),
+        &["test_refocus_pane"],
+    ))
+}
+
+/// The same under a given config, for the settings that change what the
+/// comparison looks like (`editor.auto_hide_tab_bar`).
+fn launch_files_with_config(
+    left: (&str, &[u8]),
+    right: (&str, &[u8]),
+    width: u16,
+    height: u16,
+    config: Config,
+) -> Compare {
+    launch_files_inner(left, right, width, height, config, &[])
+}
+
+/// `extra_plugins` names fixture plugins under `tests/plugins/` to install
+/// beside `compare_files`, for the tests that need a plugin of their own.
+fn launch_files_inner(
+    left: (&str, &[u8]),
+    right: (&str, &[u8]),
+    width: u16,
+    height: u16,
+    config: Config,
+    extra_plugins: &[&str],
+) -> Compare {
     let tmp = tempfile::TempDir::new().unwrap();
     let root = tmp.path().join("work");
     let plugins_dir = root.join("plugins");
     fs::create_dir_all(&plugins_dir).unwrap();
     copy_plugin(&plugins_dir, "compare_files");
     copy_plugin_lib(&plugins_dir);
+    for name in extra_plugins {
+        let src = match *name {
+            "test_refocus_pane" => include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/plugins/test_refocus_pane.ts"
+            )),
+            other => panic!("unknown fixture plugin {other:?}"),
+        };
+        fs::write(plugins_dir.join(format!("{name}.ts")), src).unwrap();
+    }
 
     let left_path = root.join(left.0);
     let right_path = root.join(right.0);
@@ -63,8 +122,7 @@ fn launch_files(left: (&str, &[u8]), right: (&str, &[u8]), width: u16, height: u
     fs::write(&right_path, right).unwrap();
 
     let mut h =
-        EditorTestHarness::with_config_and_working_dir(width, height, Config::default(), root)
-            .unwrap();
+        EditorTestHarness::with_config_and_working_dir(width, height, config, root).unwrap();
     // Production order (real_main): the pair is recorded, then `ready`
     // fires. The editor opens neither file itself.
     let canonical = |p: &PathBuf| fresh::model::filesystem::canonical_path(p).unwrap();
@@ -109,6 +167,69 @@ fn status_has(h: &EditorTestHarness, text: &str) -> bool {
     h.get_status_bar().contains(text)
 }
 
+/// Only the comparison's tab is on the strip, and the comparison is still on
+/// screen: neither compared file has a tab of its own beside it.
+///
+/// Counts the strip's close glyphs, which is also how a pane control cluster
+/// draws its own — harmless here because the cluster appears only while the
+/// window holds more than one pane, and every caller has just the one.
+fn assert_only_the_comparison(h: &EditorTestHarness) {
+    let tab_bar = tabs(h);
+    assert_eq!(
+        tab_bar.matches(CLOSE).count(),
+        1,
+        "the comparison alone: {tab_bar:?}"
+    );
+    assert_eq!(
+        tab_bar.matches("left.txt").count(),
+        1,
+        "`left.txt` named once, as the comparison's left side: {tab_bar:?}"
+    );
+    assert!(level(h, "alpha"), "still the comparison: {tab_bar:?}");
+}
+
+/// The close-split button of the pane that is *not* showing the comparison.
+///
+/// Each pane's control cluster rides at the right end of its own strip row,
+/// laid out `[maximize] [close]`, so the row to click is the strip row that
+/// carries a maximize glyph and does not name the comparison; the close glyph
+/// is the first one to the right of that row's maximize glyph, whatever
+/// spacing sits between them.
+fn other_pane_close_button(h: &EditorTestHarness) -> (u16, u16) {
+    let screen = h.screen_to_string();
+    for (row, line) in screen.lines().enumerate() {
+        if line.contains('\u{2194}') {
+            continue;
+        }
+        let Some(max_at) = line
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| *c == MAXIMIZE)
+            .map(|(i, _)| i)
+            .last()
+        else {
+            continue;
+        };
+        if let Some(offset) = line.chars().skip(max_at).position(|c| c == CLOSE) {
+            return ((max_at + offset) as u16, row as u16);
+        }
+    }
+    panic!("no close button on a pane other than the comparison's:\n{screen}");
+}
+
+/// The column of the tab strip's trailing `+` button.
+///
+/// The button rides at the end of the strip's content, so the *last* `+` on
+/// the row is it — a `+` in a tab's own name would otherwise be found first.
+/// Columns are summed by display width, not counted as characters: the strip
+/// carries `↔`, and a comparison of CJK-named files would carry more.
+fn plus_col(h: &EditorTestHarness) -> Option<u16> {
+    use unicode_width::UnicodeWidthChar;
+    let row = tabs(h);
+    let last = row.char_indices().filter(|(_, c)| *c == '+').last()?.0;
+    u16::try_from(row[..last].chars().filter_map(|c| c.width()).sum::<usize>()).ok()
+}
+
 /// The two files open side by side in one tab, and only that tab: neither
 /// file gets one of its own. The lines they share sit on the same row:
 /// filler rows stand in for the lines only one side has.
@@ -130,7 +251,7 @@ fn diff_launch_opens_one_tab_with_matching_lines_level() {
     })
     .unwrap();
     let tab_bar = tabs(&h);
-    assert_eq!(tab_bar.matches('×').count(), 1, "one tab: {tab_bar:?}");
+    assert_eq!(tab_bar.matches(CLOSE).count(), 1, "one tab: {tab_bar:?}");
 
     // Changed lines carry a gutter glyph: `~` for a line changed on both
     // sides, `-` for one only the left has, `+` for one only the right has.
@@ -663,7 +784,7 @@ fn closing_a_new_file_returns_to_the_comparison_alone() {
     h.wait_until(|h| !tabs(h).contains("[No Name]") && level(h, "alpha") && level(h, "foxtrot"))
         .unwrap();
     let tab_bar = tabs(&h);
-    assert_eq!(tab_bar.matches('×').count(), 1, "one tab: {tab_bar:?}");
+    assert_eq!(tab_bar.matches(CLOSE).count(), 1, "one tab: {tab_bar:?}");
     assert!(tab_bar.contains("left.txt ↔ right.txt"), "{tab_bar:?}");
 }
 
@@ -786,4 +907,282 @@ fn a_shortened_tab_title_keeps_each_sides_mark() {
         left.contains('*') && !right.contains('*')
     })
     .unwrap();
+}
+
+/// Creating a new file from the tab strip's `+` leaves the comparison's tab
+/// and the new file's, and nothing else: neither compared file gets a tab of
+/// its own beside them (issue #3960).
+///
+/// The `+` menu focused its pane through the buffer the split tree keeps for
+/// it, which in a comparison is the left-hand file — borrowed by the group
+/// without a tab. Focusing it gave it one, and closing that tab closed the
+/// file and the comparison with it.
+#[test]
+fn a_new_file_from_the_plus_button_adds_only_its_own_tab() {
+    let Compare { mut h, _tmp, .. } = compare(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+
+    let plus = plus_col(&h).unwrap_or_else(|| panic!("a `+` on the strip: {:?}", tabs(&h)));
+    h.mouse_click(plus, 1).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("New File"))
+        .unwrap();
+    let (col, row) = h.find_text_on_screen("New File").unwrap();
+    h.mouse_click(col + 1, row).unwrap();
+
+    h.wait_until(|h| tabs(h).contains("[No Name]")).unwrap();
+    let tab_bar = tabs(&h);
+    assert_eq!(
+        tab_bar.matches(CLOSE).count(),
+        2,
+        "the comparison and the new file, and no third tab: {tab_bar:?}"
+    );
+    assert_eq!(
+        tab_bar.matches("left.txt").count(),
+        1,
+        "`left.txt` named once, as the comparison's left side: {tab_bar:?}"
+    );
+
+    // And the comparison outlives the new file, as closing a tab beside it
+    // should: the stray tab's close used to take it down.
+    h.run_palette_command("Close Tab").unwrap();
+    h.wait_until(|h| !tabs(h).contains("[No Name]") && level(h, "alpha"))
+        .unwrap();
+    assert!(tabs(&h).contains("left.txt ↔ right.txt"), "{:?}", tabs(&h));
+}
+
+/// With `editor.auto_hide_tab_bar` on, a window showing only a comparison
+/// keeps its tab strip: the two compared files are named there and nowhere
+/// else on screen (issue #3961). Auto-hide drops the strip for a window
+/// showing a single tab, and the comparison's tab counted as one, so neither
+/// file appeared anywhere.
+#[test]
+fn a_lone_comparison_keeps_its_tab_strip_under_auto_hide() {
+    let mut config = Config::default();
+    config.editor.auto_hide_tab_bar = true;
+    let Compare { mut h, _tmp, .. } = launch_files_with_config(
+        ("left.txt", LEFT.as_bytes()),
+        ("right.txt", RIGHT.as_bytes()),
+        100,
+        20,
+        config,
+    );
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+
+    assert!(
+        tabs(&h).contains("left.txt ↔ right.txt"),
+        "the strip names both sides: {:?}",
+        tabs(&h)
+    );
+}
+
+/// The host terminal's window title names both compared files, not the
+/// left-hand one alone (issue #3961). The title is an OSC 2 sequence rather
+/// than anything on screen, so it is read back as the string the editor
+/// sends — the same one the daemon forwards.
+#[test]
+fn the_window_title_names_both_compared_files() {
+    let Compare { mut h, _tmp, .. } = compare(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+    h.render().unwrap();
+
+    let title = h.editor().current_window_title().unwrap_or("").to_string();
+    assert!(
+        title.starts_with("left.txt ↔ right.txt"),
+        "both sides in the window title: {title:?}"
+    );
+
+    // And it follows the tab: a new file beside the comparison takes the
+    // title, so naming the group's tab did not pin the title to it.
+    h.send_key(KeyCode::Char('n'), KeyModifiers::CONTROL)
+        .unwrap();
+    h.wait_until(|h| tabs(h).contains("[No Name]")).unwrap();
+    h.render().unwrap();
+    let title = h.editor().current_window_title().unwrap_or("").to_string();
+    assert!(!title.contains('↔'), "the new file's own title: {title:?}");
+}
+
+/// A plugin re-focusing the comparison's own pane leaves it on the
+/// comparison, and gives neither compared file a tab (issue #3960).
+///
+/// `focusSplit` means "work in this pane". It named the pane by the buffer
+/// the split tree keeps for it — in a comparison, a file the group borrowed
+/// without a tab — so a plugin restoring the pane it had borrowed focus from
+/// (the code tour's `focusSplit` once its panel closes) left a stray tab
+/// beside the comparison, whose close took the comparison with it.
+#[test]
+fn a_plugin_refocusing_the_comparisons_pane_adds_no_tab() {
+    let Compare { mut h, _tmp, .. } = compare_with_probe(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+
+    h.run_palette_command("Refocus: Active Pane").unwrap();
+    h.wait_until(|h| status_has(h, "REFOCUSED")).unwrap();
+
+    assert_only_the_comparison(&h);
+}
+
+/// Closing a second pane with the mouse leaves the surviving pane on the
+/// comparison it was showing, and gives neither compared file a tab
+/// (issue #3960). The pane control's `×` pops a confirmation, and confirming
+/// re-focused the surviving pane through the buffer the split tree keeps for
+/// it, which dropped it out of the comparison and left a stray tab. The
+/// keyboard "Close Split" never did this.
+#[test]
+fn closing_a_split_with_the_mouse_keeps_the_comparison_in_the_other_pane() {
+    let Compare { mut h, _tmp, .. } = compare(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+
+    h.run_palette_command("Split Horizontal").unwrap();
+    h.wait_until(|h| h.screen_to_string().matches(MAXIMIZE).count() == 2)
+        .unwrap();
+
+    // The new pane's close button. Located relative to its row's maximize
+    // glyph rather than at a fixed offset, so spacing between the two does
+    // not matter.
+    let (col, row) = other_pane_close_button(&h);
+    h.mouse_click(col, row).unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Close split"))
+        .unwrap();
+    let (col, row) = h.find_text_on_screen("Close split").unwrap();
+    h.mouse_click(col + 1, row).unwrap();
+
+    h.wait_until(|h| h.screen_to_string().matches(MAXIMIZE).count() == 0)
+        .unwrap();
+    assert_only_the_comparison(&h);
+}
+
+/// Put a live terminal in the comparison's pane and leave it focused, so the
+/// key context is `Terminal`. `None` where this environment has no PTY, as
+/// the terminal tests do.
+///
+/// Opened through the editor rather than the `+` menu: the gesture that
+/// opens it is not what these tests are about, and `tests/e2e/terminal.rs`
+/// sets a focused terminal up the same way.
+fn focused_terminal_in_the_comparisons_pane(h: &mut EditorTestHarness) -> Option<PathPin> {
+    if native_pty_system()
+        .openpty(PtySize {
+            rows: 1,
+            cols: 1,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .is_err()
+    {
+        eprintln!("Skipping: PTY not available in this environment");
+        return None;
+    }
+    // `$SHELL` is process-global and other terminal tests pin it too; the
+    // guard holds it for the length of the test (CONTRIBUTING Testing 4).
+    let shell = pin_posix_shell();
+    h.editor_mut().open_terminal();
+    h.wait_until(|h| h.editor().is_terminal_mode()).unwrap();
+    h.render().unwrap();
+    Some(shell)
+}
+
+/// Where the comparison's tab is on screen, as `(col, row)`.
+///
+/// Through the harness' own search rather than a byte offset from
+/// `str::find`: the strip's `↔` is three bytes, so a byte offset is a column
+/// only by luck, and the search answers with the row as well.
+fn comparison_tab(h: &EditorTestHarness) -> (u16, u16) {
+    h.find_text_on_screen("left.txt")
+        .unwrap_or_else(|| panic!("the comparison's tab: {:?}", tabs(h)))
+}
+
+/// Clicking the comparison's tab while a terminal in the same pane holds the
+/// keyboard hands the keyboard back to the comparison: what is typed next
+/// edits the file on screen.
+///
+/// A group tab is activated through the split manager, which does not pass
+/// the buffer-focus path that brings the key context in line with what the
+/// pane shows. The context stayed on `Terminal`, so the keystrokes went to
+/// the terminal's process and the comparison the user was looking at never
+/// saw them.
+#[test]
+fn clicking_the_comparisons_tab_away_from_a_terminal_types_into_the_comparison() {
+    let Compare { mut h, _tmp, .. } = compare(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+    let Some(_shell) = focused_terminal_in_the_comparisons_pane(&mut h) else {
+        return;
+    };
+
+    let (col, row) = comparison_tab(&h);
+    h.mouse_click(col, row).unwrap();
+    h.wait_until(|h| level(h, "alpha")).unwrap();
+
+    h.type_text("Z").unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Zcharlie") && tabs(h).contains("left.txt*"))
+        .unwrap();
+}
+
+/// The same for the keyboard: cycling onto the comparison's tab from a
+/// terminal in the same pane hands the keyboard back to the comparison.
+#[test]
+fn cycling_onto_the_comparisons_tab_away_from_a_terminal_types_into_it() {
+    let Compare { mut h, _tmp, .. } = compare(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+    let Some(_shell) = focused_terminal_in_the_comparisons_pane(&mut h) else {
+        return;
+    };
+
+    // `Ctrl+PageDown` is `next_buffer`, one of the actions that reach the
+    // editor from a live terminal rather than going to the PTY — which is
+    // exactly how a user lands on `cycle_tab` with the key context still on
+    // `Terminal`.
+    h.send_key(KeyCode::PageDown, KeyModifiers::CONTROL)
+        .unwrap();
+    h.wait_until(|h| level(h, "alpha")).unwrap();
+
+    h.type_text("Z").unwrap();
+    h.wait_until(|h| h.screen_to_string().contains("Zcharlie") && tabs(h).contains("left.txt*"))
+        .unwrap();
+}
+
+/// Clicking into the right-hand side and then leaving the comparison and
+/// coming back lands on the right-hand side again — the panel the user
+/// chose, not the one the comparison opened on.
+///
+/// A group remembers its focused panel on its own node so a tab-away/back
+/// round trip can restore it, and the plugin path that moves the focus
+/// writes it. A *click* into a panel did not: it updated what the pane shows
+/// and left the remembered panel saying "left", so coming back silently put
+/// the cursor on the other file.
+#[test]
+fn a_clicked_side_is_still_the_focused_side_after_a_tab_round_trip() {
+    let Compare { mut h, _tmp, .. } = compare(LEFT.as_bytes(), RIGHT.as_bytes());
+    h.wait_until(|h| status_has(h, "Compare: 3 difference(s)"))
+        .unwrap();
+
+    // Click into the right-hand panel, past the end of the line the two
+    // sides differ in: `Ln 3, Col 16` is the end of `CHARLIE changed`, a
+    // position only the right-hand file has, so it pins which panel the
+    // click focused.
+    let changed = row_of(&h, "CHARLIE changed").unwrap();
+    h.mouse_click(110, changed).unwrap();
+    h.wait_until(|h| status_has(h, "Ln 3, Col 16")).unwrap();
+
+    // Leave the comparison for a new file, then click its tab to come back.
+    h.send_key(KeyCode::Char('n'), KeyModifiers::CONTROL)
+        .unwrap();
+    h.wait_until(|h| tabs(h).contains("[No Name]")).unwrap();
+    let (col, row) = comparison_tab(&h);
+    h.mouse_click(col, row).unwrap();
+    h.wait_until(|h| level(h, "alpha")).unwrap();
+
+    // Typing marks the side it lands on, and it must be the right one.
+    h.type_text("Q").unwrap();
+    h.wait_until(|h| tabs(h).contains('*')).unwrap();
+    let tab_bar = tabs(&h);
+    let (left, right) = tab_bar.split_once('↔').unwrap();
+    assert!(
+        right.contains('*') && !left.contains('*'),
+        "the clicked side is the one that takes the edit: {tab_bar:?}"
+    );
 }

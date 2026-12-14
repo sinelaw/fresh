@@ -77,6 +77,67 @@ impl Editor {
         }
     }
 
+    /// Focus `pane` on `target` — the one fork that turns a tab into focus.
+    ///
+    /// A group's tab is activated through the split manager and a buffer's
+    /// through the buffer-focus path, and that split is written out by hand
+    /// wherever a tab is activated. Each copy is a chance for one arm to owe
+    /// something the other does not: the key-context sync was missing from
+    /// the group arm at five of seven sites, which is how typing into a
+    /// comparison could end up in a shell.
+    ///
+    /// Two callers that activate a tab still do their own dispatch —
+    /// `cycle_tab` and the previous-tab handler — because their buffer arm
+    /// calls `set_active_buffer` directly, which deliberately skips
+    /// `focus_split`'s swallow of a non-scrollable buffer. Routing them
+    /// through here would change that, so they stay as they are.
+    pub(crate) fn focus_tab(&mut self, pane: LeafId, target: crate::view::split::TabTarget) {
+        use crate::view::split::TabTarget;
+        match target {
+            // Both arms leave the key context in line with what the pane
+            // shows: the buffer arm inside `focus_split`, the group arm
+            // inside `activate_group_tab`.
+            TabTarget::Group(group_leaf) => self.activate_group_tab(pane, group_leaf),
+            TabTarget::Buffer(buffer_id) => self.focus_split(pane, buffer_id),
+        }
+    }
+
+    /// Focus `split_id` as it stands: make it the active pane without
+    /// changing which tab it shows. `false` when there was no tab to focus.
+    ///
+    /// For the callers that mean "work in this pane" — the `+` menu's new
+    /// file or terminal, a plugin's `focusSplit`, the pane left behind by a
+    /// closed split — rather than "switch to this buffer". They used to name
+    /// the pane's buffer from the split tree, which is the pane's
+    /// housekeeping buffer and not what the pane displays while it shows a
+    /// buffer group: in a `fresh --diff` comparison it is a file the group
+    /// borrowed without a tab, and focusing *it* gives it one. That left a
+    /// stray file tab beside the comparison, whose close took the comparison
+    /// down with it (issues #3688, #3960).
+    ///
+    /// [`Window::shown_tab`] answers for both cases — a group-showing pane
+    /// answers with its group — so route the focus through that.
+    pub(crate) fn focus_split_active_tab(&mut self, split_id: LeafId) -> bool {
+        use crate::view::split::TabTarget;
+        let Some((mgr, vs_map)) = self.active_window().buffers.splits() else {
+            return false;
+        };
+        let target = vs_map
+            .get(&split_id)
+            .map(|vs| vs.active_target())
+            // A pane with no view state has no tab to preserve; the split
+            // tree's own answer is all there is, as `tab_strips` also falls
+            // back to for a strip it has to draw.
+            .or_else(|| mgr.buffer_for_split(split_id).map(TabTarget::Buffer));
+        match target {
+            Some(target) => {
+                self.focus_tab(split_id, target);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Restore `terminal_mode`/`key_context` after a focus change that bypassed
     /// [`Editor::set_active_buffer`] (split focus/nav, split-collapse on close,
     /// opening a terminal split). The single restore authority: a terminal
@@ -274,9 +335,9 @@ impl Window {
 
             if let Some((host, group_leaf_id)) = host_split {
                 self.split_manager_mut().set_active_split(host);
-                if let Some(vs) = self.split_view_states_mut().get_mut(&host) {
-                    vs.show_group(group_leaf_id, split_id);
-                }
+                // Remembered as well as shown, so a tab-away/back round trip
+                // comes back to the panel this click focused.
+                self.show_group_panel(host, group_leaf_id, split_id);
                 if let Some(inner_vs) = self.split_view_states_mut().get_mut(&split_id) {
                     inner_vs.set_buffer_tab(buffer_id);
                 }
