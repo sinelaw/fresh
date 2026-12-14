@@ -26,42 +26,54 @@ fn fire_and_forget<E: std::fmt::Debug>(result: Result<(), E>) {
     }
 }
 
+/// The label a universal server's status, logs and progress are reported
+/// under: it serves every language, so it has no language of its own to be
+/// named by (see [`LanguageScope::label`]).
+pub const UNIVERSAL_LABEL: &str = "universal";
+
 /// Which languages an LSP server handles.
-///
-/// Empty means the server is universal (accepts all languages).
-/// Non-empty lists only the accepted languages.
 #[derive(Debug, Clone)]
-pub struct LanguageScope(Vec<String>);
+pub enum LanguageScope {
+    /// Serves documents of every language: a server configured under
+    /// `universal_lsp`. It has no language of its own, so it is not any
+    /// language's server and an operation on one language leaves it alone
+    /// (see [`ServerHandle::is_server_for`]), and it is reported under
+    /// [`UNIVERSAL_LABEL`] rather than under a language.
+    Universal,
+    /// Serves documents of this one language, the key it is configured
+    /// under in `config.lsp`.
+    Language(String),
+}
 
 impl LanguageScope {
-    /// Universal scope — accepts all languages.
-    pub fn all() -> Self {
-        Self(Vec::new())
-    }
-
-    /// Scope for a single language.
-    pub fn single(language: impl Into<String>) -> Self {
-        Self(vec![language.into()])
-    }
-
     /// Whether this scope accepts documents of the given language.
+    ///
+    /// True for a universal server, which is the right answer for routing a
+    /// document to it and the wrong one for asking whether it is one of a
+    /// language's own servers (#3970).
     pub fn accepts(&self, language: &str) -> bool {
-        self.0.is_empty() || self.0.iter().any(|l| l == language)
+        match self {
+            Self::Universal => true,
+            Self::Language(l) => l == language,
+        }
     }
 
-    /// Whether this is a universal scope (accepts all languages).
+    /// Whether this scope accepts documents of every language.
     pub fn is_universal(&self) -> bool {
-        self.0.is_empty()
+        matches!(self, Self::Universal)
     }
 
-    /// The language list. Empty means all.
-    pub fn languages(&self) -> &[String] {
-        &self.0
+    /// The language this serves, or `None` for a universal server.
+    pub fn language(&self) -> Option<&str> {
+        match self {
+            Self::Universal => None,
+            Self::Language(l) => Some(l),
+        }
     }
 
     /// A display label for logging and status messages.
     pub fn label(&self) -> &str {
-        self.0.first().map(|s| s.as_str()).unwrap_or("universal")
+        self.language().unwrap_or(UNIVERSAL_LABEL)
     }
 }
 
@@ -411,9 +423,86 @@ pub struct ServerHandle {
     pub feature_filter: FeatureFilter,
     /// Capabilities reported by this server during initialization.
     pub capabilities: ServerCapabilitySummary,
+    /// Whether this is the workspace server's server rather than this
+    /// manager's own: it was taken from the workspace's set
+    /// ([`SharedServers::servers_for`]). See
+    /// [`ServerHandle::told_from_here`], which is the one question this
+    /// answers.
+    pub workspace_owned: bool,
 }
 
 impl ServerHandle {
+    /// Whether this handle is one of `language`'s own servers.
+    ///
+    /// A universal server serves every language and is nobody's per-language
+    /// server, so an operation on one language — stop it, restart it, it
+    /// crashed — has to leave it alone. [`LanguageScope::accepts`] says yes
+    /// for a universal server, which is the right answer for routing a
+    /// document to it and the wrong one for taking a language's servers
+    /// away (#3970).
+    fn is_server_for(&self, language: &str) -> bool {
+        self.handle.scope().language() == Some(language)
+    }
+
+    /// Whether this editor is the one to send this server a document's
+    /// notifications (`didOpen`, `didChange`, `didSave`, `didClose`).
+    ///
+    /// `workspace_synced` is whether a workspace server keeps the document
+    /// in step — [`Window::lsp_synced_by_server`]. Its own servers are told
+    /// by it, and telling them from here as well sends every edit twice; the
+    /// servers started here rather than taken from its set — the universal
+    /// ones, which that set has none of — are this editor's to tell, and
+    /// leaving them out leaves them holding the text they were opened with.
+    /// Both halves are silent, so the question is asked here once (#3970).
+    pub fn told_from_here(&self, workspace_synced: bool) -> bool {
+        !(workspace_synced && self.workspace_owned)
+    }
+
+    /// What this server asked to be sent for an edit.
+    ///
+    /// The summary this manager keeps wins once it has been filed, because a
+    /// `textDocument/didChange` the server registers dynamically lands only
+    /// there. Until then the answer the client holds is what says it, rather
+    /// than the kind assumed for a server that has not answered — a
+    /// full-sync server sent range edits cannot read them, and is left
+    /// holding the text it was opened with (#3970).
+    pub fn sync_kind(&self) -> crate::services::lsp::sync_policy::ServerSync {
+        if self.capabilities.initialized {
+            self.capabilities.text_document_sync
+        } else {
+            self.handle.declared_sync().unwrap_or_default()
+        }
+    }
+
+    /// What this server is to be sent for an edit of the document at `path`
+    /// (the path it is named by on the way to the server).
+    ///
+    /// The decision itself is
+    /// [`sync_policy::decide_change_to_send`](crate::services::lsp::sync_policy::decide_change_to_send);
+    /// this is the one place its inputs are read off a handle, so that a
+    /// document shared through a workspace server and one the editor holds
+    /// alone are kept in step by the same rules (#3970).
+    ///
+    /// `text_available`: the document's whole text is in hand to be sent.
+    /// `resync_only`: this pass exists only to repair servers whose copy has
+    /// diverged, so one that is in step has nothing to receive.
+    pub(crate) fn change_to_send(
+        &self,
+        path: &Path,
+        text_available: bool,
+        resync_only: bool,
+    ) -> crate::services::lsp::sync_policy::ChangeToSend {
+        crate::services::lsp::sync_policy::decide_change_to_send(
+            crate::services::lsp::sync_policy::SyncState {
+                server_sync: self.sync_kind(),
+                desynced: self.handle.needs_full_resync(path),
+                has_capacity: self.handle.has_command_capacity(),
+                text_available,
+                resync_only,
+            },
+        )
+    }
+
     /// Check if this server has the actual capability for a feature.
     ///
     /// Checks the server's reported capabilities (from the `initialize` response).
@@ -461,7 +550,7 @@ pub struct LspManager {
     window_id: fresh_core::WindowId,
 
     /// All running LSP server handles. Each handle's `LanguageScope` determines
-    /// which languages it serves. Universal servers have `LanguageScope::all()`.
+    /// which languages it serves. Universal servers have `LanguageScope::Universal`.
     handles: Vec<ServerHandle>,
 
     /// Configuration for each language (supports multiple servers per language)
@@ -695,17 +784,39 @@ impl LspManager {
         self.config.get(language).and_then(|v| v.first())
     }
 
-    /// Store capabilities on the specific server handle identified by server_name.
+    /// Store capabilities on the handle that reported them.
+    ///
+    /// By handle id, not by display name: a server's display name is its
+    /// command's basename unless the configuration gives it one, so two
+    /// servers started from one command — `codebook-lsp` under two
+    /// languages, an `efm-langserver` per language — are both called the
+    /// same thing. Resolving by name gave the first of them both summaries
+    /// and left the second with none at all, which reads as a server with no
+    /// capabilities: it is sent no request it would have answered, and
+    /// (until the editor's own record says otherwise) range edits it may not
+    /// be able to read (#3970). `server_name` is kept for logging.
     pub fn set_server_capabilities(
         &mut self,
-        _language: &str,
+        handle_id: u64,
         server_name: &str,
         mut capabilities: ServerCapabilitySummary,
     ) {
         capabilities.initialized = true;
 
-        if let Some(sh) = self.handles.iter_mut().find(|sh| sh.name == server_name) {
-            sh.capabilities = capabilities;
+        match self
+            .handles
+            .iter_mut()
+            .find(|sh| sh.handle.id() == handle_id)
+        {
+            Some(sh) => sh.capabilities = capabilities,
+            // A handle this manager does not hold: a server started for
+            // another window, or one taken from a workspace server after it
+            // answered. Nothing to record here.
+            None => tracing::debug!(
+                "LSP capabilities for '{}' (handle {}) arrived for a server this manager does not hold",
+                server_name,
+                handle_id
+            ),
         }
     }
 
@@ -1076,6 +1187,15 @@ impl LspManager {
             .any(|sh| sh.handle.scope().accepts(language))
     }
 
+    /// Whether any of `language`'s servers is one this editor started rather
+    /// than took from a workspace server's set — one it has to tell a
+    /// document's notifications itself ([`ServerHandle::told_from_here`]).
+    pub fn has_own_handles(&self, language: &str) -> bool {
+        self.get_handles(language)
+            .iter()
+            .any(|sh| !sh.workspace_owned)
+    }
+
     /// Count all handles that accept a language.
     pub fn handle_count(&self, language: &str) -> usize {
         self.handles
@@ -1254,7 +1374,12 @@ impl LspManager {
             if got.is_empty() {
                 return None;
             }
-            self.handles.extend(got);
+            // Its documents' edits and saves are that server's to send; the
+            // ones started here are still this manager's (#3970).
+            self.handles.extend(got.into_iter().map(|mut sh| {
+                sh.workspace_owned = true;
+                sh
+            }));
             return self
                 .handles
                 .iter_mut()
@@ -1390,7 +1515,7 @@ impl LspManager {
                 &config.command,
                 config.args(),
                 config.env.clone(),
-                LanguageScope::single(language),
+                LanguageScope::Language(language.into()),
                 server_name.clone(),
                 &async_bridge,
                 config.process_limits.clone(),
@@ -1423,6 +1548,7 @@ impl LspManager {
                         handle,
                         feature_filter: config.feature_filter(),
                         capabilities: ServerCapabilitySummary::default(),
+                        workspace_owned: false,
                     });
                 }
                 Err(e) => {
@@ -1507,7 +1633,7 @@ impl LspManager {
                 &config.command,
                 config.args(),
                 config.env.clone(),
-                LanguageScope::all(),
+                LanguageScope::Universal,
                 server_name.clone(),
                 &async_bridge,
                 config.process_limits.clone(),
@@ -1542,6 +1668,7 @@ impl LspManager {
                         handle,
                         feature_filter: config.feature_filter(),
                         capabilities: ServerCapabilitySummary::default(),
+                        workspace_owned: false,
                     });
                 }
                 Err(e) => {
@@ -1561,14 +1688,10 @@ impl LspManager {
     ///
     /// Returns a message describing the action taken (for UI notification)
     pub fn handle_server_crash(&mut self, language: &str, server_name: &str) -> String {
-        // Attached: the crash is the server's to handle (with the same
-        // backoff); this manager takes the new handles when it next asks.
-        if let Some(shared) = self.shared.clone() {
-            self.handles
-                .retain(|sh| !sh.handle.scope().accepts(language));
-            return shared.crashed(language, server_name);
-        }
-        // Check if the crashed server is a universal handle
+        // Check if the crashed server is a universal handle. Asked before the
+        // attached branch below: a workspace server runs no universal
+        // servers, so a crashed one is this manager's to deal with however
+        // its per-language servers are run (#3970).
         if self
             .handles
             .iter()
@@ -1594,13 +1717,18 @@ impl LspManager {
             return "Universal LSP server crashed. It will restart on next file open.".to_string();
         }
 
+        // Attached: the crash is the server's to handle (with the same
+        // backoff); this manager takes the new handles when it next asks.
+        if let Some(shared) = self.shared.clone() {
+            self.handles.retain(|sh| !sh.is_server_for(language));
+            return shared.crashed(language, server_name);
+        }
+
         // Remove all handles that accept this language (but not universal ones)
         {
             let mut i = 0;
             while i < self.handles.len() {
-                if !self.handles[i].handle.scope().is_universal()
-                    && self.handles[i].handle.scope().accepts(language)
-                {
+                if self.handles[i].is_server_for(language) {
                     let sh = self.handles.remove(i);
                     fire_and_forget(sh.handle.shutdown());
                 } else {
@@ -1669,8 +1797,7 @@ impl LspManager {
         if let Some(shared) = self.shared.clone() {
             let done = shared.process_pending_restarts();
             for (language, _, _) in &done {
-                self.handles
-                    .retain(|sh| !sh.handle.scope().accepts(language));
+                self.handles.retain(|sh| !sh.is_server_for(language));
             }
             return done;
         }
@@ -1728,8 +1855,7 @@ impl LspManager {
         if let Some(shared) = self.shared.clone() {
             self.disabled_languages.remove(language);
             self.allowed_languages.insert(language.to_string());
-            self.handles
-                .retain(|sh| !sh.handle.scope().accepts(language));
+            self.handles.retain(|sh| !sh.is_server_for(language));
             shared.restart(language, file_path);
             let started = self.force_spawn(language, file_path).is_some();
             return (started, format!("Restarted the {language} language server"));
@@ -1747,9 +1873,7 @@ impl LspManager {
         {
             let mut i = 0;
             while i < self.handles.len() {
-                if !self.handles[i].handle.scope().is_universal()
-                    && self.handles[i].handle.scope().accepts(language)
-                {
+                if self.handles[i].is_server_for(language) {
                     let sh = self.handles.remove(i);
                     fire_and_forget(sh.handle.shutdown());
                 } else {
@@ -1847,9 +1971,9 @@ impl LspManager {
                 });
 
         let scope = if is_universal {
-            LanguageScope::all()
+            LanguageScope::Universal
         } else {
-            LanguageScope::single(language)
+            LanguageScope::Language(language.into())
         };
 
         match LspHandle::spawn_hooked(
@@ -1893,6 +2017,7 @@ impl LspManager {
                     handle,
                     feature_filter: config.feature_filter(),
                     capabilities: ServerCapabilitySummary::default(),
+                    workspace_owned: false,
                 };
 
                 self.handles.push(sh);
@@ -1964,10 +2089,7 @@ impl LspManager {
         fire_and_forget(sh.handle.shutdown());
 
         // If no more non-universal handles remain for this language, mark it disabled
-        let has_remaining = self
-            .handles
-            .iter()
-            .any(|sh| !sh.handle.scope().is_universal() && sh.handle.scope().accepts(language));
+        let has_remaining = self.handles.iter().any(|sh| sh.is_server_for(language));
         if !has_remaining {
             self.disabled_languages.insert(language.to_string());
             self.pending_restarts.remove(language);
@@ -1984,12 +2106,8 @@ impl LspManager {
     /// explicitly restarts it using the restart command.
     pub fn shutdown_server(&mut self, language: &str) -> bool {
         if let Some(shared) = self.shared.clone() {
-            let found = self
-                .handles
-                .iter()
-                .any(|sh| sh.handle.scope().accepts(language));
-            self.handles
-                .retain(|sh| !sh.handle.scope().accepts(language));
+            let found = self.handles.iter().any(|sh| sh.is_server_for(language));
+            self.handles.retain(|sh| !sh.is_server_for(language));
             self.disabled_languages.insert(language.to_string());
             shared.shutdown(language);
             return found;
@@ -1997,9 +2115,7 @@ impl LspManager {
         let mut found = false;
         let mut i = 0;
         while i < self.handles.len() {
-            if !self.handles[i].handle.scope().is_universal()
-                && self.handles[i].handle.scope().accepts(language)
-            {
+            if self.handles[i].is_server_for(language) {
                 let sh = self.handles.remove(i);
                 tracing::info!(
                     "Shutting down LSP server '{}' for {} (disabled until manual restart)",

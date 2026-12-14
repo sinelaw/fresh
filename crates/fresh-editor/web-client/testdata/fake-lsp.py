@@ -12,6 +12,9 @@ time, and lets a test drive it through `workspace/executeCommand`:
   fake.received [method]       the params of every notification of `method`
                                it was sent, in order
   fake.text [uri]              the document's text as it holds it
+  fake.forget [uri]            drop the document, as a client that lost a
+                               change leaves it: its copy is gone until the
+                               client sends the whole text again
 
 Its capabilities are the defaults below, with the JSON object given as its
 first argument merged over them (a capability set to null is left out).
@@ -41,7 +44,8 @@ CAPABILITIES = {
                                "full": True},
     "diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False},
     "executeCommandProvider": {
-        "commands": ["fake.apply", "fake.request", "fake.notify", "fake.received", "fake.text"]
+        "commands": ["fake.apply", "fake.request", "fake.notify", "fake.received", "fake.text",
+                     "fake.forget"]
     },
 }
 
@@ -298,6 +302,9 @@ def answer(method, p):
             return [n["params"] for n in received if n["method"] == args[0]]
         if cmd == "fake.text":
             return docs.get(args[0])
+        if cmd == "fake.forget":
+            docs.pop(args[0], None)
+            return None
     return None
 
 

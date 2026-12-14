@@ -5102,10 +5102,12 @@ impl Window {
         if changes.is_empty() {
             return false;
         }
-        // The workspace server tells its servers of its document's edits;
-        // the diagnostics and hints of the edited text are asked for here,
-        // as below.
-        if self.lsp_synced_by_server(buffer_id) {
+        // The workspace server tells its servers of its document's edits, but
+        // the diagnostics and hints of the edited text are asked for here, as
+        // below; the send itself goes on for the servers this editor is the
+        // one to tell ([`ServerHandle::told_from_here`], #3970).
+        let workspace_synced = self.lsp_synced_by_server(buffer_id);
+        if workspace_synced {
             self.scheduled_diagnostic_pull = Some((
                 buffer_id,
                 std::time::Instant::now() + std::time::Duration::from_millis(1000),
@@ -5117,7 +5119,13 @@ impl Window {
                         + std::time::Duration::from_millis(INLAY_HINTS_DEBOUNCE_MS),
                 ));
             }
-            return false;
+            let has_own = self
+                .buffers
+                .get(&buffer_id)
+                .is_some_and(|state| self.lsp.has_own_handles(&state.language));
+            if !has_own {
+                return false;
+            }
         }
 
         let metadata = match self.buffer_metadata.get(&buffer_id) {
@@ -5185,6 +5193,9 @@ impl Window {
             };
             lsp.get_handles(&language)
                 .into_iter()
+                // A workspace server's own servers are opened with the
+                // document there, not from here (#3970).
+                .filter(|sh| sh.told_from_here(workspace_synced))
                 .filter(|sh| !metadata.lsp_opened_with.contains(&sh.handle.id()))
                 .map(|sh| (sh.name.clone(), sh.handle.id()))
                 .collect()
@@ -5253,24 +5264,20 @@ impl Window {
         // should be sent is decided by `sync_policy`; assembling the whole
         // buffer is only worth it if some server is actually going to be sent
         // it (#3038).
-        use crate::services::lsp::sync_policy::{decide_change_to_send, ChangeToSend, SyncState};
-        let sync_state =
-            |sh: &crate::services::lsp::manager::ServerHandle, text_available| SyncState {
-                server_sync: sh.capabilities.text_document_sync,
-                desynced: sh.handle.needs_full_resync(&path_for_resync),
-                has_capacity: sh.handle.has_command_capacity(),
-                text_available,
-                resync_only: resync_only.is_some(),
-            };
+        use crate::services::lsp::sync_policy::ChangeToSend;
+        let change_to_send = |sh: &crate::services::lsp::manager::ServerHandle, text_available| {
+            sh.change_to_send(&path_for_resync, text_available, resync_only.is_some())
+        };
         let targeted = |sh: &crate::services::lsp::manager::ServerHandle| {
-            resync_only.is_none_or(|ids| ids.contains(&sh.handle.id()))
+            sh.told_from_here(workspace_synced)
+                && resync_only.is_none_or(|ids| ids.contains(&sh.handle.id()))
         };
         let resync_text = self
             .lsp
             .get_handles(&language)
             .iter()
             .filter(|sh| targeted(sh))
-            .any(|sh| decide_change_to_send(sync_state(sh, true)) == ChangeToSend::FullText)
+            .any(|sh| change_to_send(sh, true) == ChangeToSend::FullText)
             .then(|| {
                 self.buffers
                     .get(&buffer_id)
@@ -5284,7 +5291,7 @@ impl Window {
             if !targeted(sh) {
                 continue;
             }
-            let outgoing = match decide_change_to_send(sync_state(sh, resync_text.is_some())) {
+            let outgoing = match change_to_send(sh, resync_text.is_some()) {
                 ChangeToSend::FullText => {
                     if sh.handle.needs_full_resync(&path_for_resync) {
                         tracing::info!(
@@ -5355,11 +5362,16 @@ impl Window {
     /// sends a `didOpen` the task discards as a duplicate and the stale copy
     /// survives the reopen. `didClose` is what makes the task forget the
     /// version, so the next open is accepted (#3038).
-    pub(crate) fn notify_lsp_buffer_closed(&mut self, buffer_id: BufferId) {
-        // The workspace server closes its document there when it goes.
-        if self.lsp_synced_by_server(buffer_id) {
-            return;
-        }
+    ///
+    /// `workspace_synced` is whether a workspace server was keeping this
+    /// buffer's document in step ([`ServerHandle::told_from_here`]), which
+    /// the caller has to answer before it releases the document there — by
+    /// the time this runs, the buffer is no longer one of that server's.
+    /// Closing its servers from here takes the document away from every
+    /// other client still editing it: the client forgets the version, and
+    /// every later change for it is discarded as a document that was never
+    /// opened (#3970).
+    pub(crate) fn notify_lsp_buffer_closed(&mut self, buffer_id: BufferId, workspace_synced: bool) {
         let Some(metadata) = self.buffer_metadata.get(&buffer_id) else {
             return;
         };
@@ -5372,6 +5384,9 @@ impl Window {
         let opened_with: Vec<u64> = metadata.lsp_opened_with.iter().copied().collect();
 
         for sh in self.lsp.all_handles_mut() {
+            if !sh.told_from_here(workspace_synced) {
+                continue;
+            }
             if !opened_with.contains(&sh.handle.id()) {
                 continue;
             }

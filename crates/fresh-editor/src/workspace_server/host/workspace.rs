@@ -224,6 +224,13 @@ impl Workspace {
                             s.pull_language(lang);
                         }
                     }
+                    // Its copy of a document has diverged: send it again,
+                    // whole, while the document is still open here.
+                    lsp::ServerEvent::Desynced(uri) => {
+                        if let Some(s) = weak.upgrade() {
+                            s.lsp_resync(lang, uri);
+                        }
+                    }
                     // Its viewers stop asking it (it stays failed until
                     // restarted; `lsp.status` says why).
                     lsp::ServerEvent::Ended => room.broadcast(&json!({
@@ -1523,9 +1530,16 @@ impl Workspace {
                     json!({"range": {"start": {"line": sl, "character": sc}, "end": {"line": el, "character": ec}}, "text": text})
                 })
                 .collect();
-            server.notify(
-                "textDocument/didChange",
+            // Assembled only for a server that needs the whole document
+            // (one that asked for full sync, or one to be resynced): the
+            // common incremental case pays nothing (#3970).
+            let full_text = server
+                .needs_full_text(&uri)
+                .then(|| d.full_text().ok())
+                .flatten();
+            server.notify_change(
                 json!({"textDocument": {"uri": uri, "version": d.version}, "contentChanges": changes}),
+                full_text,
             );
             if server.offers_method("textDocument/diagnostic") {
                 self.pull_soon(d.id, d.version);
@@ -2275,6 +2289,43 @@ impl Workspace {
             self.pull_from(server, uri, d.version);
         }
         Ok(())
+    }
+
+    /// Send `language`'s servers the whole text of the document at `path`
+    /// again, for the ones whose copy of it has diverged
+    /// ([`lsp::ServerEvent::Desynced`]).
+    ///
+    /// A document that is no longer open here has nothing to send: the
+    /// client's own repair closes it on the server instead.
+    fn lsp_resync(&self, language: &str, uri: &str) {
+        let Some(server) = self.lsp.running(language) else {
+            return;
+        };
+        let mut docs = self.docs.lock().unwrap();
+        // By the URI, which is how the document is named here: the server's
+        // own name for it is neither an OS path on every platform nor this
+        // host's path for a remote workspace.
+        let Some(id) = docs.by_uri(uri) else {
+            return;
+        };
+        let Ok(d) = docs.get(id) else {
+            return;
+        };
+        if d.buffer.is_large_file() || d.buffer.is_binary() {
+            return;
+        }
+        let (Some(uri), Ok(text)) = (d.uri(), d.full_text()) else {
+            return;
+        };
+        tracing::info!(
+            "Sending the whole text of {} to the {} language server again: its copy diverged",
+            uri,
+            language
+        );
+        server.resync(
+            json!({"textDocument": {"uri": uri, "version": d.version}, "contentChanges": []}),
+            text,
+        );
     }
 
     fn lsp_close(&self, d: &docs::Doc) {
@@ -3987,6 +4038,170 @@ mod tests {
             json!(["client/unregisterCapability", unreg]),
         );
         assert!(!offered(&mut rx));
+    }
+
+    /// #3970: a server that declares `textDocumentSync.change = 1` reads a
+    /// change's `text` as the whole new document, so the ranges the edit log
+    /// sequences cannot be sent to it — the whole text has to be. It was
+    /// being sent neither: the client dropped the ranges as unsendable and
+    /// nothing replaced them, leaving the server on the text `didOpen`
+    /// carried for the rest of the session.
+    #[test]
+    fn a_full_sync_server_is_sent_the_whole_document_for_an_edit() {
+        let (_dir, orch, s) = app(true);
+        let root = s.ws.root.clone();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        let uri = |f: &str| path_to_file_uri(&root.join(f)).unwrap();
+        let caps = json!({"textDocumentSync": {"openClose": true, "change": 1, "save": true}});
+        let (c, mut rx) = client(&orch);
+        // A page working in the workspace, so its events reach this client.
+        orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        assert!(s.lsp.start("python", &fake_lsp(caps)).is_some());
+        // Its `initialize` answer has been read here once what it offers is
+        // known, so the edits below are shaped against the sync kind it
+        // declared rather than against the default assumed until then.
+        let offers = event(&mut rx, "lsp.status", Duration::from_secs(10)).unwrap();
+        assert!(
+            !offers["status"]["python"]["offers"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+            "{offers}"
+        );
+        let a = orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap()["doc"]
+            .as_u64()
+            .unwrap();
+
+        // Two edits, so a server left holding the text of the first would
+        // be caught as well as one left holding the opened text. Both are
+        // notifications on the one stream the request below travels, so the
+        // server has applied them by the time it answers.
+        for (base, text) in [(0u64, "# "), (1, "a\n")] {
+            orch.ask(
+                &c,
+                "doc.edit",
+                &json!({"doc": a, "base": base, "ops": [{"t": "ins", "pos": 0, "text": [text]}]}),
+            )
+            .unwrap();
+        }
+        let held = fake_command(&orch, &c, "fake.text", json!([uri("a.py")]));
+        assert_eq!(
+            held,
+            json!("a\n# x = 1\n"),
+            "the server's copy must be the document, not the text it was opened with"
+        );
+        assert_eq!(
+            s.docs.lock().unwrap().get(a).unwrap().full_text().unwrap(),
+            "a\n# x = 1\n"
+        );
+    }
+
+    /// #3970: an edit made before a server's `initialize` answer has been
+    /// read here is shaped for the kind it is assumed to take until then —
+    /// ranges. A full-sync server's client drops those and records that its
+    /// copy has diverged, and the next edit has to replace the whole text, or
+    /// the server is left behind for as long as the session lasts. Nothing
+    /// waits for the answer here: the edit the user typed is not held up for
+    /// a server that may never answer at all.
+    #[test]
+    fn a_full_sync_server_left_behind_by_an_early_edit_catches_up() {
+        let (_dir, orch, s) = app(true);
+        let root = s.ws.root.clone();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        let uri = |f: &str| path_to_file_uri(&root.join(f)).unwrap();
+        let caps = json!({"textDocumentSync": {"openClose": true, "change": 1, "save": true}});
+        let (c, _rx) = client(&orch);
+        assert!(s.lsp.start("python", &fake_lsp(caps)).is_some());
+        // Deliberately not waiting for what it offers: this is the edit that
+        // goes out before its answer has been read.
+        let a = orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap()["doc"]
+            .as_u64()
+            .unwrap();
+        let edit = |base: u64, text: &str| {
+            orch.ask(
+                &c,
+                "doc.edit",
+                &json!({"doc": a, "base": base, "ops": [{"t": "ins", "pos": 0, "text": [text]}]}),
+            )
+            .unwrap();
+        };
+        let held = || fake_command(&orch, &c, "fake.text", json!([uri("a.py")]));
+
+        edit(0, "# ");
+        // A request travels the same stream as the notifications, so its
+        // answer means the server has worked through everything sent before
+        // it — including the change its client may have had to drop.
+        held();
+        edit(1, "a\n");
+        assert_eq!(
+            held(),
+            json!("a\n# x = 1\n"),
+            "the server's copy must catch up with the document"
+        );
+    }
+
+    /// #3038/#3970: the client's queue to a server is bounded, so a server
+    /// that stops reading its stdin backs it up until a change cannot be
+    /// queued. That change carries ranges, so losing it leaves the server's
+    /// copy diverged from the document for the rest of its life — and while
+    /// it is diverged the editor discards that server's diagnostics. The
+    /// editor's own repair pass covers the servers it holds itself, so a
+    /// document shared through a workspace server needs this one: without it
+    /// the divergence waits for the next edit, and a user who stops typing
+    /// after the burst waits for ever.
+    ///
+    /// The drop itself is the client's and is covered where that queue is
+    /// filled for real (`e2e::lsp_dropped_change_desync`, and
+    /// `async_handler`'s own tests); what is under test here is that the
+    /// workspace server puts the divergence right on its own, with no
+    /// further edit. So the state a drop leaves is set directly: the flag on
+    /// the client's handle, and a server that has lost the document.
+    #[test]
+    fn a_diverged_document_is_sent_again_without_another_edit() {
+        let (_dir, orch, s) = app(true);
+        let root = s.ws.root.clone();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        let uri = |f: &str| path_to_file_uri(&root.join(f)).unwrap();
+        let (c, mut rx) = client(&orch);
+        orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        assert!(s.lsp.start("python", &fake_lsp(json!({}))).is_some());
+        assert!(event(&mut rx, "lsp.status", Duration::from_secs(10)).is_some());
+        let a = orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap()["doc"]
+            .as_u64()
+            .unwrap();
+        orch.ask(
+            &c,
+            "doc.edit",
+            &json!({"doc": a, "base": 0, "ops": [{"t": "ins", "pos": 0, "text": ["# "]}]}),
+        )
+        .unwrap();
+        let want = json!("# x = 1\n");
+        assert_eq!(
+            fake_command(&orch, &c, "fake.text", json!([uri("a.py")])),
+            want
+        );
+
+        // What a dropped change leaves: the server without the document, and
+        // the client holding a note that its copy has to be replaced.
+        fake_command(&orch, &c, "fake.forget", json!([uri("a.py")]));
+        assert_eq!(
+            fake_command(&orch, &c, "fake.text", json!([uri("a.py")])),
+            Value::Null
+        );
+        assert!(s.lsp.mark_desynced("python", &uri("a.py").parse().unwrap()));
+
+        // No further edit, and no save: the repair pass is the only thing
+        // that can put this right.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if fake_command(&orch, &c, "fake.text", json!([uri("a.py")])) == want {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the server's copy was never sent to it again"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]

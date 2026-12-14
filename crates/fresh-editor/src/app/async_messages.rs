@@ -1227,18 +1227,17 @@ impl Editor {
                     .lsp()
                     .as_ref()
                     .and_then(|lsp| lsp.server_scope(&server_name_ref).cloned());
+                use crate::services::lsp::manager::LanguageScope;
                 match scope {
-                    Some(scope) if scope.is_universal() => {
+                    Some(LanguageScope::Universal) => {
                         let languages: Vec<String> =
                             self.buffers().languages().into_iter().collect();
                         for lang in languages {
                             self.reopen_buffers_for_language(&lang);
                         }
                     }
-                    Some(scope) => {
-                        for lang in scope.languages() {
-                            self.reopen_buffers_for_language(lang);
-                        }
+                    Some(LanguageScope::Language(lang)) => {
+                        self.reopen_buffers_for_language(&lang);
                     }
                     None => {
                         // Per-language server — language comes from the status message

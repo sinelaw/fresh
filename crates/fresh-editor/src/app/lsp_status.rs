@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::types::LspProgressInfo;
 use crate::services::async_bridge::LspServerStatus;
+use crate::services::lsp::manager::UNIVERSAL_LABEL;
 use crate::types::LspLanguageConfig;
 use crate::view::ui::status_bar::LspIndicatorState;
 
@@ -44,6 +45,30 @@ fn centered(s: &str) -> String {
         out.push(' ');
     }
     out
+}
+
+/// Whether a server whose status is reported under the language key
+/// `reported` serves a buffer of `current` language.
+///
+/// A universal server (`universal_lsp`) serves every language and has none
+/// of its own, so it reports under [`UNIVERSAL_LABEL`] rather than under any
+/// one language. Without this, a buffer whose only running server is a
+/// universal one read as having none — the indicator said `LSP (off)` while
+/// the server was up and serving it (#3970).
+fn serves(reported: &str, current: &str) -> bool {
+    reported == current || reported == UNIVERSAL_LABEL
+}
+
+/// Whether a server reported under `reported` is one whose trouble is this
+/// buffer's trouble.
+///
+/// Its own language's servers always are. A universal server is only where
+/// the buffer's language has nothing of its own running: it serves every
+/// buffer in the session, so one misconfigured `universal_lsp` entry would
+/// otherwise paint every file `LSP (error)` over a language server that is
+/// working perfectly well (#3970).
+fn speaks_for(reported: &str, current: &str, own_language_running: bool) -> bool {
+    reported == current || (!own_language_running && reported == UNIVERSAL_LABEL)
 }
 
 /// Compose the LSP segment of the status bar for a given buffer language.
@@ -85,11 +110,19 @@ pub(crate) fn compose_lsp_status(
     //    also show "LSP (n/a)" since `handle_stop_lsp_server` marks
     //    every buffer disabled — but in that case the "LSP (off)" pill
     //    (configured, not running) is the more informative signal.
-    let language_has_running_server = lsp_server_statuses.iter().any(|((lang, _), status)| {
+    let own_language_running = lsp_server_statuses.iter().any(|((lang, _), status)| {
         lang == current_language && !matches!(status, LspServerStatus::Shutdown)
     });
+    let speaks_for_buffer =
+        |reported: &str| speaks_for(reported, current_language, own_language_running);
+    // Asked twice below: once for the "LSP (n/a)" reading, which only makes
+    // sense while something is running, and once as the "LSP (on)" reading
+    // itself. The two have to agree.
+    let has_running = lsp_server_statuses.iter().any(|((lang, _), status)| {
+        serves(lang, current_language) && !matches!(status, LspServerStatus::Shutdown)
+    });
     if buffer_lsp_disabled_reason.is_some()
-        && language_has_running_server
+        && has_running
         && lsp_config
             .get(current_language)
             .is_some_and(|cfg| cfg.as_slice().iter().any(|c| !c.command.is_empty()))
@@ -106,7 +139,7 @@ pub(crate) fn compose_lsp_status(
     //    the live progress text (see `show_lsp_status_popup`).
     if lsp_progress
         .values()
-        .any(|info| info.language == current_language)
+        .any(|info| speaks_for_buffer(&info.language))
     {
         const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
         // ~100ms per frame.  Using SystemTime (not Instant) keeps this a
@@ -128,7 +161,7 @@ pub(crate) fn compose_lsp_status(
     //    so the indicator surfaces trouble even when another server is fine.
     let has_error = lsp_server_statuses
         .iter()
-        .any(|((lang, _), status)| lang == current_language && *status == LspServerStatus::Error);
+        .any(|((lang, _), status)| speaks_for_buffer(lang) && *status == LspServerStatus::Error);
     if has_error {
         return (centered("LSP (error)"), LspIndicatorState::Error);
     }
@@ -137,7 +170,7 @@ pub(crate) fn compose_lsp_status(
     //     lie while every request expires after 30s (issue #2197), so the
     //     indicator says so and takes a warning colour.
     let has_unresponsive = lsp_server_statuses.iter().any(|((lang, _), status)| {
-        lang == current_language && *status == LspServerStatus::Unresponsive
+        speaks_for_buffer(lang) && *status == LspServerStatus::Unresponsive
     });
     if has_unresponsive {
         return (centered("LSP (stuck)"), LspIndicatorState::Warning);
@@ -146,9 +179,6 @@ pub(crate) fn compose_lsp_status(
     // 3. At least one running (non-Shutdown) server for this language.
     //    Starting/Initializing also counts as "on" — the user has opted in
     //    and it's making progress.
-    let has_running = lsp_server_statuses.iter().any(|((lang, _), status)| {
-        lang == current_language && !matches!(status, LspServerStatus::Shutdown)
-    });
     if has_running {
         return (centered("LSP (on)"), LspIndicatorState::On);
     }
@@ -267,6 +297,82 @@ mod tests {
         );
         assert!(text.contains("LSP (off)"));
         assert_eq!(state, LspIndicatorState::Off);
+    }
+
+    /// #3970: a universal server (`universal_lsp`) serves every language, so
+    /// its status is reported under its own label and not under any one
+    /// language. The indicator read `LSP (off)` for a buffer whose only
+    /// running server was that one — and `LSP (off)` is what the user is
+    /// offered a "start it" popup from, for a server that is already up.
+    #[test]
+    fn on_when_only_a_universal_server_runs() {
+        let (text, state) = compose_lsp_status(
+            "markdown",
+            None,
+            &HashMap::new(),
+            &status(UNIVERSAL_LABEL, "codebook-lsp", LspServerStatus::Running),
+            &configured_for("markdown", "marksman"),
+            &HashSet::new(),
+            true,
+        );
+        assert!(text.contains("LSP (on)"), "got {text:?}");
+        assert_eq!(state, LspIndicatorState::On);
+    }
+
+    /// Trouble with a universal server belongs to the buffers it is the only
+    /// server for, the same way its being up does.
+    #[test]
+    fn a_universal_server_in_trouble_is_reported_where_it_is_the_only_server() {
+        for (server_status, expected, state) in [
+            (
+                LspServerStatus::Error,
+                "LSP (error)",
+                LspIndicatorState::Error,
+            ),
+            (
+                LspServerStatus::Unresponsive,
+                "LSP (stuck)",
+                LspIndicatorState::Warning,
+            ),
+        ] {
+            let (text, got) = compose_lsp_status(
+                "markdown",
+                None,
+                &HashMap::new(),
+                &status(UNIVERSAL_LABEL, "codebook-lsp", server_status),
+                &configured_for("markdown", "marksman"),
+                &HashSet::new(),
+                true,
+            );
+            assert!(text.contains(expected), "got {text:?}");
+            assert_eq!(got, state);
+        }
+    }
+
+    /// A universal server serves every buffer in the session, so its trouble
+    /// must not paint over a language server that is working: one broken
+    /// `universal_lsp` entry would otherwise read as `LSP (error)` on every
+    /// file in the editor.
+    #[test]
+    fn a_universal_server_in_trouble_does_not_mask_a_working_language_server() {
+        for server_status in [LspServerStatus::Error, LspServerStatus::Unresponsive] {
+            let mut statuses = status("rust", "rust-analyzer", LspServerStatus::Running);
+            statuses.insert(
+                (UNIVERSAL_LABEL.to_string(), "codebook-lsp".to_string()),
+                server_status,
+            );
+            let (text, state) = compose_lsp_status(
+                "rust",
+                None,
+                &HashMap::new(),
+                &statuses,
+                &configured_for("rust", "rust-analyzer"),
+                &HashSet::new(),
+                true,
+            );
+            assert!(text.contains("LSP (on)"), "got {text:?}");
+            assert_eq!(state, LspIndicatorState::On);
+        }
     }
 
     /// Issue #2197: a server that stopped answering requests must not keep

@@ -596,62 +596,68 @@ impl Editor {
         uri: &crate::app::types::LspUri,
         language: &str,
     ) -> Option<()> {
+        let workspace_synced = self.active_window().lsp_synced_by_server(buffer_id);
         let lsp = self.lsp_mut()?;
-        let handle_ids: Vec<u64> = lsp
+        let handles: Vec<(u64, bool)> = lsp
             .get_handles(language)
             .iter()
-            .map(|sh| sh.handle.id())
+            .map(|sh| (sh.handle.id(), sh.told_from_here(workspace_synced)))
             .collect();
 
-        let needs_open: Vec<u64> = {
+        // A workspace server opened the document with its own servers
+        // already, so those are recorded as opened without being opened from
+        // here. Only those, though: recording one of this editor's own that
+        // way leaves the document invisible to it for good — the client
+        // discards every later change for a document it was never told
+        // about, and nothing clears the record to try again (#3970).
+        let (needs_open, theirs): (Vec<u64>, Vec<u64>) = {
             let metadata = self.active_window().buffer_metadata.get(&buffer_id)?;
-            handle_ids
-                .iter()
-                .filter(|id| !metadata.lsp_opened_with.contains(id))
-                .copied()
-                .collect()
+            let (ours, theirs): (Vec<_>, Vec<_>) = handles
+                .into_iter()
+                .filter(|(id, _)| !metadata.lsp_opened_with.contains(id))
+                .partition(|(_, told_from_here)| *told_from_here);
+            let ids = |hs: Vec<(u64, bool)>| hs.into_iter().map(|(id, _)| id).collect();
+            (ids(ours), ids(theirs))
         };
-
-        // The workspace server opened it with its servers already.
-        if !needs_open.is_empty() && self.active_window().lsp_synced_by_server(buffer_id) {
+        if !theirs.is_empty() {
             let metadata = self
                 .active_window_mut()
                 .buffer_metadata
                 .get_mut(&buffer_id)?;
-            metadata.lsp_opened_with.extend(needs_open);
+            metadata.lsp_opened_with.extend(theirs);
+        }
+        if needs_open.is_empty() {
             return Some(());
         }
 
-        if !needs_open.is_empty() {
-            let text = self
-                .windows
-                .get(&self.active_window)
-                .map(|w| &w.buffers)
-                .expect("active window present")
-                .get(&buffer_id)?
-                .buffer
-                .to_string()?;
-            let active_id = self.active_window.clone();
-            let __win = self.windows.get_mut(&active_id)?;
-            let lsp = &mut __win.lsp;
-            for sh in lsp.get_handles_mut(language) {
-                if needs_open.contains(&sh.handle.id()) {
-                    if let Err(e) =
-                        sh.handle
-                            .did_open(uri.as_uri().clone(), text.clone(), language.to_string())
-                    {
-                        tracing::warn!("Failed to send didOpen to '{}': {}", sh.name, e);
-                        continue;
-                    }
-                    let metadata = __win.buffer_metadata.get_mut(&buffer_id)?;
-                    metadata.lsp_opened_with.insert(sh.handle.id());
-                    tracing::debug!(
-                        "Sent didOpen for {} to LSP handle '{}' (language: {})",
-                        uri.as_str(),
-                        sh.name,
-                        language
-                    );
+        let text = self
+            .windows
+            .get(&self.active_window)
+            .map(|w| &w.buffers)
+            .expect("active window present")
+            .get(&buffer_id)?
+            .buffer
+            .to_string()?;
+        let active_id = self.active_window.clone();
+        let __win = self.windows.get_mut(&active_id)?;
+        let lsp = &mut __win.lsp;
+        for sh in lsp.get_handles_mut(language) {
+            if needs_open.contains(&sh.handle.id()) {
+                if let Err(e) =
+                    sh.handle
+                        .did_open(uri.as_uri().clone(), text.clone(), language.to_string())
+                {
+                    tracing::warn!("Failed to send didOpen to '{}': {}", sh.name, e);
+                    continue;
                 }
+                let metadata = __win.buffer_metadata.get_mut(&buffer_id)?;
+                metadata.lsp_opened_with.insert(sh.handle.id());
+                tracing::debug!(
+                    "Sent didOpen for {} to LSP handle '{}' (language: {})",
+                    uri.as_str(),
+                    sh.name,
+                    language
+                );
             }
         }
 

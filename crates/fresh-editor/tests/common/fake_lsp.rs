@@ -3068,15 +3068,51 @@ impl Drop for FakeLspServer {
 // inferring it from the diagnostics on screen (#3258).
 // ===================================================================
 
+/// How the document-tracking server below is to behave. The defaults are a
+/// plain incremental server that answers nothing of its own.
+#[derive(Default)]
+pub struct DocumentTracking<'a> {
+    /// The `textDocumentSync.change` kind it declares: 1 (the whole document
+    /// for every change) or 2 (ranges). Incremental by default.
+    pub sync: Option<u8>,
+    /// Declare `hoverProvider` and answer `textDocument/hover` with this,
+    /// which is how a test tells one server's answers from another's.
+    pub hover: Option<&'a str>,
+    /// Publish one error for the document while its own copy of it contains
+    /// this text, and none while it does not. A test can then see "the
+    /// server was told" in the editor's error indicator.
+    pub error_on: Option<&'a str>,
+}
+
+impl DocumentTracking<'_> {
+    /// The arguments [`write_document_tracking_server`]'s script reads these
+    /// from, for the `args` of an `LspServerConfig` that runs it.
+    pub fn args(&self, log_file: &std::path::Path) -> Vec<String> {
+        vec![
+            log_file.to_string_lossy().to_string(),
+            self.sync.unwrap_or(2).to_string(),
+            self.hover.unwrap_or_default().to_string(),
+            self.error_on.unwrap_or_default().to_string(),
+        ]
+    }
+}
+
 /// A fake LSP server that keeps its own copy of the document and logs it as
-/// `DOC <json-encoded text>` after each notification it applies.
+/// `DOC <json-encoded text>` after each notification it applies. It also
+/// logs `DIDOPEN` and `DIDCLOSE` on their own lines, so a test can count the
+/// notifications a document's lifetime should produce, and `DIDSAVE <uri>
+/// <json-encoded text>` for what a save handed it.
 ///
-/// Arguments: `<log>`.
+/// Arguments: `<log> [sync] [hover] [error-on]`, as
+/// [`DocumentTracking::args`] writes them.
 pub fn write_document_tracking_server(dir: &std::path::Path) -> std::path::PathBuf {
     let script = r#"#!/usr/bin/env python3
 import sys, os, json
 
 LOG = sys.argv[1]
+SYNC = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else 2
+HOVER = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+ERROR_ON = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else None
 fin = os.fdopen(sys.stdin.fileno(), "rb", 0)
 fout = os.fdopen(sys.stdout.fileno(), "wb", 0)
 
@@ -3132,6 +3168,22 @@ def apply_change(text, change):
     return text[:start] + change["text"] + text[end:]
 
 
+def track(uri):
+    # What it now holds, and — when a test asked for one — an error for as
+    # long as its copy contains the text that test types.
+    text = docs.get(uri, "")
+    log("DOC " + json.dumps(text))
+    if ERROR_ON is None:
+        return
+    items = []
+    if ERROR_ON in text:
+        items = [{"range": {"start": {"line": 0, "character": 0},
+                            "end": {"line": 0, "character": 1}},
+                  "severity": 1, "message": "error"}]
+    send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+          "params": {"uri": uri, "diagnostics": items}})
+
+
 while True:
     msg = read_message()
     if msg is None:
@@ -3140,8 +3192,15 @@ while True:
     params = msg.get("params") or {}
 
     if method == "initialize":
+        caps = {"textDocumentSync": {"change": SYNC, "openClose": True,
+                                     "save": {"includeText": True}}}
+        if HOVER is not None:
+            caps["hoverProvider"] = True
         send({"jsonrpc": "2.0", "id": msg.get("id"),
-              "result": {"capabilities": {"textDocumentSync": 2}}})
+              "result": {"capabilities": caps}})
+    elif method == "textDocument/hover":
+        send({"jsonrpc": "2.0", "id": msg.get("id"),
+              "result": {"contents": {"kind": "plaintext", "value": HOVER}}})
     elif method == "shutdown":
         send({"jsonrpc": "2.0", "id": msg.get("id"), "result": None})
     elif method == "exit":
@@ -3149,7 +3208,8 @@ while True:
     elif method == "textDocument/didOpen":
         doc = params["textDocument"]
         docs[doc["uri"]] = doc["text"]
-        log("DOC " + json.dumps(docs[doc["uri"]]))
+        log("DIDOPEN")
+        track(doc["uri"])
     elif method == "textDocument/didChange":
         doc = params["textDocument"]
         uri = doc["uri"]
@@ -3157,10 +3217,12 @@ while True:
         for change in params.get("contentChanges", []):
             text = apply_change(text, change)
         docs[uri] = text
-        log("DOC " + json.dumps(text))
+        track(uri)
     elif method == "textDocument/didSave":
         doc = params["textDocument"]
         log("DIDSAVE %s %s" % (doc["uri"], json.dumps(params.get("text"))))
+    elif method == "textDocument/didClose":
+        log("DIDCLOSE")
     elif msg.get("id") is not None:
         send({"jsonrpc": "2.0", "id": msg["id"], "result": None})
 "#;

@@ -144,8 +144,15 @@ pub enum AsyncMessage {
     /// LSP server initialized successfully
     LspInitialized {
         language: String,
-        /// Name of the specific server (for per-server capability tracking)
+        /// Name of the specific server (for status and logging)
         server_name: String,
+        /// The client handle that answered, as [`crate::services::lsp::async_handler::LspHandle::id`]
+        /// reports it. Which server these capabilities belong to is settled
+        /// by this and not by the name: two servers started from one command
+        /// share a display name, and the summary went to whichever of them
+        /// came first in the manager, leaving the other with no capabilities
+        /// at all for the rest of the session (#3970).
+        handle_id: u64,
         /// Capabilities reported by this server
         capabilities: crate::services::lsp::manager::ServerCapabilitySummary,
     },
@@ -820,6 +827,7 @@ mod tests {
         // Send a message
         sender
             .send(AsyncMessage::LspInitialized {
+                handle_id: 0,
                 language: "rust".to_string(),
                 server_name: "test".to_string(),
                 capabilities: Default::default(),
@@ -851,6 +859,7 @@ mod tests {
         // Send multiple messages
         sender
             .send(AsyncMessage::LspInitialized {
+                handle_id: 0,
                 language: "rust".to_string(),
                 server_name: "test".to_string(),
                 capabilities: Default::default(),
@@ -858,6 +867,7 @@ mod tests {
             .unwrap();
         sender
             .send(AsyncMessage::LspInitialized {
+                handle_id: 0,
                 language: "typescript".to_string(),
                 server_name: "test".to_string(),
                 capabilities: Default::default(),
@@ -887,6 +897,7 @@ mod tests {
         // Both senders work
         sender1
             .send(AsyncMessage::LspInitialized {
+                handle_id: 0,
                 language: "rust".to_string(),
                 server_name: "test".to_string(),
                 capabilities: Default::default(),
@@ -894,6 +905,7 @@ mod tests {
             .unwrap();
         sender2
             .send(AsyncMessage::LspInitialized {
+                handle_id: 0,
                 language: "typescript".to_string(),
                 server_name: "test".to_string(),
                 capabilities: Default::default(),
@@ -996,6 +1008,7 @@ mod tests {
         // Send via original bridge's sender
         sender
             .send(AsyncMessage::LspInitialized {
+                handle_id: 0,
                 language: "rust".to_string(),
                 server_name: "test".to_string(),
                 capabilities: Default::default(),
@@ -1014,6 +1027,7 @@ mod tests {
 
         sender
             .send(AsyncMessage::LspInitialized {
+                handle_id: 0,
                 language: "rust".to_string(),
                 server_name: "test".to_string(),
                 capabilities: Default::default(),
@@ -1037,6 +1051,7 @@ mod tests {
         // Send messages in order
         sender
             .send(AsyncMessage::LspInitialized {
+                handle_id: 0,
                 language: "rust".to_string(),
                 server_name: "test".to_string(),
                 capabilities: Default::default(),
@@ -1044,6 +1059,7 @@ mod tests {
             .unwrap();
         sender
             .send(AsyncMessage::LspInitialized {
+                handle_id: 0,
                 language: "typescript".to_string(),
                 server_name: "test".to_string(),
                 capabilities: Default::default(),
@@ -1051,6 +1067,7 @@ mod tests {
             .unwrap();
         sender
             .send(AsyncMessage::LspInitialized {
+                handle_id: 0,
                 language: "python".to_string(),
                 server_name: "test".to_string(),
                 capabilities: Default::default(),

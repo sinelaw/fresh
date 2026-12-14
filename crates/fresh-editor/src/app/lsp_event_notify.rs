@@ -181,10 +181,9 @@ impl crate::app::window::Window {
 
     /// Notify LSP of a file save for a specific buffer
     pub(super) fn notify_lsp_save_buffer(&mut self, buffer_id: BufferId) {
-        // The workspace server tells its servers of its document's saves.
-        if self.lsp_synced_by_server(buffer_id) {
-            return;
-        }
+        // Only the servers this editor is the one to tell are sent the save
+        // below ([`ServerHandle::told_from_here`], #3970).
+        let workspace_synced = self.lsp_synced_by_server(buffer_id);
         // Check if LSP is enabled for this buffer
         let metadata = match self.buffer_metadata.get(&buffer_id) {
             Some(m) => m,
@@ -227,6 +226,14 @@ impl crate::app::window::Window {
         };
         let language = state.language.clone();
 
+        // Asked before the text is assembled below, which is the whole
+        // buffer: with nothing of this editor's own to tell, the workspace
+        // server has already told its servers and there is nothing here to
+        // build it for (#3970).
+        if workspace_synced && !self.lsp.has_own_handles(&language) {
+            return;
+        }
+
         // Get the full text to send with didSave
         let full_text = match state.buffer.to_string() {
             Some(t) => t,
@@ -255,6 +262,9 @@ impl crate::app::window::Window {
             // Broadcast didSave to all handles for this language
             let mut any_sent = false;
             for sh in lsp.get_handles_mut(&language) {
+                if !sh.told_from_here(workspace_synced) {
+                    continue;
+                }
                 if let Err(e) = sh
                     .handle
                     .did_save(uri.as_uri().clone(), Some(full_text.clone()))
@@ -267,6 +277,8 @@ impl crate::app::window::Window {
             if any_sent {
                 tracing::info!("Successfully sent didSave to LSP");
             } else {
+                // Not the workspace server's servers: those were ruled out
+                // above, with its own save, so this really is none.
                 tracing::warn!("notify_lsp_save: no LSP handles for {}", language);
             }
         }
