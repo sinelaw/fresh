@@ -2446,5 +2446,22 @@
   "action.bidi_toggle_control_markers": "Bidi: 制御文字マーカーを切り替え",
   "cmd.bidi_toggle_control_markers": "Bidi: 制御文字マーカーを切り替え",
   "cmd.bidi_toggle_control_markers_desc": "bidi 制御文字 (RLO、LRI、RLM...) を見えるマーカーとして表示します",
-  "status.bidi_control_markers": "bidi 制御文字マーカー: %{state}"
+  "status.bidi_control_markers": "bidi 制御文字マーカー: %{state}",
+  "action.bidi_reorder_auto": "Bidi: Freshが並べ替え、端末の並べ替えをオフ",
+  "action.bidi_reorder_editor": "Bidi: Freshが並べ替え",
+  "action.bidi_reorder_terminal": "Bidi: 端末が並べ替え",
+  "cmd.bidi_reorder_auto": "Bidi: 自動で並べ替え",
+  "cmd.bidi_reorder_auto_desc": "Freshが右から左のテキストを表示順に並べ、端末自身の並べ替えがそれを崩す場合はオフにします (mlterm、Konsole)",
+  "cmd.bidi_reorder_editor": "Bidi: Freshで並べ替え",
+  "cmd.bidi_reorder_editor_desc": "Freshが右から左のテキストを表示順に並べ、端末には標準の方法で行を書かれたとおりに表示するよう求めるだけです",
+  "cmd.bidi_reorder_terminal": "Bidi: 端末で並べ替え",
+  "cmd.bidi_reorder_terminal_desc": "自分で並べ替える端末のために、右から左のテキストを論理順のままにします",
+  "menu.view.bidi": "双方向テキスト",
+  "menu.view.bidi_auto": "自動",
+  "menu.view.bidi_editor": "Freshで並べ替え",
+  "menu.view.bidi_terminal": "端末で並べ替え",
+  "menu.view.bidi_rtl_ui": "右から左のUI",
+  "menu.view.bidi_paragraph": "段落方向を切り替え",
+  "menu.view.bidi_markers": "制御文字を表示",
+  "status.bidi_reordering": "双方向テキスト: %{mode}"
 }

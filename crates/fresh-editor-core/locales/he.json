@@ -2478,5 +2478,22 @@
   "settings.field.version": "גרסה",
   "settings.field.version_desc": "גרסת הפורמט של קובץ התצורה, לצורך העברה לפורמט חדש. אם חסרה, נחשבת לגרסה 0.",
   "settings.field.warnings.show_status_indicator": "הצגת מחוון מצב",
-  "settings.field.warnings.show_status_indicator_desc": "הצגת מחוון צבעוני בשורת המצב עבור שגיאות ואזהרות (ברירת מחדל: true)."
+  "settings.field.warnings.show_status_indicator_desc": "הצגת מחוון צבעוני בשורת המצב עבור שגיאות ואזהרות (ברירת מחדל: true).",
+  "action.bidi_reorder_auto": "דו-כיווני: Fresh מסדר, וכיבוי הסידור של המסוף",
+  "action.bidi_reorder_editor": "דו-כיווני: Fresh מסדר",
+  "action.bidi_reorder_terminal": "דו-כיווני: המסוף מסדר",
+  "cmd.bidi_reorder_auto": "דו-כיווני: סידור אוטומטי",
+  "cmd.bidi_reorder_auto_desc": "Fresh מסדר טקסט מימין לשמאל לסדר התצוגה ומכבה את הסידור של המסוף עצמו כשהוא היה מבטל אותו (mlterm, Konsole)",
+  "cmd.bidi_reorder_editor": "דו-כיווני: סידור על ידי Fresh",
+  "cmd.bidi_reorder_editor_desc": "Fresh מסדר טקסט מימין לשמאל לסדר התצוגה, ומבקש מהמסוף רק בדרך התקנית להציג שורות כפי שנכתבו",
+  "cmd.bidi_reorder_terminal": "דו-כיווני: סידור על ידי המסוף",
+  "cmd.bidi_reorder_terminal_desc": "השארת טקסט מימין לשמאל בסדר הלוגי עבור מסוף שמסדר אותו בעצמו",
+  "menu.view.bidi": "טקסט דו-כיווני",
+  "menu.view.bidi_auto": "אוטומטי",
+  "menu.view.bidi_editor": "סידור על ידי Fresh",
+  "menu.view.bidi_terminal": "סידור על ידי המסוף",
+  "menu.view.bidi_rtl_ui": "ממשק מימין לשמאל",
+  "menu.view.bidi_paragraph": "החלפת כיוון הפסקה",
+  "menu.view.bidi_markers": "הצגת תווי בקרה",
+  "status.bidi_reordering": "טקסט דו-כיווני: %{mode}"
 }

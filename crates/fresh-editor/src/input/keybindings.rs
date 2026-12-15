@@ -591,6 +591,14 @@ pub enum Action {
     BidiToggleUiDirection,
     BidiToggle,
     BidiToggleControlMarkers,
+    /// `editor.bidi_reordering`: Fresh reorders right-to-left text and
+    /// turns off a detected terminal's own reordering.
+    BidiReorderAuto,
+    /// `editor.bidi_reordering`: Fresh reorders, telling the terminal only
+    /// in the standard way.
+    BidiReorderEditor,
+    /// `editor.bidi_reordering`: the terminal reorders; Fresh does not.
+    BidiReorderTerminal,
     ToggleCurrentLineHighlight,
     ToggleOccurrenceHighlight,
     ToggleReadOnly,
@@ -1171,6 +1179,9 @@ impl Action {
             "bidi_toggle_ui_direction" => BidiToggleUiDirection,
             "bidi_toggle" => BidiToggle,
             "bidi_toggle_control_markers" => BidiToggleControlMarkers,
+            "bidi_reorder_auto" => BidiReorderAuto,
+            "bidi_reorder_editor" => BidiReorderEditor,
+            "bidi_reorder_terminal" => BidiReorderTerminal,
             "toggle_current_line_highlight" => ToggleCurrentLineHighlight,
             "toggle_occurrence_highlight" => ToggleOccurrenceHighlight,
             "toggle_read_only" => ToggleReadOnly,
@@ -3622,6 +3633,9 @@ impl KeybindingResolver {
             Action::BidiToggleUiDirection => t!("action.bidi_toggle_ui_direction"),
             Action::BidiToggle => t!("action.bidi_toggle"),
             Action::BidiToggleControlMarkers => t!("action.bidi_toggle_control_markers"),
+            Action::BidiReorderAuto => t!("action.bidi_reorder_auto"),
+            Action::BidiReorderEditor => t!("action.bidi_reorder_editor"),
+            Action::BidiReorderTerminal => t!("action.bidi_reorder_terminal"),
             Action::ToggleCurrentLineHighlight => t!("action.toggle_current_line_highlight"),
             Action::ToggleOccurrenceHighlight => t!("action.toggle_occurrence_highlight"),
             Action::ToggleReadOnly => t!("action.toggle_read_only"),

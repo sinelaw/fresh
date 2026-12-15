@@ -662,9 +662,16 @@ pub fn describe(m: &MenuModel<'_>) -> (MenuBar, Vec<DropdownLevel>) {
                     }
                     MenuItem::Separator { .. } => RowBody::Separator,
                     MenuItem::Submenu { label, .. } | MenuItem::DynamicSubmenu { label, .. } => {
+                        // The arrow points the way the submenu opens: to
+                        // the left in a right-to-left UI.
+                        let arrow = if fresh_core::bidi::ui_rtl() {
+                            "<  "
+                        } else {
+                            ">  "
+                        };
                         RowBody::Item {
                             text: format!(" {label}"),
-                            trail: ">  ".to_string(),
+                            trail: arrow.to_string(),
                         }
                     }
                     MenuItem::Label { info } => RowBody::Item {

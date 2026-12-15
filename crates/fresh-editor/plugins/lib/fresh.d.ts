@@ -4619,6 +4619,10 @@ interface FreshConfig {
 }
 declare namespace FreshConfig {
 	/**
+	* Who puts right-to-left and mixed text in display order.
+	*/
+type BidiReordering = "auto" | "editor" | "terminal";
+	/**
 	* Which clipboard methods copy/paste uses, tried in order: OSC 52 (modern
 	* terminals like Kitty, WezTerm), the system clipboard (X11/Wayland), then an
 	* internal clipboard. Disable a method if it hangs (e.g. PuTTY, some SSH setups).
@@ -4948,6 +4952,19 @@ interface EditorConfig {
 		* Default: `"default"`
 		*/
 		cursor_style?: CursorStyle;
+		/**
+		* Who puts right-to-left text (Hebrew, Arabic) and mixed lines in
+		* display order. `auto` (default): Fresh does, and turns off the
+		* terminal's own reordering where it would undo Fresh's (mlterm,
+		* Konsole), finding the terminal by its environment or, over SSH, by
+		* asking it (XTVERSION). `editor`: Fresh does, and only asks the
+		* terminal in the standard way to show rows as written. `terminal`:
+		* Fresh leaves rows in logical order for a terminal that reorders them
+		* itself (in the GUI, bidi is then off). View > Bidirectional Text.
+		*
+		* Default: `"auto"`
+		*/
+		bidi_reordering?: BidiReordering;
 		/**
 		* Draw vertical lines at these columns, e.g. [80, 120]. Default: none.
 		* Columns count screen cells from 1, so tabs and wide characters (CJK, emoji)

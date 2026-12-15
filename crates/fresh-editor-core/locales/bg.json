@@ -2455,5 +2455,22 @@
   "action.bidi_toggle_control_markers": "Bidi: превключване на маркерите за управляващи знаци",
   "cmd.bidi_toggle_control_markers": "Bidi: Превключване на маркерите за управляващи знаци",
   "cmd.bidi_toggle_control_markers_desc": "Показва управляващите bidi знаци (RLO, LRI, RLM...) като видими маркери",
-  "status.bidi_control_markers": "Маркери за bidi управляващи знаци: %{state}"
+  "status.bidi_control_markers": "Маркери за bidi управляващи знаци: %{state}",
+  "action.bidi_reorder_auto": "Bidi: Fresh подрежда и изключва подреждането на терминала",
+  "action.bidi_reorder_editor": "Bidi: Fresh подрежда",
+  "action.bidi_reorder_terminal": "Bidi: терминалът подрежда",
+  "cmd.bidi_reorder_auto": "Bidi: Автоматично подреждане",
+  "cmd.bidi_reorder_auto_desc": "Fresh подрежда текста отдясно наляво за показване и изключва собственото подреждане на терминала, където то би го развалило (mlterm, Konsole)",
+  "cmd.bidi_reorder_editor": "Bidi: Подреждане от Fresh",
+  "cmd.bidi_reorder_editor_desc": "Fresh подрежда текста отдясно наляво за показване и само по стандартния начин моли терминала да показва редовете както са записани",
+  "cmd.bidi_reorder_terminal": "Bidi: Подреждане от терминала",
+  "cmd.bidi_reorder_terminal_desc": "Оставя текста отдясно наляво в логически ред за терминал, който сам го подрежда",
+  "menu.view.bidi": "Двупосочен текст",
+  "menu.view.bidi_auto": "Автоматично",
+  "menu.view.bidi_editor": "Подреждане от Fresh",
+  "menu.view.bidi_terminal": "Подреждане от терминала",
+  "menu.view.bidi_rtl_ui": "Интерфейс отдясно наляво",
+  "menu.view.bidi_paragraph": "Смяна на посоката на абзаца",
+  "menu.view.bidi_markers": "Показване на управляващите знаци",
+  "status.bidi_reordering": "Двупосочен текст: %{mode}"
 }

@@ -2638,3 +2638,34 @@ fn device_attributes_are_read() {
     );
     assert!(p.parse(b"\x1b[?1u").is_empty(), "kitty flags reply leaked");
 }
+
+/// The answer to XTVERSION (`DCS > | name ST`) is read as the terminal's
+/// name, split across reads anywhere and ended by ST or BEL; other DCS
+/// strings are still swallowed, and nothing of them is typed.
+#[test]
+fn terminal_version_replies_are_read() {
+    let mut p = InputParser::new();
+    assert_eq!(
+        p.parse(b"\x1bP>|kitty(0.32.2)\x1b\\"),
+        vec![Event::TerminalVersion("kitty(0.32.2)".to_string())]
+    );
+    assert_eq!(
+        p.parse(b"\x1bP>|Konsole 23.08.5\x07"),
+        vec![Event::TerminalVersion("Konsole 23.08.5".to_string())]
+    );
+    let reply = b"\x1bP>|mlterm(3.9.3)\x1b\\x";
+    let mut events = Vec::new();
+    for b in reply {
+        events.extend(p.parse(std::slice::from_ref(b)));
+    }
+    assert_eq!(
+        events[0],
+        Event::TerminalVersion("mlterm(3.9.3)".to_string())
+    );
+    assert_eq!(
+        keys(&events[1..]),
+        vec![(KeyCode::Char('x'), KeyModifiers::NONE)]
+    );
+    assert!(p.parse(b"\x1bP1$r0m\x1b\\").is_empty(), "DECRQSS leaked");
+    assert!(p.parse(b"\x1bP>|\x1b\\").is_empty(), "empty name read");
+}

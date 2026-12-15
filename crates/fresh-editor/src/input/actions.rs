@@ -3983,6 +3983,9 @@ pub fn action_to_events_with_edit_rules(
         | Action::BidiToggle
         | Action::BidiToggleUiDirection
         | Action::BidiToggleControlMarkers
+        | Action::BidiReorderAuto
+        | Action::BidiReorderEditor
+        | Action::BidiReorderTerminal
         | Action::ToggleCurrentLineHighlight
         | Action::ToggleOccurrenceHighlight
         | Action::ToggleReadOnly

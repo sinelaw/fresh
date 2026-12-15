@@ -2455,5 +2455,22 @@
   "action.bidi_toggle_control_markers": "Bidi: alternar los marcadores de caracteres de control",
   "cmd.bidi_toggle_control_markers": "Bidi: Alternar marcadores de caracteres de control",
   "cmd.bidi_toggle_control_markers_desc": "Muestra los caracteres de control bidi (RLO, LRI, RLM...) como marcadores visibles",
-  "status.bidi_control_markers": "Marcadores de control bidi: %{state}"
+  "status.bidi_control_markers": "Marcadores de control bidi: %{state}",
+  "action.bidi_reorder_auto": "Bidi: Fresh reordena y desactiva el reordenamiento del terminal",
+  "action.bidi_reorder_editor": "Bidi: Fresh reordena",
+  "action.bidi_reorder_terminal": "Bidi: el terminal reordena",
+  "cmd.bidi_reorder_auto": "Bidi: Reordenar automáticamente",
+  "cmd.bidi_reorder_auto_desc": "Fresh pone el texto de derecha a izquierda en orden de visualización y desactiva el reordenamiento propio del terminal donde lo desharía (mlterm, Konsole)",
+  "cmd.bidi_reorder_editor": "Bidi: Reordenado por Fresh",
+  "cmd.bidi_reorder_editor_desc": "Fresh pone el texto de derecha a izquierda en orden de visualización y solo pide al terminal, de la forma estándar, que muestre las filas tal como se escriben",
+  "cmd.bidi_reorder_terminal": "Bidi: Reordenado por el terminal",
+  "cmd.bidi_reorder_terminal_desc": "Dejar el texto de derecha a izquierda en orden lógico para un terminal que lo reordena por sí mismo",
+  "menu.view.bidi": "Texto bidireccional",
+  "menu.view.bidi_auto": "Automático",
+  "menu.view.bidi_editor": "Reordenado por Fresh",
+  "menu.view.bidi_terminal": "Reordenado por el terminal",
+  "menu.view.bidi_rtl_ui": "Interfaz de derecha a izquierda",
+  "menu.view.bidi_paragraph": "Alternar dirección del párrafo",
+  "menu.view.bidi_markers": "Mostrar caracteres de control",
+  "status.bidi_reordering": "Texto bidireccional: %{mode}"
 }

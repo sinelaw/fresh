@@ -106,6 +106,7 @@
         "set_window_title": true,
         "terminal_auto_title": true,
         "cursor_style": "default",
+        "bidi_reordering": "auto",
         "rulers": [],
         "indentation_guide": "none",
         "indentation_guide_glyph": "▏",
@@ -672,6 +673,12 @@
           "description": "Cursor shape: block, bar or underline, blinking or steady.\nDefault: the terminal's own style. With several cursors, all\nof them, the primary included, are drawn as steady blocks so they look\nalike: a terminal can draw only one cursor in this shape.",
           "$ref": "#/$defs/CursorStyle",
           "default": "default",
+          "x-section": "Display"
+        },
+        "bidi_reordering": {
+          "description": "Who puts right-to-left text (Hebrew, Arabic) and mixed lines in\ndisplay order. `auto` (default): Fresh does, and turns off the\nterminal's own reordering where it would undo Fresh's (mlterm,\nKonsole), finding the terminal by its environment or, over SSH, by\nasking it (XTVERSION). `editor`: Fresh does, and only asks the\nterminal in the standard way to show rows as written. `terminal`:\nFresh leaves rows in logical order for a terminal that reorders them\nitself (in the GUI, bidi is then off). View > Bidirectional Text.",
+          "$ref": "#/$defs/BidiReordering",
+          "default": "auto",
           "x-section": "Display"
         },
         "rulers": {
@@ -1263,6 +1270,16 @@
         "blinking_underline",
         "steady_underline"
       ]
+    },
+    "BidiReordering": {
+      "description": "Who puts right-to-left and mixed text in display order.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "editor",
+        "terminal"
+      ],
+      "default": "auto"
     },
     "IndentationGuideMode": {
       "description": "Indentation guide rendering mode.",

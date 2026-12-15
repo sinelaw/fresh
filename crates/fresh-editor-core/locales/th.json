@@ -2446,5 +2446,22 @@
   "action.bidi_toggle_control_markers": "Bidi: สลับเครื่องหมายอักขระควบคุม",
   "cmd.bidi_toggle_control_markers": "Bidi: สลับเครื่องหมายอักขระควบคุม",
   "cmd.bidi_toggle_control_markers_desc": "แสดงอักขระควบคุม bidi (RLO, LRI, RLM...) เป็นเครื่องหมายที่มองเห็นได้",
-  "status.bidi_control_markers": "เครื่องหมายอักขระควบคุม bidi: %{state}"
+  "status.bidi_control_markers": "เครื่องหมายอักขระควบคุม bidi: %{state}",
+  "action.bidi_reorder_auto": "Bidi: Fresh จัดเรียงและปิดการจัดเรียงของเทอร์มินัล",
+  "action.bidi_reorder_editor": "Bidi: Fresh จัดเรียง",
+  "action.bidi_reorder_terminal": "Bidi: เทอร์มินัลจัดเรียง",
+  "cmd.bidi_reorder_auto": "Bidi: จัดเรียงอัตโนมัติ",
+  "cmd.bidi_reorder_auto_desc": "Fresh จัดข้อความขวาไปซ้ายตามลำดับการแสดงผล และปิดการจัดเรียงของเทอร์มินัลเองในกรณีที่จะทำให้เสียลำดับ (mlterm, Konsole)",
+  "cmd.bidi_reorder_editor": "Bidi: จัดเรียงโดย Fresh",
+  "cmd.bidi_reorder_editor_desc": "Fresh จัดข้อความขวาไปซ้ายตามลำดับการแสดงผล และขอให้เทอร์มินัลแสดงแถวตามที่เขียนด้วยวิธีมาตรฐานเท่านั้น",
+  "cmd.bidi_reorder_terminal": "Bidi: จัดเรียงโดยเทอร์มินัล",
+  "cmd.bidi_reorder_terminal_desc": "คงข้อความขวาไปซ้ายไว้ในลำดับตรรกะสำหรับเทอร์มินัลที่จัดเรียงเอง",
+  "menu.view.bidi": "ข้อความสองทิศทาง",
+  "menu.view.bidi_auto": "อัตโนมัติ",
+  "menu.view.bidi_editor": "จัดเรียงโดย Fresh",
+  "menu.view.bidi_terminal": "จัดเรียงโดยเทอร์มินัล",
+  "menu.view.bidi_rtl_ui": "UI ขวาไปซ้าย",
+  "menu.view.bidi_paragraph": "สลับทิศทางย่อหน้า",
+  "menu.view.bidi_markers": "แสดงอักขระควบคุม",
+  "status.bidi_reordering": "ข้อความสองทิศทาง: %{mode}"
 }

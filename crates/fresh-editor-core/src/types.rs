@@ -81,6 +81,13 @@ pub mod context_keys {
     pub const KEYMAP_VSCODE: &str = "keymap_vscode";
     pub const KEYMAP_MACOS: &str = "keymap_macos";
     pub const KEYMAP_MACOS_GUI: &str = "keymap_macos_gui";
+    /// Who reorders right-to-left text (`editor.bidi_reordering`), one key
+    /// per value; and the other bidi switches, for View > Bidirectional Text.
+    pub const BIDI_REORDER_AUTO: &str = "bidi_reorder_auto";
+    pub const BIDI_REORDER_EDITOR: &str = "bidi_reorder_editor";
+    pub const BIDI_REORDER_TERMINAL: &str = "bidi_reorder_terminal";
+    pub const BIDI_RTL_UI: &str = "bidi_rtl_ui";
+    pub const BIDI_CONTROL_MARKERS: &str = "bidi_control_markers";
 }
 
 /// Resource limits for a process.

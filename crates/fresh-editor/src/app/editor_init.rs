@@ -1937,6 +1937,10 @@ impl Editor {
         // Windows built before the registry existed hold connections it has not seen.
         editor.adopt_existing_window_connections();
 
+        // Who reorders right-to-left text (the terminal the editor runs in
+        // was told when it was set up; see `main`).
+        crate::services::terminal_modes::set_bidi_reordering(editor.config.editor.bidi_reordering);
+
         // Where the panes are, before anything asks: a terminal opened before
         // the first frame is sized to its pane, and the snapshot below
         // carries the panes' rects. One `layout_only` of the frame, the

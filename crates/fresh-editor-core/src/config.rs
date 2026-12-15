@@ -1321,6 +1321,18 @@ pub struct EditorConfig {
     #[schemars(extend("x-section" = "Display"))]
     pub cursor_style: CursorStyle,
 
+    /// Who puts right-to-left text (Hebrew, Arabic) and mixed lines in
+    /// display order. `auto` (default): Fresh does, and turns off the
+    /// terminal's own reordering where it would undo Fresh's (mlterm,
+    /// Konsole), finding the terminal by its environment or, over SSH, by
+    /// asking it (XTVERSION). `editor`: Fresh does, and only asks the
+    /// terminal in the standard way to show rows as written. `terminal`:
+    /// Fresh leaves rows in logical order for a terminal that reorders them
+    /// itself (in the GUI, bidi is then off). View > Bidirectional Text.
+    #[serde(default)]
+    #[schemars(extend("x-section" = "Display"))]
+    pub bidi_reordering: BidiReordering,
+
     /// Draw vertical lines at these columns, e.g. [80, 120]. Default: none.
     /// Columns count screen cells from 1, so tabs and wide characters (CJK, emoji)
     /// can differ from the status bar's column.
@@ -1883,6 +1895,7 @@ impl Default for EditorConfig {
             highlight_matching_brackets: true,
             rainbow_brackets: true,
             cursor_style: CursorStyle::default(),
+            bidi_reordering: BidiReordering::default(),
             keyboard_disambiguate_escape_codes: true,
             keyboard_report_event_types: false,
             keyboard_report_alternate_keys: true,
@@ -2443,6 +2456,58 @@ impl JsonSchema for TerminalMouseForwarding {
             "type": "string",
             "enum": Self::OPTIONS,
             "default": "requested"
+        })
+    }
+}
+
+/// Who puts right-to-left and mixed text in display order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BidiReordering {
+    /// Fresh, turning off a detected terminal's own reordering.
+    #[default]
+    Auto,
+    /// Fresh, with only the standard request to the terminal.
+    Editor,
+    /// The terminal; Fresh writes logical order.
+    Terminal,
+}
+
+impl BidiReordering {
+    pub const OPTIONS: &'static [&'static str] = &["auto", "editor", "terminal"];
+
+    /// The setting's value as written in the config (`"auto"`, …).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Editor => "editor",
+            Self::Terminal => "terminal",
+        }
+    }
+
+    /// The value a config string names, if it is one.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "editor" => Some(Self::Editor),
+            "terminal" => Some(Self::Terminal),
+            _ => None,
+        }
+    }
+}
+
+// A plain `enum` list, which the Settings UI shows as a dropdown.
+impl JsonSchema for BidiReordering {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("BidiReordering")
+    }
+
+    fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "Who puts right-to-left and mixed text in display order.",
+            "type": "string",
+            "enum": Self::OPTIONS,
+            "default": "auto"
         })
     }
 }
@@ -3627,6 +3692,57 @@ impl MenuConfig {
                         args: HashMap::new(),
                         when: None,
                         checkbox: None,
+                    },
+                    // Right-to-left text: who reorders it (the
+                    // `editor.bidi_reordering` setting) and the other bidi
+                    // switches, next to the language they matter for.
+                    MenuItem::Submenu {
+                        label: t!("menu.view.bidi").to_string(),
+                        items: vec![
+                            MenuItem::Action {
+                                label: t!("menu.view.bidi_auto").to_string(),
+                                action: "bidi_reorder_auto".to_string(),
+                                args: HashMap::new(),
+                                when: None,
+                                checkbox: Some(context_keys::BIDI_REORDER_AUTO.to_string()),
+                            },
+                            MenuItem::Action {
+                                label: t!("menu.view.bidi_editor").to_string(),
+                                action: "bidi_reorder_editor".to_string(),
+                                args: HashMap::new(),
+                                when: None,
+                                checkbox: Some(context_keys::BIDI_REORDER_EDITOR.to_string()),
+                            },
+                            MenuItem::Action {
+                                label: t!("menu.view.bidi_terminal").to_string(),
+                                action: "bidi_reorder_terminal".to_string(),
+                                args: HashMap::new(),
+                                when: None,
+                                checkbox: Some(context_keys::BIDI_REORDER_TERMINAL.to_string()),
+                            },
+                            MenuItem::Separator { separator: true },
+                            MenuItem::Action {
+                                label: t!("menu.view.bidi_rtl_ui").to_string(),
+                                action: "bidi_toggle_ui_direction".to_string(),
+                                args: HashMap::new(),
+                                when: None,
+                                checkbox: Some(context_keys::BIDI_RTL_UI.to_string()),
+                            },
+                            MenuItem::Action {
+                                label: t!("menu.view.bidi_paragraph").to_string(),
+                                action: "bidi_cycle_paragraph_direction".to_string(),
+                                args: HashMap::new(),
+                                when: None,
+                                checkbox: None,
+                            },
+                            MenuItem::Action {
+                                label: t!("menu.view.bidi_markers").to_string(),
+                                action: "bidi_toggle_control_markers".to_string(),
+                                args: HashMap::new(),
+                                when: None,
+                                checkbox: Some(context_keys::BIDI_CONTROL_MARKERS.to_string()),
+                            },
+                        ],
                     },
                     MenuItem::Action {
                         label: t!("menu.view.settings").to_string(),

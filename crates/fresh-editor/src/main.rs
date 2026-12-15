@@ -2150,6 +2150,8 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
     // Enable terminal modes (raw mode, alternate screen, mouse capture, etc.)
     // This checks support for each mode and tracks what was enabled
     let keyboard_config = KeyboardConfig::from_editor_config(&config.editor);
+    // Before the setup, which tells the terminal who reorders bidi text.
+    terminal_modes::set_bidi_reordering(config.editor.bidi_reordering);
     tracing::info!("Enabling terminal modes...");
     let terminal_modes = TerminalModes::enable(Some(&keyboard_config))?;
     tracing::info!("Terminal modes enabled");

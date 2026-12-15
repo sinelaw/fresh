@@ -2446,5 +2446,22 @@
   "action.bidi_toggle_control_markers": "Bidi: 切换控制字符标记",
   "cmd.bidi_toggle_control_markers": "Bidi: 切换控制字符标记",
   "cmd.bidi_toggle_control_markers_desc": "将 bidi 控制字符（RLO、LRI、RLM...）显示为可见标记",
-  "status.bidi_control_markers": "bidi 控制字符标记：%{state}"
+  "status.bidi_control_markers": "bidi 控制字符标记：%{state}",
+  "action.bidi_reorder_auto": "Bidi: 由 Fresh 重排并关闭终端的重排",
+  "action.bidi_reorder_editor": "Bidi: 由 Fresh 重排",
+  "action.bidi_reorder_terminal": "Bidi: 由终端重排",
+  "cmd.bidi_reorder_auto": "Bidi: 自动重排",
+  "cmd.bidi_reorder_auto_desc": "Fresh 将从右到左的文本排成显示顺序，并在终端自身的重排会打乱它时将其关闭（mlterm、Konsole）",
+  "cmd.bidi_reorder_editor": "Bidi: 由 Fresh 重排",
+  "cmd.bidi_reorder_editor_desc": "Fresh 将从右到左的文本排成显示顺序，只以标准方式请求终端按写入的样子显示各行",
+  "cmd.bidi_reorder_terminal": "Bidi: 由终端重排",
+  "cmd.bidi_reorder_terminal_desc": "为自行重排的终端保留从右到左文本的逻辑顺序",
+  "menu.view.bidi": "双向文本",
+  "menu.view.bidi_auto": "自动",
+  "menu.view.bidi_editor": "由 Fresh 重排",
+  "menu.view.bidi_terminal": "由终端重排",
+  "menu.view.bidi_rtl_ui": "从右到左界面",
+  "menu.view.bidi_paragraph": "切换段落方向",
+  "menu.view.bidi_markers": "显示控制字符",
+  "status.bidi_reordering": "双向文本：%{mode}"
 }

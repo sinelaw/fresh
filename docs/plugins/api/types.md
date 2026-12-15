@@ -1898,6 +1898,14 @@ interface FreshConfig {
 }
 ```
 
+### `FreshConfig.BidiReordering`
+
+Who puts right-to-left and mixed text in display order.
+
+```typescript
+type BidiReordering = "auto" | "editor" | "terminal";
+```
+
 ### `FreshConfig.ClipboardConfig`
 
 Which clipboard methods copy/paste uses, tried in order: OSC 52 (modern
@@ -2150,6 +2158,19 @@ interface EditorConfig {
     * Default: `"default"`
     */
     cursor_style?: CursorStyle;
+    /**
+    * Who puts right-to-left text (Hebrew, Arabic) and mixed lines in
+    * display order. `auto` (default): Fresh does, and turns off the
+    * terminal's own reordering where it would undo Fresh's (mlterm,
+    * Konsole), finding the terminal by its environment or, over SSH, by
+    * asking it (XTVERSION). `editor`: Fresh does, and only asks the
+    * terminal in the standard way to show rows as written. `terminal`:
+    * Fresh leaves rows in logical order for a terminal that reorders them
+    * itself (in the GUI, bidi is then off). View > Bidirectional Text.
+    *
+    * Default: `"auto"`
+    */
+    bidi_reordering?: BidiReordering;
     /**
     * Draw vertical lines at these columns, e.g. [80, 120]. Default: none.
     * Columns count screen cells from 1, so tabs and wide characters (CJK, emoji)

@@ -780,8 +780,11 @@ That would reverse Fresh's visual-order rows a second time. To do:
    the primitive through a trait the host supplies?
 5. **Reorder-happy terminals.** How hard to try. *Decided:* send a
    terminal's own switch where it has one (mlterm, Konsole), document the
-   user setting where it has none (kitty), and keep `Bidi: Toggle` as the
-   fallback. See "Terminal support matrix" in the appendix.
+   user setting where it has none (kitty), find the terminal by its
+   environment and by XTVERSION (which crosses SSH), and let the user say
+   who reorders (`editor.bidi_reordering`: `auto`, `editor`, `terminal`;
+   View > Bidirectional Text). See "Terminal support matrix" in the
+   appendix.
 6. **`FileExplorerSide`.** Add logical `start`/`end` and make `start` the
    default, so existing `left` configs keep meaning physical left.
 
@@ -840,13 +843,29 @@ ascender against final kaf's descender).
 | Konsole 23.08.5 | implicit (profile option), ignores BDSM | row reversed again (left-aligned, logical order) | `OSC 50 ; BidiRenderingEnabled=false` while running, `=true` on exit (Konsole's default) | correct |
 | kitty 0.32.2 | none, but shapes each run right to left | every word's letters mirrored, words in order | none possible; log note; user sets `force_ltr yes` | correct with `force_ltr` |
 
-- **Detection** is from the environment (`MLTERM`, `KONSOLE_VERSION`,
+- **Detection** is first from the environment (`MLTERM`, `KONSOLE_VERSION`,
   `KITTY_WINDOW_ID`/`TERM=xterm-kitty`), and none inside tmux, screen or
   Zellij. In daemon mode it is each client's environment, which the client
-  sends (`HOST_ENV_VARS`). Over SSH the variables are not there: the user
-  sets the terminal's option. All three terminals answer `XTVERSION`
-  (`CSI > q`: `kitty(0.32.2)`, `mlterm(3.9.3)`, `Konsole 23.08.5`), which
-  would reach across SSH; a follow-up could ask it.
+  sends (`HOST_ENV_VARS`). Then from XTVERSION: the setup asks `CSI > q`
+  next to the color query, and all three answer (`DCS >| kitty(0.32.2) ST`,
+  `mlterm(3.9.3)`, `Konsole 23.08.5`). fresh-input-parser reads the DCS as
+  `Event::TerminalVersion`, and `BidiTerminal::from_version` names it.
+  The answer crosses SSH and wins over the environment (a terminal launched
+  from another inherits its variables). A multiplexer answers with its own
+  name, which maps to `Plain`. Terminals that do not know the query ignore
+  it.
+- **Switching.** What a terminal is told is a `BidiSetup` (the setting plus
+  the terminal). A change of either leaves the old setup and enters the new
+  one (`switch_to`), so an answer that arrives after the first frame, or a
+  change from the View menu, reaches the terminal at once. Direct mode keeps
+  the applied setup in a process global (`sync_bidi`); the daemon keeps one
+  per client and sends the switch with that client's next frame.
+- **The setting.** `editor.bidi_reordering`: `auto` (default; Fresh reorders
+  and sends the terminal's own switch), `editor` (Fresh reorders, only the
+  standard BDSM/SCP request), `terminal` (Fresh does not reorder and sends
+  nothing, for a terminal whose own bidi is wanted; in the GUI, bidi off).
+  `Bidi: Toggle` flips between `terminal` and the setting for the session
+  without saving.
 - **Konsole's OSC 50** is xterm's font-change request, so it goes to Konsole
   only. mlterm's OSC 5379 has no other owner.
 - **What restoring costs.** Neither terminal answers a query for the setting,

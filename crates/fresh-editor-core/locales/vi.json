@@ -2446,5 +2446,22 @@
   "action.bidi_toggle_control_markers": "Bidi: bật/tắt dấu ký tự điều khiển",
   "cmd.bidi_toggle_control_markers": "Bidi: Bật/tắt dấu ký tự điều khiển",
   "cmd.bidi_toggle_control_markers_desc": "Hiển thị các ký tự điều khiển bidi (RLO, LRI, RLM...) thành dấu nhìn thấy được",
-  "status.bidi_control_markers": "Dấu ký tự điều khiển bidi: %{state}"
+  "status.bidi_control_markers": "Dấu ký tự điều khiển bidi: %{state}",
+  "action.bidi_reorder_auto": "Bidi: Fresh sắp xếp và tắt sắp xếp của terminal",
+  "action.bidi_reorder_editor": "Bidi: Fresh sắp xếp",
+  "action.bidi_reorder_terminal": "Bidi: terminal sắp xếp",
+  "cmd.bidi_reorder_auto": "Bidi: Sắp xếp tự động",
+  "cmd.bidi_reorder_auto_desc": "Fresh đặt văn bản phải sang trái theo thứ tự hiển thị và tắt việc sắp xếp riêng của terminal khi nó sẽ làm hỏng thứ tự (mlterm, Konsole)",
+  "cmd.bidi_reorder_editor": "Bidi: Do Fresh sắp xếp",
+  "cmd.bidi_reorder_editor_desc": "Fresh đặt văn bản phải sang trái theo thứ tự hiển thị và chỉ yêu cầu terminal theo cách chuẩn hiển thị các dòng như đã viết",
+  "cmd.bidi_reorder_terminal": "Bidi: Do terminal sắp xếp",
+  "cmd.bidi_reorder_terminal_desc": "Giữ văn bản phải sang trái theo thứ tự logic cho terminal tự sắp xếp",
+  "menu.view.bidi": "Văn bản hai chiều",
+  "menu.view.bidi_auto": "Tự động",
+  "menu.view.bidi_editor": "Do Fresh sắp xếp",
+  "menu.view.bidi_terminal": "Do terminal sắp xếp",
+  "menu.view.bidi_rtl_ui": "Giao diện phải sang trái",
+  "menu.view.bidi_paragraph": "Đổi hướng đoạn văn",
+  "menu.view.bidi_markers": "Hiện ký tự điều khiển",
+  "status.bidi_reordering": "Văn bản hai chiều: %{mode}"
 }

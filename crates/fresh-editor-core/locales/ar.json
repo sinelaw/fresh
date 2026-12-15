@@ -2505,5 +2505,22 @@
   "settings.field.version": "الإصدار",
   "settings.field.version_desc": "إصدار تنسيق التكوين، ويُستخدم للترحيل. يعني غيابه الإصدار 0.",
   "settings.field.warnings.show_status_indicator": "إظهار مؤشر الحالة",
-  "settings.field.warnings.show_status_indicator_desc": "إظهار مؤشر ملون في شريط الحالة للأخطاء والتحذيرات (الافتراضي: true)."
+  "settings.field.warnings.show_status_indicator_desc": "إظهار مؤشر ملون في شريط الحالة للأخطاء والتحذيرات (الافتراضي: true).",
+  "action.bidi_reorder_auto": "ثنائي الاتجاه: يرتّب Fresh ويوقف ترتيب الطرفية",
+  "action.bidi_reorder_editor": "ثنائي الاتجاه: يرتّب Fresh",
+  "action.bidi_reorder_terminal": "ثنائي الاتجاه: ترتّب الطرفية",
+  "cmd.bidi_reorder_auto": "ثنائي الاتجاه: ترتيب تلقائي",
+  "cmd.bidi_reorder_auto_desc": "يضع Fresh النص من اليمين إلى اليسار بترتيب العرض ويوقف ترتيب الطرفية الخاص حين يُفسده (mlterm وKonsole)",
+  "cmd.bidi_reorder_editor": "ثنائي الاتجاه: يرتّبه Fresh",
+  "cmd.bidi_reorder_editor_desc": "يضع Fresh النص من اليمين إلى اليسار بترتيب العرض، ويطلب من الطرفية بالطريقة القياسية فقط عرض الأسطر كما كُتبت",
+  "cmd.bidi_reorder_terminal": "ثنائي الاتجاه: ترتّبه الطرفية",
+  "cmd.bidi_reorder_terminal_desc": "ترك النص من اليمين إلى اليسار بالترتيب المنطقي لطرفية ترتّبه بنفسها",
+  "menu.view.bidi": "النص ثنائي الاتجاه",
+  "menu.view.bidi_auto": "تلقائي",
+  "menu.view.bidi_editor": "يرتّبه Fresh",
+  "menu.view.bidi_terminal": "ترتّبه الطرفية",
+  "menu.view.bidi_rtl_ui": "واجهة من اليمين إلى اليسار",
+  "menu.view.bidi_paragraph": "تبديل اتجاه الفقرة",
+  "menu.view.bidi_markers": "إظهار محارف التحكم",
+  "status.bidi_reordering": "النص ثنائي الاتجاه: %{mode}"
 }

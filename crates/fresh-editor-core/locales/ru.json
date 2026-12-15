@@ -2473,5 +2473,22 @@
   "action.bidi_toggle_control_markers": "Bidi: переключить маркеры управляющих символов",
   "cmd.bidi_toggle_control_markers": "Bidi: Переключить маркеры управляющих символов",
   "cmd.bidi_toggle_control_markers_desc": "Показывает управляющие символы bidi (RLO, LRI, RLM...) в виде видимых маркеров",
-  "status.bidi_control_markers": "Маркеры управляющих символов bidi: %{state}"
+  "status.bidi_control_markers": "Маркеры управляющих символов bidi: %{state}",
+  "action.bidi_reorder_auto": "Bidi: Fresh упорядочивает и отключает упорядочивание терминала",
+  "action.bidi_reorder_editor": "Bidi: Fresh упорядочивает",
+  "action.bidi_reorder_terminal": "Bidi: терминал упорядочивает",
+  "cmd.bidi_reorder_auto": "Bidi: Упорядочивать автоматически",
+  "cmd.bidi_reorder_auto_desc": "Fresh располагает текст справа налево в порядке отображения и отключает собственное упорядочивание терминала там, где оно бы его отменило (mlterm, Konsole)",
+  "cmd.bidi_reorder_editor": "Bidi: Упорядочивает Fresh",
+  "cmd.bidi_reorder_editor_desc": "Fresh располагает текст справа налево в порядке отображения и лишь стандартным способом просит терминал показывать строки как записаны",
+  "cmd.bidi_reorder_terminal": "Bidi: Упорядочивает терминал",
+  "cmd.bidi_reorder_terminal_desc": "Оставить текст справа налево в логическом порядке для терминала, который упорядочивает его сам",
+  "menu.view.bidi": "Двунаправленный текст",
+  "menu.view.bidi_auto": "Автоматически",
+  "menu.view.bidi_editor": "Упорядочивает Fresh",
+  "menu.view.bidi_terminal": "Упорядочивает терминал",
+  "menu.view.bidi_rtl_ui": "Интерфейс справа налево",
+  "menu.view.bidi_paragraph": "Сменить направление абзаца",
+  "menu.view.bidi_markers": "Показывать управляющие символы",
+  "status.bidi_reordering": "Двунаправленный текст: %{mode}"
 }

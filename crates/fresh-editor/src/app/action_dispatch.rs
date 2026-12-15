@@ -692,32 +692,41 @@ impl Editor {
                 );
             }
             Action::BidiToggle => {
-                let on = !fresh_core::bidi::enabled();
-                fresh_core::bidi::set_enabled(on);
-                fresh_ui::render::bidi::set_enabled(on);
-                // With bidi off the outer terminal reorders again (as the
-                // toggle is for terminals that insist on doing it), else it
-                // shows cells as written.
-                use crate::services::terminal_modes::{sequences, BidiTerminal};
-                if self.session_mode {
-                    // Clients' terminals differ; the plain switch reaches
-                    // the ones that honour it.
-                    self.queue_escape_sequences(if on {
-                        sequences::BIDI_EXPLICIT
-                    } else {
-                        sequences::BIDI_RESTORE
-                    });
-                } else if self.outer_terminal {
-                    use std::io::Write;
-                    let bidi = BidiTerminal::host();
-                    let seq = if on { bidi.explicit() } else { bidi.restore() };
-                    let mut out = std::io::stdout();
-                    if let Err(e) = out.write_all(&seq).and_then(|()| out.flush()) {
-                        tracing::debug!("Failed to switch the terminal's bidi mode: {}", e);
+                // For this session only: hands reordering to the terminal,
+                // or takes it back as the setting says (`auto` if the
+                // setting is the terminal).
+                use crate::config::BidiReordering;
+                let next = if crate::services::terminal_modes::bidi_reordering()
+                    == BidiReordering::Terminal
+                {
+                    match self.config.editor.bidi_reordering {
+                        BidiReordering::Terminal => BidiReordering::Auto,
+                        setting => setting,
                     }
-                }
+                } else {
+                    BidiReordering::Terminal
+                };
+                self.set_bidi_reordering(next);
+                let on = next != BidiReordering::Terminal;
                 self.set_status_message(
                     t!("status.bidi_enabled", state = if on { "on" } else { "off" }).to_string(),
+                );
+            }
+            Action::BidiReorderAuto | Action::BidiReorderEditor | Action::BidiReorderTerminal => {
+                use crate::config::BidiReordering;
+                let (reordering, label) = match action {
+                    Action::BidiReorderAuto => (BidiReordering::Auto, t!("menu.view.bidi_auto")),
+                    Action::BidiReorderEditor => {
+                        (BidiReordering::Editor, t!("menu.view.bidi_editor"))
+                    }
+                    _ => (BidiReordering::Terminal, t!("menu.view.bidi_terminal")),
+                };
+                self.config_mut().editor.bidi_reordering = reordering;
+                self.sync_windows_config();
+                self.persist_config_change(crate::config_keys::EDITOR_BIDI_REORDERING, reordering);
+                self.set_bidi_reordering(reordering);
+                self.set_status_message(
+                    t!("status.bidi_reordering", mode = label.to_string()).to_string(),
                 );
             }
             Action::ToggleLineWrap => {

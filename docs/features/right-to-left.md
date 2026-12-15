@@ -11,11 +11,31 @@ menus, dialogs, the integrated terminal and the web client.
 - `--locale he` or `--locale ar` (or `FRESH_UI_DIRECTION=rtl`) mirrors the
   whole interface: the gutter, sidebars, menus and dialogs.
 
+## Who reorders: the `bidi_reordering` setting
+
+**View > Bidirectional Text**, next to Select Locale, picks who puts
+right-to-left text in display order. The choice is saved as
+`editor.bidi_reordering` (also under Settings > Display):
+
+| Value | Menu item | What happens |
+| --- | --- | --- |
+| `auto` (default) | Automatic | Fresh reorders, and turns off the terminal's own reordering where that would undo Fresh's (mlterm, Konsole). |
+| `editor` | Reordered by Fresh | Fresh reorders, and only asks the terminal in the standard way to show rows as written. For a terminal Fresh mistakes for another. |
+| `terminal` | Reordered by Terminal | Fresh writes text in the order it is stored, for a terminal that does its own bidi. In the GUI this turns bidi off. |
+
+```json
+{ "editor": { "bidi_reordering": "auto" } }
+```
+
+The same menu has **Right-to-Left UI**, **Cycle Paragraph Direction** and
+**Show Control Characters**.
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| **Bidi: Toggle Bidirectional Text** | Turn Fresh's reordering off or on (off: text is shown in the order it is stored). |
+| **Bidi: Reorder Automatically** / **Reordered by Fresh** / **Reordered by Terminal** | Set `bidi_reordering` (saved). |
+| **Bidi: Toggle Bidirectional Text** | Hand reordering to the terminal, or take it back, for this session only (not saved). |
 | **Bidi: Cycle Paragraph Direction** | Auto (from the first strong letter) → right to left → left to right. |
 | **Bidi: Toggle Right-to-Left UI** | Mirror the interface, or stop mirroring it. |
 | **Bidi: Toggle Control Character Markers** | Show bidi control characters (RLO, LRI, ...) as visible markers. |
@@ -36,19 +56,22 @@ lets a program do so.
 | kitty | Letters inside each word are mirrored | Add `force_ltr yes` to `kitty.conf`. kitty shapes each word of a right-to-left script right to left, and no program can turn that off. |
 | The GUI (`fresh --gui`) | Correct | Nothing. |
 
-Fresh recognises mlterm, Konsole and kitty from the environment they set. Two
-cases it cannot see:
+Fresh recognises mlterm, Konsole and kitty from the environment they set,
+and by asking the terminal its name (XTVERSION) when it starts. The answer
+comes back over SSH too, so a remote Fresh, or one attached to a session
+(`fresh -a`), switches the terminal you are actually using. The answer wins
+over the environment: a terminal started from another inherits its variables.
 
-- **Over SSH**, the remote Fresh does not know which terminal you use. In
-  mlterm, set `use_ctl = false` in `~/.mlterm/main`. In Konsole, turn off
-  bi-directional text rendering in the profile's settings.
-- **Inside tmux, screen or Zellij**, the multiplexer draws the screen, and the
-  terminal around it still applies its own bidi to that. Turn the outer
-  terminal's bidi off as above (kitty: `force_ltr yes`).
+- **Inside tmux, screen or Zellij**, the multiplexer answers for itself and
+  draws the screen, and the terminal around it still applies its own bidi to
+  that. Turn the outer terminal's bidi off yourself: in mlterm,
+  `use_ctl = false` in `~/.mlterm/main`; in Konsole, turn off bi-directional
+  text rendering in the profile's settings; in kitty, `force_ltr yes`.
+- A terminal that does not answer XTVERSION over SSH (older Konsole and mlterm
+  releases) is not recognised there either: set its option as above.
 
 Tested with xterm, Alacritty 0.13, urxvt, xfce4-terminal, mlterm 3.9,
 Konsole 23.08 and kitty 0.32. If right-to-left text looks reversed in a
-terminal not listed here, run
-**Bidi: Toggle Bidirectional Text**: the terminal then does the layout itself.
-That works for single-direction lines but can mix the gutter and panes into the
-line.
+terminal not listed here, choose **View > Bidirectional Text > Reordered by
+Terminal**: the terminal then does the layout itself. That works for
+single-direction lines but can mix the gutter and panes into the line.

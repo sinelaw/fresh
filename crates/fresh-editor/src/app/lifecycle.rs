@@ -52,6 +52,35 @@ impl Editor {
         self.outer_terminal = on;
     }
 
+    /// Who puts right-to-left text in display order from now on
+    /// (`editor.bidi_reordering`): Fresh's own reordering follows, and so
+    /// does the terminal the editor runs in. Session clients' terminals are
+    /// switched by the server with their next frame.
+    pub fn set_bidi_reordering(&mut self, reordering: crate::config::BidiReordering) {
+        use crate::services::terminal_modes;
+        terminal_modes::set_bidi_reordering(reordering);
+        if !self.session_mode && self.outer_terminal {
+            terminal_modes::sync_bidi();
+        }
+        self.request_full_redraw();
+    }
+
+    /// The terminal the editor runs in said its name (XTVERSION, asked when
+    /// the editor took the screen), which also comes over SSH: its own
+    /// bidi handling is switched for it if that is a different terminal
+    /// than its environment said.
+    pub fn terminal_version(&mut self, version: &str) {
+        use crate::services::terminal_modes::{self, BidiTerminal};
+        let terminal = BidiTerminal::from_version(version);
+        tracing::info!("Terminal: {} (bidi: {:?})", version, terminal);
+        if self.session_mode || !self.outer_terminal || terminal == BidiTerminal::host() {
+            return;
+        }
+        BidiTerminal::set_host(terminal);
+        terminal_modes::sync_bidi();
+        self.request_full_redraw();
+    }
+
     /// Set the daemon name that scopes this editor's persistence.
     ///
     /// `Some` means a *named* daemon (`fresh --cmd daemon new NAME`), which owns
@@ -546,6 +575,11 @@ impl Editor {
             // The terminal answered the graphics query (asked in the setup).
             Ev::KittyGraphics(_) | Ev::DeviceAttributes(_) => {
                 self.terminal_graphics_reply(&event);
+                Ok(true)
+            }
+            // Its name, for its bidi handling.
+            Ev::TerminalVersion(version) => {
+                self.terminal_version(&version);
                 Ok(true)
             }
             _ => Ok(false),
