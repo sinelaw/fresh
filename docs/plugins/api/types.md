@@ -1902,6 +1902,8 @@ interface FreshConfig {
 
 Who puts right-to-left and mixed text in display order.
 
+Default: `"auto"`
+
 ```typescript
 type BidiReordering = "auto" | "editor" | "terminal";
 ```

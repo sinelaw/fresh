@@ -1114,27 +1114,6 @@ static COMMAND_DEFS: &[CommandDef] = &[
         custom_contexts: &[],
     },
     CommandDef {
-        name_key: "cmd.bidi_reorder_auto",
-        desc_key: "cmd.bidi_reorder_auto_desc",
-        action: || Action::BidiReorderAuto,
-        contexts: &[Normal, FileExplorer, Terminal],
-        custom_contexts: &[],
-    },
-    CommandDef {
-        name_key: "cmd.bidi_reorder_editor",
-        desc_key: "cmd.bidi_reorder_editor_desc",
-        action: || Action::BidiReorderEditor,
-        contexts: &[Normal, FileExplorer, Terminal],
-        custom_contexts: &[],
-    },
-    CommandDef {
-        name_key: "cmd.bidi_reorder_terminal",
-        desc_key: "cmd.bidi_reorder_terminal_desc",
-        action: || Action::BidiReorderTerminal,
-        contexts: &[Normal, FileExplorer, Terminal],
-        custom_contexts: &[],
-    },
-    CommandDef {
         name_key: "cmd.bidi_toggle",
         desc_key: "cmd.bidi_toggle_desc",
         action: || Action::BidiToggle,

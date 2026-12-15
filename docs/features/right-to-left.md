@@ -28,13 +28,13 @@ right-to-left text in display order. The choice is saved as
 ```
 
 The same menu has **Right-to-Left UI**, **Cycle Paragraph Direction** and
-**Show Control Characters**.
+**Show Control Characters**. To bind a key to a value, use the actions
+`bidi_reorder_auto`, `bidi_reorder_editor` and `bidi_reorder_terminal`.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| **Bidi: Reorder Automatically** / **Reordered by Fresh** / **Reordered by Terminal** | Set `bidi_reordering` (saved). |
 | **Bidi: Toggle Bidirectional Text** | Hand reordering to the terminal, or take it back, for this session only (not saved). |
 | **Bidi: Cycle Paragraph Direction** | Auto (from the first strong letter) → right to left → left to right. |
 | **Bidi: Toggle Right-to-Left UI** | Mirror the interface, or stop mirroring it. |

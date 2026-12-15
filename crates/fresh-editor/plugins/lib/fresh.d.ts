@@ -4620,6 +4620,8 @@ interface FreshConfig {
 declare namespace FreshConfig {
 	/**
 	* Who puts right-to-left and mixed text in display order.
+	*
+	* Default: `"auto"`
 	*/
 type BidiReordering = "auto" | "editor" | "terminal";
 	/**
