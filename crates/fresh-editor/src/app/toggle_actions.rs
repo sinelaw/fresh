@@ -619,6 +619,10 @@ impl Editor {
     /// visibility, indentation guides, …) to config defaults — the same
     /// resolution a freshly opened file of this language would get.
     pub fn reset_buffer_settings(&mut self) {
+        // The paragraph direction too, on a diff's sides as the menu sets
+        // it, and kept with the file so the next open does not bring the
+        // old one back.
+        self.apply_paragraph_direction(fresh_core::bidi::ParagraphMode::Auto);
         let buffer_id = self.active_buffer();
         if let Some(state) = self
             .windows

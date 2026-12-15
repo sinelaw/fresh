@@ -404,6 +404,7 @@
  *   tab_indicators: Boolean | Null | Undefined,
  *   highlight_current_line: Boolean | Null | Undefined,
  *   highlight_occurrences: Boolean | Null | Undefined,
+ *   paragraph_direction: String | Null | Undefined,
  *   plugin_state: Dict<Json> | Undefined,
  *   folds: SerializedFoldRange[] | Undefined,
  * } */

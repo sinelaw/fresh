@@ -2313,6 +2313,15 @@ impl Window {
                     file_state.cursor.anchor.map(|a| a.min(max_pos));
                 buf_state.viewport.set_top_byte(file_state.scroll.top_byte);
                 buf_state.viewport.left_column = file_state.scroll.left_column;
+                // The document's paragraph direction is the file's own,
+                // kept here in every launch mode (`fresh FILE` included).
+                if let Some(mode) = file_state
+                    .paragraph_direction
+                    .as_deref()
+                    .and_then(fresh_core::bidi::ParagraphMode::parse)
+                {
+                    buffer_state.buffer_settings.paragraph_direction = mode;
+                }
                 crate::app::navigation::reconcile_restored_buffer_view(
                     buf_state,
                     &mut buffer_state.buffer,
@@ -4418,6 +4427,11 @@ impl Window {
             tab_indicators: None,
             highlight_current_line: None,
             highlight_occurrences: None,
+            // Paragraph direction belongs to the document, not the
+            // workspace: kept with the file.
+            paragraph_direction: self.buffers.get(&buffer_id).and_then(|state| {
+                paragraph_direction_kept(state.buffer_settings.paragraph_direction)
+            }),
             plugin_state: std::collections::HashMap::new(),
             folds: Vec::new(),
         };
@@ -6017,4 +6031,10 @@ mod exited_terminal_tests {
         assert!(!e.resumes_agent());
         assert_eq!(e.program_name(), Some("bash"));
     }
+}
+
+/// A document's paragraph direction as its saved file state holds it:
+/// none for `auto`, the default.
+pub(crate) fn paragraph_direction_kept(mode: fresh_core::bidi::ParagraphMode) -> Option<String> {
+    (mode != fresh_core::bidi::ParagraphMode::Auto).then(|| mode.name().to_string())
 }

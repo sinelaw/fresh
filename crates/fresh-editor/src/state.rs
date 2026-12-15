@@ -186,6 +186,13 @@ pub struct BufferSettings {
     /// in the per-file workspace state.
     pub virtual_space_override: Option<crate::config::VirtualSpaceMode>,
 
+    /// How this document's lines take their base direction (bidi): by their
+    /// first letter (`auto`, the default; `auto-rtl` puts lines without one
+    /// on the right), or all one way. Set from View > Bidirectional Text;
+    /// persisted in the per-file workspace state. Rendering, the arrow keys
+    /// and a diff pane showing this buffer all read it.
+    pub paragraph_direction: fresh_core::bidi::ParagraphMode,
+
     /// Extra characters (beyond alphanumeric + `_`) considered part of
     /// identifiers for this language. Used by completion providers.
     pub word_characters: String,
@@ -233,6 +240,7 @@ impl Default for BufferSettings {
             auto_surround: true,
             virtual_space: crate::config::VirtualSpaceMode::default(),
             virtual_space_override: None,
+            paragraph_direction: fresh_core::bidi::ParagraphMode::Auto,
             word_characters: String::new(),
             indentation_guide: true,
             edit_rules: std::sync::Arc::from([]),
@@ -310,6 +318,7 @@ impl BufferSettings {
         self.whitespace_override = None;
         self.tab_indicators_override = None;
         self.highlight_occurrences_override = None;
+        self.paragraph_direction = fresh_core::bidi::ParagraphMode::Auto;
     }
 
     /// Resolve `whitespace` from the buffer's configured visibility and the

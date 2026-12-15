@@ -391,7 +391,9 @@ fn act_on(
             if row >= COMPOSITE_HEADER_HEIGHT {
                 let width = size.width.unwrap_or(0);
                 let content_row = (row - COMPOSITE_HEADER_HEIGHT) as usize;
-                composite_nav::click(composite, view, x, content_row, width, lines);
+                // The host's sources carry no per-document settings: each
+                // line takes its direction from its own letters.
+                composite_nav::click(composite, view, x, content_row, width, lines, &[]);
             }
         }
         msg::CompositeAct::Scroll { delta } => {
@@ -428,7 +430,7 @@ fn do_action(
             let forward = matches!(action, Action::CompositeNextHunk);
             out.no_hunk = !composite_nav::jump_hunk(composite, view, forward, size.viewport_height);
         }
-        a => match composite_nav::apply_action(composite, view, a, lines, size, false)? {
+        a => match composite_nav::apply_action(composite, view, a, lines, &[], size, false)? {
             Handled::Moved => {}
             Handled::Copied(text) => out.copied = text,
         },

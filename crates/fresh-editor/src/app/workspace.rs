@@ -2479,6 +2479,13 @@ impl crate::app::window::Window {
             tab_indicators: None,
             highlight_current_line: None,
             highlight_occurrences: None,
+            // Paragraph direction belongs to the document, not the
+            // workspace: kept with the file.
+            paragraph_direction: self.buffers.get(&buffer_id).and_then(|state| {
+                crate::app::window::paragraph_direction_kept(
+                    state.buffer_settings.paragraph_direction,
+                )
+            }),
             plugin_state: std::collections::HashMap::new(),
             folds: Vec::new(),
         };
@@ -3616,6 +3623,9 @@ fn serialize_split_view_state(
                 highlight_occurrences: buffers
                     .get(buffer_id)
                     .and_then(|state| state.buffer_settings.highlight_occurrences_override),
+                // Kept with the file (the per-file store) only, so two
+                // stores cannot disagree about it.
+                paragraph_direction: None,
                 plugin_state: buf_state.plugin_state.clone(),
                 folds,
             },

@@ -663,11 +663,20 @@ impl Editor {
                 self.handle_open_terminal_in_dock()?;
             }
             Action::BidiCycleParagraphDirection => {
-                let mode = fresh_core::bidi::paragraph_mode().next();
-                fresh_core::bidi::set_paragraph_mode(mode);
-                self.set_status_message(
-                    t!("status.bidi_paragraph_direction", mode = mode.name()).to_string(),
-                );
+                let mode = self.paragraph_direction().next();
+                self.set_paragraph_direction(mode);
+            }
+            Action::BidiParagraphAuto
+            | Action::BidiParagraphAutoRtl
+            | Action::BidiParagraphRtl
+            | Action::BidiParagraphLtr => {
+                use fresh_core::bidi::ParagraphMode;
+                self.set_paragraph_direction(match action {
+                    Action::BidiParagraphAuto => ParagraphMode::Auto,
+                    Action::BidiParagraphAutoRtl => ParagraphMode::AutoRtl,
+                    Action::BidiParagraphRtl => ParagraphMode::Rtl,
+                    _ => ParagraphMode::Ltr,
+                });
             }
             Action::BidiToggleUiDirection => {
                 let on = !fresh_core::bidi::ui_rtl();
@@ -2297,7 +2306,92 @@ impl Editor {
         let end = end.min(start.saturating_add(4096));
         let bytes = state.buffer.slice_bytes(start..end);
         let text = String::from_utf8_lossy(&bytes);
-        fresh_core::bidi::line_is_rtl(&text, fresh_core::bidi::paragraph_mode())
+        fresh_core::bidi::line_is_rtl(&text, state.buffer_settings.paragraph_direction)
+    }
+
+    /// The buffer whose paragraph direction View > Bidirectional Text shows:
+    /// the active one, or in a side-by-side diff the pane focused in this
+    /// split (the diff itself is a placeholder buffer; the focus is the
+    /// split's, which arrow keys and rendering follow).
+    fn paragraph_direction_buffer(&self) -> BufferId {
+        let id = self.active_buffer();
+        let win = self.active_window();
+        let Some(composite) = win.composite_buffers.get(&id) else {
+            return id;
+        };
+        let split = win.effective_active_pair().0;
+        let pane = win
+            .composite_view_states
+            .get(&(split, id))
+            .map_or(composite.active_pane, |vs| vs.focused_pane);
+        composite.sources.get(pane).map_or(id, |s| s.buffer_id)
+    }
+
+    /// The buffers a paragraph direction is set on: the active one, or every
+    /// side of a side-by-side diff, which reads as one document (Review
+    /// Diff's sides are copies of the file, not its buffer).
+    fn paragraph_direction_buffers(&self) -> Vec<BufferId> {
+        let id = self.active_buffer();
+        let win = self.active_window();
+        match win.composite_buffers.get(&id) {
+            Some(composite) => composite.sources.iter().map(|s| s.buffer_id).collect(),
+            None => vec![id],
+        }
+    }
+
+    /// Set the active document's paragraph direction, and keep it with each
+    /// file at once: the per-file store is otherwise written only for the
+    /// buffer in front of each split at quit, and closing a tab is too late
+    /// for a direction changed in one left in the background. Whether any
+    /// buffer took it (a terminal does not).
+    pub(crate) fn apply_paragraph_direction(
+        &mut self,
+        mode: fresh_core::bidi::ParagraphMode,
+    ) -> bool {
+        let mut set = false;
+        for id in self.paragraph_direction_buffers() {
+            if self.active_window().is_terminal_buffer(id) {
+                continue;
+            }
+            let Some(state) = self.active_window_mut().buffers.get_mut(&id) else {
+                continue;
+            };
+            state.buffer_settings.paragraph_direction = mode;
+            set = true;
+            if let Some((path, file_state)) = self.active_window().file_state_on_close_snapshot(id)
+            {
+                let ephemeral = self.config().editor.ephemeral_file_patterns.clone();
+                self.spawn_off_loop_effect("paragraph_direction", move || {
+                    crate::workspace::PersistedFileWorkspace::save(&path, file_state, &ephemeral);
+                });
+            }
+        }
+        set
+    }
+
+    /// The active document's paragraph direction (bidi).
+    pub(crate) fn paragraph_direction(&self) -> fresh_core::bidi::ParagraphMode {
+        let id = self.paragraph_direction_buffer();
+        self.active_window()
+            .buffers
+            .get(&id)
+            .map(|state| state.buffer_settings.paragraph_direction)
+            .unwrap_or_default()
+    }
+
+    /// Set the active document's paragraph direction (bidi), and say so.
+    fn set_paragraph_direction(&mut self, mode: fresh_core::bidi::ParagraphMode) {
+        use fresh_core::bidi::ParagraphMode;
+        if !self.apply_paragraph_direction(mode) {
+            return;
+        }
+        let label = match mode {
+            ParagraphMode::Auto => t!("menu.view.bidi_paragraph_auto"),
+            ParagraphMode::AutoRtl => t!("menu.view.bidi_paragraph_auto_rtl"),
+            ParagraphMode::Rtl => t!("menu.view.bidi_paragraph_rtl"),
+            ParagraphMode::Ltr => t!("menu.view.bidi_paragraph_ltr"),
+        };
+        self.set_status_message(label.to_string());
     }
 
     /// Swap a horizontal caret motion for its mirror when the caret is in a

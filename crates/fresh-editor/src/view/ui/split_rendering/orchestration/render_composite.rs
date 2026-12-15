@@ -180,6 +180,8 @@ fn render_pane_headers(
 /// highlight spans.
 struct PaneRenderData {
     lines: Vec<ViewLine>,
+    /// The pane's file's paragraph direction (bidi).
+    paragraph_direction: fresh_core::bidi::ParagraphMode,
     line_to_view_line: HashMap<usize, usize>,
     highlight_spans: Vec<crate::primitives::highlighter::HighlightSpan>,
 }
@@ -262,6 +264,7 @@ fn build_pane_render_data(
         let line_to_view_line = view_line_index(&view_data.lines, first_line);
         pane_render_data.push(Some(PaneRenderData {
             lines: view_data.lines,
+            paragraph_direction: source_state.buffer_settings.paragraph_direction,
             line_to_view_line,
             highlight_spans,
         }));
@@ -516,14 +519,14 @@ fn render_row_pane(
     // falls to the left, so it sits against the pane's right edge).
     if fresh_core::bidi::enabled() {
         if let Some(view_line) = view_line_opt {
-            // Direction from the line's own characters, as the editor's rows
-            // take it: a drawn control marker (`<RLE>`) is not text.
-            let para_rtl = match fresh_core::bidi::paragraph_mode() {
-                fresh_core::bidi::ParagraphMode::Ltr => false,
-                fresh_core::bidi::ParagraphMode::Rtl => true,
-                fresh_core::bidi::ParagraphMode::Auto => {
-                    super::render_line::bidi_row::source_first_strong(view_line).unwrap_or(false)
-                }
+            // Direction from the line's own characters under its file's
+            // paragraph direction, as the editor's rows take it: a drawn
+            // control marker (`<RLE>`) is not text.
+            let mode = pane_data.map_or_else(Default::default, |d| d.paragraph_direction);
+            let para_rtl = if mode.detects() {
+                mode.resolve(super::render_line::bidi_row::source_first_strong(view_line))
+            } else {
+                mode.default_rtl()
             };
             // (A left-to-right line with no right-to-left text, nearly every
             // line, is left as it is without building a map.)

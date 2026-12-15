@@ -599,6 +599,16 @@ pub enum Action {
     BidiReorderEditor,
     /// `editor.bidi_reordering`: the terminal reorders; Fresh does not.
     BidiReorderTerminal,
+    /// This document's lines take their direction from their first letter;
+    /// lines without one are left-to-right.
+    BidiParagraphAuto,
+    /// This document's lines take their direction from their first letter;
+    /// lines without one are right-to-left.
+    BidiParagraphAutoRtl,
+    /// Every line of this document is right-to-left.
+    BidiParagraphRtl,
+    /// Every line of this document is left-to-right.
+    BidiParagraphLtr,
     ToggleCurrentLineHighlight,
     ToggleOccurrenceHighlight,
     ToggleReadOnly,
@@ -1182,6 +1192,10 @@ impl Action {
             "bidi_reorder_auto" => BidiReorderAuto,
             "bidi_reorder_editor" => BidiReorderEditor,
             "bidi_reorder_terminal" => BidiReorderTerminal,
+            "bidi_paragraph_auto" => BidiParagraphAuto,
+            "bidi_paragraph_auto_rtl" => BidiParagraphAutoRtl,
+            "bidi_paragraph_rtl" => BidiParagraphRtl,
+            "bidi_paragraph_ltr" => BidiParagraphLtr,
             "toggle_current_line_highlight" => ToggleCurrentLineHighlight,
             "toggle_occurrence_highlight" => ToggleOccurrenceHighlight,
             "toggle_read_only" => ToggleReadOnly,
@@ -3636,6 +3650,10 @@ impl KeybindingResolver {
             Action::BidiReorderAuto => t!("action.bidi_reorder_auto"),
             Action::BidiReorderEditor => t!("action.bidi_reorder_editor"),
             Action::BidiReorderTerminal => t!("action.bidi_reorder_terminal"),
+            Action::BidiParagraphAuto => t!("action.bidi_paragraph_auto"),
+            Action::BidiParagraphAutoRtl => t!("action.bidi_paragraph_auto_rtl"),
+            Action::BidiParagraphRtl => t!("action.bidi_paragraph_rtl"),
+            Action::BidiParagraphLtr => t!("action.bidi_paragraph_ltr"),
             Action::ToggleCurrentLineHighlight => t!("action.toggle_current_line_highlight"),
             Action::ToggleOccurrenceHighlight => t!("action.toggle_occurrence_highlight"),
             Action::ToggleReadOnly => t!("action.toggle_read_only"),
