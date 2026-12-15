@@ -186,10 +186,10 @@ pub struct BufferSettings {
     /// in the per-file workspace state.
     pub virtual_space_override: Option<crate::config::VirtualSpaceMode>,
 
-    /// How this document's lines take their base direction (bidi): by their
-    /// first letter (`auto`, the default; `auto-rtl` puts lines without one
-    /// on the right), or all one way. Set from View > Bidirectional Text;
-    /// persisted in the per-file workspace state. Rendering, the arrow keys
+    /// How this document's lines take their base direction (bidi): each by
+    /// its first letter (`auto`, the default), or all one way (`rtl`,
+    /// `ltr`). Set from View > Bidirectional Text > Document Direction and
+    /// kept with the file (the per-file store). Rendering, the arrow keys
     /// and a diff pane showing this buffer all read it.
     pub paragraph_direction: fresh_core::bidi::ParagraphMode,
 

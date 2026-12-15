@@ -666,14 +666,10 @@ impl Editor {
                 let mode = self.paragraph_direction().next();
                 self.set_paragraph_direction(mode);
             }
-            Action::BidiParagraphAuto
-            | Action::BidiParagraphAutoRtl
-            | Action::BidiParagraphRtl
-            | Action::BidiParagraphLtr => {
+            Action::BidiParagraphAuto | Action::BidiParagraphRtl | Action::BidiParagraphLtr => {
                 use fresh_core::bidi::ParagraphMode;
                 self.set_paragraph_direction(match action {
                     Action::BidiParagraphAuto => ParagraphMode::Auto,
-                    Action::BidiParagraphAutoRtl => ParagraphMode::AutoRtl,
                     Action::BidiParagraphRtl => ParagraphMode::Rtl,
                     _ => ParagraphMode::Ltr,
                 });
@@ -915,7 +911,7 @@ impl Editor {
                     .unwrap_or_else(|| DEFAULT_BACKGROUND_FILE.to_string());
 
                 self.start_prompt_with_initial_text(
-                    "Background file: ".to_string(),
+                    t!("prompt.label.background_file").to_string(),
                     PromptType::SetBackgroundFile,
                     default_path,
                 );
@@ -1038,7 +1034,7 @@ impl Editor {
                 self.active_window_mut().search_confirm_each = true;
                 let in_selection = self.selection_spans_lines();
                 self.start_search_prompt(
-                    "Query replace: ".to_string(),
+                    t!("prompt.label.query_replace").to_string(),
                     PromptType::QueryReplaceSearch,
                     in_selection,
                 );
@@ -1153,7 +1149,7 @@ impl Editor {
                     .map(|s| s.buffer_settings.tab_size.to_string())
                     .unwrap_or_else(|| "4".to_string());
                 self.start_prompt_with_initial_text(
-                    "Tab size: ".to_string(),
+                    t!("prompt.label.tab_size").to_string(),
                     PromptType::SetTabSize,
                     current,
                 );
@@ -2387,11 +2383,10 @@ impl Editor {
         }
         let label = match mode {
             ParagraphMode::Auto => t!("menu.view.bidi_paragraph_auto"),
-            ParagraphMode::AutoRtl => t!("menu.view.bidi_paragraph_auto_rtl"),
             ParagraphMode::Rtl => t!("menu.view.bidi_paragraph_rtl"),
             ParagraphMode::Ltr => t!("menu.view.bidi_paragraph_ltr"),
         };
-        self.set_status_message(label.to_string());
+        self.set_status_message(format!("{}: {label}", t!("menu.view.bidi_document")));
     }
 
     /// Swap a horizontal caret motion for its mirror when the caret is in a

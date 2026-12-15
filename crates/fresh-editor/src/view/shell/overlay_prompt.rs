@@ -241,9 +241,18 @@ fn caption(c: &Card) -> Node<UiMsg> {
 /// rest between the two fold bands, is deleted.
 pub fn card(c: &Card) -> Node<UiMsg> {
     use fresh_ui::{layer, Anchor, Place};
+    // `at` is the card's own rectangle, already placed. A layer `Over` a
+    // point grows rightward from it, and in a right-to-left UI leftward —
+    // right for a menu opened at the pointer, wrong for a box whose left
+    // edge this is: the card ran off the left of the screen and was cut to
+    // a sliver. So in a right-to-left UI the point is the card's right edge.
+    let anchor_x = match fresh_core::bidi::ui_rtl() {
+        true => c.at.x.max(0) + c.at.w as i32,
+        false => c.at.x.max(0),
+    };
     layer()
         .key(CARD_KEY.with(|k| k.clone()))
-        .anchor(Anchor::Point(c.at.x.max(0) as u16, c.at.y.max(0) as u16))
+        .anchor(Anchor::Point(anchor_x as u16, c.at.y.max(0) as u16))
         .place(Place::Over)
         // Everything behind the card recedes — the painter's
         // `apply_dimming_excluding(frame, overlay_rect)`, as the fold's own

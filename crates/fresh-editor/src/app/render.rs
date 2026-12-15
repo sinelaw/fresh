@@ -6571,10 +6571,12 @@ impl Editor {
                 // right element is never dropped, so a user who configured any
                 // right-side status keeps some of it.
                 let available = width as usize;
-                let separator = if config.separator.is_empty() {
-                    theme_separator.clone()
-                } else {
-                    config.separator.clone()
+                // The user's own separator points the other way in a
+                // right-to-left UI, as the theme's does (`Chrome::glyphs`).
+                let separator = match (config.separator.is_empty(), fresh_core::bidi::ui_rtl()) {
+                    (true, _) => theme_separator.clone(),
+                    (false, false) => config.separator.clone(),
+                    (false, true) => fresh_core::bidi::mirror_glyphs(&config.separator),
                 };
                 let str_w = crate::primitives::display_width::str_width;
                 // What stands between two right elements: the separator, or

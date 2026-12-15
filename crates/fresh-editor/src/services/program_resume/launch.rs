@@ -5,10 +5,14 @@ use super::ResumeCommand;
 use std::path::{Path, PathBuf};
 
 /// The flags that must survive a resume.
+///
+/// Not `--locale`: it is saved to the config when given (see
+/// `adopt_cli_locale` in `main.rs`), so the resumed editor starts in it
+/// anyway — and replaying it would overwrite a language chosen since from
+/// Select Locale.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Flags<'a> {
     pub config: Option<&'a Path>,
-    pub locale: Option<&'a str>,
     pub no_plugins: bool,
     pub no_init: bool,
     pub safe: bool,
@@ -21,10 +25,6 @@ impl Flags<'_> {
         if let Some(config) = self.config {
             args.push("--config".to_string());
             args.push(std::path::absolute(config).ok()?.to_str()?.to_string());
-        }
-        if let Some(locale) = self.locale {
-            args.push("--locale".to_string());
-            args.push(locale.to_string());
         }
         if self.safe {
             args.push("--safe".to_string());
@@ -147,7 +147,6 @@ mod tests {
     fn a_workspace_restores_with_its_flags() {
         let flags = Flags {
             config: Some(Path::new("/etc/fresh.json")),
-            locale: Some("de"),
             no_init: true,
             ..Flags::default()
         };
@@ -158,8 +157,6 @@ mod tests {
                 "fresh",
                 "--config",
                 &abs("/etc/fresh.json"),
-                "--locale",
-                "de",
                 "--no-init",
                 "--restore"
             ])
@@ -220,13 +217,13 @@ mod tests {
         let attach_argv =
             |flags, session, shared| argv(attach("fresh".into(), flags, session, shared, cwd));
         assert_eq!(attach_argv(Flags::default(), None, true), strs(&["fresh"]));
-        let locale = Flags {
-            locale: Some("ja"),
+        let no_init = Flags {
+            no_init: true,
             ..Flags::default()
         };
         assert_eq!(
-            attach_argv(locale, None, true),
-            strs(&["fresh", "--locale", "ja", "-a"])
+            attach_argv(no_init, None, true),
+            strs(&["fresh", "--no-init", "-a"])
         );
         assert_eq!(
             attach_argv(Flags::default(), None, false),

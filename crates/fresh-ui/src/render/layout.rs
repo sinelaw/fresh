@@ -32,6 +32,7 @@ pub(crate) struct Carry {
     min_h: u16,
     priority: u8,
     pointer: Option<crate::desc::PointerMode>,
+    direction: Option<bool>,
     theme: Option<Rc<str>>,
     classes: Option<Rc<str>>,
     key: Option<crate::key::Key>,
@@ -292,11 +293,19 @@ impl<M: 'static> Ui<M> {
             .and_then(|p| self.element_of(p))
             .and_then(|pe| self.nearest_focus(pe));
         let mut fout = Vec::new();
+        // A subtree relinked on its own (a reader that rebuilt) inherits its
+        // render parent's direction as a full relink would hand it down;
+        // without it the subtree would be laid out in the UI's direction for
+        // a frame, then flipped back by the next full relink.
+        let direction = parent
+            .and_then(|p| self.render.get(p))
+            .and_then(|n| n.direction);
         self.relink_from(
             e,
             Carry {
                 parent,
                 theme,
+                direction,
                 focus_parent,
                 ..Carry::default()
             },
@@ -407,6 +416,13 @@ impl<M: 'static> Ui<M> {
         let min_h = carry.min_h.max(el.desc.min_h);
         let priority = carry.priority.max(el.desc.priority);
         let pointer = carry.pointer.or(el.desc.pointer);
+        // Unlike the floors, a direction is inherited by everything below,
+        // and the nearest node that names one decides.
+        let direction = el
+            .desc
+            .direction
+            .or_else(|| resolve(&el.desc).direction)
+            .or(carry.direction);
         let theme = el
             .desc
             .theme
@@ -455,6 +471,10 @@ impl<M: 'static> Ui<M> {
                     n.classes = classes;
                     n.key = key;
                 }
+                if self.render[r].direction != direction {
+                    self.render.get_mut(r).expect("live").direction = direction;
+                    self.mark_render_dirty(r);
+                }
                 let carried = self.render[r].theme.clone();
                 let carried_classes = self.render[r].classes.clone();
                 let mut inner = Vec::new();
@@ -469,6 +489,7 @@ impl<M: 'static> Ui<M> {
                             parent: Some(r),
                             theme: carried.clone(),
                             classes: carried_classes.clone(),
+                            direction,
                             focus_parent,
                             ..Carry::default()
                         },
@@ -502,6 +523,7 @@ impl<M: 'static> Ui<M> {
                             min_h,
                             priority,
                             pointer,
+                            direction,
                             theme: theme.clone(),
                             classes: classes.clone(),
                             key: key.clone(),
@@ -820,11 +842,13 @@ impl<M: 'static> Ui<M> {
         let r = self.render_for(el)?;
         // The object is taken out to be asked and put straight back: a render
         // object is owned by its node, and `layout` takes it the same way.
+        let direction = self.render.get(r)?.direction;
         let mut obj = self.render.get_mut(r)?.obj.take()?;
-        let row = obj
-            .as_any_mut()
-            .downcast_ref::<crate::render::prim::TextRender>()
-            .map(|t| t.row_of_byte(byte));
+        let row = crate::render::bidi::in_direction(direction, || {
+            obj.as_any_mut()
+                .downcast_ref::<crate::render::prim::TextRender>()
+                .map(|t| t.row_of_byte(byte))
+        });
         self.render.get_mut(r).expect("live render node").obj = Some(obj);
         row
     }
@@ -1187,7 +1211,7 @@ impl<M: 'static> Ui<M> {
     // -- positioning ---------------------------------------------------------
 
     pub(crate) fn arrange(&mut self, r: RenderId, origin: Point, clip: Rect) {
-        let (size, clips, clip_inset, translate, scroll, kids, dirty, was, cached) = {
+        let (size, clips, clip_inset, translate, scroll, kids, dirty, was, cached, direction) = {
             let Some(n) = self.render.get(r) else { return };
             (
                 n.data.size,
@@ -1199,8 +1223,10 @@ impl<M: 'static> Ui<M> {
                 n.data.arrange_dirty || n.data.child_arrange_dirty,
                 (n.data.rect, n.data.clip),
                 n.data.layers.clone(),
+                n.direction,
             )
         };
+        let rtl = direction.unwrap_or(self.arranged_rtl);
         let rect = Rect::at(origin, size);
         // Nothing below was laid out and this node lands where it already is:
         // every rectangle in the subtree is the one it already has. The layers
@@ -1241,7 +1267,7 @@ impl<M: 'static> Ui<M> {
             // parent's left edge becomes its offset from the right. Applied
             // at each level, the whole in-flow tree mirrors, and hit-testing,
             // focus geometry and paint all read the mirrored rectangles.
-            let x = if self.arranged_rtl {
+            let x = if rtl {
                 let cw = self.render[k].data.size.w as i32;
                 origin.x + size.w as i32 - (off.x - sc.x) - cw
             } else {

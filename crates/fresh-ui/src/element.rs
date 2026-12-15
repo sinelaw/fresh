@@ -909,6 +909,7 @@ impl<M: 'static> Ui<M> {
             min_h: 0,
             priority: 0,
             pointer: None,
+            direction: None,
             clips,
             clip_inset,
             out_of_flow,

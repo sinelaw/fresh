@@ -604,7 +604,34 @@ fn node_row(r: &SuggestionRow, st: RowState, name_elide: Elide, cols: Columns) -
         );
     }
 
-    row().h(Sizing::Cells(1)).children(cells)
+    let line = row().h(Sizing::Cells(1)).children(cells);
+    // In a right-to-left UI, a row whose text is left to right — an English
+    // command, a file name, a plugin's option — reads as a left-to-right
+    // line: name at the left, its columns in their left-to-right order,
+    // rather than mirrored and pushed against the right edge. A left-to-right
+    // UI keeps every row as it was.
+    match fresh_core::bidi::ui_rtl() {
+        true => line.direction(row_rtl(r)),
+        false => line,
+    }
+}
+
+/// Which way a suggestion row runs: its name's, as
+/// [`fresh_core::bidi::ui_line_rtl`] reads a line — so `Terminal default`
+/// stays a left-to-right row beside its siblings when its description is a
+/// translated `(current)`. A name with no letters (a line number, a
+/// symbol) goes by its description.
+fn row_rtl(r: &SuggestionRow) -> bool {
+    if fresh_core::bidi::first_strong_rtl(&r.name).is_some() {
+        return fresh_core::bidi::ui_line_rtl([r.name.as_str()]);
+    }
+    let spans: String = r
+        .description_spans
+        .iter()
+        .flatten()
+        .map(|s| s.text.as_str())
+        .collect();
+    fresh_core::bidi::ui_line_rtl([r.description.as_deref().unwrap_or(""), spans.as_str()])
 }
 
 /// A press that reaches the popup's own chrome stops there.

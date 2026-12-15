@@ -3738,33 +3738,37 @@ impl MenuConfig {
                             // The active document's paragraph direction
                             // (`BufferSettings::paragraph_direction`).
                             MenuItem::Separator { separator: true },
-                            MenuItem::Action {
-                                label: t!("menu.view.bidi_paragraph_auto").to_string(),
-                                action: "bidi_paragraph_auto".to_string(),
-                                args: HashMap::new(),
-                                when: Some(context_keys::HAS_BUFFER.to_string()),
-                                checkbox: Some(context_keys::BIDI_PARAGRAPH_AUTO.to_string()),
-                            },
-                            MenuItem::Action {
-                                label: t!("menu.view.bidi_paragraph_auto_rtl").to_string(),
-                                action: "bidi_paragraph_auto_rtl".to_string(),
-                                args: HashMap::new(),
-                                when: Some(context_keys::HAS_BUFFER.to_string()),
-                                checkbox: Some(context_keys::BIDI_PARAGRAPH_AUTO_RTL.to_string()),
-                            },
-                            MenuItem::Action {
-                                label: t!("menu.view.bidi_paragraph_rtl").to_string(),
-                                action: "bidi_paragraph_rtl".to_string(),
-                                args: HashMap::new(),
-                                when: Some(context_keys::HAS_BUFFER.to_string()),
-                                checkbox: Some(context_keys::BIDI_PARAGRAPH_RTL.to_string()),
-                            },
-                            MenuItem::Action {
-                                label: t!("menu.view.bidi_paragraph_ltr").to_string(),
-                                action: "bidi_paragraph_ltr".to_string(),
-                                args: HashMap::new(),
-                                when: Some(context_keys::HAS_BUFFER.to_string()),
-                                checkbox: Some(context_keys::BIDI_PARAGRAPH_LTR.to_string()),
+                            MenuItem::Submenu {
+                                label: t!("menu.view.bidi_document").to_string(),
+                                items: vec![
+                                    MenuItem::Action {
+                                        label: t!("menu.view.bidi_paragraph_auto").to_string(),
+                                        action: "bidi_paragraph_auto".to_string(),
+                                        args: HashMap::new(),
+                                        when: Some(context_keys::HAS_BUFFER.to_string()),
+                                        checkbox: Some(
+                                            context_keys::BIDI_PARAGRAPH_AUTO.to_string(),
+                                        ),
+                                    },
+                                    MenuItem::Action {
+                                        label: t!("menu.view.bidi_paragraph_rtl").to_string(),
+                                        action: "bidi_paragraph_rtl".to_string(),
+                                        args: HashMap::new(),
+                                        when: Some(context_keys::HAS_BUFFER.to_string()),
+                                        checkbox: Some(
+                                            context_keys::BIDI_PARAGRAPH_RTL.to_string(),
+                                        ),
+                                    },
+                                    MenuItem::Action {
+                                        label: t!("menu.view.bidi_paragraph_ltr").to_string(),
+                                        action: "bidi_paragraph_ltr".to_string(),
+                                        args: HashMap::new(),
+                                        when: Some(context_keys::HAS_BUFFER.to_string()),
+                                        checkbox: Some(
+                                            context_keys::BIDI_PARAGRAPH_LTR.to_string(),
+                                        ),
+                                    },
+                                ],
                             },
                         ],
                     },

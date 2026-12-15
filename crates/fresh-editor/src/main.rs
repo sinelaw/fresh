@@ -161,7 +161,8 @@ struct Cli {
     #[arg(long)]
     no_upgrade_check: bool,
 
-    /// Override the locale (e.g., 'en', 'ja', 'zh-CN')
+    /// Set the interface language (e.g., 'en', 'ja', 'zh-CN'), and save it
+    /// as the config's `locale` for later starts
     #[arg(long, value_name = "LOCALE")]
     locale: Option<String>,
 
@@ -1862,6 +1863,34 @@ fn resolve_locale_override<'a>(args: &'a Args, config: &'a config::Config) -> Op
     args.locale.as_deref().or(config.locale.as_option())
 }
 
+/// `--locale` is a choice, not a one-off: one Fresh has a translation for
+/// becomes the configured `locale`, in memory and in the config file, so the
+/// next start without the flag comes up in the same language — as choosing
+/// it from Select Locale would. An unknown code is used for this run only
+/// (falling back as `init_with_config` does) and written nowhere; one the
+/// config already names writes nothing.
+fn adopt_cli_locale(
+    args: &Args,
+    config: &mut config::Config,
+    dirs: &fresh::config_io::DirectoryContext,
+    working_dir: &std::path::Path,
+) {
+    let Some(locale) = args
+        .locale
+        .as_deref()
+        .and_then(fresh::i18n::supported_locale)
+    else {
+        return;
+    };
+    if config.locale.as_option() == Some(locale) {
+        return;
+    }
+    config.locale = config::LocaleName(Some(locale.to_string()));
+    if let Err(e) = fresh::app::persist_locale(dirs.clone(), working_dir, locale) {
+        tracing::warn!("Could not save --locale {locale} to the config: {e}");
+    }
+}
+
 fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
     let log_file = args
         .log_file
@@ -2145,6 +2174,12 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
 
     // Initialize i18n with locale: CLI arg > config > environment
     // This ensures menu defaults are created with the correct translations
+    adopt_cli_locale(
+        args,
+        &mut config,
+        &config_dir_context,
+        &effective_working_dir,
+    );
     fresh::i18n::init_with_config(resolve_locale_override(args, &config));
 
     // Enable terminal modes (raw mode, alternate screen, mouse capture, etc.)
@@ -3681,7 +3716,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // Load editor config
     boot!("[server] Loading editor config...");
     // With `--config`, saves must go back to that file (#3851).
-    let (editor_config, dir_context) =
+    let (mut editor_config, dir_context) =
         config::Config::load_for_startup(dir_context, args.config.as_deref(), &config_dir)?;
     boot!("[server] Editor config loaded");
 
@@ -3690,6 +3725,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // but never the config file — so without this the daemon renders its
     // whole UI in the environment's language and silently ignores `locale`
     // from `config.json` (#3149).
+    adopt_cli_locale(args, &mut editor_config, &dir_context, &config_dir);
     fresh::i18n::init_with_config(resolve_locale_override(args, &editor_config));
 
     editor_config.apply_runtime_flags();
@@ -6388,7 +6424,6 @@ fn run_attach(
         use fresh::services::program_resume::{launch, own_program};
         let flags = launch::Flags {
             config,
-            locale,
             ..launch::Flags::default()
         };
         // An SSH daemon would have to be reconnected to.
@@ -6503,7 +6538,6 @@ fn direct_resume_command(
     };
     let flags = launch::Flags {
         config: args.config.as_deref(),
-        locale: args.locale.as_deref(),
         no_plugins: args.no_plugins,
         no_init: args.no_init,
         safe: args.safe,
