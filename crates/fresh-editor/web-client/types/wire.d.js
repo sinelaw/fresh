@@ -177,6 +177,7 @@
  *   comment: String | Null,
  *   encoding: String,
  *   line_ending: String,
+ *   line_endings_normalized: Boolean,
  *   readonly: Boolean,
  *   binary: Boolean,
  *   copy_of: String | Null,

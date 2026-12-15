@@ -35,7 +35,7 @@ use crate::app::Editor;
 use crate::model::cursor::{AfterReread, Reread};
 use crate::model::event::{BufferId, EditText};
 use crate::state::EditorState;
-use crate::workspace_server::editor_client::{Current, SharedDocs};
+use crate::workspace_server::editor_client::{Current, OpenedDoc, SharedDocs};
 
 /// How long a save waits for the edits before it to be acknowledged.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -65,54 +65,115 @@ impl DocSync {
     }
 }
 
+/// The buffer of the file at `path` built from its document as the server
+/// has it (`info`, `current`), and the version it is of: the server's text,
+/// or for a large file it reads as it is viewed, the piece of the file it
+/// read and its unsaved changes to it. Never from a read of the file of the
+/// editor's own, which could find other bytes there than the server did —
+/// one still being written, as the git log's diff of a commit is while
+/// `git show` streams it, or one changed in between — and edits would then
+/// land where the document holds other text. Its format is the document's.
+///
+/// NOTE: a file the server holds whole has its text sent to the editor on
+/// every open: nothing for a server in this process, the file's size over
+/// the wire for a remote one, which the editor's own read through the
+/// server cost before as well.
+fn document_buffer(
+    info: &msg::DocInfo,
+    current: Current,
+    path: &Path,
+    large_file_threshold: usize,
+    fs: Arc<dyn crate::model::filesystem::FileSystem + Send + Sync>,
+) -> (crate::model::buffer::Buffer, u64) {
+    use crate::model::buffer::{Buffer, DocumentContent, DocumentImage};
+    use crate::workspace_server::host::docs::{encoding_named, line_ending_named};
+    let (content, changes, version) = match current {
+        Current::Text(text) => (
+            DocumentContent::Text(text.text.into_bytes()),
+            None,
+            text.version,
+        ),
+        Current::Changes(at, changes) => {
+            // The file as the server read it: the document now, less what
+            // the changes made of it.
+            let added: usize = changes.iter().map(|c| c.content.len()).sum();
+            let replaced: usize = changes.iter().map(|c| c.original_len).sum();
+            let len = (info.len + replaced).saturating_sub(added);
+            (DocumentContent::File { len }, Some(changes), at)
+        }
+        Current::File(at) => (DocumentContent::File { len: info.len }, None, at),
+    };
+    let held_whole = matches!(content, DocumentContent::Text(_));
+    let image = DocumentImage {
+        path: path.to_path_buf(),
+        content,
+        encoding: encoding_named(&info.encoding).unwrap_or_default(),
+        line_ending: line_ending_named(&info.line_ending).unwrap_or_default(),
+        line_endings_normalized: info.line_endings_normalized,
+        binary: info.binary,
+        large: info.large,
+    };
+    let mut buffer = Buffer::from_document(image, large_file_threshold, fs);
+    if let Some(changes) = changes {
+        // Unsaved changes to a large file (another client's, or restored
+        // from recovery), replayed over the piece of it, as recovery does.
+        crate::services::recovery::fill(
+            &mut buffer,
+            crate::services::recovery::Content::Chunks(changes),
+        );
+    } else if held_whole && info.modified {
+        // Unsaved edits the server holds: the text is not the file's.
+        buffer.set_modified(true);
+    }
+    (buffer, version)
+}
+
 impl Window {
-    /// Make a file buffer about to be shown a replica of the workspace
-    /// server's document of `path`: open it there, take its text from there
-    /// when the server holds unsaved edits, and start recording the
-    /// buffer's changes. None in a window not on a server yet (a remote
-    /// session's placeholder); an error when the server cannot hold it.
-    pub(crate) fn open_shared_doc(
+    /// The buffer of the file at `path`, built from the workspace server's
+    /// document of it (see [`document_buffer`]), and its sync with that
+    /// document, recording its changes from now on. None in a window not on
+    /// a server yet (a remote session's placeholder); an error when the
+    /// server cannot open it — [`crate::model::buffer::LargeFileEncodingConfirmation`]
+    /// for a large file read only whole, in its encoding, unless
+    /// `full_load` (the user agreed).
+    pub(crate) fn open_file_document(
         &self,
-        state: &mut EditorState,
         path: &Path,
-    ) -> anyhow::Result<Option<DocSync>> {
+        full_load: bool,
+    ) -> anyhow::Result<Option<(crate::model::buffer::Buffer, DocSync)>> {
         let Some(docs) = self.authority().shared_docs.clone() else {
             return Ok(None);
         };
-        let opened = docs.open(path)?;
-        let mut version = opened.info.version;
-        if let Some((at, changes)) = opened.changes {
-            // A large file the server holds unsaved changes to (another
-            // client's, or restored from recovery): replayed over the file
-            // this buffer read, as recovery replays them.
-            crate::services::recovery::fill(
-                &mut state.buffer,
-                crate::services::recovery::Content::Chunks(changes),
-            );
-            version = at;
-        }
-        // The server read the file as this buffer did (the same bytes): else
-        // their texts differ from the start, and edits would land apart.
-        if opened.text.is_none() && opened.info.len != state.buffer.len() {
-            docs.close(opened.info.doc, false);
-            anyhow::bail!("the workspace server read it differently");
-        }
-        if let Some(text) = opened.text {
-            // Unsaved edits the server holds (another client's, or restored
-            // from recovery): the server's text, not the file's.
-            state.buffer.replace_content_bytes(&text.text);
-            state.buffer.set_modified(true);
-            version = text.version;
-        }
-        state.buffer.start_journal();
-        Ok(Some(DocSync {
-            docs,
-            doc: opened.info.doc,
-            version,
-            inflight: None,
-            pending: Vec::new(),
-            events: opened.events,
-        }))
+        let OpenedDoc {
+            info,
+            text,
+            changes,
+            events,
+        } = docs.open(path, full_load)?;
+        let current = match (text, changes) {
+            (Some(text), _) => Current::Text(text),
+            (None, Some((at, changes))) => Current::Changes(at, changes),
+            (None, None) => Current::File(info.version),
+        };
+        let (mut buffer, version) = document_buffer(
+            &info,
+            current,
+            path,
+            self.resources.config.editor.large_file_threshold_bytes as usize,
+            Arc::clone(&self.authority().filesystem),
+        );
+        buffer.start_journal();
+        Ok(Some((
+            buffer,
+            DocSync {
+                docs,
+                doc: info.doc,
+                version,
+                inflight: None,
+                pending: Vec::new(),
+                events,
+            },
+        )))
     }
 
     /// The buffer is closing: release its document (giving up its unsaved
@@ -587,21 +648,28 @@ impl Editor {
         changed
     }
 
-    /// Buffer `buffer` of `window` reads its file again through its own
-    /// filesystem: a huge file read as it is viewed, which the server read
-    /// into a new document log, or a file of the editor's own that is no
-    /// workspace document (its log). Its undo history is of the old text.
+    /// Buffer `buffer` of `window` reads its file again: a workspace
+    /// document's from the document as the server has it now (a huge file,
+    /// which the server read into a new document log), a file of the
+    /// editor's own that is no workspace document (its log) through its own
+    /// filesystem. Its undo history is of the old text.
     pub(crate) fn reread_buffer(
         &mut self,
         window: fresh_core::WindowId,
         buffer: BufferId,
     ) -> anyhow::Result<()> {
+        if self
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.shared_docs.contains_key(&buffer))
+        {
+            return self.restart_from_server(window, buffer);
+        }
         let threshold = self.config.editor.large_file_threshold_bytes as usize;
         let w = self
             .windows
             .get_mut(&window)
             .ok_or_else(|| anyhow::anyhow!("the window is gone"))?;
-        let shared = w.shared_docs.contains_key(&buffer);
         let state = w
             .buffers
             .get_mut(&buffer)
@@ -612,12 +680,8 @@ impl Editor {
             .map(Path::to_path_buf)
             .ok_or_else(|| anyhow::anyhow!("the buffer has no file"))?;
         let fs = Arc::clone(state.buffer.filesystem());
-        let mut fresh =
+        state.buffer =
             crate::model::buffer::Buffer::load_from_file_for_editing(&path, threshold, fs)?;
-        if shared {
-            fresh.start_journal();
-        }
-        state.buffer = fresh;
         state.highlighter.invalidate_all();
         if let Some(log) = w.event_logs.get_mut(&buffer) {
             *log = crate::model::event::EventLog::new();
@@ -651,35 +715,28 @@ impl Editor {
             (Arc::clone(&sync.docs), sync.doc)
         };
         let (info, current) = shared.current(doc)?;
-        let version = match current {
-            Current::Text(text) => {
-                let w = win(self, window.clone())?;
-                let state = w
-                    .buffers
-                    .get_mut(&buffer)
-                    .ok_or_else(|| anyhow::anyhow!("the buffer is gone"))?;
-                state.buffer.replace_content_bytes(&text.text);
-                state.highlighter.invalidate_all();
-                if let Some(log) = w.event_logs.get_mut(&buffer) {
-                    *log = crate::model::event::EventLog::new();
-                }
-                text.version
-            }
-            Current::Changes(at, changes) => {
-                self.reread_buffer(window.clone(), buffer)?;
-                if let Some(state) = win(self, window.clone())?.buffers.get_mut(&buffer) {
-                    crate::services::recovery::fill(
-                        &mut state.buffer,
-                        crate::services::recovery::Content::Chunks(changes),
-                    );
-                }
-                at
-            }
-            Current::File(at) => {
-                self.reread_buffer(window.clone(), buffer)?;
-                at
-            }
-        };
+        // Built again from the document as the server has it now, as an
+        // open builds it, its format included: a reload can read a file whole
+        // that was read as it is viewed before, or in another encoding.
+        let threshold = self.config.editor.large_file_threshold_bytes as usize;
+        let w = win(self, window.clone())?;
+        let state = w
+            .buffers
+            .get_mut(&buffer)
+            .ok_or_else(|| anyhow::anyhow!("the buffer is gone"))?;
+        let path = state
+            .buffer
+            .file_path()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| anyhow::anyhow!("the buffer has no file"))?;
+        let fs = Arc::clone(state.buffer.filesystem());
+        let (mut fresh, version) = document_buffer(&info, current, &path, threshold, fs);
+        fresh.start_journal();
+        state.buffer = fresh;
+        state.highlighter.invalidate_all();
+        if let Some(log) = w.event_logs.get_mut(&buffer) {
+            *log = crate::model::event::EventLog::new();
+        }
         let w = win(self, window)?;
         if let Some(state) = w.buffers.get_mut(&buffer) {
             // Not this client's edits: nothing to send.

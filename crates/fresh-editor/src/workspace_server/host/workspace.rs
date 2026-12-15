@@ -539,10 +539,10 @@ impl Workspace {
 
     /// Open (or join) the document of the file at `path` (relative: to the
     /// workspace's root) for `client`.
-    fn doc_open(&self, client: u64, path: &str) -> Result<docs::DocInfo> {
+    fn doc_open(&self, client: u64, path: &str, full_load: bool) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
         let path = self.ws.resolve(path);
-        let (id, new) = docs.load(&path, self.ws.fs())?;
+        let (id, new) = docs.load_with(&path, self.ws.fs(), full_load)?;
         if new {
             // Its unsaved text kept, before the client holds it: it reads
             // it with the rest.
@@ -2955,7 +2955,7 @@ impl Op for msg::DocOpen {
         match (self.untitled, self.path) {
             // An untitled document kept for its unsaved text.
             (Some(n), _) => w.doc_join_untitled(client, n),
-            (None, Some(path)) => w.doc_open(client, &path),
+            (None, Some(path)) => w.doc_open(client, &path, self.full_load),
             (None, None) => fail!(BadRequest, "doc.open: a path or an untitled number"),
         }
     }

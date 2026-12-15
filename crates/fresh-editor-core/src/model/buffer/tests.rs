@@ -3917,3 +3917,59 @@ fn snapshot_shares_loaded_chunks_and_survives_later_edits() {
     buffer.restore_buffer_state(&snapshot);
     assert_eq!(buffer.to_string().unwrap(), "hello\nworld\n");
 }
+
+/// A buffer built from a document image holds the image's text, not the
+/// file's: the file changed since the image was taken, and the buffer
+/// starts unmodified with the image's text as the saved one.
+#[test]
+fn a_buffer_from_a_document_image_holds_its_text_not_the_files() {
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(tmp.path(), b"the file now\n").unwrap();
+    let image = DocumentImage {
+        path: tmp.path().to_path_buf(),
+        content: DocumentContent::Text(b"first\nsecond\n".to_vec()),
+        encoding: Encoding::Utf8,
+        line_ending: LineEnding::CRLF,
+        line_endings_normalized: false,
+        binary: false,
+        large: false,
+    };
+    let buffer = TextBuffer::from_document(image, 1024, test_fs());
+    assert_eq!(buffer.to_string().unwrap(), "first\nsecond\n");
+    assert_eq!(buffer.line_count(), Some(3));
+    assert_eq!(buffer.line_ending(), LineEnding::CRLF);
+    assert_eq!(buffer.file_path(), Some(tmp.path()));
+    assert!(!buffer.is_modified());
+    assert!(!buffer.is_large_file());
+}
+
+/// A large file's image is its first `len` bytes, read as they are viewed:
+/// the buffer is as long as the image says, whatever the file grew to.
+#[test]
+fn a_large_document_image_reads_the_files_first_bytes_lazily() {
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(tmp.path(), b"0123456789 and what was written after").unwrap();
+    let image = DocumentImage {
+        path: tmp.path().to_path_buf(),
+        content: DocumentContent::File { len: 10 },
+        encoding: Encoding::Utf8,
+        line_ending: LineEnding::LF,
+        line_endings_normalized: false,
+        binary: false,
+        large: true,
+    };
+    let mut buffer = TextBuffer::from_document(image, 4, test_fs());
+    assert!(buffer.is_large_file());
+    assert_eq!(buffer.len(), 10);
+    assert_eq!(buffer.get_text_range_mut(0, 10).unwrap(), b"0123456789");
+    assert!(!buffer.is_modified());
+}
+
+/// What a large file is read as: its bytes, when they need no converting.
+#[test]
+fn only_files_whose_bytes_are_their_text_are_read_lazily() {
+    assert!(reads_lazily(Encoding::Utf8, false));
+    assert!(reads_lazily(Encoding::Ascii, false));
+    assert!(reads_lazily(Encoding::Latin1, true));
+    assert!(!reads_lazily(Encoding::Latin1, false));
+}

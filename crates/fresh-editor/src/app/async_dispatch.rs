@@ -1431,8 +1431,24 @@ impl Editor {
         // editorconfig, metadata). The only difference is the content arrived
         // from a background read. For a remote session the path is already the
         // canonical remote path, so it doubles as display / canonical here.
-        let state = window.build_workspace_file_state(&path, Some(content));
-        window.finalize_file_buffer(buffer_id, state, &path, &path, &path, true);
+        // A window that works through a workspace server builds the buffer
+        // from the server's document of the file instead, so it holds what
+        // the server holds, not this read of it.
+        let (state, shared) = match window.open_file_document(&path, false) {
+            Ok(Some((buffer, sync))) => (
+                window.build_workspace_file_state_from(&path, buffer),
+                Some(sync),
+            ),
+            Ok(None) => (
+                window.build_workspace_file_state(&path, Some(content)),
+                None,
+            ),
+            Err(e) => {
+                tracing::warn!("remote buffer {buffer_id:?}: its document did not open: {e:#}");
+                return;
+            }
+        };
+        window.finalize_file_buffer(buffer_id, state, &path, &path, &path, true, shared);
     }
 
     fn ensure_remote_reconnect_forwarders(&mut self) {

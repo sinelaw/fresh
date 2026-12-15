@@ -36,11 +36,13 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 
 use crate::workspace_server::host::authority::HostEnv;
+use crate::workspace_server::host::docs::READ_CAP;
 use crate::workspace_server::host::orchestrator::Orchestrator;
 use crate::workspace_server::host::workspace::Workspace;
 use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe};
 use crate::workspace_server::protocol::msg::{self, Event, Route};
 use anyhow::{anyhow, Context};
+use fresh_editor_core::model::buffer::LargeFileEncodingConfirmation;
 
 use crate::services::authority::{
     Authority, CommandWrap, Connection, HostPty, PtyHost, TerminalWrapper,
@@ -554,6 +556,35 @@ pub struct OpenedDoc {
     pub events: tokio::sync::mpsc::UnboundedReceiver<Event>,
 }
 
+/// Whether the server holds document `info`'s text whole, rather than
+/// reading its file as it is viewed: all but a large file whose bytes are
+/// its text.
+pub fn holds_whole(info: &msg::DocInfo) -> bool {
+    let binary = info.binary;
+    let encoding =
+        crate::workspace_server::host::docs::encoding_named(&info.encoding).unwrap_or_default();
+    !(info.large && fresh_editor_core::model::buffer::reads_lazily(encoding, binary))
+}
+
+/// A refused open of `path` that the server would read whole only with the
+/// user's leave (`needs_full_load`), as the question the editor asks for it;
+/// any other error as it is.
+fn full_load_question(e: anyhow::Error, path: &Path) -> anyhow::Error {
+    let full_load = e
+        .downcast_ref::<crate::workspace_server::protocol::client::ServerError>()
+        .and_then(|s| s.0.full_load.clone());
+    match full_load {
+        Some(f) => LargeFileEncodingConfirmation {
+            path: path.to_path_buf(),
+            file_size: f.size as usize,
+            encoding: crate::workspace_server::host::docs::encoding_named(&f.encoding)
+                .unwrap_or_default(),
+        }
+        .into(),
+        None => e,
+    }
+}
+
 /// Keep the refusal of an edit of `doc` for its buffer.
 fn refuse(refused: &Refusals, doc: u64, e: &anyhow::Error) {
     tracing::warn!("workspace server: an edit of document {doc} was refused: {e}");
@@ -645,22 +676,17 @@ impl SharedDocs {
     }
 
     /// Document `info` just opened or joined, followed from now on (any
-    /// events that came before were kept for whoever follows it), with its
-    /// unsaved text or, `with_text`, its text in any case.
-    fn opened(&self, info: msg::DocInfo, with_text: bool) -> anyhow::Result<OpenedDoc> {
+    /// events that came before were kept for whoever follows it), with what
+    /// a buffer is built from ([`OpenedDoc`]): its text, when the server
+    /// holds it whole; else, a large file it reads as it is viewed, its
+    /// unsaved changes to that file.
+    fn opened(&self, info: msg::DocInfo) -> anyhow::Result<OpenedDoc> {
         let events = self.client.follow(Route::Doc(info.doc));
         let read = || -> anyhow::Result<_> {
-            Ok(match (info.modified || with_text, info.large) {
-                (false, _) => (None, None),
-                (true, false) => (
-                    Some(self.call(msg::DocText {
-                        doc: info.doc,
-                        start: 0,
-                        end: info.len,
-                    })?),
-                    None,
-                ),
-                (true, true) => (None, Some(self.unsaved_changes(info.doc)?)),
+            Ok(match (holds_whole(&info), info.modified) {
+                (true, _) => (Some(self.whole_text(info.doc, info.len)?), None),
+                (false, false) => (None, None),
+                (false, true) => (None, Some(self.unsaved_changes(info.doc)?)),
             })
         };
         match read() {
@@ -677,13 +703,55 @@ impl SharedDocs {
         }
     }
 
-    /// Open (or join) the document of the file at `path`.
-    pub fn open(&self, path: &Path) -> anyhow::Result<OpenedDoc> {
-        let info = self.call(msg::DocOpen {
-            path: Some(path.to_string_lossy().into_owned()),
-            untitled: None,
-        })?;
-        self.opened(info, false)
+    /// The whole text of document `doc`, `len` bytes long when asked, all of
+    /// one version: read a piece at a time, as the server serves no more at
+    /// once ([`READ_CAP`]), and read again from the start when the document
+    /// changed between two pieces.
+    fn whole_text(&self, doc: u64, mut len: usize) -> anyhow::Result<msg::Text> {
+        // Changing this often while being read, it is not read whole.
+        const ATTEMPTS: usize = 8;
+        for _ in 0..ATTEMPTS {
+            let mut text: Vec<u8> = Vec::with_capacity(len);
+            let mut version = None;
+            let mut start = 0;
+            // Once, an empty document's included: it says the version.
+            let of_one_version = loop {
+                let end = (start + READ_CAP).min(len);
+                let piece = self.call(msg::DocText { doc, start, end })?;
+                if *version.get_or_insert(piece.version) != piece.version {
+                    break false;
+                }
+                text.extend_from_slice(piece.text.as_bytes());
+                start = end;
+                if start >= len {
+                    break true;
+                }
+            };
+            if let (true, Some(version)) = (of_one_version && text.len() == len, version) {
+                return Ok(msg::Text {
+                    text: text.into(),
+                    version,
+                });
+            }
+            // Edited meanwhile: its length now, and again.
+            len = self.call(msg::DocInfoGet { doc })?.len;
+        }
+        anyhow::bail!("document {doc} kept changing while it was read")
+    }
+
+    /// Open (or join) the document of the file at `path`. A large file read
+    /// only whole, in its encoding, is refused unless `full_load` (the user
+    /// agreed): as [`LargeFileEncodingConfirmation`], the question the
+    /// editor asks before such a read.
+    pub fn open(&self, path: &Path, full_load: bool) -> anyhow::Result<OpenedDoc> {
+        let info = self
+            .call(msg::DocOpen {
+                path: Some(path.to_string_lossy().into_owned()),
+                untitled: None,
+                full_load,
+            })
+            .map_err(|e| full_load_question(e, path))?;
+        self.opened(info)
             .with_context(|| path.display().to_string())
     }
 
@@ -693,8 +761,9 @@ impl SharedDocs {
         let info = self.call(msg::DocOpen {
             path: None,
             untitled: Some(n),
+            full_load: false,
         })?;
-        self.opened(info, true)
+        self.opened(info)
     }
 
     /// The documents holding unsaved text no client shows: what the
@@ -765,7 +834,7 @@ impl SharedDocs {
     /// becomes to be saved as one.
     pub fn create(&self) -> anyhow::Result<OpenedDoc> {
         let info = self.call(msg::DocNew {})?;
-        self.opened(info, false)
+        self.opened(info)
     }
 
     /// Send an edit made against version `base`; the server's `doc.ops`
@@ -788,12 +857,8 @@ impl SharedDocs {
     /// Document `doc` as the server has it now.
     pub fn current(&self, doc: u64) -> anyhow::Result<(msg::DocInfo, Current)> {
         let info = self.call(msg::DocInfoGet { doc })?;
-        let current = match (info.large, info.modified) {
-            (false, _) => Current::Text(self.call(msg::DocText {
-                doc,
-                start: 0,
-                end: info.len,
-            })?),
+        let current = match (!holds_whole(&info), info.modified) {
+            (false, _) => Current::Text(self.whole_text(doc, info.len)?),
             (true, true) => {
                 let (at, changes) = self.unsaved_changes(doc)?;
                 Current::Changes(at, changes)
@@ -1608,6 +1673,7 @@ mod tests {
             .block_on(browser.call(&msg::DocOpen {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
+                full_load: false,
             }))
             .unwrap()
             .doc;
@@ -1685,6 +1751,7 @@ mod tests {
             .block_on(other.call(&msg::DocOpen {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
+                full_load: false,
             }))
             .unwrap()
             .doc;
@@ -1720,5 +1787,58 @@ mod tests {
             "the editor has the other client's edit: {:?}",
             ed.buffer_text()
         );
+    }
+
+    /// A server in a workspace at a new folder, and an editor's client of
+    /// it pacing its looks at the files: the folder, the server's data
+    /// folder, the runtime and the editor's client.
+    fn editor_on_server() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        tokio::runtime::Runtime,
+        Arc<SharedDocs>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
+        let dirs = crate::config_io::DirectoryContext::for_testing(state_dir.path());
+        let orch = start_server(&dirs.data_dir);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let root = dir.path().canonical().unwrap();
+        let workspace = rt
+            .block_on(Client::attach(orch.clone()).call(&msg::WorkspaceOpen {
+                root: root.to_string_lossy().into_owned(),
+                trusted: true,
+                ..Default::default()
+            }))
+            .unwrap()
+            .workspace
+            .id;
+        let editor = SharedDocs::new(Client::attach(orch).in_workspace(workspace), None);
+        editor.pace_disk();
+        (dir, state_dir, rt, editor)
+    }
+
+    /// A file the server holds whole but larger than one read of a
+    /// document's text (`READ_CAP`) opens with all of its text: it is read
+    /// in pieces, at one version.
+    #[test]
+    fn a_document_larger_than_one_read_opens_whole() {
+        let (dir, _state, _rt, editor) = editor_on_server();
+        let path = dir.path().canonical().unwrap().join("big.txt");
+        let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n";
+        let content = line.repeat(READ_CAP / line.len() * 3 / 2);
+        assert!(content.len() > READ_CAP);
+        std::fs::write(&path, &content).unwrap();
+
+        let opened = editor.open(&path, false).unwrap();
+
+        assert!(!opened.info.large, "held whole, under the large-file size");
+        let text = opened.text.expect("its text, held whole");
+        assert_eq!(text.text.len(), content.len());
+        assert!(text.text.as_bytes() == content.as_bytes());
     }
 }

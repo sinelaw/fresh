@@ -762,12 +762,20 @@ impl Editor {
         // Create new buffer with forced full loading
         let buffer_id = self.alloc_buffer_id();
 
-        // Load buffer with forced full loading (bypasses the large file encoding check)
-        let buffer = crate::model::buffer::Buffer::load_large_file_confirmed(
-            path,
-            self.config.editor.large_file_threshold_bytes as usize,
-            Arc::clone(&self.authority().filesystem),
-        )?;
+        // Load buffer with forced full loading (bypasses the large file
+        // encoding check): the workspace server's document of it, read
+        // whole there, when the window works through a server.
+        let (buffer, shared) = match self.active_window().open_file_document(path, true)? {
+            Some((buffer, sync)) => (buffer, Some(sync)),
+            None => (
+                crate::model::buffer::Buffer::load_large_file_confirmed(
+                    path,
+                    self.config.editor.large_file_threshold_bytes as usize,
+                    Arc::clone(&self.authority().filesystem),
+                )?,
+                None,
+            ),
+        };
         let first_line = buffer.first_line_lossy();
         // Create editor state with the buffer
         // Use display_path for language detection (glob patterns match user-visible paths)
@@ -805,6 +813,12 @@ impl Editor {
             self.authority().path_translation.as_ref(),
             self.config.editor.auto_read_only,
         );
+        // The server follows the document's file, by the buffer's
+        // auto-revert setting.
+        if let Some(sync) = shared {
+            sync.set_auto_revert(metadata.auto_revert_enabled);
+            self.active_window_mut().shared_docs.insert(buffer_id, sync);
+        }
         self.active_window_mut()
             .buffer_metadata
             .insert(buffer_id, metadata);
@@ -1197,6 +1211,9 @@ impl crate::app::window::Window {
     /// read-only handling, editorconfig and metadata. The only difference is
     /// *where the content was read* (inline vs. a background thread); everything
     /// after that is this one routine. The caller owns split placement.
+    /// `shared`: the buffer's sync with the workspace server's document it
+    /// was built from ([`Self::open_file_document`]).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn finalize_file_buffer(
         &mut self,
         buffer_id: BufferId,
@@ -1205,6 +1222,7 @@ impl crate::app::window::Window {
         display_path: &Path,
         canonical_path: &Path,
         file_exists: bool,
+        shared: Option<crate::app::shared_docs::DocSync>,
     ) {
         // Check if the buffer contains binary content
         let is_binary = state.buffer.is_binary();
@@ -1244,17 +1262,6 @@ impl crate::app::window::Window {
             .margins
             .configure_for_line_numbers(self.resources.config.editor.line_numbers);
         state.apply_occurrence_highlight(self.resources.config.editor.highlight_occurrences);
-
-        // The workspace server's document of the file. One the server
-        // cannot hold is shown, not edited: nothing but the server writes it.
-        let shared = match self.open_shared_doc(&mut state, path) {
-            Ok(shared) => shared,
-            Err(e) => {
-                state.editing_disabled = true;
-                self.status_message = Some(format!("{}: read-only: {e:#}", path.display()));
-                None
-            }
-        };
 
         // A buffer that took the server's unsaved text (another client's, or
         // restored from recovery) starts away from its file: no point in its
@@ -1516,14 +1523,24 @@ impl crate::app::window::Window {
             path.extension(),
             self.resources.grammar_registry.catalog().len(),
         );
+        // The workspace server's document of the file, which the buffer is
+        // built from when the window works through a server: the file is
+        // read there, once, never here as well.
+        let (document, shared) = match self.open_file_document(&canonical_path, false)? {
+            Some((buffer, sync)) => (Some(buffer), Some(sync)),
+            None => (None, None),
+        };
         let state = if file_exists {
             // Load from canonical path (for I/O and dedup), detect language from
             // display path (for glob pattern matching against user-visible names).
-            let buffer = crate::model::buffer::Buffer::load_from_file_for_editing(
-                &canonical_path,
-                self.resources.config.editor.large_file_threshold_bytes as usize,
-                Arc::clone(&self.authority().filesystem),
-            )?;
+            let buffer = match document {
+                Some(buffer) => buffer,
+                None => crate::model::buffer::Buffer::load_from_file_for_editing(
+                    &canonical_path,
+                    self.resources.config.editor.large_file_threshold_bytes as usize,
+                    Arc::clone(&self.authority().filesystem),
+                )?,
+            };
             let first_line = buffer.first_line_lossy();
             let detected =
                 crate::primitives::detected_language::DetectedLanguage::from_path_with_fallback(
@@ -1537,11 +1554,14 @@ impl crate::app::window::Window {
             EditorState::from_buffer_with_language(buffer, detected)
         } else {
             // File doesn't exist - create empty buffer with the file path set
-            let buffer = crate::model::buffer::Buffer::new_with_path(
-                self.resources.config.editor.large_file_threshold_bytes as usize,
-                Arc::clone(&self.authority().filesystem),
-                path.to_path_buf(),
-            );
+            // (the document's: empty, but for unsaved text the server keeps)
+            let buffer = document.unwrap_or_else(|| {
+                crate::model::buffer::Buffer::new_with_path(
+                    self.resources.config.editor.large_file_threshold_bytes as usize,
+                    Arc::clone(&self.authority().filesystem),
+                    path.to_path_buf(),
+                )
+            });
             // Detect the language from the name the user is about to create,
             // as for an existing file. Left as plain text, the buffer only
             // picked its language up at save time, so `languages.<lang>`
@@ -1586,6 +1606,7 @@ impl crate::app::window::Window {
             &display_path,
             &canonical_path,
             file_exists,
+            shared,
         );
 
         // Add buffer to the preferred split's tabs (but don't switch to it)
