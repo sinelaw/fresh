@@ -49,7 +49,8 @@ pub struct StringBuffer {
 /// Identical file text loaded twice in one process (the workspace server's
 /// document and the editor's replica of it) shares one allocation and one
 /// line index. Both are copy-on-write (`Arc::make_mut`), so an edit on
-/// either side splits them again.
+/// either side splits them again. Only whole-file loads go through here
+/// ([`StringBuffer::new_shared`]); edits and pastes do not pay the hash.
 mod shared_text {
     use std::collections::HashMap;
     use std::hash::{Hash, Hasher};
@@ -57,10 +58,16 @@ mod shared_text {
 
     const MIN_SHARED: usize = 16 * 1024;
 
+    type Shared = (Arc<Vec<u8>>, Arc<Vec<usize>>);
     type Entry = (Weak<Vec<u8>>, Weak<Vec<usize>>);
-    static TEXTS: Mutex<Option<HashMap<(u64, usize), Vec<Entry>>>> = Mutex::new(None);
+    type Registry = HashMap<(u64, usize), Vec<Entry>>;
+    static TEXTS: Mutex<Option<Registry>> = Mutex::new(None);
 
-    pub(super) fn intern(data: Vec<u8>) -> (Arc<Vec<u8>>, Arc<Vec<usize>>) {
+    fn alive((d, l): &Entry) -> bool {
+        d.strong_count() > 0 && l.strong_count() > 0
+    }
+
+    pub(super) fn intern(data: Vec<u8>) -> Shared {
         if data.len() < MIN_SHARED {
             let lines = super::StringBuffer::compute_line_starts(&data);
             return (Arc::new(data), Arc::new(lines));
@@ -68,21 +75,36 @@ mod shared_text {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         data.hash(&mut h);
         let key = (h.finish(), data.len());
-        let mut guard = TEXTS.lock().unwrap();
-        let map = guard.get_or_insert_with(HashMap::new);
-        let bucket = map.entry(key).or_default();
-        bucket.retain(|(d, l)| d.strong_count() > 0 && l.strong_count() > 0);
-        for (d, l) in bucket.iter() {
-            if let (Some(d), Some(l)) = (d.upgrade(), l.upgrade()) {
-                if *d == data {
-                    return (d, l);
-                }
-            }
+
+        // Candidates are taken out under the lock and compared outside it.
+        let candidates: Vec<Shared> = {
+            let mut guard = TEXTS.lock().unwrap();
+            let map = guard.get_or_insert_with(HashMap::new);
+            // Drop entries whose text is gone: the registry holds only
+            // texts some buffer still has.
+            map.retain(|_, bucket| {
+                bucket.retain(alive);
+                !bucket.is_empty()
+            });
+            map.get(&key)
+                .into_iter()
+                .flatten()
+                .filter_map(|(d, l)| Some((d.upgrade()?, l.upgrade()?)))
+                .collect()
+        };
+        if let Some(found) = candidates.into_iter().find(|(d, _)| **d == data) {
+            return found;
         }
+
         let lines = Arc::new(super::StringBuffer::compute_line_starts(&data));
         let data = Arc::new(data);
-        bucket.push((Arc::downgrade(&data), Arc::downgrade(&lines)));
-        map.retain(|_, b| !b.is_empty());
+        TEXTS
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .entry(key)
+            .or_default()
+            .push((Arc::downgrade(&data), Arc::downgrade(&lines)));
         (data, lines)
     }
 }
@@ -91,6 +113,21 @@ impl StringBuffer {
     /// Create a new string buffer with line metadata (legacy constructor)
     /// Automatically computes line starts
     pub fn new(id: usize, data: Vec<u8>) -> Self {
+        let line_starts = Self::compute_line_starts(&data);
+        StringBuffer {
+            id,
+            data: BufferData::Loaded {
+                data: Arc::new(data),
+                line_starts: Some(Arc::new(line_starts)),
+            },
+            stored_file_offset: None,
+        }
+    }
+
+    /// Like [`Self::new`], for a whole file's text: text identical to a
+    /// buffer already loaded in this process shares its allocation and line
+    /// index (see `shared_text`).
+    pub fn new_shared(id: usize, data: Vec<u8>) -> Self {
         let (data, line_starts) = shared_text::intern(data);
         StringBuffer {
             id,

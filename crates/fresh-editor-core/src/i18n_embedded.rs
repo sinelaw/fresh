@@ -15,7 +15,7 @@ use once_cell::sync::Lazy;
 pub const LOCALES_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/locales");
 
 /// Every locale Fresh ships, as `(code, JSON source)`.
-const EMBEDDED_LOCALES: &[(&'static str, &'static str)] = &[
+const EMBEDDED_LOCALES: &[(&str, &str)] = &[
     (
         "ar",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/ar.json")),

@@ -4,6 +4,7 @@
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
 /// locale -> key -> translated string
@@ -17,6 +18,15 @@ struct PluginStrings {
     source: Option<PathBuf>,
     /// Locales whose table, or its absence, is known: never read again.
     known: HashSet<String>,
+    /// Which registration this is: a table read for an earlier one (the
+    /// plugin was reloaded meanwhile) is not stored.
+    generation: u64,
+}
+
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn next_generation() -> u64 {
+    GENERATION.fetch_add(1, Ordering::Relaxed)
 }
 
 static PLUGIN_STRINGS: Lazy<RwLock<HashMap<String, PluginStrings>>> =
@@ -31,6 +41,7 @@ pub fn register_plugin_strings(plugin_name: &str, strings: Tables) {
             tables: strings,
             source: None,
             known,
+            generation: next_generation(),
         },
     );
 }
@@ -40,16 +51,19 @@ pub fn register_plugin_strings(plugin_name: &str, strings: Tables) {
 /// languages; across all plugins that is megabytes); after a locale change,
 /// the new locale's strings are read again from `source` when first used.
 pub fn register_plugin_strings_from(plugin_name: &str, mut strings: Tables, source: &Path) {
-    let mut known: HashSet<String> = crate::locale_chain().into_iter().collect();
+    // `strings_in_locale` consults exactly the active locale, then the
+    // fallback: those two are all that is kept.
+    let known: HashSet<String> =
+        [crate::locale(), crate::store::FALLBACK_LOCALE.to_string()].into();
     strings.retain(|locale, _| known.contains(locale));
     strings.shrink_to_fit();
-    known.extend(strings.keys().cloned());
     insert(
         plugin_name,
         PluginStrings {
             tables: strings,
             source: Some(source.to_path_buf()),
             known,
+            generation: next_generation(),
         },
     );
 }
@@ -64,25 +78,25 @@ fn insert(plugin_name: &str, strings: PluginStrings) {
 /// Make sure `locale`'s table of `plugin_name` is loaded, when its strings
 /// came from a file that has it.
 fn ensure_locale(plugin_name: &str, locale: &str) {
-    let source = {
+    let (source, generation) = {
         let all = PLUGIN_STRINGS.read().unwrap();
         match all.get(plugin_name) {
-            Some(p) if !p.known.contains(locale) => p.source.clone(),
-            _ => None,
+            Some(p) if !p.known.contains(locale) => match &p.source {
+                Some(source) => (source.clone(), p.generation),
+                None => return,
+            },
+            _ => return,
         }
-    };
-    let Some(source) = source else {
-        return;
     };
     let table = std::fs::read_to_string(&source)
         .ok()
         .and_then(|json| serde_json::from_str::<Tables>(&json).ok())
         .and_then(|mut all| all.remove(locale));
     let mut all = PLUGIN_STRINGS.write().unwrap();
-    // Re-registered meanwhile from elsewhere: leave the new strings alone.
+    // Re-registered meanwhile (a reload): leave the new strings alone.
     if let Some(p) = all
         .get_mut(plugin_name)
-        .filter(|p| p.source.as_deref() == Some(source.as_path()))
+        .filter(|p| p.generation == generation)
     {
         p.known.insert(locale.to_string());
         if let Some(table) = table {

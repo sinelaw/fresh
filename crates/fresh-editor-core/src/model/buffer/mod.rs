@@ -408,7 +408,7 @@ impl TextBuffer {
         let line_ending = format::detect_line_ending(&content);
 
         // Create initial StringBuffer with ID 0
-        let buffer = StringBuffer::new(0, content);
+        let buffer = StringBuffer::new_shared(0, content);
         let line_feed_cnt = buffer.line_feed_count();
 
         let piece_tree = if bytes > 0 {
@@ -506,7 +506,7 @@ impl TextBuffer {
         let bytes = utf8_content.len();
 
         // Create initial StringBuffer with ID 0
-        let buffer = StringBuffer::new(0, utf8_content);
+        let buffer = StringBuffer::new_shared(0, utf8_content);
         let line_feed_cnt = buffer.line_feed_count();
 
         let piece_tree = if bytes > 0 {
@@ -842,7 +842,7 @@ impl TextBuffer {
         let (buffer, len, line_feeds) = match image.content {
             DocumentContent::Text(bytes) => {
                 let len = bytes.len();
-                let buffer = StringBuffer::new(0, bytes);
+                let buffer = StringBuffer::new_shared(0, bytes);
                 let line_feeds = buffer.line_feed_count();
                 (buffer, len, line_feeds)
             }
