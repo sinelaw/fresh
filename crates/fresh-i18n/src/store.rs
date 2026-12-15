@@ -2,6 +2,7 @@
 
 use once_cell::sync::Lazy;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::RwLock;
 
@@ -10,7 +11,7 @@ pub(crate) const FALLBACK_LOCALE: &str = "en";
 
 /// Registered catalogs, sorted by locale code. The JSON source is kept
 /// unparsed until the locale is first looked up.
-type Sources = Vec<(&'static str, Box<str>)>;
+type Sources = Vec<(&'static str, Cow<'static, str>)>;
 static SOURCES: Lazy<RwLock<Sources>> = Lazy::new(|| RwLock::new(Vec::new()));
 
 /// Flattened translations per locale, populated on demand from `SOURCES`.
@@ -30,16 +31,26 @@ static TRANSLATIONS: Lazy<RwLock<HashMap<&'static str, Catalog>>> =
 /// so a malformed file degrades to the fallback locale instead of taking the
 /// process down from inside an unrelated `t!`.
 pub fn register_locales(locales: &[(&str, &str)]) {
+    register(locales.iter().map(|(c, j)| (*c, Cow::Owned(j.to_string()))));
+}
+
+/// Like [`register_locales`], for catalogs compiled into the binary: the
+/// JSON is borrowed, not copied, so registering costs no heap.
+pub fn register_static_locales(locales: &[(&'static str, &'static str)]) {
+    register(locales.iter().map(|(c, j)| (*c, Cow::Borrowed(*j))));
+}
+
+fn register<'a>(locales: impl Iterator<Item = (&'a str, Cow<'static, str>)>) {
     let mut sources = SOURCES.write().unwrap();
     for (code, json) in locales {
-        match sources.iter_mut().find(|(c, _)| c == code) {
+        match sources.iter_mut().find(|(c, _)| *c == code) {
             Some(slot) => {
-                slot.1 = (*json).into();
+                slot.1 = json;
                 TRANSLATIONS.write().unwrap().remove(slot.0);
             }
             None => {
                 let code: &'static str = Box::leak(code.to_string().into_boxed_str());
-                sources.push((code, (*json).into()));
+                sources.push((code, json));
             }
         }
     }

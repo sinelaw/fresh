@@ -6748,7 +6748,26 @@ fn run_if_subcommand(args: &Args) -> Option<AnyhowResult<()>> {
     None
 }
 
+/// glibc gives every thread that allocates its own malloc arena (64 MiB of
+/// address space each, partly resident and never shared): ~10 MB resident
+/// with plugins on. Four arenas keep that saving; two also do, but make the
+/// threads that load plugins at startup contend for them (startup CPU 0.9 s
+/// -> 1.5 s). `MALLOC_ARENA_MAX` or a `GLIBC_TUNABLES` arena_max, when
+/// set, still wins.
+fn limit_malloc_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none()
+        && !std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("arena_max"))
+    {
+        // SAFETY: called first thing in `main`, before any other thread.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, 4);
+        }
+    }
+}
+
 fn main() -> AnyhowResult<()> {
+    limit_malloc_arenas();
     match real_main() {
         Ok(()) => Ok(()),
         Err(e) => {
