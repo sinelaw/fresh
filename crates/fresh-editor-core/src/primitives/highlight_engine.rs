@@ -271,7 +271,9 @@ pub enum LineLanguage {
 
 #[derive(Debug, Clone)]
 struct CachedSpan {
-    range: Range<usize>,
+    /// Byte range; `u32` halves the cache (files over 4 GiB are never
+    /// parsed whole, see `MAX_PARSE_BYTES`).
+    range: Range<u32>,
     category: crate::primitives::highlighter::HighlightCategory,
     /// Optional independent background category. Embedded source tokens in
     /// unified diffs keep their language category for the foreground while
@@ -924,7 +926,7 @@ fn color_span(span: CachedSpan, theme: &Theme) -> HighlightSpan {
         .and_then(|category| highlight_bg(category, theme))
         .or_else(|| highlight_bg(span.category, theme));
     HighlightSpan {
-        range: span.range,
+        range: span.range.start as usize..span.range.end as usize,
         color: highlight_color(span.category, theme),
         bg,
         category: Some(span.category),
@@ -1302,12 +1304,13 @@ impl TextMateEngine {
         .max(position + length);
         self.dirty_from = Some(self.dirty_from.map_or(position, |d| d.min(position)));
         if let Some(cache) = &mut self.cache {
+            let (position32, length32) = (position as u32, length as u32);
             for span in &mut cache.spans {
-                if span.range.start >= position {
-                    span.range.start += length;
-                    span.range.end += length;
-                } else if span.range.end > position {
-                    span.range.end += length;
+                if span.range.start >= position32 {
+                    span.range.start += length32;
+                    span.range.end += length32;
+                } else if span.range.end > position32 {
+                    span.range.end += length32;
                 }
             }
             // A line the insert lands in is stale until the partial update
@@ -1344,6 +1347,8 @@ impl TextMateEngine {
         .max(position);
         self.dirty_from = Some(self.dirty_from.map_or(position, |d| d.min(position)));
         if let Some(cache) = &mut self.cache {
+            let (position, length, delete_end) =
+                (position as u32, length as u32, delete_end as u32);
             cache.spans.retain_mut(|span| {
                 if span.range.start >= delete_end {
                     span.range.start -= length;
@@ -1363,6 +1368,8 @@ impl TextMateEngine {
                     span.range.start < span.range.end
                 }
             });
+            let (position, length, delete_end) =
+                (position as usize, length as usize, delete_end as usize);
             // Lines the delete touches are dropped rather than clamped: the
             // partial update that repairs this edit re-parses from before
             // `position` and lays down fresh entries for them.
@@ -2181,10 +2188,10 @@ impl TextMateEngine {
         // Sorted and disjoint, so the viewport's spans are one contiguous run.
         let first = cache
             .spans
-            .partition_point(|span| span.range.end <= viewport_start);
+            .partition_point(|span| (span.range.end as usize) <= viewport_start);
         let last = cache
             .spans
-            .partition_point(|span| span.range.start < viewport_end);
+            .partition_point(|span| (span.range.start as usize) < viewport_end);
         cache.spans[first..last.max(first)].to_vec()
     }
 
@@ -2312,7 +2319,7 @@ impl TextMateEngine {
                         let clamped_start = byte_start.max(collect_from);
                         if clamped_start < byte_end {
                             new_spans.push(CachedSpan {
-                                range: clamped_start..byte_end,
+                                range: (clamped_start) as u32..(byte_end) as u32,
                                 category,
                                 background_category,
                             });
@@ -2411,20 +2418,22 @@ impl TextMateEngine {
             let splice_start = actual_start;
             let in_order = new_spans
                 .windows(2)
-                .all(|w| w[0].range.end <= w[1].range.start)
+                .all(|w| (w[0].range.end as usize) <= (w[1].range.start as usize))
                 && new_spans
                     .first()
-                    .is_none_or(|s| s.range.start >= splice_start)
-                && new_spans.last().is_none_or(|s| s.range.end <= splice_end);
+                    .is_none_or(|s| (s.range.start as usize) >= splice_start)
+                && new_spans
+                    .last()
+                    .is_none_or(|s| (s.range.end as usize) <= splice_end);
             if in_order {
                 // The cache is sorted and disjoint: swap the re-parsed run in
                 // where it belongs and merge only at its two seams.
                 let lo = cache
                     .spans
-                    .partition_point(|span| span.range.end <= splice_start);
+                    .partition_point(|span| (span.range.end as usize) <= splice_start);
                 let hi = cache
                     .spans
-                    .partition_point(|span| span.range.start < splice_end)
+                    .partition_point(|span| (span.range.start as usize) < splice_end)
                     .max(lo);
                 let inserted = new_spans.len();
                 cache.spans.splice(lo..hi, new_spans);
@@ -2434,7 +2443,8 @@ impl TextMateEngine {
                 cache.spans.splice(seams.start..seams.start, window);
             } else {
                 cache.spans.retain(|span| {
-                    span.range.end <= splice_start || span.range.start >= splice_end
+                    (span.range.end as usize) <= splice_start
+                        || (span.range.start as usize) >= splice_end
                 });
                 cache.spans.extend(new_spans);
                 cache.spans.sort_by_key(|s| s.range.start);
@@ -2479,8 +2489,8 @@ impl TextMateEngine {
             return;
         };
         cache.spans.retain_mut(|span| {
-            span.range.end = span.range.end.min(pos);
-            span.range.start < span.range.end
+            span.range.end = span.range.end.min(pos as u32);
+            (span.range.start as usize) < (span.range.end as usize)
         });
         cache.lines.retain(|line| line.end <= pos);
         cache.range.end = pos;
@@ -2567,7 +2577,7 @@ impl TextMateEngine {
                     &mut new_lines,
                     |byte_start, byte_end, category, background_category| {
                         new_spans.push(CachedSpan {
-                            range: byte_start..byte_end,
+                            range: (byte_start) as u32..(byte_end) as u32,
                             category,
                             background_category,
                         });
@@ -2612,7 +2622,7 @@ impl TextMateEngine {
         // on the next refresh once more bytes (and a newline) stream in.
         let (safe_spans, unsafe_spans): (Vec<_>, Vec<_>) = new_spans
             .into_iter()
-            .partition(|s| s.range.end <= safe_offset);
+            .partition(|s| (s.range.end as usize) <= safe_offset);
 
         let cache = self
             .cache
@@ -2628,11 +2638,9 @@ impl TextMateEngine {
         self.last_buffer_len = buf_len;
 
         let mut result = self.cached_spans_in(viewport_start, viewport_end);
-        result.extend(
-            unsafe_spans
-                .into_iter()
-                .filter(|s| s.range.start < viewport_end && s.range.end > viewport_start),
-        );
+        result.extend(unsafe_spans.into_iter().filter(|s| {
+            (s.range.start as usize) < viewport_end && (s.range.end as usize) > viewport_start
+        }));
         result
     }
 
@@ -2736,7 +2744,7 @@ impl TextMateEngine {
                         let clamped_start = byte_start.max(desired_parse_start);
                         if clamped_start < byte_end {
                             spans.push(CachedSpan {
-                                range: clamped_start..byte_end,
+                                range: (clamped_start) as u32..(byte_end) as u32,
                                 category,
                                 background_category,
                             });
@@ -2820,7 +2828,7 @@ impl TextMateEngine {
         let cache_range_end = safe_offset.max(desired_parse_start);
         let cached_spans: Vec<CachedSpan> = spans
             .iter()
-            .filter(|s| s.range.end <= cache_range_end)
+            .filter(|s| (s.range.end as usize) <= cache_range_end)
             .cloned()
             .collect();
 
@@ -2846,7 +2854,10 @@ impl TextMateEngine {
 
         spans
             .into_iter()
-            .filter(|span| span.range.start < viewport_end && span.range.end > viewport_start)
+            .filter(|span| {
+                (span.range.start as usize) < viewport_end
+                    && (span.range.end as usize) > viewport_start
+            })
             .collect()
     }
 
@@ -3282,9 +3293,11 @@ impl TextMateEngine {
         let cache = self.cache.as_ref()?;
         // Spans are sorted by start and disjoint; the cache can hold a whole
         // file's worth, and the indent rules ask on every keystroke.
-        let after = cache.spans.partition_point(|s| s.range.start <= position);
+        let after = cache
+            .spans
+            .partition_point(|s| (s.range.start as usize) <= position);
         let span = cache.spans.get(after.checked_sub(1)?)?;
-        (position < span.range.end).then_some(span.category)
+        (position < (span.range.end as usize)).then_some(span.category)
     }
 
     /// Get syntax name
