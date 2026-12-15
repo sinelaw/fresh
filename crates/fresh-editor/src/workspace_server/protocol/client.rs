@@ -191,6 +191,7 @@ fn dispatch_here(orch: &Orchestrator, body: &Value) -> Result<Value> {
                 message: e.to_string(),
                 io: None,
                 sudo: None,
+                full_load: None,
             });
         ServerError(reply).into()
     })
@@ -801,6 +802,7 @@ async fn post(server: &Server, body: &Value) -> Result<Value> {
                 message: e.to_string(),
                 io: None,
                 sudo: None,
+                full_load: None,
             });
         return Err(ServerError(e).into());
     }

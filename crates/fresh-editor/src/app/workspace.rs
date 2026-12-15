@@ -2186,6 +2186,16 @@ impl crate::app::window::Window {
             }
             None => crate::model::buffer::Buffer::new_with_path(threshold, fs, path.to_path_buf()),
         };
+        self.build_workspace_file_state_from(path, buffer)
+    }
+
+    /// The editor state of a workspace file whose buffer is built already,
+    /// its language detected from its path and first line.
+    pub(crate) fn build_workspace_file_state_from(
+        &self,
+        path: &Path,
+        buffer: crate::model::buffer::Buffer,
+    ) -> EditorState {
         let first_line = buffer.first_line_lossy();
         let detected =
             crate::primitives::detected_language::DetectedLanguage::from_path_with_fallback(

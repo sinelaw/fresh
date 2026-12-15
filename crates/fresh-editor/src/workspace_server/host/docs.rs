@@ -14,11 +14,12 @@
 use crate::model::ot::{self, transform_seqs, Prim};
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::languages::{self, Language};
-use crate::workspace_server::host::root::{host, mtime, Fs};
+use crate::workspace_server::host::root::{host, mtime, mtime_and_len, Fs};
 use anyhow::Result;
 use fresh_core::file_uri::{file_uri_to_path, path_to_file_uri};
 use fresh_editor_core::config::LARGE_FILE_THRESHOLD_BYTES;
 pub use fresh_editor_core::model::buffer::Buffer;
+use fresh_editor_core::model::buffer::LargeFileEncodingConfirmation;
 pub use fresh_editor_core::model::buffer::{BufferConfig, Encoding, LineEnding};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -36,7 +37,7 @@ const LOG_KEEP: usize = 10_000;
 
 /// The most one read returns, whatever line count was asked for: a file that
 /// is one enormous line must not turn a window into the file.
-const READ_CAP: usize = 4 * 1024 * 1024;
+pub const READ_CAP: usize = 4 * 1024 * 1024;
 
 const CHUNK: usize = 64 * 1024;
 
@@ -87,6 +88,11 @@ pub struct Doc {
     /// ([`Self::disk_now`]) refuses unless forced, so another writer's change
     /// is never overwritten unseen.
     pub disk: Option<std::time::SystemTime>,
+    /// The file's length as of `disk`, from the same look. A file written
+    /// again within its mtime's tick keeps the mtime: its length still
+    /// tells a growing one (a diff that `git show` is still writing) has
+    /// changed.
+    pub disk_len: Option<u64>,
     /// The file's mtime at an external change already reported to the
     /// document's clients as conflicting with its unsaved edits, so it is
     /// reported once.
@@ -269,6 +275,7 @@ impl Doc {
             comment: self.language.as_ref().and_then(|l| l.comment.clone()),
             encoding: self.buffer.encoding().display_name().to_string(),
             line_ending: self.buffer.line_ending().display_name().to_string(),
+            line_endings_normalized: self.buffer.line_endings_normalized(),
             readonly: self.readonly,
             binary: self.buffer.is_binary(),
             copy_of: self
@@ -629,7 +636,7 @@ impl Doc {
             }
         }
         self.buffer.save(recovery)?;
-        self.disk = mtime(&fs, &path);
+        (self.disk, self.disk_len) = mtime_and_len(&fs, &path);
         self.reported = None;
         Ok(())
     }
@@ -679,6 +686,13 @@ impl Docs {
     /// while it has unsaved changes, see [`Self::release`]). Returns the id
     /// and whether it was newly loaded.
     pub fn load(&mut self, path: &Path, fs: Fs) -> Result<(u64, bool)> {
+        self.load_with(path, fs, false)
+    }
+
+    /// [`Self::load`], reading a large file whole even in an encoding that
+    /// cannot be read a piece at a time when `full_load` (the user agreed);
+    /// without it such a file is refused as `needs_full_load`.
+    pub fn load_with(&mut self, path: &Path, fs: Fs, full_load: bool) -> Result<(u64, bool)> {
         let path = fs
             .canonicalize(host(path).as_host_path())
             .map(PathBuf::from)
@@ -697,9 +711,18 @@ impl Docs {
             Err(e) => return Err(anyhow::anyhow!("{}: {e}", path.display())),
         };
         let readonly = meta.as_ref().is_some_and(|m| m.is_readonly);
-        let disk = mtime(&fs, &path);
+        // Looked at before it is read: a change while it is read is a
+        // change since.
+        let disk = meta.as_ref().and_then(|m| m.modified);
+        let disk_len = meta.as_ref().map(|m| m.size);
         let buffer = if meta.is_some() {
-            Buffer::load_from_file_for_editing(&path, self.threshold(), fs)?
+            match Buffer::load_from_file_for_editing(&path, self.threshold(), fs.clone()) {
+                Ok(buffer) => buffer,
+                Err(e) if full_load && e.is::<LargeFileEncodingConfirmation>() => {
+                    Buffer::load_large_file_confirmed(&path, self.threshold(), fs)?
+                }
+                Err(e) => return Err(super::error::needs_full_load(e)),
+            }
         } else {
             let mut b = Buffer::empty(fs);
             b.set_file_path(path.clone());
@@ -724,6 +747,7 @@ impl Docs {
                 clients: HashSet::new(),
                 readonly,
                 disk,
+                disk_len,
                 reported: None,
                 auto_revert: true,
                 large_file_threshold: self.threshold(),
@@ -775,6 +799,7 @@ impl Docs {
                 clients: HashSet::new(),
                 readonly: false,
                 disk: None,
+                disk_len: None,
                 reported: None,
                 auto_revert: true,
                 large_file_threshold: self.threshold(),
@@ -832,7 +857,7 @@ impl Docs {
             .canonicalize(host(path).as_host_path())
             .map(PathBuf::from)
             .unwrap_or_else(|_| path.to_path_buf());
-        d.disk = mtime(&fs, &path);
+        (d.disk, d.disk_len) = mtime_and_len(&fs, &path);
         d.reported = None;
         let old = std::mem::replace(&mut d.origin, Origin::File(path.clone()))
             .path()
@@ -944,6 +969,7 @@ impl Docs {
             let fs = d.buffer.filesystem().clone();
             if d.origin.path().is_some_and(|p| mtime(&fs, p).is_none()) {
                 d.disk = None;
+                d.disk_len = None;
                 d.buffer.set_modified(true);
                 // Its text is the only copy now
                 d.buffer.set_recovery_pending(true);

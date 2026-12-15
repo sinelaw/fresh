@@ -1431,8 +1431,29 @@ impl Editor {
         // editorconfig, metadata). The only difference is the content arrived
         // from a background read. For a remote session the path is already the
         // canonical remote path, so it doubles as display / canonical here.
-        let state = window.build_workspace_file_state(&path, Some(content));
-        window.finalize_file_buffer(buffer_id, state, &path, &path, &path, true);
+        // A window that works through a workspace server builds the buffer
+        // from the server's document of the file instead, so it holds what
+        // the server holds, not this read of it.
+        let (state, shared) = match window.open_file_document(&path, false) {
+            Ok(Some((buffer, sync))) => (
+                window.build_workspace_file_state_from(&path, buffer),
+                Some(sync),
+            ),
+            Ok(None) => (
+                window.build_workspace_file_state(&path, Some(content)),
+                None,
+            ),
+            // One the server cannot open (a large file it would read whole
+            // only once the user agreed, among others) is shown from this
+            // read, not edited: nothing but the server writes it.
+            Err(e) => {
+                let mut state = window.build_workspace_file_state(&path, Some(content));
+                state.editing_disabled = true;
+                window.status_message = Some(format!("{}: read-only: {e:#}", path.display()));
+                (state, None)
+            }
+        };
+        window.finalize_file_buffer(buffer_id, state, &path, &path, &path, true, shared);
     }
 
     fn ensure_remote_reconnect_forwarders(&mut self) {

@@ -54,6 +54,15 @@ pub fn mtime(fs: &Fs, p: &Path) -> Option<std::time::SystemTime> {
     fs.metadata(host(p).as_host_path()).ok()?.modified
 }
 
+/// A path's modification time and length through `fs`, from one look;
+/// both `None` when it does not exist.
+pub fn mtime_and_len(fs: &Fs, p: &Path) -> (Option<std::time::SystemTime>, Option<u64>) {
+    match fs.metadata(host(p).as_host_path()) {
+        Ok(m) => (m.modified, Some(m.size)),
+        Err(_) => (None, None),
+    }
+}
+
 /// A path's modification signature (size, mtime in ms) through `fs`, or
 /// `None` when it does not exist.
 pub fn signature(fs: &Fs, p: &Path) -> Option<(u64, u64)> {

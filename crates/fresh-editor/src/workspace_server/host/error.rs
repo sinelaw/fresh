@@ -9,7 +9,7 @@
 use std::fmt;
 
 use crate::workspace_server::protocol::msg;
-use fresh_editor_core::model::buffer::SudoSaveRequired;
+use fresh_editor_core::model::buffer::{LargeFileEncodingConfirmation, SudoSaveRequired};
 use fresh_editor_core::model::host_path::HostPathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +41,7 @@ pub enum Code {
     Unsaved,
     Binary,
     TooLarge,
+    NeedsFullLoad,
     NoLanguageServer,
     /// The language server answered with an error, or did not answer.
     LanguageServer,
@@ -73,6 +74,7 @@ impl Code {
             Code::Unsaved => "unsaved",
             Code::Binary => "binary",
             Code::TooLarge => "too_large",
+            Code::NeedsFullLoad => "needs_full_load",
             Code::NoLanguageServer => "no_language_server",
             Code::LanguageServer => "language_server",
             Code::PermissionDenied => "permission_denied",
@@ -90,6 +92,7 @@ pub struct ApiError {
     pub message: String,
     /// `sudo_required`: the staged save the client takes over.
     pub sudo: Option<msg::SudoStaged>,
+    pub full_load: Option<msg::FullLoad>,
 }
 
 impl fmt::Display for ApiError {
@@ -105,8 +108,27 @@ pub fn err(code: Code, message: impl Into<String>) -> anyhow::Error {
         code,
         message: message.into(),
         sudo: None,
+        full_load: None,
     }
     .into()
+}
+
+/// A load that stopped at a large file read only whole, in its encoding,
+/// as the `needs_full_load` error that says so; any other error as it is.
+pub fn needs_full_load(e: anyhow::Error) -> anyhow::Error {
+    match e.downcast::<LargeFileEncodingConfirmation>() {
+        Ok(c) => ApiError {
+            code: Code::NeedsFullLoad,
+            message: c.to_string(),
+            sudo: None,
+            full_load: Some(msg::FullLoad {
+                size: c.file_size as u64,
+                encoding: c.encoding.display_name().to_string(),
+            }),
+        }
+        .into(),
+        Err(e) => e,
+    }
 }
 
 /// `e`, or, when it is a save staged for writing with sudo
@@ -129,6 +151,7 @@ pub fn sudo_save(e: anyhow::Error, take: bool) -> anyhow::Error {
                     owner,
                     mode,
                 }),
+                full_load: None,
             }
             .into()
         }
@@ -168,6 +191,10 @@ pub fn to_json(e: &anyhow::Error) -> serde_json::Value {
         .chain()
         .find_map(|c| c.downcast_ref::<ApiError>())
         .and_then(|a| a.sudo.as_ref());
+    let full_load = e
+        .chain()
+        .find_map(|c| c.downcast_ref::<ApiError>())
+        .and_then(|a| a.full_load.as_ref());
     let io = e
         .chain()
         .find_map(|c| c.downcast_ref::<std::io::Error>())
@@ -177,6 +204,7 @@ pub fn to_json(e: &anyhow::Error) -> serde_json::Value {
         message: e.to_string(),
         io,
         sudo: sudo.cloned(),
+        full_load: full_load.cloned(),
     })
     .expect("an error reply is JSON")
 }

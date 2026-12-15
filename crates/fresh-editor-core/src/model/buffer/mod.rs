@@ -62,6 +62,42 @@ impl std::fmt::Display for LargeFileEncodingConfirmation {
     }
 }
 
+/// A file as another reader of it holds it — the workspace server, whose
+/// document of the file a buffer is a copy of — for a buffer to be built
+/// from ([`TextBuffer::from_document`]) instead of from a read of its own.
+/// The format is the reader's: nothing is detected again.
+#[derive(Debug, Clone)]
+pub struct DocumentImage {
+    /// The file.
+    pub path: PathBuf,
+    pub content: DocumentContent,
+    pub encoding: Encoding,
+    pub line_ending: LineEnding,
+    /// The text holds `\n` where the file has CR (a Classic-Mac file read
+    /// for editing): a save writes CR back.
+    pub line_endings_normalized: bool,
+    pub binary: bool,
+    /// Above the large-file threshold.
+    pub large: bool,
+}
+
+/// What a [`DocumentImage`]'s text is.
+#[derive(Debug, Clone)]
+pub enum DocumentContent {
+    /// The whole text, as the reader holds it.
+    Text(Vec<u8>),
+    /// The file's first `len` bytes, read as they are viewed: the piece of
+    /// the file the reader reads lazily itself ([`reads_lazily`]).
+    File { len: usize },
+}
+
+/// Whether a large file of `encoding` is read as it is viewed, a piece of
+/// the file, rather than whole: its bytes are the text (binary, which is
+/// never decoded, or UTF-8 and ASCII, which need no converting).
+pub fn reads_lazily(encoding: Encoding, binary: bool) -> bool {
+    binary || matches!(encoding, Encoding::Utf8 | Encoding::Ascii)
+}
+
 impl std::error::Error for LargeFileEncodingConfirmation {}
 
 /// A work item for incremental line-feed scanning (one per leaf).
@@ -718,7 +754,7 @@ impl TextBuffer {
 
         // For encodings that require full load (non-resynchronizable or non-UTF-8),
         // load the entire file and convert
-        if !is_binary && !matches!(encoding, Encoding::Utf8 | Encoding::Ascii) {
+        if !reads_lazily(encoding, is_binary) {
             tracing::info!(
                 "Large file with non-UTF-8 encoding ({:?}), loading fully for conversion",
                 encoding
@@ -789,6 +825,66 @@ impl TextBuffer {
             journal: None,
             config: BufferConfig::default(),
         })
+    }
+
+    /// Build the buffer of a file from `image`, the file as another reader
+    /// holds it (the workspace server's document of it), not from a read of
+    /// the file: the buffer then starts with exactly the text the reader
+    /// has, whatever the file holds by now. Unmodified, its text the saved
+    /// one; a lazily read file's pieces are read later through `fs`, as the
+    /// reader reads its own.
+    pub fn from_document(
+        image: DocumentImage,
+        large_file_threshold: usize,
+        fs: Arc<dyn FileSystem + Send + Sync>,
+    ) -> Self {
+        use crate::model::piece_tree::BufferData;
+        let (buffer, len, line_feeds) = match image.content {
+            DocumentContent::Text(bytes) => {
+                let len = bytes.len();
+                let buffer = StringBuffer::new(0, bytes);
+                let line_feeds = buffer.line_feed_count();
+                (buffer, len, line_feeds)
+            }
+            DocumentContent::File { len } => (
+                StringBuffer {
+                    id: 0,
+                    data: BufferData::Unloaded {
+                        file_path: image.path.clone(),
+                        file_offset: 0,
+                        bytes: len,
+                    },
+                    stored_file_offset: None,
+                },
+                len,
+                // Counted as it is viewed, as a large file's lines are.
+                None,
+            ),
+        };
+        let piece_tree = if len > 0 {
+            PieceTree::new(BufferLocation::Stored(0), 0, len, line_feeds)
+        } else {
+            PieceTree::empty()
+        };
+        let saved_root = piece_tree.root();
+        TextBuffer {
+            piece_tree,
+            buffers: vec![buffer],
+            next_buffer_id: 1,
+            persistence: Persistence::new(fs, Some(image.path), saved_root, Some(len)),
+            file_kind: BufferFileKind::new(image.large, image.binary),
+            format: BufferFormat::with_normalization(
+                image.line_ending,
+                image.encoding,
+                image.line_endings_normalized,
+            ),
+            version: 0,
+            journal: None,
+            config: BufferConfig {
+                large_file_threshold: Some(large_file_threshold),
+                ..BufferConfig::default()
+            },
+        }
     }
 
     /// Save the buffer to its associated file (see [`Self::save_to_file`]).
@@ -1138,7 +1234,12 @@ impl TextBuffer {
     /// For large files, this creates a reference to the disk file to save memory and sync offsets.
     /// For small files, this flattens all edits into a single in-memory buffer.
     fn consolidate_after_save(&mut self, path: &Path, file_size: usize) {
-        if self.file_kind.is_large_file() {
+        // Onto the file just written only when its bytes are the text: a
+        // large file read whole (in an encoding read only so, or with its CR
+        // line breaks normalized) keeps its text, as a small file does.
+        let bytes_are_text = reads_lazily(self.format.encoding(), self.file_kind.is_binary())
+            && !self.format.line_endings_normalized();
+        if self.file_kind.is_large_file() && bytes_are_text {
             self.consolidate_large_file(path, file_size);
         } else {
             self.consolidate_small_file();
@@ -2495,6 +2596,12 @@ impl TextBuffer {
     /// Get the line ending format for this buffer
     pub fn line_ending(&self) -> LineEnding {
         self.format.line_ending()
+    }
+
+    /// The text holds `\n` where the file has CR (a Classic-Mac file read
+    /// for editing): a save writes CR back.
+    pub fn line_endings_normalized(&self) -> bool {
+        self.format.line_endings_normalized()
     }
 
     /// Set the line ending format for this buffer

@@ -45,6 +45,20 @@ pub struct ErrorReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sudo: Option<SudoStaged>,
+    /// `needs_full_load`: the large file an open would read whole, in an
+    /// encoding that cannot be read a piece at a time; opened again with
+    /// `full_load` once the user agrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub full_load: Option<FullLoad>,
+}
+
+/// A large file that is only read whole, in its encoding.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct FullLoad {
+    pub size: u64,
+    /// Its encoding's display name, as `DocInfo` names it.
+    pub encoding: String,
 }
 
 /// A save the server could not write for lack of permission
@@ -1194,6 +1208,11 @@ pub struct DocOpen {
     /// An untitled document kept for its unsaved text, by its number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub untitled: Option<u64>,
+    /// Read a large file whole even in an encoding that cannot be read a
+    /// piece at a time: the user agreed to, after an open that answered
+    /// `needs_full_load`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_load: bool,
 }
 
 /// What a document is, at a version.
@@ -1225,6 +1244,10 @@ pub struct DocInfo {
     pub encoding: String,
     #[serde(default, deserialize_with = "null_default")]
     pub line_ending: String,
+    /// Its text holds `\n` where the file has CR (a Classic-Mac file read
+    /// for editing): a save writes CR back.
+    #[serde(default, deserialize_with = "null_default")]
+    pub line_endings_normalized: bool,
     #[serde(default, deserialize_with = "null_default")]
     pub readonly: bool,
     /// Its file is not text: shown, never edited.
