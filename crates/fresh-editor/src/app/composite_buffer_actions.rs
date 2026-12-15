@@ -458,8 +458,16 @@ impl Editor {
         let lines = |pane: usize, line: usize| -> Option<Vec<u8>> {
             buffers.get(sources.get(pane)?)?.buffer.get_line(line)
         };
-        let handled =
-            composite_nav::apply_action(composite, view_state, action, &lines, size, arrow_key)?;
+        let directions = pane_directions(buffers, &sources);
+        let handled = composite_nav::apply_action(
+            composite,
+            view_state,
+            action,
+            &lines,
+            &directions,
+            size,
+            arrow_key,
+        )?;
         match handled {
             // Don't clear selection after copy - user may want to continue
             // working with it
@@ -582,6 +590,7 @@ impl Editor {
             let lines = |pane: usize, line: usize| -> Option<Vec<u8>> {
                 buffers.get(sources.get(pane)?)?.buffer.get_line(line)
             };
+            let directions = pane_directions(buffers, &sources);
             composite_nav::click(
                 composite,
                 view_state,
@@ -589,6 +598,7 @@ impl Editor {
                 content_row,
                 content_rect.width,
                 &lines,
+                &directions,
             );
         }
 
@@ -601,4 +611,20 @@ impl Editor {
 
         Ok(())
     }
+}
+
+/// Each pane's file's paragraph direction (bidi), by pane.
+fn pane_directions(
+    buffers: &crate::app::window::buffers::WindowBuffers,
+    sources: &[BufferId],
+) -> Vec<fresh_core::bidi::ParagraphMode> {
+    sources
+        .iter()
+        .map(|id| {
+            buffers
+                .get(id)
+                .map(|state| state.buffer_settings.paragraph_direction)
+                .unwrap_or_default()
+        })
+        .collect()
 }

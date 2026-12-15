@@ -5,7 +5,8 @@ itself, following the Unicode bidirectional algorithm, in the editor, prompts,
 menus, dialogs, the integrated terminal and the web client.
 
 - A paragraph whose first strong letter is right-to-left reads right to left
-  and is aligned right. Left and Right move the way the text reads.
+  and is aligned right. Left and Right move the way the text reads. Each file
+  can change this (see [Paragraph direction](#paragraph-direction-per-file)).
 - Hebrew points (niqqud) and cantillation marks stay on their letter. Arabic
   letters take their joined forms.
 - `--locale he` or `--locale ar` (or `FRESH_UI_DIRECTION=rtl`) mirrors the
@@ -27,16 +28,38 @@ right-to-left text in display order. The choice is saved as
 { "editor": { "bidi_reordering": "auto" } }
 ```
 
-The same menu has **Right-to-Left UI**, **Cycle Paragraph Direction** and
-**Show Control Characters**. To bind a key to a value, use the actions
-`bidi_reorder_auto`, `bidi_reorder_editor` and `bidi_reorder_terminal`.
+The same menu has **Right-to-Left UI**, **Show Control Characters** and the
+current file's paragraph direction (below). To bind a key to a value, use the
+actions `bidi_reorder_auto`, `bidi_reorder_editor` and `bidi_reorder_terminal`.
+
+## Paragraph direction (per file)
+
+Each file has its own paragraph direction: how its lines choose whether they
+read right to left. Pick it under **View > Bidirectional Text** with the file
+in front; it is remembered for that file in the workspace.
+
+| Value | Menu item | Lines with a letter | Lines without one (empty, spaces, numbers, `- `) |
+| --- | --- | --- | --- |
+| `auto` (default) | File Direction: Automatic | By their first letter | Left to right |
+| `auto-rtl` | File Direction: Automatic, Right-to-Left Default | By their first letter | Right to left |
+| `rtl` | File Direction: Right-to-Left | Right to left | Right to left |
+| `ltr` | File Direction: Left-to-Right | Left to right | Left to right |
+
+For a Hebrew or Arabic document, `auto-rtl` keeps the cursor on the right on
+an empty line, so it does not jump across the screen when you start typing,
+while English and code lines still read left to right. `rtl` aligns every
+line right, as a word processor's right-to-left document does.
+
+The side-by-side diff uses each side's file's direction. The actions are
+`bidi_paragraph_auto`, `bidi_paragraph_auto_rtl`, `bidi_paragraph_rtl` and
+`bidi_paragraph_ltr`; **Bidi: Cycle Paragraph Direction** steps through them.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | **Bidi: Toggle Bidirectional Text** | Hand reordering to the terminal, or take it back, for this session only (not saved). |
-| **Bidi: Cycle Paragraph Direction** | Auto (from the first strong letter) → right to left → left to right. |
+| **Bidi: Cycle Paragraph Direction** | Step the current file's paragraph direction: automatic → automatic with a right-to-left default → right to left → left to right. |
 | **Bidi: Toggle Right-to-Left UI** | Mirror the interface, or stop mirroring it. |
 | **Bidi: Toggle Control Character Markers** | Show bidi control characters (RLO, LRI, ...) as visible markers. |
 

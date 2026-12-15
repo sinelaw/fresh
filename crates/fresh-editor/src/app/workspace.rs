@@ -1991,6 +1991,13 @@ impl crate::app::window::Window {
                                 Some(highlight_occurrences);
                             state.reference_highlight_overlay.enabled = highlight_occurrences;
                         }
+                        if let Some(mode) = file_state
+                            .paragraph_direction
+                            .as_deref()
+                            .and_then(fresh_core::bidi::ParagraphMode::parse)
+                        {
+                            state.buffer_settings.paragraph_direction = mode;
+                        }
                         buf_state.folds.clear(&mut state.marker_list);
                         for fold in &file_state.folds {
                             let Some((_, end_line, start_byte)) =
@@ -2479,6 +2486,13 @@ impl crate::app::window::Window {
             tab_indicators: None,
             highlight_current_line: None,
             highlight_occurrences: None,
+            // Paragraph direction belongs to the document, not the
+            // workspace: kept with the file.
+            paragraph_direction: self.buffers.get(&buffer_id).and_then(|state| {
+                crate::app::window::paragraph_direction_kept(
+                    state.buffer_settings.paragraph_direction,
+                )
+            }),
             plugin_state: std::collections::HashMap::new(),
             folds: Vec::new(),
         };
@@ -3616,6 +3630,11 @@ fn serialize_split_view_state(
                 highlight_occurrences: buffers
                     .get(buffer_id)
                     .and_then(|state| state.buffer_settings.highlight_occurrences_override),
+                paragraph_direction: buffers.get(buffer_id).and_then(|state| {
+                    crate::app::window::paragraph_direction_kept(
+                        state.buffer_settings.paragraph_direction,
+                    )
+                }),
                 plugin_state: buf_state.plugin_state.clone(),
                 folds,
             },

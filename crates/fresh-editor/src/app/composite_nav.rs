@@ -31,6 +31,14 @@ pub(crate) const COMPOSITE_HEADER_HEIGHT: u16 = 1;
 /// the source's `TextBuffer::get_line` gives it; `None` where it has none.
 pub(crate) type SourceLines<'a> = &'a dyn Fn(usize, usize) -> Option<Vec<u8>>;
 
+/// Each pane's file's paragraph direction (bidi), by pane; a pane past the
+/// end is `auto`.
+pub(crate) type PaneDirections<'a> = &'a [fresh_core::bidi::ParagraphMode];
+
+fn pane_direction(directions: PaneDirections, pane: usize) -> fresh_core::bidi::ParagraphMode {
+    directions.get(pane).copied().unwrap_or_default()
+}
+
 /// The size a composite is shown at: the rows of content below its header,
 /// and its whole width (`None` before it was ever laid out: nothing scrolls
 /// sideways then).
@@ -190,13 +198,19 @@ fn visible_text(bytes: &[u8]) -> String {
 /// `left_column`, as `render_composite` lays it out: reordered (bidi) when
 /// the line has right-to-left text, its padding on the left of a
 /// right-to-left line. Past the text: its end.
-fn logical_col_at(line: &str, left_column: usize, visual_col: usize, cols: usize) -> usize {
+fn logical_col_at(
+    line: &str,
+    mode: fresh_core::bidi::ParagraphMode,
+    left_column: usize,
+    visual_col: usize,
+    cols: usize,
+) -> usize {
     use crate::primitives::display_width::clusters;
     use fresh_core::bidi;
     if !bidi::enabled() {
         return visual_col;
     }
-    let rtl = bidi::line_is_rtl(line, bidi::paragraph_mode());
+    let rtl = bidi::line_is_rtl(line, mode);
     if !rtl && !bidi::has_rtl(line) {
         return visual_col;
     }
@@ -418,6 +432,7 @@ pub(crate) fn apply_action(
     vs: &mut CompositeViewState,
     action: &Action,
     lines: SourceLines,
+    directions: PaneDirections,
     size: CompositeSize,
     arrow_key: bool,
 ) -> Option<Handled> {
@@ -501,7 +516,7 @@ pub(crate) fn apply_action(
             && fresh_core::bidi::enabled()
             && fresh_core::bidi::line_is_rtl(
                 &cursor_line_info(composite, vs, lines, size).content,
-                fresh_core::bidi::paragraph_mode(),
+                pane_direction(directions, vs.focused_pane),
             ) {
             match m {
                 M::Left => M::Right,
@@ -714,6 +729,7 @@ pub(crate) fn click(
     content_row: usize,
     width: u16,
     lines: SourceLines,
+    directions: PaneDirections,
 ) {
     // Which pane, and where in it: the painter's layout, built from the
     // same two inputs it was built from.
@@ -757,8 +773,14 @@ pub(crate) fn click(
     // Convert visual column to actual column by adding horizontal scroll
     // offset (a row with right-to-left text is drawn reordered: the column
     // drawn there).
-    let click_col =
-        left_column + logical_col_at(&line, left_column, visual_col, layout.text_width(pane_idx));
+    let click_col = left_column
+        + logical_col_at(
+            &line,
+            pane_direction(directions, pane_idx),
+            left_column,
+            visual_col,
+            layout.text_width(pane_idx),
+        );
     // The press arrives as a cell column, so it resolves to the cell the
     // cluster under it starts at — a press on the right half of a wide glyph
     // puts the caret on that glyph, as it does everywhere else in the editor,

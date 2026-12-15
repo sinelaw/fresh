@@ -799,7 +799,13 @@ purpose. Screenshots are in [`rtl-bidi-poc/`](rtl-bidi-poc/).
   - Reorders grapheme units through `unicode-bidi` (`reorder_units`).
   - Resolves paragraph direction from first strong (`paragraph_is_rtl`).
   - Mirrors characters (`unicode-bidi-mirroring`).
-  - Keeps the switches in globals: paragraph mode, bidi enabled, UI direction.
+  - Keeps the switches in globals: bidi enabled, UI direction.
+  - `ParagraphMode` (`auto`, `auto-rtl`, `rtl`, `ltr`) is per document:
+    `BufferSettings::paragraph_direction`, saved in the workspace's file
+    state. Every reader (rendering, the arrow swap, a diff pane) takes it
+    from the buffer it is showing. `auto-rtl` gives lines without a strong
+    letter (empty, digits, `- `) a right-to-left direction, so the caret of
+    an empty line in a Hebrew document stays on the right.
 - **Buffer.** Each row is reordered after the logical cell pass, by
   `render_line/bidi_row.rs`:
   - Spans and the view map are permuted together, so hit testing,
@@ -817,7 +823,8 @@ purpose. Screenshots are in [`rtl-bidi-poc/`](rtl-bidi-poc/).
   - The same applies to word moves and selection.
   - The prompt and menus swap the same way.
 - **Commands.**
-  - `Bidi: Cycle Paragraph Direction`: Auto → RTL → LTR.
+  - `Bidi: Cycle Paragraph Direction` (the current file): auto → auto-rtl →
+    rtl → ltr. View > Bidirectional Text has one checked item per value.
   - `Bidi: Toggle UI Direction`.
   - `Bidi: Enable/Disable`.
 - **Terminal.**

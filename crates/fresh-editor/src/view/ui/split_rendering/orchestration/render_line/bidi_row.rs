@@ -219,13 +219,14 @@ pub(crate) fn reorder_row(
 /// (a paragraph that is only virtual text reads by that text), so it matches what [`bidi::line_is_rtl`] says for the raw line (which
 /// the arrow-key swap uses). When the view starts part-way through a
 /// paragraph, `line_head_rtl` gives the direction of the whole buffer line
-/// holding a byte, so scrolling cannot flip it.
+/// holding a byte, so scrolling cannot flip it. `mode` is the document's
+/// paragraph direction: a paragraph with no strong letter takes its default.
 pub(super) fn paragraph_directions(
     view_lines: &[crate::view::ui::view_pipeline::ViewLine],
+    mode: bidi::ParagraphMode,
     line_head_rtl: impl FnOnce(usize) -> bool,
 ) -> Vec<bool> {
     use crate::view::ui::view_pipeline::LineStart;
-    let mode = bidi::paragraph_mode();
     let mut out = vec![false; view_lines.len()];
     if !bidi::enabled() {
         return out;
@@ -240,7 +241,7 @@ pub(super) fn paragraph_directions(
         let rtl = match mode {
             bidi::ParagraphMode::Ltr => false,
             bidi::ParagraphMode::Rtl => true,
-            bidi::ParagraphMode::Auto => {
+            bidi::ParagraphMode::Auto | bidi::ParagraphMode::AutoRtl => {
                 let head = (i == 0 && matches!(view_lines[0].line_start, LineStart::AfterBreak))
                     .then(|| {
                         view_lines[i..j]
@@ -257,15 +258,13 @@ pub(super) fn paragraph_directions(
                         .iter()
                         .all(|vl| vl.char_source_bytes.iter().all(Option::is_none)) =>
                     {
-                        view_lines[i..j]
-                            .iter()
-                            .find_map(|vl| bidi::first_strong_rtl(&vl.text))
-                            .unwrap_or(false)
+                        mode.resolve(
+                            view_lines[i..j]
+                                .iter()
+                                .find_map(|vl| bidi::first_strong_rtl(&vl.text)),
+                        )
                     }
-                    _ => view_lines[i..j]
-                        .iter()
-                        .find_map(source_first_strong)
-                        .unwrap_or(false),
+                    _ => mode.resolve(view_lines[i..j].iter().find_map(source_first_strong)),
                 }
             }
         };

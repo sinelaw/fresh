@@ -88,6 +88,11 @@ pub mod context_keys {
     pub const BIDI_REORDER_TERMINAL: &str = "bidi_reorder_terminal";
     pub const BIDI_RTL_UI: &str = "bidi_rtl_ui";
     pub const BIDI_CONTROL_MARKERS: &str = "bidi_control_markers";
+    /// The active document's paragraph direction, one key per value.
+    pub const BIDI_PARAGRAPH_AUTO: &str = "bidi_paragraph_auto";
+    pub const BIDI_PARAGRAPH_AUTO_RTL: &str = "bidi_paragraph_auto_rtl";
+    pub const BIDI_PARAGRAPH_RTL: &str = "bidi_paragraph_rtl";
+    pub const BIDI_PARAGRAPH_LTR: &str = "bidi_paragraph_ltr";
 }
 
 /// Resource limits for a process.

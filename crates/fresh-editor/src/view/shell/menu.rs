@@ -496,7 +496,11 @@ fn row_node(r: &DropdownRow) -> Node<UiMsg> {
             let mut children: Vec<Node<UiMsg>> = vec![text(lead.clone()).h(Sizing::Cells(1))];
             if !trail.is_empty() {
                 children.push(fresh_ui::widgets::spacer(1).h(Sizing::Cells(1)));
-                children.push(text(format!("  {trail}")).h(Sizing::Cells(1)));
+                // The gap is a node of its own, so a mirrored (right-to-left)
+                // row keeps it between the text and the trail rather than
+                // on the trail's outer side.
+                children.push(text("  ").h(Sizing::Cells(1)));
+                children.push(text(trail.clone()).h(Sizing::Cells(1)));
             }
             row().children(children)
         }
@@ -662,16 +666,13 @@ pub fn describe(m: &MenuModel<'_>) -> (MenuBar, Vec<DropdownLevel>) {
                     }
                     MenuItem::Separator { .. } => RowBody::Separator,
                     MenuItem::Submenu { label, .. } | MenuItem::DynamicSubmenu { label, .. } => {
-                        // The arrow points the way the submenu opens: to
-                        // the left in a right-to-left UI.
-                        let arrow = if fresh_core::bidi::ui_rtl() {
-                            "<  "
-                        } else {
-                            ">  "
-                        };
+                        // The arrow points the way the submenu opens. In a
+                        // right-to-left UI the trail is laid out right to
+                        // left and its `>` mirrored (rule L4), so the same
+                        // text shows `  <`, pointing left.
                         RowBody::Item {
                             text: format!(" {label}"),
-                            trail: arrow.to_string(),
+                            trail: ">  ".to_string(),
                         }
                     }
                     MenuItem::Label { info } => RowBody::Item {

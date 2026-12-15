@@ -419,6 +419,12 @@ pub struct SerializedFileState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight_occurrences: Option<bool>,
 
+    /// The document's paragraph direction (`auto-rtl`, `rtl` or `ltr`;
+    /// `None` = `auto`). Persists the View > Bidirectional Text choice for
+    /// this file across restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paragraph_direction: Option<String>,
+
     /// Plugin-managed state (arbitrary key-value pairs, persisted across sessions)
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub plugin_state: HashMap<String, serde_json::Value>,
@@ -2100,6 +2106,7 @@ mod tests {
             tab_indicators: None,
             highlight_current_line: None,
             highlight_occurrences: None,
+            paragraph_direction: None,
             plugin_state: HashMap::new(),
             folds: Vec::new(),
         };
@@ -2878,6 +2885,7 @@ mod tests {
             tab_indicators: None,
             highlight_current_line: None,
             highlight_occurrences: None,
+            paragraph_direction: None,
             plugin_state: std::collections::HashMap::new(),
             folds: Vec::new(),
         };

@@ -49,6 +49,10 @@ In `config.json`, a keybinding takes the same `args` object next to its `"action
 | `add_cursors_to_line_ends` | Add cursors to line ends |
 | `add_ruler` | Add ruler |
 | `bidi_cycle_paragraph_direction` | Bidi: cycle paragraph direction |
+| `bidi_paragraph_auto` | Bidi: this file's lines go by their first letter |
+| `bidi_paragraph_auto_rtl` | Bidi: this file's lines go by their first letter, right-to-left without one |
+| `bidi_paragraph_ltr` | Bidi: this file is left-to-right |
+| `bidi_paragraph_rtl` | Bidi: this file is right-to-left |
 | `bidi_reorder_auto` | Bidi: Fresh reorders, switching the terminal's own off |
 | `bidi_reorder_editor` | Bidi: Fresh reorders |
 | `bidi_reorder_terminal` | Bidi: the terminal reorders |

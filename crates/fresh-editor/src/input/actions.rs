@@ -3986,6 +3986,10 @@ pub fn action_to_events_with_edit_rules(
         | Action::BidiReorderAuto
         | Action::BidiReorderEditor
         | Action::BidiReorderTerminal
+        | Action::BidiParagraphAuto
+        | Action::BidiParagraphAutoRtl
+        | Action::BidiParagraphRtl
+        | Action::BidiParagraphLtr
         | Action::ToggleCurrentLineHighlight
         | Action::ToggleOccurrenceHighlight
         | Action::ToggleReadOnly

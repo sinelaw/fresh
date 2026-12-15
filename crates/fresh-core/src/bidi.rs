@@ -21,12 +21,19 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Direction, Level, ParagraphBidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// How a paragraph's base direction is chosen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How a paragraph's base direction is chosen. Each document has its own
+/// (`BufferSettings::paragraph_direction` in the editor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ParagraphMode {
-    /// First strong character decides (UAX #9 P2/P3); neutral-only lines
-    /// are left-to-right.
+    /// First strong character decides (UAX #9 P2/P3); lines without one
+    /// (empty, spaces, digits, punctuation) are left-to-right.
+    #[default]
     Auto,
+    /// First strong character decides, and lines without one are
+    /// right-to-left: a right-to-left document whose empty lines, list
+    /// markers and numbers sit on the right while its English lines still
+    /// read left to right.
+    AutoRtl,
     /// Always left-to-right.
     Ltr,
     /// Always right-to-left.
@@ -34,9 +41,17 @@ pub enum ParagraphMode {
 }
 
 impl ParagraphMode {
+    pub const ALL: [ParagraphMode; 4] = [
+        ParagraphMode::Auto,
+        ParagraphMode::AutoRtl,
+        ParagraphMode::Rtl,
+        ParagraphMode::Ltr,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             ParagraphMode::Auto => "auto",
+            ParagraphMode::AutoRtl => "auto-rtl",
             ParagraphMode::Ltr => "ltr",
             ParagraphMode::Rtl => "rtl",
         }
@@ -45,45 +60,47 @@ impl ParagraphMode {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(ParagraphMode::Auto),
+            "auto-rtl" | "auto_rtl" => Some(ParagraphMode::AutoRtl),
             "ltr" => Some(ParagraphMode::Ltr),
             "rtl" => Some(ParagraphMode::Rtl),
             _ => None,
         }
     }
 
+    /// The next mode in the cycle `auto → auto-rtl → rtl → ltr → auto`.
     pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+
+    /// Whether each line's own text decides its direction.
+    pub fn detects(self) -> bool {
+        matches!(self, ParagraphMode::Auto | ParagraphMode::AutoRtl)
+    }
+
+    /// The direction of a line with no strong character (true = RTL).
+    pub fn default_rtl(self) -> bool {
+        matches!(self, ParagraphMode::AutoRtl | ParagraphMode::Rtl)
+    }
+
+    /// The direction of a paragraph whose first strong character is
+    /// `first_strong` (`None`: it has none).
+    pub fn resolve(self, first_strong: Option<bool>) -> bool {
         match self {
-            ParagraphMode::Auto => ParagraphMode::Rtl,
-            ParagraphMode::Rtl => ParagraphMode::Ltr,
-            ParagraphMode::Ltr => ParagraphMode::Auto,
+            ParagraphMode::Ltr => false,
+            ParagraphMode::Rtl => true,
+            ParagraphMode::Auto | ParagraphMode::AutoRtl => {
+                first_strong.unwrap_or(self.default_rtl())
+            }
         }
     }
 }
 
-// Process-wide switches. A proof of concept keeps them global so the
-// renderer, the movement actions, the prompt and the chrome all read the
-// same value without threading a setting through every layer.
-static PARAGRAPH_MODE: AtomicU8 = AtomicU8::new(0); // 0 auto, 1 ltr, 2 rtl
+// Process-wide switches, so the renderer, the movement actions, the prompt
+// and the chrome all read the same value without threading a setting
+// through every layer. (Paragraph direction is per document, not here.)
 static BIDI_ENABLED: AtomicU8 = AtomicU8::new(1);
 static UI_RTL: AtomicU8 = AtomicU8::new(0);
-
-/// The base-direction rule buffer text uses.
-pub fn paragraph_mode() -> ParagraphMode {
-    match PARAGRAPH_MODE.load(Ordering::Relaxed) {
-        1 => ParagraphMode::Ltr,
-        2 => ParagraphMode::Rtl,
-        _ => ParagraphMode::Auto,
-    }
-}
-
-pub fn set_paragraph_mode(mode: ParagraphMode) {
-    let v = match mode {
-        ParagraphMode::Auto => 0,
-        ParagraphMode::Ltr => 1,
-        ParagraphMode::Rtl => 2,
-    };
-    PARAGRAPH_MODE.store(v, Ordering::Relaxed);
-}
 
 /// Whether Fresh reorders text at all. Off means logical order goes to the
 /// screen, as before this module existed (for terminals that insist on
@@ -169,7 +186,7 @@ pub fn first_strong_rtl(text: &str) -> Option<bool> {
 /// not a strong character). Rendering and the arrow-key swap both use this,
 /// so they agree on every line.
 pub fn line_is_rtl(text: &str, mode: ParagraphMode) -> bool {
-    if mode != ParagraphMode::Auto || !show_controls() || text.is_ascii() {
+    if !mode.detects() || !show_controls() || text.is_ascii() {
         return paragraph_is_rtl(text, mode);
     }
     if !text.chars().any(|c| marker_name(c).is_some()) {
@@ -181,11 +198,10 @@ pub fn line_is_rtl(text: &str, mode: ParagraphMode) -> bool {
 
 /// Whether a paragraph whose text is `text` is right-to-left under `mode`.
 pub fn paragraph_is_rtl(text: &str, mode: ParagraphMode) -> bool {
-    match mode {
-        ParagraphMode::Ltr => false,
-        ParagraphMode::Rtl => true,
-        ParagraphMode::Auto => first_strong_rtl(text).unwrap_or(false),
+    if !mode.detects() {
+        return mode.default_rtl();
     }
+    mode.resolve(first_strong_rtl(text))
 }
 
 /// Whether a nonspacing mark (it rides in the cell of the character before
@@ -446,6 +462,26 @@ pub fn ui_text_rtl(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_direction_decides_lines_without_letters() {
+        let he = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+        for (mode, empty, digits, english, hebrew) in [
+            (ParagraphMode::Auto, false, false, false, true),
+            (ParagraphMode::AutoRtl, true, true, false, true),
+            (ParagraphMode::Rtl, true, true, true, true),
+            (ParagraphMode::Ltr, false, false, false, false),
+        ] {
+            assert_eq!(paragraph_is_rtl("", mode), empty, "{mode:?} empty");
+            assert_eq!(paragraph_is_rtl("- 123", mode), digits, "{mode:?} digits");
+            assert_eq!(paragraph_is_rtl("hello", mode), english, "{mode:?} english");
+            assert_eq!(paragraph_is_rtl(he, mode), hebrew, "{mode:?} hebrew");
+        }
+        for mode in ParagraphMode::ALL {
+            assert_eq!(ParagraphMode::parse(mode.name()), Some(mode));
+        }
+        assert_eq!(ParagraphMode::Ltr.next(), ParagraphMode::Auto);
+    }
 
     #[test]
     fn mixed_line_orders_runs() {

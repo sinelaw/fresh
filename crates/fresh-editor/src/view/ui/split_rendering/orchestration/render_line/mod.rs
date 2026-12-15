@@ -634,18 +634,20 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
 
     let is_empty_buffer = state.buffer.is_empty();
 
-    // Base direction of each view row's paragraph (bidi).
-    let row_para_rtl = bidi_row::paragraph_directions(view_lines, |byte| {
+    // Base direction of each view row's paragraph (bidi), under the
+    // document's own paragraph direction.
+    let para_mode = state.buffer_settings.paragraph_direction;
+    let row_para_rtl = bidi_row::paragraph_directions(view_lines, para_mode, |byte| {
         use crate::view::folding::indent_folding;
         let start = indent_folding::line_start_byte_or_floor(&state.buffer, byte);
         let end = indent_folding::line_end_byte_or_ceiling(&state.buffer, byte);
         let end = end.min(start.saturating_add(4096));
         let bytes = state.buffer.slice_bytes(start..end);
-        fresh_core::bidi::line_is_rtl(
-            &String::from_utf8_lossy(&bytes),
-            fresh_core::bidi::paragraph_mode(),
-        )
+        fresh_core::bidi::line_is_rtl(&String::from_utf8_lossy(&bytes), para_mode)
     });
+    // A row the pipeline did not produce (the empty buffer's one line) has
+    // no letters: it takes the document's default.
+    let default_para_rtl = fresh_core::bidi::enabled() && para_mode.default_rtl();
 
     loop {
         // Get the current ViewLine from the pipeline
@@ -935,7 +937,7 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
         let para_rtl = row_para_rtl
             .get(current_view_line_idx)
             .copied()
-            .unwrap_or(false);
+            .unwrap_or(default_para_rtl);
         // The byte a caret at this row's logical end sits on: its newline's,
         // or the buffer's end on a last line with none. A row that wraps
         // has none (the byte after its last cell is the next row's start,

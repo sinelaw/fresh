@@ -74,7 +74,16 @@ pub fn write(
         f.header_text = fold_header_text(&d.buffer, f.header_line);
     }
     match d.origin.path() {
-        Some(path) => PersistedFileWorkspace::save_in(data_dir, path, state, ephemeral),
+        Some(path) => {
+            // A client sends its cursors, scroll and folds; the document's
+            // paragraph direction, set in the editor, stays as kept.
+            if state.paragraph_direction.is_none() {
+                state.paragraph_direction =
+                    PersistedFileWorkspace::load_in(data_dir, path, ephemeral)
+                        .and_then(|kept| kept.paragraph_direction);
+            }
+            PersistedFileWorkspace::save_in(data_dir, path, state, ephemeral)
+        }
         None => {
             d.view = Some(state);
             Ok(())

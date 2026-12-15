@@ -147,6 +147,8 @@ impl Editor {
         // changes it for the session only).
         use crate::config::BidiReordering;
         let bidi_reordering = crate::services::terminal_modes::bidi_reordering();
+        let paragraph_direction = self.paragraph_direction();
+        use fresh_core::bidi::ParagraphMode;
 
         // Apply all context values
         self.menu_state
@@ -178,6 +180,22 @@ impl Editor {
             .set(
                 context_keys::BIDI_CONTROL_MARKERS,
                 fresh_core::bidi::show_controls(),
+            )
+            .set(
+                context_keys::BIDI_PARAGRAPH_AUTO,
+                paragraph_direction == ParagraphMode::Auto,
+            )
+            .set(
+                context_keys::BIDI_PARAGRAPH_AUTO_RTL,
+                paragraph_direction == ParagraphMode::AutoRtl,
+            )
+            .set(
+                context_keys::BIDI_PARAGRAPH_RTL,
+                paragraph_direction == ParagraphMode::Rtl,
+            )
+            .set(
+                context_keys::BIDI_PARAGRAPH_LTR,
+                paragraph_direction == ParagraphMode::Ltr,
             )
             .set(context_keys::LINE_NUMBERS, line_numbers)
             .set(context_keys::LINE_WRAP, line_wrap)
