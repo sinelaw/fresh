@@ -102,6 +102,8 @@ fn show_failed_attach_popup(harness: &mut EditorTestHarness) {
                 },
             ],
             buffer_id: None,
+            focus: true,
+            width: None,
         })
         .unwrap();
 }

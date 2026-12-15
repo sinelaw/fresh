@@ -878,6 +878,14 @@ impl PopupManager {
         self.popups.pop()
     }
 
+    /// Close the popups `close` picks, wherever they are in the stack;
+    /// how many it closed.
+    pub fn close_where(&mut self, close: impl Fn(&Popup) -> bool) -> usize {
+        let before = self.popups.len();
+        self.popups.retain(|p| !close(p));
+        before - self.popups.len()
+    }
+
     /// Clear all popups
     pub fn clear(&mut self) {
         self.popups.clear();

@@ -1207,6 +1207,19 @@ type ActionPopupOptions = {
 	* notifications like install help raised from a status-bar click.
 	*/
 	buffer_id?: number;
+	/**
+	* Whether the popup takes the keyboard when it is shown (default
+	* true). Pass false for a popup that comes up by itself, such as a
+	* notice: typing goes on to where it went, Esc closes it, and the
+	* popup-focus key (Alt+T by default, shown in its title) gives it the
+	* keyboard.
+	*/
+	focus?: boolean;
+	/**
+	* The popup's width in columns, its frame included (the screen's
+	* width at most). Omitted, it is 60. The message wraps to fit.
+	*/
+	width?: number;
 };
 /**
 * One answer in a `showConfirm` dialog.
@@ -9089,6 +9102,16 @@ interface EditorAPI {
 	* @param opts - Popup configuration with id, title, message, and actions
 	*/
 	showActionPopup(opts: ActionPopupOptions): boolean;
+	/**
+	* Close an action popup
+	* 
+	* Closes the popups shown with `showActionPopup` under this `id`,
+	* on a buffer or over every buffer, when what they say no longer
+	* holds. No `action_popup_result` is fired for them.
+	* 
+	* @param id - The `id` the popup was shown with
+	*/
+	closeActionPopup(id: string): boolean;
 	/**
 	* Ask a question in the editor's confirmation dialog
 	* 

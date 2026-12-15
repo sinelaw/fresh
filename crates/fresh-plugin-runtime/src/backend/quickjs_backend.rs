@@ -7891,8 +7891,25 @@ impl JsEditorApi {
                 message: opts.message,
                 actions: opts.actions,
                 buffer_id: opts.buffer_id,
+                focus: opts.focus.unwrap_or(true),
+                width: opts.width,
             })
             .is_ok())
+    }
+
+    #[plugin_api(section = "Popups & Menus")]
+    /// Close an action popup
+    ///
+    /// Closes the popups shown with `showActionPopup` under this `id`,
+    /// on a buffer or over every buffer, when what they say no longer
+    /// holds. No `action_popup_result` is fired for them.
+    ///
+    /// @param id - The `id` the popup was shown with
+    #[plugin_api(ts_return = "boolean")]
+    pub fn close_action_popup(&self, id: String) -> bool {
+        self.command_sender
+            .send(PluginCommand::CloseActionPopup { popup_id: id })
+            .is_ok()
     }
 
     #[plugin_api(section = "Popups & Menus")]

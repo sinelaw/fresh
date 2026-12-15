@@ -31,6 +31,8 @@ fn show_devcontainer_attach_popup(harness: &mut EditorTestHarness) {
                 },
             ],
             buffer_id: None,
+            focus: true,
+            width: None,
         })
         .unwrap();
 }
@@ -214,6 +216,8 @@ fn show_devcontainer_attach_popup_named(
                 },
             ],
             buffer_id: None,
+            focus: true,
+            width: None,
         })
         .unwrap();
 }
@@ -239,6 +243,8 @@ fn show_generic_popup(
                 })
                 .collect(),
             buffer_id: None,
+            focus: true,
+            width: None,
         })
         .unwrap();
 }
@@ -512,4 +518,60 @@ editor.on("action_popup_result", "devmock_on_result");
          popup was swallowed by an unrelated confirm branch. Screen:\n{}",
         screen
     );
+}
+
+/// A popup shown without focus (a notice that came up by itself) leaves
+/// the keyboard to the buffer, at the width asked for; and a plugin can
+/// close it, by its id, once what it says no longer holds.
+#[test]
+fn an_unfocused_action_popup_leaves_typing_to_the_buffer_and_can_be_closed() {
+    let mut harness = EditorTestHarness::new(100, 24).unwrap();
+    let show = |harness: &mut EditorTestHarness, id: &str| {
+        harness
+            .editor_mut()
+            .handle_plugin_command(PluginCommand::ShowActionPopup {
+                popup_id: id.to_string(),
+                title: "Notice".to_string(),
+                message: format!("About {id}"),
+                actions: vec![ActionPopupAction {
+                    id: "ok".to_string(),
+                    label: "Got it".to_string(),
+                }],
+                buffer_id: None,
+                focus: false,
+                width: Some(40),
+            })
+            .unwrap();
+    };
+    let close = |harness: &mut EditorTestHarness, id: &str| {
+        harness
+            .editor_mut()
+            .handle_plugin_command(PluginCommand::CloseActionPopup {
+                popup_id: id.to_string(),
+            })
+            .unwrap();
+        harness.render().unwrap();
+    };
+    show(&mut harness, "first");
+    show(&mut harness, "second");
+    harness.render().unwrap();
+    // 40 columns wide, its frame included.
+    let (col, row) = harness.find_text_on_screen("About second").unwrap();
+    let line = harness.screen_row_text(row);
+    let frame: String = line.chars().skip(col as usize - 1).collect();
+    assert_eq!(frame.trim_end().chars().count(), 40, "{line:?}");
+
+    harness.type_text("typed").unwrap();
+    harness.render().unwrap();
+    let screen = harness.screen_to_string();
+    assert!(screen.contains("typed"), "{screen}");
+    assert!(screen.contains("About second"), "{screen}");
+
+    // Closed by id: the other one stays.
+    close(&mut harness, "second");
+    let screen = harness.screen_to_string();
+    assert!(!screen.contains("About second"), "{screen}");
+    assert!(screen.contains("About first"), "{screen}");
+    close(&mut harness, "first");
+    assert!(!harness.screen_to_string().contains("Got it"));
 }
