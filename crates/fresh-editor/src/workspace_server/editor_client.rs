@@ -1955,8 +1955,14 @@ mod tests {
         let tick = |ed: &mut crate::app::Editor| {
             crate::app::editor_tick(ed, || Ok(())).unwrap();
         };
+        // Read as it is viewed: its unread pieces are read for this.
+        let text = |ed: &mut crate::app::Editor| {
+            let buffer = &mut ed.active_state_mut().buffer;
+            let len = buffer.len();
+            String::from_utf8(buffer.get_text_range_mut(0, len).unwrap()).unwrap()
+        };
         tick(&mut ed);
-        assert_eq!(ed.buffer_text(), old);
+        assert_eq!(text(&mut ed), old);
 
         let rt = runtime();
         let other = Client::attach(orch).in_workspace(workspace);
@@ -1991,10 +1997,10 @@ mod tests {
         assert!(
             until(|| {
                 tick(&mut ed);
-                ed.buffer_text() == expected
+                text(&mut ed) == expected
             }),
             "the editor has the new text with the edit once: {:?}",
-            ed.buffer_text().get(..20)
+            text(&mut ed).get(..20)
         );
     }
 
