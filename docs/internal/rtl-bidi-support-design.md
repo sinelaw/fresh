@@ -801,9 +801,11 @@ purpose. Screenshots are in [`rtl-bidi-poc/`](rtl-bidi-poc/).
   - Mirrors characters (`unicode-bidi-mirroring`).
   - Keeps the switches in globals: bidi enabled, UI direction.
   - `ParagraphMode` (`auto`, `auto-rtl`, `rtl`, `ltr`) is per document:
-    `BufferSettings::paragraph_direction`, saved in the workspace's file
-    state. Every reader (rendering, the arrow swap, a diff pane) takes it
-    from the buffer it is showing. `auto-rtl` gives lines without a strong
+    `BufferSettings::paragraph_direction`, kept in the per-file store only
+    (not the workspace, so two stores cannot disagree) and written as soon
+    as it changes. Every reader (rendering, the arrow swap, a diff pane)
+    takes it from the buffer it is showing; in a diff the menu sets every
+    side. `auto-rtl` gives lines without a strong
     letter (empty, digits, `- `) a right-to-left direction, so the caret of
     an empty line in a Hebrew document stays on the right.
 - **Buffer.** Each row is reordered after the logical cell pass, by

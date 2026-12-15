@@ -36,7 +36,8 @@ actions `bidi_reorder_auto`, `bidi_reorder_editor` and `bidi_reorder_terminal`.
 
 Each file has its own paragraph direction: how its lines choose whether they
 read right to left. Pick it under **View > Bidirectional Text** with the file
-in front; it is remembered for that file in the workspace.
+in front. It is kept with the file, so it comes back whenever the file is
+opened again, from any project or with `fresh FILE`.
 
 | Value | Menu item | Lines with a letter | Lines without one (empty, spaces, numbers, `- `) |
 | --- | --- | --- | --- |
@@ -50,7 +51,9 @@ an empty line, so it does not jump across the screen when you start typing,
 while English and code lines still read left to right. `rtl` aligns every
 line right, as a word processor's right-to-left document does.
 
-The side-by-side diff uses each side's file's direction. The actions are
+In a side-by-side diff (such as Review Diff), the menu sets both sides at
+once. Review Diff's sides are copies of the file, so they start out
+automatic and the choice is not kept. The actions are
 `bidi_paragraph_auto`, `bidi_paragraph_auto_rtl`, `bidi_paragraph_rtl` and
 `bidi_paragraph_ltr`; **Bidi: Cycle Paragraph Direction** steps through them.
 
