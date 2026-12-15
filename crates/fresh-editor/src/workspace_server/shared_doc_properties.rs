@@ -417,9 +417,19 @@ impl World {
         };
         let len = file.len();
         let file = file.get_text_range_mut(0, len).unwrap();
+        // A file is read with the line breaks most of it has: whole, they
+        // are held as `\n`; viewed lazily, as they are. Deletes that split
+        // `\r\n` pairs can change which kind is most, so the document and
+        // a fresh read of the same bytes may differ only in how a break is
+        // held.
+        let breaks = |t: &[u8]| {
+            String::from_utf8_lossy(t)
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
+        };
         prop_assert_eq!(
-            String::from_utf8_lossy(&text),
-            String::from_utf8_lossy(&file),
+            breaks(&text),
+            breaks(&file),
             "the document with no unsaved edits holds its file"
         );
         Ok(())
@@ -479,7 +489,11 @@ impl World {
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: 32,
+        // `PROPTEST_CASES` for a longer run.
+        cases: std::env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(32),
         max_shrink_iters: 256,
         failure_persistence: None,
         ..ProptestConfig::default()
