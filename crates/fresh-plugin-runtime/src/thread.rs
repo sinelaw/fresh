@@ -1516,10 +1516,11 @@ fn execute_prepared_plugin(
 ) -> Result<()> {
     // Register i18n strings
     if let Some(ref i18n) = prepared.i18n {
-        runtime
-            .borrow_mut()
-            .services
-            .register_plugin_strings(&prepared.name, i18n.clone());
+        runtime.borrow_mut().services.register_plugin_strings_from(
+            &prepared.name,
+            i18n.clone(),
+            &prepared.path.with_extension("i18n.json"),
+        );
         tracing::debug!("Loaded i18n strings for plugin '{}'", prepared.name);
     }
 
@@ -1595,10 +1596,11 @@ async fn load_plugin_internal(
                 std::collections::HashMap<String, std::collections::HashMap<String, String>>,
             >(&content)
             {
-                runtime
-                    .borrow_mut()
-                    .services
-                    .register_plugin_strings(&plugin_name, strings);
+                runtime.borrow_mut().services.register_plugin_strings_from(
+                    &plugin_name,
+                    strings,
+                    &i18n_path,
+                );
                 tracing::debug!("Loaded i18n strings for plugin '{}'", plugin_name);
             }
         }

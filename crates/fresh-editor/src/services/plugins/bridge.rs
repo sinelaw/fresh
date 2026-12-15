@@ -262,6 +262,15 @@ impl PluginServiceBridge for EditorServiceBridge {
         i18n::register_plugin_strings(plugin_name, strings);
     }
 
+    fn register_plugin_strings_from(
+        &self,
+        plugin_name: &str,
+        strings: HashMap<String, HashMap<String, String>>,
+        source: &std::path::Path,
+    ) {
+        fresh_i18n::register_plugin_strings_from(plugin_name, strings, source);
+    }
+
     fn unregister_plugin_strings(&self, plugin_name: &str) {
         i18n::unregister_plugin_strings(plugin_name);
     }

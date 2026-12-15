@@ -15,7 +15,7 @@ use once_cell::sync::Lazy;
 pub const LOCALES_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/locales");
 
 /// Every locale Fresh ships, as `(code, JSON source)`.
-const EMBEDDED_LOCALES: &[(&str, &str)] = &[
+const EMBEDDED_LOCALES: &[(&'static str, &'static str)] = &[
     (
         "ar",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/ar.json")),
@@ -87,7 +87,7 @@ const EMBEDDED_LOCALES: &[(&str, &str)] = &[
 ];
 
 /// Registration runs once, on the first call from any thread.
-static REGISTERED: Lazy<()> = Lazy::new(|| fresh_i18n::register_locales(EMBEDDED_LOCALES));
+static REGISTERED: Lazy<()> = Lazy::new(|| fresh_i18n::register_static_locales(EMBEDDED_LOCALES));
 
 /// Make Fresh's catalogs available to `fresh_i18n::t!`. Idempotent, and
 /// cheap enough to call from every entry point that reads locale state.

@@ -155,6 +155,18 @@ pub trait PluginServiceBridge: Send + Sync + 'static {
     ) {
     }
 
+    /// Register a plugin's i18n strings as read from `source`, its
+    /// `.i18n.json`: languages not in use may be dropped and read back from
+    /// it when the locale changes.
+    fn register_plugin_strings_from(
+        &self,
+        plugin_name: &str,
+        strings: HashMap<String, HashMap<String, String>>,
+        _source: &std::path::Path,
+    ) {
+        self.register_plugin_strings(plugin_name, strings);
+    }
+
     /// Unregister custom i18n strings for a plugin
     fn unregister_plugin_strings(&self, _plugin_name: &str) {}
 
