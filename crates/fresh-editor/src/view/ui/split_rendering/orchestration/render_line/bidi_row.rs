@@ -241,7 +241,7 @@ pub(super) fn paragraph_directions(
         let rtl = match mode {
             bidi::ParagraphMode::Ltr => false,
             bidi::ParagraphMode::Rtl => true,
-            bidi::ParagraphMode::Auto | bidi::ParagraphMode::AutoRtl => {
+            bidi::ParagraphMode::Auto => {
                 let head = (i == 0 && matches!(view_lines[0].line_start, LineStart::AfterBreak))
                     .then(|| {
                         view_lines[i..j]

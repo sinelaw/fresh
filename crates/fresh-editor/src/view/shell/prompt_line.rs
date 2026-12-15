@@ -81,7 +81,20 @@ fn build(p: &PromptRow, width: u16) -> Node<UiMsg> {
     let input_cols = width - label_cols;
 
     let input = input_window(p, input_cols, true).flex(1);
-    row().children([text_runs(label).w(Sizing::Cells(label_cols)), input])
+    let line = row().children([text_runs(label).w(Sizing::Cells(label_cols)), input]);
+    match fresh_core::bidi::ui_rtl() {
+        true => line.direction(line_rtl(p)),
+        false => line,
+    }
+}
+
+/// Which way the prompt row runs in a right-to-left UI: its label and query
+/// together, as [`fresh_core::bidi::ui_line_rtl`] reads a line. An English
+/// label with an English query, or an English query with no label
+/// (`>command` in the palette), is a left-to-right line laid out from the
+/// left; anything with Hebrew in it stays right to left.
+pub(crate) fn line_rtl(p: &PromptRow) -> bool {
+    fresh_core::bidi::ui_line_rtl([p.message.as_str(), p.input.as_str()])
 }
 
 /// The query's window at `cols` cells, with the caret stated inside it when

@@ -114,7 +114,7 @@ impl Editor {
 
         // Start prompt with suggestions
         self.set_prompt(Prompt::with_suggestions(
-            "Restart LSP server: ".to_string(),
+            t!("prompt.label.restart_lsp").to_string(),
             PromptType::RestartLspServer,
             suggestions.clone(),
         ));
@@ -336,7 +336,7 @@ impl Editor {
 
         // Start prompt with suggestions
         self.set_prompt(Prompt::with_suggestions(
-            "Stop LSP server: ".to_string(),
+            t!("prompt.label.stop_lsp").to_string(),
             PromptType::StopLspServer,
             suggestions.clone(),
         ));

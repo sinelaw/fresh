@@ -59,7 +59,7 @@ impl Editor {
             .collect();
 
         self.set_prompt(crate::view::prompt::Prompt::with_suggestions(
-            "Line ending: ".to_string(),
+            t!("prompt.label.line_ending").to_string(),
             PromptType::SetLineEnding,
             suggestions,
         ));
@@ -106,7 +106,7 @@ impl Editor {
             .unwrap_or(0);
 
         self.set_prompt(crate::view::prompt::Prompt::with_suggestions(
-            "Encoding: ".to_string(),
+            t!("prompt.label.encoding").to_string(),
             PromptType::SetEncoding,
             suggestions,
         ));
@@ -186,7 +186,7 @@ impl Editor {
             .unwrap_or(0);
 
         self.set_prompt(crate::view::prompt::Prompt::with_suggestions(
-            "Reload with encoding: ".to_string(),
+            t!("prompt.label.reload_encoding").to_string(),
             PromptType::ReloadWithEncoding,
             suggestions,
         ));
@@ -283,7 +283,7 @@ impl Editor {
             }
 
             let description = if is_current {
-                format!("{} (current)", entry.config_key)
+                format!("{} {}", entry.config_key, t!("prompt.current"))
             } else {
                 entry.config_key.clone()
             };
@@ -313,7 +313,7 @@ impl Editor {
         let current_index = current_index_found.unwrap_or(0);
 
         self.set_prompt(crate::view::prompt::Prompt::with_suggestions(
-            "Language: ".to_string(),
+            t!("prompt.label.language").to_string(),
             PromptType::SetLanguage,
             suggestions,
         ));
@@ -373,7 +373,7 @@ impl Editor {
                         std::borrow::Cow::Borrowed(info.key.as_str())
                     };
                 let description = if is_current {
-                    Some(format!("{} (current)", display_key))
+                    Some(format!("{} {}", display_key, t!("prompt.current")))
                 } else {
                     Some(display_key.to_string())
                 };
@@ -391,7 +391,7 @@ impl Editor {
             .collect();
 
         self.set_prompt(crate::view::prompt::Prompt::with_suggestions(
-            "Select theme: ".to_string(),
+            t!("prompt.label.select_theme").to_string(),
             PromptType::SelectTheme {
                 original_theme: current_theme_key.to_string(),
             },
@@ -644,7 +644,7 @@ impl Editor {
                     description_spans: None,
                     text: map_name.to_string(),
                     description: if is_current {
-                        Some("(current)".to_string())
+                        Some(t!("prompt.current").to_string())
                     } else {
                         None
                     },
@@ -657,7 +657,7 @@ impl Editor {
             .collect();
 
         self.set_prompt(crate::view::prompt::Prompt::with_suggestions(
-            "Select keybinding map: ".to_string(),
+            t!("prompt.label.select_keymap").to_string(),
             PromptType::SelectKeybindingMap,
             suggestions,
         ));
@@ -728,7 +728,7 @@ impl Editor {
                     description_spans: None,
                     text: description.to_string(),
                     description: if is_current {
-                        Some("(current)".to_string())
+                        Some(t!("prompt.current").to_string())
                     } else {
                         None
                     },
@@ -747,7 +747,7 @@ impl Editor {
             .unwrap_or(0);
 
         self.set_prompt(crate::view::prompt::Prompt::with_suggestions(
-            "Select cursor style: ".to_string(),
+            t!("prompt.label.select_cursor_style").to_string(),
             PromptType::SelectCursorStyle,
             suggestions,
         ));
@@ -865,14 +865,19 @@ impl Editor {
                     if english_name == native_name {
                         // Same name (e.g., English/English)
                         if is_current {
-                            format!("{} (current)", english_name)
+                            format!("{} {}", english_name, t!("prompt.current"))
                         } else {
                             english_name.to_string()
                         }
                     } else {
                         // Different names (e.g., German/Deutsch)
                         if is_current {
-                            format!("{} / {} (current)", english_name, native_name)
+                            format!(
+                                "{} / {} {}",
+                                english_name,
+                                native_name,
+                                t!("prompt.current")
+                            )
                         } else {
                             format!("{} / {}", english_name, native_name)
                         }
@@ -880,7 +885,7 @@ impl Editor {
                 } else {
                     // Unknown locale
                     if is_current {
-                        "(current)".to_string()
+                        t!("prompt.current").to_string()
                     } else {
                         String::new()
                     }

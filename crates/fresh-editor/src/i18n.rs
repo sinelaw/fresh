@@ -66,25 +66,25 @@ pub fn set_ui_rtl(rtl: bool) {
 pub fn init_with_config(config_locale: Option<&str>) {
     ensure_registered();
     let locale = if let Some(req_locale) = config_locale {
-        // Try to match the requested locale against available ones
-        let supported = available_locales();
-        let req_lower = req_locale.replace('_', "-").to_lowercase();
-
-        let mut matched = None;
-        for &loc in &supported {
-            if loc.to_lowercase() == req_lower {
-                matched = Some(loc.to_string());
-                break;
-            }
-        }
-
-        matched.unwrap_or_else(|| req_locale.to_string())
+        supported_locale(req_locale)
+            .map(str::to_string)
+            .unwrap_or_else(|| req_locale.to_string())
     } else {
         fresh_i18n::detect_locale().unwrap_or_else(|| "en".to_string())
     };
 
     fresh_i18n::set_locale(&locale);
     apply_direction(&locale);
+}
+
+/// The available locale `requested` names, matched without regard to case
+/// or to `_` against `-` (`pt_br` is `pt-BR`); `None` when Fresh has no
+/// translation for it.
+pub fn supported_locale(requested: &str) -> Option<&'static str> {
+    let want = requested.replace('_', "-").to_lowercase();
+    available_locales()
+        .into_iter()
+        .find(|loc| loc.to_lowercase() == want)
 }
 
 /// Get the currently active locale.

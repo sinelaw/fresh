@@ -40,6 +40,27 @@ pub fn ui_rtl() -> bool {
     UI_RTL.load(Ordering::Relaxed)
 }
 
+thread_local! {
+    static NODE_DIR: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with text falling back to `dir` rather than the UI's direction:
+/// what the framework wraps around every call into a render object that
+/// sits under a node with a direction of its own ([`crate::Node::direction`]).
+pub(crate) fn in_direction<T>(dir: Option<bool>, f: impl FnOnce() -> T) -> T {
+    let prev = NODE_DIR.with(|d| d.replace(dir));
+    let out = f();
+    NODE_DIR.with(|d| d.set(prev));
+    out
+}
+
+/// The direction text with no strong character of its own takes, and the
+/// side a row of text starts on: the direction of the node being drawn,
+/// where it names one, else the UI's.
+pub fn text_rtl() -> bool {
+    NODE_DIR.with(|d| d.get()).unwrap_or_else(ui_rtl)
+}
+
 /// Turn reordering of text rows on or off.
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
@@ -71,7 +92,7 @@ pub fn base_rtl(text: &str) -> bool {
             _ => {}
         }
     }
-    ui_rtl()
+    text_rtl()
 }
 
 /// One grapheme cluster of a row, where it is drawn.

@@ -1479,9 +1479,12 @@ impl<M: 'static> Ui<M> {
 
     fn text_byte_at(&self, id: ElementId, pos: Point) -> Option<usize> {
         let r = self.arena.get(id)?.render?;
-        let obj = self.render.get(r)?.obj.as_ref()?;
+        let n = self.render.get(r)?;
+        let obj = n.obj.as_ref()?;
         let rect = self.rect_of(id);
-        obj.text_byte_at(Point::new(pos.x - rect.x, pos.y - rect.y))
+        crate::render::bidi::in_direction(n.direction, || {
+            obj.text_byte_at(Point::new(pos.x - rect.x, pos.y - rect.y))
+        })
     }
 
     fn dismiss_handler(&self, lid: ElementId) -> Option<crate::desc::Handler<M>> {

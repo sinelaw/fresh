@@ -673,6 +673,13 @@ macro_rules! chrome_glyphs {
                     $( $name: (self.$name != base.$name).then(|| self.$name.clone()), )*
                 }
             }
+
+            /// These glyphs as a right-to-left UI draws them: every one that
+            /// points turned the other way (see
+            /// [`fresh_core::bidi::mirror_glyph`]).
+            pub fn mirrored(&self) -> Self {
+                Self { $( $name: fresh_core::bidi::mirror_glyphs(&self.$name), )* }
+            }
         }
 
         impl GlyphOptions {
@@ -854,6 +861,9 @@ pub struct Chrome {
     /// Which of the two is drawn: the user's `editor.nerd_font_icons`,
     /// settled before each frame (see [`Chrome::use_nerd_font`]).
     pub nerd_font: bool,
+    /// `plain` and `nerd` mirrored, for a right-to-left UI: kept beside them
+    /// so `glyphs` can hand out a reference whichever way the UI runs.
+    rtl: Box<(Glyphs, Glyphs)>,
 }
 
 impl Default for Chrome {
@@ -867,6 +877,7 @@ impl Default for Chrome {
             plain: Glyphs::default(),
             nerd: Glyphs::default(),
             nerd_font: false,
+            rtl: Box::new((Glyphs::default().mirrored(), Glyphs::default().mirrored())),
         }
     }
 }
@@ -893,15 +904,29 @@ impl Chrome {
                 None => nerd,
             },
             nerd_font: self.nerd_font,
+            rtl: self.rtl,
         }
+        .with_mirrors()
+    }
+
+    /// The mirrored sets brought up to date with `plain` and `nerd`.
+    fn with_mirrors(mut self) -> Self {
+        self.rtl = Box::new((self.plain.mirrored(), self.nerd.mirrored()));
+        self
     }
 
     /// The glyphs to draw.
+    ///
+    /// In a right-to-left UI, the pointing ones point the other way: the
+    /// layout has mirrored where a cap or a section transition sits, so a
+    /// rounded end or an arrow drawn as the theme wrote it would face into
+    /// its own segment.
     pub fn glyphs(&self) -> &Glyphs {
-        if self.nerd_font {
-            &self.nerd
-        } else {
-            &self.plain
+        match (fresh_core::bidi::ui_rtl(), self.nerd_font) {
+            (false, true) => &self.nerd,
+            (false, false) => &self.plain,
+            (true, true) => &self.rtl.1,
+            (true, false) => &self.rtl.0,
         }
     }
 

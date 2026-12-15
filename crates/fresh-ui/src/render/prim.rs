@@ -1247,7 +1247,7 @@ pub struct TextRender {
 /// edge, in a right-to-left UI: the interface's start side. Zero in a
 /// left-to-right UI or when the row fills the rect.
 fn start_shift(row: &[Frag], w: u16) -> i32 {
-    if !crate::render::bidi::ui_rtl() {
+    if !crate::render::bidi::text_rtl() {
         return 0;
     }
     let fw: i32 = row

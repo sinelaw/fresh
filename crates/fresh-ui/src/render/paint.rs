@@ -194,15 +194,18 @@ impl<M: 'static> Ui<M> {
             );
         }
 
+        let direction = self.render.get(r).and_then(|n| n.direction);
         if let Some(obj) = self.render.get(r).and_then(|n| n.obj.as_ref()) {
-            obj.paint(
-                Geom {
-                    rect,
-                    clip,
-                    pointer: self.pointer,
-                },
-                &mut list,
-            );
+            crate::render::bidi::in_direction(direction, || {
+                obj.paint(
+                    Geom {
+                        rect,
+                        clip,
+                        pointer: self.pointer,
+                    },
+                    &mut list,
+                )
+            });
         }
         if let Some(c) = list.cursor {
             spec.cursor = Some(c);
@@ -225,14 +228,16 @@ impl<M: 'static> Ui<M> {
             over.key = key.clone();
             over.theme = ThemeKey(theme.clone());
             over.classes = crate::render::spec::Classes(classes.clone());
-            obj.paint_over(
-                Geom {
-                    rect,
-                    clip,
-                    pointer: self.pointer,
-                },
-                &mut over,
-            );
+            crate::render::bidi::in_direction(direction, || {
+                obj.paint_over(
+                    Geom {
+                        rect,
+                        clip,
+                        pointer: self.pointer,
+                    },
+                    &mut over,
+                )
+            });
             spec.items.append(&mut over.items);
         }
 

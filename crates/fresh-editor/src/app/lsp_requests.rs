@@ -3338,7 +3338,7 @@ impl Editor {
         // Enter rename mode using the Prompt system
         // Store the rename metadata in the PromptType and pre-fill the input with the current name
         let mut prompt = Prompt::new(
-            "Rename to: ".to_string(),
+            t!("prompt.label.rename_to").to_string(),
             PromptType::LspRename {
                 original_text: word_text.clone(),
                 start_pos: word_start,

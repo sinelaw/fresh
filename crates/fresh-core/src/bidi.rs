@@ -29,11 +29,6 @@ pub enum ParagraphMode {
     /// (empty, spaces, digits, punctuation) are left-to-right.
     #[default]
     Auto,
-    /// First strong character decides, and lines without one are
-    /// right-to-left: a right-to-left document whose empty lines, list
-    /// markers and numbers sit on the right while its English lines still
-    /// read left to right.
-    AutoRtl,
     /// Always left-to-right.
     Ltr,
     /// Always right-to-left.
@@ -41,17 +36,12 @@ pub enum ParagraphMode {
 }
 
 impl ParagraphMode {
-    pub const ALL: [ParagraphMode; 4] = [
-        ParagraphMode::Auto,
-        ParagraphMode::AutoRtl,
-        ParagraphMode::Rtl,
-        ParagraphMode::Ltr,
-    ];
+    pub const ALL: [ParagraphMode; 3] =
+        [ParagraphMode::Auto, ParagraphMode::Rtl, ParagraphMode::Ltr];
 
     pub fn name(self) -> &'static str {
         match self {
             ParagraphMode::Auto => "auto",
-            ParagraphMode::AutoRtl => "auto-rtl",
             ParagraphMode::Ltr => "ltr",
             ParagraphMode::Rtl => "rtl",
         }
@@ -60,14 +50,13 @@ impl ParagraphMode {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(ParagraphMode::Auto),
-            "auto-rtl" | "auto_rtl" => Some(ParagraphMode::AutoRtl),
             "ltr" => Some(ParagraphMode::Ltr),
             "rtl" => Some(ParagraphMode::Rtl),
             _ => None,
         }
     }
 
-    /// The next mode in the cycle `auto → auto-rtl → rtl → ltr → auto`.
+    /// The next mode in the cycle `auto → rtl → ltr → auto`.
     pub fn next(self) -> Self {
         let i = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
         Self::ALL[(i + 1) % Self::ALL.len()]
@@ -75,12 +64,12 @@ impl ParagraphMode {
 
     /// Whether each line's own text decides its direction.
     pub fn detects(self) -> bool {
-        matches!(self, ParagraphMode::Auto | ParagraphMode::AutoRtl)
+        self == ParagraphMode::Auto
     }
 
     /// The direction of a line with no strong character (true = RTL).
     pub fn default_rtl(self) -> bool {
-        matches!(self, ParagraphMode::AutoRtl | ParagraphMode::Rtl)
+        self == ParagraphMode::Rtl
     }
 
     /// The direction of a paragraph whose first strong character is
@@ -89,9 +78,7 @@ impl ParagraphMode {
         match self {
             ParagraphMode::Ltr => false,
             ParagraphMode::Rtl => true,
-            ParagraphMode::Auto | ParagraphMode::AutoRtl => {
-                first_strong.unwrap_or(self.default_rtl())
-            }
+            ParagraphMode::Auto => first_strong.unwrap_or(false),
         }
     }
 }
@@ -240,6 +227,72 @@ pub fn mirror(c: char) -> char {
 /// `s` with every mirrorable character mirrored.
 pub fn mirror_str(s: &str) -> String {
     s.chars().map(mirror).collect()
+}
+
+/// A chrome glyph's shape in a right-to-left UI, for the pointing glyphs
+/// Unicode does not mirror: Powerline's section ends (``/``, ``/``,
+/// the slants), triangles and arrows, and the Nerd Font chevrons and carets
+/// a theme draws folds with. Where the layout has mirrored a cap or a
+/// transition to the other side of its segment, the glyph has to point the
+/// other way too, or a rounded end bulges into its own segment.
+///
+/// Characters Unicode mirrors (`(`, `›`, `«`) are left alone: text drawn at
+/// a right-to-left level mirrors them already, and mirroring here as well
+/// would turn them back.
+pub fn mirror_glyph(c: char) -> char {
+    const PAIRS: &[(char, char)] = &[
+        // Powerline and its extras: solid and thin arrows, half circles,
+        // slants, flames, pixelated and trapezoid ends.
+        ('\u{e0b0}', '\u{e0b2}'),
+        ('\u{e0b1}', '\u{e0b3}'),
+        ('\u{e0b4}', '\u{e0b6}'),
+        ('\u{e0b5}', '\u{e0b7}'),
+        ('\u{e0b8}', '\u{e0ba}'),
+        ('\u{e0b9}', '\u{e0bb}'),
+        ('\u{e0bc}', '\u{e0be}'),
+        ('\u{e0bd}', '\u{e0bf}'),
+        ('\u{e0c0}', '\u{e0c2}'),
+        ('\u{e0c1}', '\u{e0c3}'),
+        ('\u{e0c4}', '\u{e0c5}'),
+        ('\u{e0c6}', '\u{e0c7}'),
+        ('\u{e0d2}', '\u{e0d4}'),
+        // Triangles and arrows.
+        ('▸', '◂'),
+        ('▶', '◀'),
+        ('►', '◄'),
+        ('▹', '◃'),
+        ('▷', '◁'),
+        ('→', '←'),
+        ('⇒', '⇐'),
+        ('⟶', '⟵'),
+        // Nerd Font (Font Awesome, Octicons, Codicons).
+        ('\u{f053}', '\u{f054}'),
+        ('\u{f060}', '\u{f061}'),
+        ('\u{f0d9}', '\u{f0da}'),
+        ('\u{f100}', '\u{f101}'),
+        ('\u{f104}', '\u{f105}'),
+        ('\u{f137}', '\u{f138}'),
+        ('\u{f432}', '\u{f434}'),
+        ('\u{f438}', '\u{f44a}'),
+        ('\u{f460}', '\u{f47d}'),
+        ('\u{ea9b}', '\u{ea9c}'),
+        ('\u{eab5}', '\u{eab6}'),
+        ('\u{eb6f}', '\u{eb70}'),
+    ];
+    PAIRS
+        .iter()
+        .find_map(|&(a, b)| match c {
+            _ if c == a => Some(b),
+            _ if c == b => Some(a),
+            _ => None,
+        })
+        .unwrap_or(c)
+}
+
+/// `s` with every pointing chrome glyph turned the other way; see
+/// [`mirror_glyph`].
+pub fn mirror_glyphs(s: &str) -> String {
+    s.chars().map(mirror_glyph).collect()
 }
 
 /// Visual layout of one row of cell units.
@@ -459,16 +512,37 @@ pub fn ui_text_rtl(text: &str) -> bool {
     first_strong_rtl(text).unwrap_or_else(ui_rtl)
 }
 
+/// The direction of one line of the UI built from several texts — a
+/// prompt's label and its input, a suggestion's name and its description.
+/// A line wholly in a left-to-right script (an English command in a Hebrew
+/// UI) runs left to right, one wholly in a right-to-left script runs right
+/// to left, and a mixed one (a Hebrew command behind its plugin's English
+/// name) or one with no letters at all (`>` alone) follows the UI.
+pub fn ui_line_rtl<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
+    let (mut rtl, mut ltr) = (false, false);
+    for c in texts.into_iter().flat_map(str::chars) {
+        match bidi_class(c) {
+            BidiClass::R | BidiClass::AL => rtl = true,
+            BidiClass::L => ltr = true,
+            _ => {}
+        }
+    }
+    match (rtl, ltr) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => ui_rtl(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_document_direction_decides_lines_without_letters() {
+    fn a_document_direction_decides_its_lines() {
         let he = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
         for (mode, empty, digits, english, hebrew) in [
             (ParagraphMode::Auto, false, false, false, true),
-            (ParagraphMode::AutoRtl, true, true, false, true),
             (ParagraphMode::Rtl, true, true, true, true),
             (ParagraphMode::Ltr, false, false, false, false),
         ] {

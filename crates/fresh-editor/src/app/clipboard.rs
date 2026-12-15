@@ -522,7 +522,7 @@ impl Editor {
             .map(|info| {
                 let is_current = Some(info) == available_themes.get(current_index);
                 let description = if is_current {
-                    Some(format!("{} (current)", info.key))
+                    Some(format!("{} {}", info.key, t!("prompt.current")))
                 } else {
                     Some(info.key.clone())
                 };
@@ -540,7 +540,7 @@ impl Editor {
             .collect();
 
         self.set_prompt(crate::view::prompt::Prompt::with_suggestions(
-            "Copy with theme: ".to_string(),
+            t!("prompt.label.copy_with_theme").to_string(),
             PromptType::CopyWithFormattingTheme,
             suggestions,
         ));

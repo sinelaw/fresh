@@ -1070,6 +1070,24 @@ impl Editor {
     }
 }
 
+/// Save `locale` as the configured UI language for `working_dir`, in the
+/// layer that already names one (the user's, unless a project or session
+/// file does) — what `fresh --locale <code>` does, so the next start
+/// without the flag comes up in the same language, the same way choosing
+/// one from Select Locale does.
+pub fn persist_locale(
+    dirs: crate::config_io::DirectoryContext,
+    working_dir: &std::path::Path,
+    locale: &str,
+) -> anyhow::Result<()> {
+    persist_config_pointer_in(
+        dirs,
+        working_dir,
+        crate::config_keys::LOCALE.pointer(),
+        serde_json::json!(locale),
+    )
+}
+
 /// Write one JSON pointer of the configuration for `working_dir` into
 /// whichever layer already defines it, defaulting to the user layer: the
 /// editor's `persist_config_pointer`, and a client's `saveSetting` through

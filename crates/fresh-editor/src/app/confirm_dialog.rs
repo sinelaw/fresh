@@ -216,9 +216,15 @@ impl Editor {
         let plain = !event
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        // A right-to-left UI lays the buttons out from the right, so Left
+        // steps on to the next one and Right back: each arrow moves the way
+        // it points.
+        let rtl = fresh_core::bidi::ui_rtl();
         match event.code {
-            KeyCode::Left | KeyCode::Up | KeyCode::BackTab => self.confirm_dialog_move(false),
-            KeyCode::Right | KeyCode::Down => self.confirm_dialog_move(true),
+            KeyCode::Left => self.confirm_dialog_move(rtl),
+            KeyCode::Right => self.confirm_dialog_move(!rtl),
+            KeyCode::Up | KeyCode::BackTab => self.confirm_dialog_move(false),
+            KeyCode::Down => self.confirm_dialog_move(true),
             KeyCode::Tab => match event.modifiers.contains(KeyModifiers::SHIFT) {
                 true => self.confirm_dialog_move(false),
                 false => self.confirm_dialog_move(true),

@@ -274,7 +274,7 @@ impl Editor {
             .collect();
 
         self.set_prompt(crate::view::prompt::Prompt::with_suggestions(
-            "Select encoding: ".to_string(),
+            t!("prompt.label.select_encoding").to_string(),
             PromptType::OpenFileWithEncoding { path },
             suggestions,
         ));
