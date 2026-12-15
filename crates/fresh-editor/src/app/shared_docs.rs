@@ -35,7 +35,7 @@ use crate::app::Editor;
 use crate::model::cursor::{AfterReread, Reread};
 use crate::model::event::{BufferId, EditText};
 use crate::state::EditorState;
-use crate::workspace_server::editor_client::{Current, OpenedDoc, SharedDocs};
+use crate::workspace_server::editor_client::{holds_whole, Current, OpenedDoc, SharedDocs};
 
 /// How long a save waits for the edits before it to be acknowledged.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -51,6 +51,10 @@ pub(crate) struct DocSync {
     /// Made after `inflight`, not sent yet.
     pending: Vec<Prim>,
     events: tokio::sync::mpsc::UnboundedReceiver<Event>,
+    /// A save wrote the file this buffer reads as it is viewed: its pieces
+    /// of it are elsewhere in the file now, and it takes them anew from the
+    /// document once nothing of its own is unacknowledged.
+    stale_view: bool,
 }
 
 impl DocSync {
@@ -182,6 +186,7 @@ impl Window {
                 inflight: None,
                 pending: Vec::new(),
                 events,
+                stale_view: false,
             },
         )))
     }
@@ -244,6 +249,7 @@ impl Window {
                 inflight: None,
                 pending: Vec::new(),
                 events: opened.events,
+                stale_view: false,
             },
         );
         Ok(())
@@ -432,6 +438,14 @@ impl Editor {
                 }
                 Event::Other(v) if v.get("ev").and_then(|e| e.as_str()) == Some("doc.saved") => {
                     saved_elsewhere = true;
+                    // A large file read as it is viewed, written anew: by
+                    // another client's save (this one's own takes its new
+                    // view as it saves), or its own (taken again, alike).
+                    let lazy = v
+                        .get("info")
+                        .and_then(|i| serde_json::from_value::<msg::DocInfo>(i.clone()).ok())
+                        .is_some_and(|info| !holds_whole(&info));
+                    sync.stale_view |= lazy;
                 }
                 // Its line ending, encoding or language changed (a client's
                 // `doc.set`, this one's included).
@@ -651,13 +665,73 @@ impl Editor {
                 log.mark_saved();
             }
         }
+        // Its view of a file written anew, taken again while its text is
+        // the document's.
+        let new_view = sync.stale_view && sync.settled();
+        if new_view {
+            sync.stale_view = false;
+        }
         // Send what is waiting, once nothing is in flight.
         if sync.inflight.is_none() && !sync.pending.is_empty() {
             let ops = std::mem::take(&mut sync.pending);
             sync.docs.edit(sync.doc, sync.version, ops.clone());
             sync.inflight = Some(ops);
         }
-        changed
+        if new_view {
+            if let Err(e) = self.take_view_anew(window.clone(), buffer) {
+                tracing::warn!("buffer {buffer:?}: its view of its file not taken anew: {e:#}");
+                if let Some(s) = self
+                    .windows
+                    .get_mut(&window)
+                    .and_then(|w| w.buffers.get_mut(&buffer))
+                {
+                    s.editing_disabled = true;
+                }
+            }
+        }
+        changed || new_view
+    }
+
+    /// Buffer `buffer` of `window`, a file read as it is viewed, takes its
+    /// view of the file anew from the document: a save wrote the file, so
+    /// the pieces it read are elsewhere in it now. It has nothing
+    /// unacknowledged, so its text is the document's at its version, and
+    /// its cursors and undo history stay; a document that moved on since,
+    /// it starts again from ([`Self::restart_from_server`]).
+    fn take_view_anew(
+        &mut self,
+        window: fresh_core::WindowId,
+        buffer: BufferId,
+    ) -> anyhow::Result<()> {
+        let (shared, doc, version) = {
+            let sync = self
+                .windows
+                .get(&window)
+                .and_then(|w| w.shared_docs.get(&buffer))
+                .ok_or_else(|| anyhow::anyhow!("not one of the workspace's documents"))?;
+            (Arc::clone(&sync.docs), sync.doc, sync.version)
+        };
+        let (info, current) = shared.current(doc)?;
+        if info.version != version {
+            return self.restart_from_server(window, buffer);
+        }
+        let threshold = self.config.editor.large_file_threshold_bytes as usize;
+        let state = self
+            .windows
+            .get_mut(&window)
+            .and_then(|w| w.buffers.get_mut(&buffer))
+            .ok_or_else(|| anyhow::anyhow!("the buffer is gone"))?;
+        let path = state
+            .buffer
+            .file_path()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| anyhow::anyhow!("the buffer has no file"))?;
+        let fs = Arc::clone(state.buffer.filesystem());
+        let (mut fresh, _) = document_buffer(&info, current, &path, threshold, fs);
+        fresh.start_journal();
+        fresh.set_modified(info.modified);
+        state.buffer = fresh;
+        Ok(())
     }
 
     /// Buffer `buffer` of `window` reads its file again: a workspace
@@ -908,6 +982,7 @@ impl Editor {
                     }]
                 },
                 events: opened.events,
+                stale_view: false,
             },
         );
         Ok(())

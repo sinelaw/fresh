@@ -19,7 +19,10 @@
 //!
 //! A file read as it is viewed is never made shorter under it: the buffer
 //! and the document read the bytes it had, wherever they are (as a huge
-//! file truncated under the editor is not followed).
+//! file truncated under the editor is not followed). For the same reason,
+//! after a save of such a file, which writes it anew, the editor takes the
+//! save in before anything reads its buffer: until it does, its pieces of
+//! the file are where the file had them.
 
 use super::editor_client::start_server;
 use super::protocol::client::Client;
@@ -374,6 +377,9 @@ impl World {
                     }))
                     .unwrap();
                 self.document_follows_file()?;
+                if self.lazy {
+                    self.caught_up();
+                }
             }
             Step::Ticks(n) => {
                 for _ in 0..n {
@@ -419,6 +425,25 @@ impl World {
         Ok(())
     }
 
+    /// Ticks the editor until it holds every edit of the server's version
+    /// and has none of its own unacknowledged: the document's text there.
+    fn caught_up(&mut self) -> u64 {
+        loop {
+            self.tick();
+            let at = self
+                .ed
+                .active_window()
+                .shared_docs
+                .get(&self.buffer)
+                .and_then(|s| s.settled_at());
+            let (_, version) = self.server_text();
+            if at == Some(version) {
+                return version;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Once the editor holds every edit of the server's version and has
     /// none of its own unacknowledged, its text is the document's.
     fn settled(&mut self) -> Result<(), TestCaseError> {
@@ -427,28 +452,28 @@ impl World {
         self.rt
             .block_on(self.other.call(&msg::DiskCheck {}))
             .unwrap();
-        loop {
-            self.tick();
-            let sync = self.ed.active_window().shared_docs.get(&self.buffer);
-            prop_assert!(sync.is_some(), "the buffer is the server's document");
-            let at = sync.and_then(|s| s.settled_at());
-            let (text, version) = self.server_text();
-            if at == Some(version) {
-                let buffer = self.editor_bytes();
-                prop_assert_eq!(
-                    String::from_utf8_lossy(&buffer),
-                    String::from_utf8_lossy(&text),
-                    "the buffer holds the document's text at version {}",
-                    version
-                );
-                prop_assert!(
-                    !self.ed.active_state().editing_disabled,
-                    "the buffer is editable"
-                );
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        prop_assert!(
+            self.ed
+                .active_window()
+                .shared_docs
+                .contains_key(&self.buffer),
+            "the buffer is the server's document"
+        );
+        let version = self.caught_up();
+        let (text, now) = self.server_text();
+        prop_assert_eq!(now, version, "nothing edits the document now");
+        let buffer = self.editor_bytes();
+        prop_assert_eq!(
+            String::from_utf8_lossy(&buffer),
+            String::from_utf8_lossy(&text),
+            "the buffer holds the document's text at version {}",
+            version
+        );
+        prop_assert!(
+            !self.ed.active_state().editing_disabled,
+            "the buffer is editable"
+        );
+        Ok(())
     }
 }
 

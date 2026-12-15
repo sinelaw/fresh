@@ -2069,4 +2069,63 @@ mod tests {
         let replaced: usize = changes.iter().map(|c| c.original_len).sum();
         assert_eq!(info.len + replaced - added, file.len());
     }
+
+    /// Another client saves a large file the editor reads as it is viewed,
+    /// shorter: the file is written anew, and the editor takes its view of
+    /// it anew. It reads the document's text, not bytes of the file at the
+    /// places they were before the save.
+    #[test]
+    fn a_large_file_saved_by_another_client_is_viewed_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonical().unwrap();
+        let path = root.join("big.txt");
+        let file = "0123456789\n".repeat(20);
+        std::fs::write(&path, &file).unwrap();
+        let (mut ed, orch, workspace, _state) = editor_in(&root, 100);
+        ed.open_file(&path).unwrap();
+        let tick = |ed: &mut crate::app::Editor| {
+            crate::app::editor_tick(ed, || Ok(())).unwrap();
+        };
+        let text = |ed: &mut crate::app::Editor| {
+            let buffer = &mut ed.active_state_mut().buffer;
+            let len = buffer.len();
+            buffer
+                .get_text_range_mut(0, len)
+                .map(|b| String::from_utf8(b).unwrap())
+        };
+        tick(&mut ed);
+
+        let rt = runtime();
+        let other = Client::attach(orch).in_workspace(workspace);
+        let info = rt
+            .block_on(other.call(&msg::DocOpen {
+                path: Some(path.to_string_lossy().into_owned()),
+                untitled: None,
+                full_load: false,
+            }))
+            .unwrap();
+        assert!(info.large, "read as it is viewed");
+        rt.block_on(other.call(&msg::DocEdit {
+            doc: info.doc,
+            base: info.version,
+            ops: vec![Prim::Del { pos: 0, len: 11 }],
+        }))
+        .unwrap();
+        rt.block_on(other.call(&msg::DocSave {
+            doc: info.doc,
+            force: true,
+            sudo: false,
+        }))
+        .unwrap();
+
+        let expected = "0123456789\n".repeat(19);
+        assert!(
+            until(|| {
+                tick(&mut ed);
+                text(&mut ed).is_ok_and(|t| t == expected)
+            }),
+            "the editor reads the saved text: {:?}",
+            text(&mut ed).map(|t| t.len())
+        );
+    }
 }
