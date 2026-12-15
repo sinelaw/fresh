@@ -92,9 +92,14 @@ impl Editor {
             compose_width,
         )?;
 
-        let adjusted_rect =
-            super::click_geometry::adjust_content_rect_for_compose(*content_rect, compose_width);
-        let content_col = col.saturating_sub(adjusted_rect.x);
+        // The column within the row as laid out (gutter first), mirrored
+        // back when a right-to-left UI draws the gutter on the right.
+        let content_col = super::click_geometry::logical_content_col(
+            col,
+            *content_rect,
+            gutter_width,
+            compose_width,
+        );
         let state = self
             .windows
             .get(&self.active_window)
@@ -408,9 +413,13 @@ impl Editor {
             let target_position = byte.unwrap_or(click_target.position);
 
             // Toggle fold on gutter click if this line is foldable/collapsed
-            let adjusted_rect =
-                super::click_geometry::adjust_content_rect_for_compose(content_rect, compose_width);
-            let content_col = col.saturating_sub(adjusted_rect.x);
+            // (Gutter first, as laid out: mirrored back in a right-to-left UI.)
+            let content_col = super::click_geometry::logical_content_col(
+                col,
+                content_rect,
+                gutter_width,
+                compose_width,
+            );
             let collapsed_header_bytes = self
                 .active_window()
                 .split_view_states()

@@ -890,9 +890,11 @@ impl Editor {
             last_lock_sync: None,
             session_mode: false,
             software_cursor_only: false,
+            outer_terminal: true,
             session_name: None,
             session_display_name: None,
             pending_escape_sequences: Vec::new(),
+            bidi_arrow_key: false,
             last_window_title: None,
             pending_window_title: None,
             mode_registry: ModeRegistry::new(),
@@ -1934,6 +1936,10 @@ impl Editor {
 
         // Windows built before the registry existed hold connections it has not seen.
         editor.adopt_existing_window_connections();
+
+        // Who reorders right-to-left text (the terminal the editor runs in
+        // was told when it was set up; see `main`).
+        crate::services::terminal_modes::set_bidi_reordering(editor.config.editor.bidi_reordering);
 
         // Where the panes are, before anything asks: a terminal opened before
         // the first frame is sized to its pane, and the snapshot below

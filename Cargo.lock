@@ -1442,6 +1442,8 @@ dependencies = [
  "serde_json",
  "tracing",
  "ts-rs",
+ "unicode-bidi",
+ "unicode-bidi-mirroring",
  "unicode-segmentation",
  "unicode-width",
 ]
@@ -1736,6 +1738,8 @@ version = "0.5.11"
 dependencies = [
  "crossterm",
  "proptest",
+ "unicode-bidi",
+ "unicode-bidi-mirroring",
  "unicode-linebreak",
  "unicode-segmentation",
  "unicode-width",

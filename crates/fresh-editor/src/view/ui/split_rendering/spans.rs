@@ -217,9 +217,18 @@ impl SpanAccumulator {
         // glyph and left an orphan selector behind (issue #3956). It is the
         // same guarantee `grapheme_byte_at_visual_column` states for a click
         // resolved through the buffer instead of through this map.
-        let width_before = str_width(&self.text);
+        //
+        // **The width is the cluster's, not the run's.** Measured over the
+        // whole accumulated text, `unicode-width`'s ligature rule made an
+        // alef after lam (Arabic lam-alef) or a lamed after alef (Hebrew
+        // alef-lamed) add no column, while the painter, which measures each
+        // cluster on its own, still gives it a cell: the row's map came up a
+        // column short of what was drawn, after such a pair every click
+        // landed one character off, and right-to-left reordering gave up on
+        // the row.
+        let width_before = str_width(&self.text[self.cluster_start..]);
         self.text.push(ch);
-        let width_after = str_width(&self.text);
+        let width_after = str_width(&self.text[self.cluster_start..]);
         let delta = width_after.saturating_sub(width_before);
         let at = match extends {
             true => self.cluster_source,
@@ -445,6 +454,32 @@ mod tests {
         }
         acc.flush(&mut spans, &mut map);
         (spans, map)
+    }
+
+    /// A letter pair `unicode-width` measures as one ligature column when
+    /// it sees them in one string — Arabic lam-alef, Hebrew alef-lamed —
+    /// is two clusters, painted in two cells, so it gets two map entries.
+    #[test]
+    fn a_ligature_pair_keeps_a_column_per_cluster() {
+        let plain = Style::default();
+        // "سلام": seen, lam, alef, meem (the lam-alef in the middle).
+        let (_, map) = accumulate(&[
+            ('\u{0633}', plain, 0),
+            ('\u{0644}', plain, 2),
+            ('\u{0627}', plain, 4),
+            ('\u{0645}', plain, 6),
+        ]);
+        assert_eq!(map, vec![Some(0), Some(2), Some(4), Some(6)]);
+        // "ישראל": the alef-lamed at the end.
+        let (_, map) = accumulate(&[
+            ('\u{05D9}', plain, 0),
+            ('\u{05E9}', plain, 2),
+            ('\u{05E8}', plain, 4),
+            ('\u{05D0}', plain, 6),
+            ('\u{05DC}', plain, 8),
+        ]);
+        assert_eq!(map.len(), 5);
+        assert_eq!(map[4], Some(8));
     }
 
     /// A style that applies to only part of a grapheme cluster must not cut

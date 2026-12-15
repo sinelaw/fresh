@@ -170,6 +170,8 @@ async function main() {
   const plainNewLine = await editorAsks.newLine;
   const lspStrings = await editorAsks.lspStrings;
   const statusStrings = await editorAsks.statusStrings;
+  // The editor's UI direction is the page's: an RTL locale mirrors it.
+  document.documentElement.dir = statusStrings.rtl ? "rtl" : "ltr";
   const linesStrings = await editorAsks.linesStrings;
   /** const editorStrings: Dict<String> */
   const editorStrings = Object.fromEntries([...Object.entries(lspStrings.strings), ...Object.entries(statusStrings.strings), ...Object.entries(linesStrings.strings)]);

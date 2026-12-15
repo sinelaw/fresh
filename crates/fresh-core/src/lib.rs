@@ -171,6 +171,8 @@ impl std::fmt::Display for WindowTerminalId {
     }
 }
 
+pub mod arabic_shaping;
+pub mod bidi;
 pub mod config;
 pub mod diff;
 pub mod display_width;

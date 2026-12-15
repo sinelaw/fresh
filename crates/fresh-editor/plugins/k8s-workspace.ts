@@ -109,12 +109,12 @@ function loadConfig(): K8sConfig | null {
   try {
     const parsed = editor.parseJsonc(text) as K8sConfig;
     if (!parsed || typeof parsed !== "object" || !parsed.targets) {
-      editor.setStatus("K8s: .fresh/k8s.json has no `targets`");
+      editor.setStatus(editor.t("status.config_no_targets"));
       return null;
     }
     return parsed;
   } catch (e) {
-    editor.setStatus(`K8s: failed to parse .fresh/k8s.json: ${errMsg(e)}`);
+    editor.setStatus(editor.t("status.config_parse_failed", { error: errMsg(e) }));
     return null;
   }
 }
@@ -232,19 +232,19 @@ async function resolveProvider(
       return await attachExisting(provider.context, provider.namespace, target.workspace);
 
     case "command": {
-      editor.setStatus(`K8s: provisioning '${name}'…`);
+      editor.setStatus(editor.t("status.provisioning", { name }));
       const res = await editor.spawnHostProcess(
         provider.up.command,
         expandArgs(provider.up.args, vars),
         provider.up.cwd ? expand(provider.up.cwd, vars) : undefined,
       );
       if (res.exit_code !== 0) {
-        editor.setStatus(`K8s: provisioning failed: ${firstLine(res.stderr || res.stdout)}`);
+        editor.setStatus(editor.t("status.provisioning_failed", { error: firstLine(res.stderr || res.stdout) }));
         return null;
       }
       const coords = parsePodCoords(res.stdout);
       if (!coords) {
-        editor.setStatus("K8s: provisioning command emitted no PodCoords JSON");
+        editor.setStatus(editor.t("status.no_pod_coords"));
         return null;
       }
       return withWorkspace(coords, target.workspace);
@@ -254,7 +254,7 @@ async function resolveProvider(
       if (!(await confirmCreate(target, name))) return null;
       const text = editor.readFile(editor.localPath(expand(provider.template, vars)));
       if (text === null) {
-        editor.setStatus(`K8s: manifest not found: ${provider.template}`);
+        editor.setStatus(editor.t("status.manifest_not_found", { path: provider.template }));
         return null;
       }
       // Apply the rendered manifest via stdin is not available, so write a
@@ -269,7 +269,7 @@ async function resolveProvider(
         expand(provider.template, vars),
       ]);
       if (applied.exit_code !== 0) {
-        editor.setStatus(`K8s: kubectl apply failed: ${firstLine(applied.stderr)}`);
+        editor.setStatus(editor.t("status.apply_failed", { error: firstLine(applied.stderr) }));
         return null;
       }
       const pod = await promptPod(provider.context, provider.namespace);
@@ -281,7 +281,7 @@ async function resolveProvider(
         provider.waitTimeoutSec ?? 180,
       );
       if (!ok) {
-        editor.setStatus(`K8s: pod ${pod} did not become Ready`);
+        editor.setStatus(editor.t("status.pod_not_ready", { pod }));
         return null;
       }
       return withWorkspace(
@@ -306,7 +306,7 @@ async function resolveProvider(
         "trap : TERM INT; sleep infinity & wait",
       ]);
       if (created.exit_code !== 0) {
-        editor.setStatus(`K8s: kubectl run failed: ${firstLine(created.stderr)}`);
+        editor.setStatus(editor.t("status.run_failed", { error: firstLine(created.stderr) }));
         return null;
       }
       const ok = await waitReady(
@@ -316,7 +316,7 @@ async function resolveProvider(
         provider.waitTimeoutSec ?? 180,
       );
       if (!ok) {
-        editor.setStatus(`K8s: pod ${podName} did not become Ready`);
+        editor.setStatus(editor.t("status.pod_not_ready", { pod: podName }));
         return null;
       }
       return withWorkspace(
@@ -339,7 +339,8 @@ function firstLine(s: string): string {
 async function confirmCreate(target: TargetConfig, name: string): Promise<boolean> {
   if (target.confirmCreate === false) return true;
   const answer = await editor.prompt(
-    `Create a cloud environment pod for '${name}'? This may create a pod (and incur cost on managed clusters). (y/N)`,
+    // The answer is matched against y/yes, so every locale keeps "(y/N)".
+    editor.t("prompt.confirm_create", { name }),
     "",
   );
   return answer !== null && /^y(es)?$/i.test(answer.trim());
@@ -356,7 +357,7 @@ async function attachExisting(
 ): Promise<PodCoords | null> {
   let ns = namespace;
   if (!ns) {
-    const entered = await editor.prompt("Kubernetes namespace:", "default");
+    const entered = await editor.prompt(editor.t("prompt.namespace"), "default");
     if (entered === null || entered.trim() === "") return null;
     ns = entered.trim();
   }
@@ -379,7 +380,7 @@ async function promptPod(
     "name",
   ]);
   if (res.exit_code !== 0) {
-    editor.setStatus(`K8s: kubectl get pods failed: ${firstLine(res.stderr)}`);
+    editor.setStatus(editor.t("status.get_pods_failed", { error: firstLine(res.stderr) }));
     return null;
   }
   const pods = res.stdout
@@ -387,15 +388,15 @@ async function promptPod(
     .map((l) => l.trim().replace(/^pod\//, ""))
     .filter((l) => l.length > 0);
   if (pods.length === 0) {
-    editor.setStatus(`K8s: no Running pods in namespace ${namespace}`);
+    editor.setStatus(editor.t("status.no_running_pods", { namespace }));
     return null;
   }
   const hint = pods.length === 1 ? pods[0] : pods.slice(0, 5).join(", ");
-  const chosen = await editor.prompt(`Pod to attach (${hint}):`, pods[0]);
+  const chosen = await editor.prompt(editor.t("prompt.pod", { pods: hint }), pods[0]);
   if (chosen === null || chosen.trim() === "") return null;
   const name = chosen.trim();
   if (!pods.includes(name)) {
-    editor.setStatus(`K8s: pod '${name}' is not a Running pod in ${namespace}`);
+    editor.setStatus(editor.t("status.pod_not_running", { pod: name, namespace }));
     return null;
   }
   return name;
@@ -414,12 +415,12 @@ async function chooseTarget(config: K8sConfig): Promise<[string, TargetConfig] |
   const def = config.defaultTarget && names.includes(config.defaultTarget)
     ? config.defaultTarget
     : names[0];
-  const chosen = await editor.prompt(`Target (${names.join(", ")}):`, def);
+  const chosen = await editor.prompt(editor.t("prompt.target", { targets: names.join(", ") }), def);
   if (chosen === null) return null;
   const name = chosen.trim();
   const target = config.targets[name];
   if (!target) {
-    editor.setStatus(`K8s: unknown target '${name}'`);
+    editor.setStatus(editor.t("status.unknown_target", { name }));
     return null;
   }
   return [name, target];
@@ -447,12 +448,12 @@ async function connectWorkspace(): Promise<void> {
   // agent bootstrap; here we catch the RBAC gotcha early with a clear error.
   if (!(await canExec(coords.context, coords.namespace))) {
     editor.setStatus(
-      `K8s: missing 'create pods/exec' on ${coords.namespace} — exec/attach will be denied (K8s WebSocket-exec RBAC)`,
+      editor.t("status.missing_exec_permission", { namespace: coords.namespace }),
     );
     return;
   }
 
-  editor.setStatus(`K8s: probing env in ${coords.pod}…`);
+  editor.setStatus(editor.t("status.probing_env", { pod: coords.pod }));
   const baseEnv = await probeEnv(coords);
 
   const spec: RemoteAgentSpec = {
@@ -471,12 +472,12 @@ async function connectWorkspace(): Promise<void> {
   const session: ActiveSession = { targetName: name, coords };
   editor.setGlobalState(SESSION_KEY, session as unknown);
 
-  editor.setStatus(`K8s: attaching to ${coords.namespace}/${coords.pod}…`);
+  editor.setStatus(editor.t("status.attaching", { namespace: coords.namespace, pod: coords.pod }));
   // Core connects asynchronously and re-points this window at the pod. There
   // is no dialog to keep open, so we don't await, but we must catch the
   // rejection so a failed connect surfaces as a status message.
   editor.attachRemoteAgent(spec).catch((e: unknown) => {
-    editor.setStatus(`K8s: attach failed: ${e instanceof Error ? e.message : String(e)}`);
+    editor.setStatus(editor.t("status.attach_failed", { error: errMsg(e) }));
   });
 }
 
@@ -497,7 +498,7 @@ async function disconnectWorkspace(): Promise<void> {
         cwd: editor.getCwd(),
         ...(target?.vars ?? {}),
       };
-      editor.setStatus("K8s: tearing down environment…");
+      editor.setStatus(editor.t("status.tearing_down"));
       await editor.spawnHostProcess(
         provider.down.command,
         expandArgs(provider.down.args, vars),
@@ -513,23 +514,23 @@ async function disconnectWorkspace(): Promise<void> {
 // =============================================================================
 
 function k8s_connect(): void {
-  connectWorkspace().catch((e) => editor.setStatus(`K8s: ${errMsg(e)}`));
+  connectWorkspace().catch((e) => editor.setStatus(editor.t("status.error", { error: errMsg(e) })));
 }
 
 function k8s_disconnect(): void {
-  disconnectWorkspace().catch((e) => editor.setStatus(`K8s: ${errMsg(e)}`));
+  disconnectWorkspace().catch((e) => editor.setStatus(editor.t("status.error", { error: errMsg(e) })));
 }
 
 registerHandler("k8s_connect", k8s_connect);
 registerHandler("k8s_disconnect", k8s_disconnect);
 
 editor.registerCommand(
-  "K8s: Connect Environment",
-  "Connect / attach to a Kubernetes environment via kubectl exec — edit inside a remote pod on any cluster: EKS, GKE, AKS, k3d, minikube, kind. Keywords: kubernetes k8s kubectl pod container cluster remote cloud environment workspace attach.",
+  "%cmd.connect",
+  "%cmd.connect_desc",
   "k8s_connect",
 );
 editor.registerCommand(
-  "K8s: Disconnect Environment",
-  "Disconnect / detach from the Kubernetes environment and restore local editing. Keywords: kubernetes k8s kubectl pod cluster remote cloud disconnect detach.",
+  "%cmd.disconnect",
+  "%cmd.disconnect_desc",
   "k8s_disconnect",
 );

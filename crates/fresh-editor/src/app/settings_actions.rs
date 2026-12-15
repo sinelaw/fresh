@@ -92,6 +92,7 @@ impl Editor {
         let old_theme = self.config.theme.clone();
         let old_locale = self.config.locale.clone();
         let old_plugins = self.config.plugins.clone();
+        let old_bidi = self.config.editor.bidi_reordering;
         #[cfg(windows)]
         let old_mouse_hover = self.config.editor.mouse_hover_enabled;
 
@@ -127,6 +128,9 @@ impl Editor {
         self.set_user_config_raw(Config::read_user_config_raw(self.working_dir()));
 
         // Apply runtime changes
+        if old_bidi != self.config.editor.bidi_reordering {
+            self.set_bidi_reordering(self.config.editor.bidi_reordering);
+        }
         if old_theme != self.config.theme {
             if let Some(theme) = self.theme_registry.get_cloned(&self.config.theme) {
                 *self.theme.write().unwrap() = theme;

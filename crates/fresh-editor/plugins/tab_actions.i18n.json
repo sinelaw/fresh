@@ -1,4 +1,19 @@
 {
+  "ar": {
+    "cmd.close_others": "إغلاق علامات التبويب الأخرى",
+    "cmd.close_others_desc": "إغلاق علامات التبويب الأخرى في الجزء الحالي",
+    "cmd.close_all": "إغلاق كل علامات التبويب",
+    "cmd.close_all_desc": "إغلاق كل علامات التبويب في الجزء الحالي",
+    "cmd.close_to_right": "إغلاق علامات التبويب إلى اليمين",
+    "cmd.close_to_right_desc": "إغلاق علامات التبويب الموجودة إلى اليمين في الجزء الحالي",
+    "cmd.close_to_left": "إغلاق علامات التبويب إلى اليسار",
+    "cmd.close_to_left_desc": "إغلاق علامات التبويب الموجودة إلى اليسار في الجزء الحالي",
+    "cmd.move_to_left": "نقل علامة التبويب إلى اليسار",
+    "cmd.move_to_left_desc": "نقل علامة التبويب النشطة إلى اليسار في الجزء الحالي",
+    "cmd.move_to_right": "نقل علامة التبويب إلى اليمين",
+    "cmd.move_to_right_desc": "نقل علامة التبويب النشطة إلى اليمين في الجزء الحالي",
+    "status.plugin_loaded": "تم تحميل المكوِّن الإضافي لإجراءات علامات التبويب"
+  },
   "bg": {
     "cmd.close_others": "Затваряне другите таблици",
     "cmd.close_others_desc": "Затваряне на другите раздели в текущия панел",
@@ -88,6 +103,21 @@
     "cmd.move_to_right": "Déplacer l'onglet vers la droite",
     "cmd.move_to_right_desc": "Déplacer l'onglet actif vers la droite dans le split",
     "status.plugin_loaded": "Plugin d'actions des onglets chargé"
+  },
+  "he": {
+    "cmd.close_others": "סגירת שאר הלשוניות",
+    "cmd.close_others_desc": "סגירת שאר הלשוניות בחלונית הנוכחית",
+    "cmd.close_all": "סגירת כל הלשוניות",
+    "cmd.close_all_desc": "סגירת כל הלשוניות בחלונית הנוכחית",
+    "cmd.close_to_right": "סגירת הלשוניות מימין",
+    "cmd.close_to_right_desc": "סגירת הלשוניות שמימין בחלונית הנוכחית",
+    "cmd.close_to_left": "סגירת הלשוניות משמאל",
+    "cmd.close_to_left_desc": "סגירת הלשוניות שמשמאל בחלונית הנוכחית",
+    "cmd.move_to_left": "הזזת הלשונית שמאלה",
+    "cmd.move_to_left_desc": "הזזת הלשונית הפעילה שמאלה בחלונית הנוכחית",
+    "cmd.move_to_right": "הזזת הלשונית ימינה",
+    "cmd.move_to_right_desc": "הזזת הלשונית הפעילה ימינה בחלונית הנוכחית",
+    "status.plugin_loaded": "תוסף פעולות הלשוניות נטען"
   },
   "it": {
     "cmd.close_others": "Chiudi altre schede",

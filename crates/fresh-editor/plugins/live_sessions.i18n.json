@@ -1,4 +1,10 @@
 {
+  "ar": {
+    "cmd.refresh": "المنسِّق: تحديث الجلسات الخارجية",
+    "cmd.refresh_desc": "إعادة سرد جلسات Claude وCodex المفتوحة خارج هذا المحرر (وحدات طرفية أخرى، مهام في الخلفية، السحابة) لمجموعتي Claude وCodex في منطقة الإرساء",
+    "status.refreshed": "الجلسات الخارجية المفتوحة: %{n}",
+    "status.refreshed_problems": "الجلسات الخارجية المفتوحة: %{n} (%{problem})"
+  },
   "bg": {
     "cmd.refresh": "Orchestrator: Опресняване на външните сесии",
     "cmd.refresh_desc": "Преизброяване на сесиите на Claude и Codex, отворени извън този редактор (други терминали, фонови задачи, облака), за групите Claude и Codex в Dock",
@@ -34,6 +40,12 @@
     "cmd.refresh_desc": "Relister les sessions Claude et Codex ouvertes hors de cet éditeur (autres terminaux, tâches en arrière-plan, le cloud) pour les groupes Claude et Codex du dock",
     "status.refreshed": "Sessions externes : %{n} ouvertes",
     "status.refreshed_problems": "Sessions externes : %{n} ouvertes (%{problem})"
+  },
+  "he": {
+    "cmd.refresh": "Orchestrator: רענון הפעלות חיצוניות",
+    "cmd.refresh_desc": "רישום מחדש של הפעלות Claude ו-Codex הפתוחות מחוץ לעורך הזה (מסופים אחרים, משימות ברקע, הענן) עבור קבוצות Claude ו-Codex במעגן",
+    "status.refreshed": "הפעלות חיצוניות: %{n} פתוחות",
+    "status.refreshed_problems": "הפעלות חיצוניות: %{n} פתוחות (%{problem})"
   },
   "it": {
     "cmd.refresh": "Orchestrator: Aggiorna sessioni esterne",

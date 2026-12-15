@@ -52,6 +52,21 @@ pub fn plural_category(locale: &str, n: u64) -> PluralCategory {
     match lang {
         // No grammatical number.
         "ja" | "ko" | "zh" | "th" | "vi" => Other,
+        // Hebrew: singular, dual, plural.
+        "he" | "iw" => match n {
+            1 => One,
+            2 => Two,
+            _ => Other,
+        },
+        // Arabic: all six categories.
+        "ar" => match (n, n % 100) {
+            (0, _) => Zero,
+            (1, _) => One,
+            (2, _) => Two,
+            (_, 3..=10) => Few,
+            (_, 11..=99) => Many,
+            _ => Other,
+        },
         // 0 and 1 take the singular.
         "fr" | "pt" => {
             if n <= 1 {

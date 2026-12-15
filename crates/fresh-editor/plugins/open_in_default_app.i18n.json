@@ -1,4 +1,14 @@
 {
+  "ar": {
+    "cmd.open_in_default_app": "فتح في التطبيق الافتراضي",
+    "cmd.open_in_default_app_desc": "فتح الملف الحالي في التطبيق الذي يستخدمه هذا الحاسوب لنوعه",
+    "menu.open_in_default_app": "فتح في التطبيق الافتراضي",
+    "status.no_file": "علامة التبويب هذه لا تعرض ملفًا",
+    "status.opening": "جارٍ فتح %{name} في التطبيق الافتراضي للنظام…",
+    "status.opened": "تم فتح %{name} في التطبيق الافتراضي للنظام",
+    "status.not_local": "%{name} ليس على هذا الحاسوب",
+    "status.failed": "تعذّر فتح %{name} في التطبيق الافتراضي للنظام: %{error}"
+  },
   "bg": {
     "cmd.open_in_default_app": "Отваряне в програмата по подразбиране",
     "cmd.open_in_default_app_desc": "Отваря текущия файл в програмата, която този компютър използва за типа му",
@@ -58,6 +68,16 @@
     "status.opened": "%{name} ouvert dans l'application par défaut du système",
     "status.not_local": "%{name} n'est pas sur cet ordinateur",
     "status.failed": "Impossible d'ouvrir %{name} dans l'application par défaut du système : %{error}"
+  },
+  "he": {
+    "cmd.open_in_default_app": "פתיחה ביישום ברירת המחדל",
+    "cmd.open_in_default_app_desc": "פתיחת הקובץ הנוכחי ביישום שהמחשב הזה משתמש בו לסוג הקובץ",
+    "menu.open_in_default_app": "פתיחה ביישום ברירת המחדל",
+    "status.no_file": "הלשונית הזו אינה מציגה קובץ",
+    "status.opening": "פתיחת %{name} ביישום ברירת המחדל של המערכת…",
+    "status.opened": "הקובץ %{name} נפתח ביישום ברירת המחדל של המערכת",
+    "status.not_local": "הקובץ %{name} אינו נמצא במחשב הזה",
+    "status.failed": "לא ניתן לפתוח את %{name} ביישום ברירת המחדל של המערכת: %{error}"
   },
   "it": {
     "cmd.open_in_default_app": "Apri nell'app predefinita",

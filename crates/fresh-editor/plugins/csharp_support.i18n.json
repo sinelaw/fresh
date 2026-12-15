@@ -1,4 +1,10 @@
 {
+  "ar": {
+    "status.restoring_packages": "جارٍ استعادة حزم NuGet للمشروع %{project}...",
+    "status.restore_completed": "اكتملت استعادة NuGet للمشروع %{project}",
+    "status.restore_failed": "تعذّرت استعادة NuGet: %{error}",
+    "status.restore_error": "خطأ في استعادة NuGet: %{error}"
+  },
   "bg": {
     "status.restoring_packages": "Възстановяване на NuGet пакети за %{project}...",
     "status.restore_completed": "Възстановяването на NuGet приключи за %{project}",
@@ -34,6 +40,12 @@
     "status.restore_completed": "Restauration NuGet terminee pour %{project}",
     "status.restore_failed": "Echec de la restauration NuGet: %{error}",
     "status.restore_error": "Erreur de restauration NuGet: %{error}"
+  },
+  "he": {
+    "status.restoring_packages": "שחזור חבילות NuGet עבור %{project}...",
+    "status.restore_completed": "שחזור NuGet הושלם עבור %{project}",
+    "status.restore_failed": "שחזור NuGet נכשל: %{error}",
+    "status.restore_error": "שגיאה בשחזור NuGet: %{error}"
   },
   "it": {
     "status.restoring_packages": "Ripristino pacchetti NuGet per %{project}...",

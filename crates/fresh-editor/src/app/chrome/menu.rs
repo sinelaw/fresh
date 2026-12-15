@@ -128,6 +128,10 @@ impl Editor {
             let intent = match action {
                 Action::MenuUp => Intent::Up,
                 Action::MenuDown => Intent::Down,
+                // A right-to-left menu bar runs from the right: the next
+                // menu, and a submenu, are to the left.
+                Action::MenuLeft if fresh_core::bidi::ui_rtl() => Intent::Right,
+                Action::MenuRight if fresh_core::bidi::ui_rtl() => Intent::Left,
                 Action::MenuLeft => Intent::Left,
                 Action::MenuRight => Intent::Right,
                 Action::MenuExecute => Intent::Confirm,

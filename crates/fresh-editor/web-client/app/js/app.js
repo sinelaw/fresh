@@ -49,6 +49,7 @@ import { Chrome } from "./chrome.js";
 import { narrowWindow } from "./narrow.js";
 import { WidgetRuntime } from "./widget_runtime.js";
 import { Composites } from "./composite.js";
+import { paragraphRtl } from "./bidi.js";
 
 
 
@@ -2607,15 +2608,28 @@ export class App {
     // Commands on the active view (nothing without one); a motion's is hidden.
     function vcmd(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: () => false }); }
     function mv(id, title, f) { commands.set(id, { title, run: asCommand(() => (hasView() ? f() : undefined)), source: "core", hidden: () => true }); }
-    mv("cursor.left", "Left", () => ed().left(P(), false)); mv("cursor.right", "Right", () => ed().right(P(), false));
+    // Left and Right go the way the caret's paragraph reads: in a right to
+    // left line, Left steps on through the text (bidi.js).
+    const rtlHere = () => listOf(P().view.buf.text).some((L) => {
+      const i = L.indexOf(P().view.primary.pos);
+      return i >= 0 && paragraphRtl(L.lines[i] ?? "");
+    });
+    /** function lr(fwd: Boolean, extend: Boolean) => Undefined */
+    const lr = (fwd, extend) => (fwd !== rtlHere() ? ed().right(P(), extend) : ed().left(P(), extend));
+    mv("cursor.left", "Left", () => lr(false, false)); mv("cursor.right", "Right", () => lr(true, false));
     mv("cursor.leftInLine", "Left in Line", () => ed().leftInLine(P()));
-    mv("select.left", "Select Left", () => ed().left(P(), true)); mv("select.right", "Select Right", () => ed().right(P(), true));
+    mv("select.left", "Select Left", () => lr(false, true)); mv("select.right", "Select Right", () => lr(true, true));
     // The editor's word motions (`move_word_left`, `move_word_right`,
     // `move_word_end` and their selecting kin), run by its own code.
-    mv("cursor.wordLeft", "Word Left", () => ed().word(P(), "start_left", false)); mv("cursor.wordRight", "Word Right", () => ed().word(P(), "start_right", false));
-    mv("cursor.wordEnd", "Word End", () => ed().word(P(), "end_right", false));
-    mv("select.wordLeft", "Select Word Left", () => ed().word(P(), "start_left", true)); mv("select.wordRight", "Select Word Right", () => ed().word(P(), "start_right", true));
-    mv("select.wordEnd", "Select to Word End", () => ed().word(P(), "end_right", true));
+    // In a right to left line they swap as Left and Right do: a step back
+    // becomes the step forward the keymap binds Ctrl+Right to (word end), and
+    // a step forward becomes a step back.
+    /** function wd(kind: WordMotion, extend: Boolean) => Undefined */
+    const wd = (kind, extend) => ed().word(P(), rtlHere() ? (kind === "start_left" ? "end_right" : "start_left") : kind, extend);
+    mv("cursor.wordLeft", "Word Left", () => wd("start_left", false)); mv("cursor.wordRight", "Word Right", () => wd("start_right", false));
+    mv("cursor.wordEnd", "Word End", () => wd("end_right", false));
+    mv("select.wordLeft", "Select Word Left", () => wd("start_left", true)); mv("select.wordRight", "Select Word Right", () => wd("start_right", true));
+    mv("select.wordEnd", "Select to Word End", () => wd("end_right", true));
     mv("cursor.up", "Up", () => ed().vertical(P(), -1, false)); mv("cursor.down", "Down", () => ed().vertical(P(), 1, false));
     mv("select.up", "Select Up", () => ed().vertical(P(), -1, true)); mv("select.down", "Select Down", () => ed().vertical(P(), 1, true));
     mv("cursor.home", "Smart Home", () => ed().home(P(), false)); mv("cursor.end", "Line End", () => ed().end(P(), false));

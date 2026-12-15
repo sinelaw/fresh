@@ -587,6 +587,18 @@ pub enum Action {
     /// `live_grep_cycle_provider` plugin handler.
     CycleLiveGrepProvider,
     ToggleLineWrap,
+    BidiCycleParagraphDirection,
+    BidiToggleUiDirection,
+    BidiToggle,
+    BidiToggleControlMarkers,
+    /// `editor.bidi_reordering`: Fresh reorders right-to-left text and
+    /// turns off a detected terminal's own reordering.
+    BidiReorderAuto,
+    /// `editor.bidi_reordering`: Fresh reorders, telling the terminal only
+    /// in the standard way.
+    BidiReorderEditor,
+    /// `editor.bidi_reordering`: the terminal reorders; Fresh does not.
+    BidiReorderTerminal,
     ToggleCurrentLineHighlight,
     ToggleOccurrenceHighlight,
     ToggleReadOnly,
@@ -1163,6 +1175,13 @@ impl Action {
             "open_terminal_in_dock" => OpenTerminalInDock,
             "cycle_live_grep_provider" => CycleLiveGrepProvider,
             "toggle_line_wrap" => ToggleLineWrap,
+            "bidi_cycle_paragraph_direction" => BidiCycleParagraphDirection,
+            "bidi_toggle_ui_direction" => BidiToggleUiDirection,
+            "bidi_toggle" => BidiToggle,
+            "bidi_toggle_control_markers" => BidiToggleControlMarkers,
+            "bidi_reorder_auto" => BidiReorderAuto,
+            "bidi_reorder_editor" => BidiReorderEditor,
+            "bidi_reorder_terminal" => BidiReorderTerminal,
             "toggle_current_line_highlight" => ToggleCurrentLineHighlight,
             "toggle_occurrence_highlight" => ToggleOccurrenceHighlight,
             "toggle_read_only" => ToggleReadOnly,
@@ -3610,6 +3629,13 @@ impl KeybindingResolver {
             Action::InspectThemeAtCursor => t!("action.inspect_theme_at_cursor"),
             Action::ShowThemeInfoAtPointer => t!("action.show_theme_info_at_pointer"),
             Action::ToggleLineWrap => t!("action.toggle_line_wrap"),
+            Action::BidiCycleParagraphDirection => t!("action.bidi_cycle_paragraph_direction"),
+            Action::BidiToggleUiDirection => t!("action.bidi_toggle_ui_direction"),
+            Action::BidiToggle => t!("action.bidi_toggle"),
+            Action::BidiToggleControlMarkers => t!("action.bidi_toggle_control_markers"),
+            Action::BidiReorderAuto => t!("action.bidi_reorder_auto"),
+            Action::BidiReorderEditor => t!("action.bidi_reorder_editor"),
+            Action::BidiReorderTerminal => t!("action.bidi_reorder_terminal"),
             Action::ToggleCurrentLineHighlight => t!("action.toggle_current_line_highlight"),
             Action::ToggleOccurrenceHighlight => t!("action.toggle_occurrence_highlight"),
             Action::ToggleReadOnly => t!("action.toggle_read_only"),

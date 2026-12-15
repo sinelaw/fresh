@@ -1,4 +1,11 @@
 {
+  "ar": {
+    "cmd.refresh": "هامش Git الجانبي: تحديث",
+    "cmd.refresh_desc": "تحديث مؤشرات git في الهامش الجانبي للمخزن المؤقت الحالي",
+    "status.ready": "المكوِّن الإضافي «هامش Git الجانبي» جاهز",
+    "status.no_file": "هامش Git الجانبي: لا يوجد ملف مفتوح",
+    "status.changes": "هامش Git الجانبي: التغييرات المكتشفة: %{count}"
+  },
   "bg": {
     "cmd.refresh": "Git Gutter: Опреснѝ",
     "cmd.refresh_desc": "Опресняване на индикаторите на git gutter за текущия буфер",
@@ -40,6 +47,13 @@
     "status.ready": "Plugin Git Gutter pret",
     "status.no_file": "Git Gutter: Aucun fichier ouvert",
     "status.changes": "Git Gutter: %{count} modification(s) detectee(s)"
+  },
+  "he": {
+    "cmd.refresh": "שולי Git: רענון",
+    "cmd.refresh_desc": "רענון מחווני git בשוליים של החוצץ הנוכחי",
+    "status.ready": "התוסף Git Gutter מוכן",
+    "status.no_file": "שולי Git: אין קובץ פתוח",
+    "status.changes": "שולי Git: זוהו שינויים: %{count}"
   },
   "it": {
     "cmd.refresh": "Git Gutter: Aggiorna",

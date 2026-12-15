@@ -894,6 +894,10 @@ pub struct Editor {
     /// Backend does not render a hardware cursor — always use software cursor indicators.
     software_cursor_only: bool,
 
+    /// The editor draws into the terminal it runs in (false in the GUI):
+    /// terminal mode switches such as the bidi mode are written to stdout.
+    outer_terminal: bool,
+
     /// Name of the *named* daemon whose persistence scope this editor uses
     /// (`fresh --cmd daemon new NAME`). `None` in direct mode and for an
     /// unnamed working-directory daemon, which shares the directory's
@@ -908,6 +912,11 @@ pub struct Editor {
     /// Pending escape sequences to send to client (session mode only)
     /// These get prepended to the next render output
     pending_escape_sequences: Vec<u8>,
+    /// Whether the key being handled is the Left or Right arrow: only those
+    /// swap in a right-to-left paragraph (`bidi_swap_horizontal`). A motion
+    /// bound to a letter (Ctrl+B, a vi `h`), a command or a plugin's action
+    /// keeps its logical meaning.
+    pub(crate) bidi_arrow_key: bool,
 
     // status_message, plugin_status_message, prompt moved onto
     // `Window` (Step 0k phase 3) — each window has its own chrome,

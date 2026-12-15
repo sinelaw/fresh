@@ -521,7 +521,7 @@ pub(crate) fn apply_conceal_ranges<C: ConcealSpan>(
                     output.push(token);
                 }
             }
-            ViewTokenWireKind::BinaryByte(_) => {
+            ViewTokenWireKind::BinaryByte(_) | ViewTokenWireKind::Marker(_) => {
                 if is_concealed(conceal_ranges, &sorted, &mut conceal_cursor, offset).is_some() {
                     // Skip concealed binary byte
                 } else {
@@ -810,6 +810,7 @@ impl SplicedRow {
             }
             ViewTokenWireKind::Space => self.col += 1,
             ViewTokenWireKind::BinaryByte(_) => self.col += 4,
+            ViewTokenWireKind::Marker(m) => self.col += m.chars().count(),
         }
         self.tokens.push(token);
     }

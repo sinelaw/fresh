@@ -181,14 +181,18 @@ impl Window {
         // `terminal_link.rs`, both Ctrl-gated), which `try_forward_mouse_to_terminal`
         // deliberately withholds from the PTY so a path shown by vim/less/htop or
         // any mouse-capturing program is still Ctrl-hoverable and Ctrl-clickable.
-        let term_col = col.saturating_sub(content_rect.x) as usize;
+        let mut term_col = col.saturating_sub(content_rect.x) as usize;
         let term_row = row.saturating_sub(content_rect.y);
 
         let terminal_id = self.get_terminal_id(buffer_id)?;
         let handle = self.terminal_manager.get(terminal_id)?;
         let (line, cwd) = {
             let state = handle.state.lock().ok()?;
-            let line: String = state.get_line(term_row).iter().map(|c| c.c).collect();
+            let cells = state.get_line(term_row);
+            // The row is drawn reordered when it holds right-to-left text:
+            // the link is looked up at the cell drawn under the pointer.
+            term_col = logical_terminal_col(&cells, term_col);
+            let line: String = cells.iter().map(|c| c.c).collect();
             let cwd = state.cwd().map(|p| p.to_path_buf());
             (line, cwd)
         };
@@ -303,8 +307,15 @@ impl Window {
         mouse_event: MouseEvent,
     ) -> AnyhowResult<bool> {
         // Convert to terminal-relative coordinates (0-based from content area).
-        let term_col = col.saturating_sub(content_rect.x);
+        let mut term_col = col.saturating_sub(content_rect.x);
         let term_row = row.saturating_sub(content_rect.y);
+        // The program is told the logical cell drawn under the pointer (a
+        // row with right-to-left text is drawn reordered).
+        if let Some(state) = self.get_active_terminal_state() {
+            let cells = state.get_line(term_row);
+            term_col =
+                logical_terminal_col(&cells, term_col as usize).min(u16::MAX as usize) as u16;
+        }
 
         // Send to terminal.
         let kind = convert_kind(mouse_event.kind);
@@ -313,6 +324,21 @@ impl Window {
         // Terminal renders itself, so we need to trigger a render.
         Ok(true)
     }
+}
+
+/// The logical cell drawn at screen column `col` of a terminal row: the
+/// pane draws a row holding right-to-left text reordered (`terminal.rs`),
+/// so a pointer over it names the cell that went there. Other rows, and
+/// columns past the row, map to themselves.
+fn logical_terminal_col(row: &[crate::services::terminal::TerminalCell], col: usize) -> usize {
+    if !fresh_core::bidi::enabled() || !row.iter().any(|c| fresh_core::bidi::char_is_rtl(c.c)) {
+        return col;
+    }
+    let glyphs: Vec<String> = row.iter().map(|c| format!("{}{}", c.c, c.marks)).collect();
+    let units: Vec<&str> = glyphs.iter().map(|s| s.as_str()).collect();
+    fresh_core::bidi::reorder_units(&units, false)
+        .and_then(|v| v.order.get(col).copied())
+        .unwrap_or(col)
 }
 
 /// Convert crossterm MouseButton to our TerminalMouseButton.

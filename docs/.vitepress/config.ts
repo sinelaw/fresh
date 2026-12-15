@@ -77,6 +77,7 @@ export default defineConfig({
           { text: "Themes", link: "/features/themes" },
           { text: "Web Client Skins", link: "/features/web-ui-skins" },
           { text: "Encoding", link: "/features/encoding" },
+          { text: "Right-to-Left Text", link: "/features/right-to-left" },
           { text: "Workspace Trust", link: "/features/workspace-trust" },
           { text: "Remote Editing (SSH)", link: "/features/ssh" },
           { text: "Devcontainers", link: "/features/devcontainer" },

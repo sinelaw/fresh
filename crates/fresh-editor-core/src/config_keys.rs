@@ -82,6 +82,7 @@ setting_keys! {
     ACTIVE_KEYBINDING_MAP: crate::config::KeybindingMapName = "/active_keybinding_map";
     AUTO_ATTACH: bool = "/auto_attach";
     EDITOR_CURSOR_STYLE: crate::config::CursorStyle = "/editor/cursor_style";
+    EDITOR_BIDI_REORDERING: crate::config::BidiReordering = "/editor/bidi_reordering";
     EDITOR_LINE_NUMBERS: bool = "/editor/line_numbers";
     EDITOR_LINE_WRAP: bool = "/editor/line_wrap";
     EDITOR_HIGHLIGHT_CURRENT_LINE: bool = "/editor/highlight_current_line";

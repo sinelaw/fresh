@@ -895,9 +895,9 @@ fn test_viewport_31_rows() {
     // Quick Open should be visible (shows ">command" in hints)
     harness.assert_screen_contains(">command");
 
-    // Suggestions popup should be visible with commands (alphabetically sorted, starting with A/C)
+    // Suggestions popup should be visible with commands (alphabetically sorted, starting with A/B/C)
     harness.assert_screen_contains("Add Cursor");
-    harness.assert_screen_contains("Clear");
+    harness.assert_screen_contains("Calibrate");
 
     // Note: With our viewport sync architecture, the viewport height may change
     // when overlays like command palette are shown, as they can affect the

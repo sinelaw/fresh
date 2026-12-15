@@ -39,7 +39,10 @@ fn test_quick_open_starts_in_command_mode() {
         .wait_until(|h| {
             let s = h.screen_to_string();
             // Commands should be visible
-            s.contains("Save") || s.contains("Open") || s.contains("Close") || s.contains("Quit")
+            s.contains("Add Cursor")
+                || s.contains("Save")
+                || s.contains("Open")
+                || s.contains("Close")
         })
         .unwrap();
 
@@ -522,7 +525,7 @@ fn test_quick_open_mode_switching() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("Save") || s.contains("Open")
+            s.contains("Add Cursor") || s.contains("Save") || s.contains("Open")
         })
         .unwrap();
 
@@ -576,7 +579,7 @@ fn test_quick_open_cancel() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("Save") || s.contains("Open")
+            s.contains("Add Cursor") || s.contains("Save") || s.contains("Open")
         })
         .unwrap();
 

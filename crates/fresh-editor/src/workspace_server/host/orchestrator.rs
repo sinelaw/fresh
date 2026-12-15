@@ -1879,6 +1879,7 @@ impl Orchestrator {
                         .into_iter()
                         .map(|(k, v)| (k.to_string(), v.to_string()))
                         .collect(),
+                    rtl: fresh_core::bidi::ui_rtl(),
                 })?
             }
             msg::KeysParse::OP => {

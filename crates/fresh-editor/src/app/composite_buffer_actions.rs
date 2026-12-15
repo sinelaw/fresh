@@ -445,6 +445,7 @@ impl Editor {
         // keys `composite_view_states`), so the lookups below hit. Using the
         // outer `active_split()` here made every keyboard movement a no-op.
         let split_id = self.active_window().effective_active_pair().0;
+        let arrow_key = self.bidi_arrow_key;
         let size = CompositeSize {
             viewport_height: self.active_window().get_composite_viewport_height(split_id),
             width: self.pane_content_rect(split_id).map(|rect| rect.width),
@@ -457,7 +458,8 @@ impl Editor {
         let lines = |pane: usize, line: usize| -> Option<Vec<u8>> {
             buffers.get(sources.get(pane)?)?.buffer.get_line(line)
         };
-        let handled = composite_nav::apply_action(composite, view_state, action, &lines, size)?;
+        let handled =
+            composite_nav::apply_action(composite, view_state, action, &lines, size, arrow_key)?;
         match handled {
             // Don't clear selection after copy - user may want to continue
             // working with it

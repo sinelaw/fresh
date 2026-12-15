@@ -1,4 +1,25 @@
 {
+  "ar": {
+    "cmd.show_references": "إظهار لوحة المراجع",
+    "cmd.show_references_desc": "عرض المراجع الحالية",
+    "cmd.hide_references": "إخفاء لوحة المراجع",
+    "cmd.hide_references_desc": "إغلاق لوحة المراجع",
+    "status.ready": "تم تحميل المكوِّن الإضافي «البحث عن المراجع»",
+    "status.no_references": "لم يتم العثور على مراجع إلى '%{symbol}'",
+    "status.found_references": "المراجع التي تم العثور عليها: %{count}%{limit} - Up/Down للتنقل، RET للانتقال، q للإغلاق",
+    "status.showing_first": " (عرض أول %{max})",
+    "status.reference_index": "المرجع %{current}/%{total}",
+    "status.jumped_to": "تم الانتقال إلى %{file}:%{line}",
+    "status.no_references_to_jump": "لا توجد مراجع للانتقال إليها",
+    "status.source_split_unavailable": "جزء المصدر غير متاح",
+    "status.move_cursor": "انقل المؤشر إلى سطر مرجع",
+    "status.closed": "تم إغلاق لوحة المراجع",
+    "status.failed_open_panel": "تعذّر فتح لوحة المراجع",
+    "panel.header": "المراجع إلى %{symbol} (%{count}%{limit})",
+    "panel.limited": "، بحد أقصى %{max}",
+    "panel.no_references": "لم يتم العثور على مراجع",
+    "panel.help": "[Up/Down] تنقل  [RET] انتقال  [q/Esc] إغلاق"
+  },
   "bg": {
     "cmd.show_references": "Показване на Панел за обръщения",
     "cmd.show_references_desc": "Покажи текущите обръщения",
@@ -124,6 +145,27 @@
     "panel.limited": ", limite a %{max}",
     "panel.no_references": "Aucune reference trouvee",
     "panel.help": "[Haut/Bas] naviguer  [RET] sauter  [q/Esc] fermer"
+  },
+  "he": {
+    "cmd.show_references": "הצגת לוח ההפניות",
+    "cmd.show_references_desc": "הצגת ההפניות הנוכחיות",
+    "cmd.hide_references": "הסתרת לוח ההפניות",
+    "cmd.hide_references_desc": "סגירת לוח ההפניות",
+    "status.ready": "התוסף לחיפוש הפניות נטען",
+    "status.no_references": "לא נמצאו הפניות ל-'%{symbol}'",
+    "status.found_references": "נמצאו הפניות: %{count}%{limit} - Up/Down לניווט, RET לקפיצה, q לסגירה",
+    "status.showing_first": " (מוצגות %{max} הראשונות)",
+    "status.reference_index": "הפניה %{current}/%{total}",
+    "status.jumped_to": "קפיצה אל %{file}:%{line}",
+    "status.no_references_to_jump": "אין הפניות לקפוץ אליהן",
+    "status.source_split_unavailable": "חלונית המקור אינה זמינה",
+    "status.move_cursor": "יש להעביר את הסמן לשורת הפניה",
+    "status.closed": "לוח ההפניות נסגר",
+    "status.failed_open_panel": "פתיחת לוח ההפניות נכשלה",
+    "panel.header": "הפניות אל %{symbol} (%{count}%{limit})",
+    "panel.limited": ", מוגבל ל-%{max}",
+    "panel.no_references": "לא נמצאו הפניות",
+    "panel.help": "ניווט [Up/Down]  קפיצה [RET]  סגירה [q/Esc]"
   },
   "it": {
     "cmd.show_references": "Mostra pannello riferimenti",

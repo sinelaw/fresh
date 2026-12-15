@@ -240,7 +240,11 @@ fn suspend_client(stdout: &mut io::Stdout, conn: &mut ClientConnection) -> io::R
     // what `TerminalModes::undo()` does in direct mode. The server already
     // marked this client `needs_full_render`, so the bytes it queues next
     // will include the matching setup sequences + a full paint.
-    let teardown = crate::session_daemon::capture_backend::terminal_teardown_sequences();
+    let teardown = crate::session_daemon::capture_backend::terminal_teardown_sequences(
+        crate::services::terminal_modes::BidiSetup::current(
+            crate::services::terminal_modes::BidiTerminal::host(),
+        ),
+    );
     stdout.write_all(&teardown)?;
     stdout.flush()?;
 

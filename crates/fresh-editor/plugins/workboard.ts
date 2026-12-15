@@ -73,6 +73,7 @@ import {
   taskColumns,
   type TaskFields,
   trackSince,
+  type Translate,
   type WorkboardApi,
   type WorkboardItem,
   type WorkboardSource,
@@ -113,6 +114,10 @@ import {
 import { workspaceItem, type WorkspaceLike, workspaceState } from "./workboard/workspaces.ts";
 
 const editor = getEditor();
+
+/** `editor.t`, as the pure modules take it: they word the board, and run
+ *  without an editor in the unit tests. */
+const t: Translate = (key, args) => editor.t(key, args);
 
 // ── The Orchestrator's surface, as far as the workspaces backend uses it ───
 
@@ -171,7 +176,7 @@ function records(prefix: string): unknown[] {
  *  never written back: an older editor still reads that key as its own. */
 function loadSaved(): SavedState {
   const boards = sortBoards(records(BOARD_PREFIX).map(normalizeBoard).filter((b): b is BoardDef => b !== null));
-  if (boards.length === 0) return normalizeSaved(editor.getGlobalState(STATE_KEY));
+  if (boards.length === 0) return normalizeSaved(editor.getGlobalState(STATE_KEY), t);
   for (const b of boards) written.set(`${BOARD_PREFIX}${b.id}`, JSON.stringify(b));
   const cur = editor.getGlobalState(CURRENT_KEY);
   if (typeof cur === "string") written.set(CURRENT_KEY, cur);
@@ -203,7 +208,7 @@ function writeRecords(prefix: string, want: Map<string, unknown>): void {
 // So the board starts from the defaults in memory, reads what was saved on
 // `ready` (or when it is first opened, if that comes sooner), and writes
 // nothing until it has.
-let saved: SavedState = normalizeSaved(undefined);
+let saved: SavedState = normalizeSaved(undefined, t);
 let loaded = false;
 
 function ensureLoaded(): void {
@@ -325,7 +330,7 @@ const workspaceTargets = new Map<string, WindowId>();
 
 registerSource({
   id: "workspaces",
-  label: "Orchestrator workspaces",
+  label: t("source.workspaces"),
   kind: "running",
   list: () => {
     const orch = orchestrator();
@@ -345,21 +350,21 @@ registerSource({
           }
         }
         const machine = ws.backend ? `window:${ws.workspaceId}` : "local";
-        const item = workspaceItem(ws, question, machine);
+        const item = workspaceItem(ws, question, machine, t);
         workspaceTargets.set(item.id, ws.workspaceId);
         return item;
       });
   },
   open: async (id, options) => {
     const target = workspaceTargets.get(id);
-    if (target === undefined) return "it is gone";
+    if (target === undefined) return t("reason.gone");
     const ok = await orchestrator()?.focusWorkspace(target, options?.asJump ? { asJump: true } : undefined);
     return ok ? null : "";
   },
   folders: () => orchestrator()?.listFolders() ?? [],
   file: (id, folderId) => {
     const target = workspaceTargets.get(id);
-    if (target === undefined) return "it is gone";
+    if (target === undefined) return t("reason.gone");
     orchestrator()?.moveWorkspace(target, folderId);
     return null;
   },
@@ -370,14 +375,14 @@ registerSource({
  *  lists them. Opening one does what the dock row's Open does. */
 registerSource({
   id: "external",
-  label: "Agents running outside the editor",
+  label: t("source.external"),
   kind: "running",
   list: () => (orchestrator()?.listExternalSessions?.() ?? []).map(liveSessionItem),
   refresh: () => (editor.getPluginApi("live-sessions") as { refresh(): Promise<void> } | null)?.refresh(),
   refreshMs: 60_000,
   open: async (key) => {
     const ok = await orchestrator()?.openExternalSession?.(key);
-    return ok ? null : "it is no longer running";
+    return ok ? null : t("reason.not_running");
   },
   // A Codex Cloud task opens its page in the browser, a Desktop session
   // its app: nothing in the editor to close the board onto.
@@ -393,7 +398,7 @@ const detectedFolders = new Map<string, string>();
  *  sessions dialog's Enter does. */
 registerSource({
   id: "detected",
-  label: "Sessions found in history",
+  label: t("source.detected"),
   kind: "history",
   list: () => {
     const found = editor.getPluginApi("agent-discovery")?.detectedSessions() ?? [];
@@ -409,7 +414,7 @@ registerSource({
   open: (id) => {
     const api = editor.getPluginApi("agent-discovery");
     const ref = parseDetectedItemId(id);
-    if (!api || !ref) return "session import is not available";
+    if (!api || !ref) return t("reason.no_import");
     return api.importSession(ref.machineKey, ref.sessionId, ref.tool || undefined);
   },
 });
@@ -441,7 +446,7 @@ function setTasks(next: Task[]): void {
 
 registerSource({
   id: "tasks",
-  label: "Hand-made cards",
+  label: t("source.tasks"),
   kind: "tasks",
   list: () => tasks.map(taskItem),
   move: (id, column, before) => {
@@ -577,7 +582,7 @@ editor.defineConfigBoolean("status_bar_beacon", {
     "Show how many agents are waiting on you, and how many finished, in the status bar. Empty when nothing needs you; click it to jump there.",
 });
 
-editor.registerStatusBarElement(BEACON, "Agents needing you");
+editor.registerStatusBarElement(BEACON, t("statusbar.beacon"));
 const beaconToken = `{${editor.pluginName()}:${BEACON}}`;
 
 function beaconEnabled(): boolean {
@@ -598,7 +603,7 @@ function placeBeacon(): void {
 function paintBeacon(): void {
   const buf = editor.getActiveBufferId();
   if (!buf) return;
-  editor.setStatusBarValue(buf, BEACON, beaconEnabled() ? beaconText(everyCard) : "");
+  editor.setStatusBarValue(buf, BEACON, beaconEnabled() ? beaconText(everyCard, t) : "");
 }
 
 /** Jump to the agent that has waited longest, else the oldest finished
@@ -607,7 +612,7 @@ async function jumpNext(): Promise<void> {
   refresh();
   const card = nextAttention(everyCard);
   if (!card) {
-    editor.setStatus("Workboard: nothing needs you right now");
+    editor.setStatus(t("status.nothing_needs_you"));
     return;
   }
   // As a jump, so Orchestrator: Jump Back returns to where this came from.
@@ -622,7 +627,7 @@ let notice: { text: string; until: number; info?: boolean } | null = null;
 const NOTICE_MS = 8000;
 
 function say(text: string, info = false): void {
-  editor.setStatus(`Workboard: ${text}`);
+  editor.setStatus(t("status.say", { text }));
   notice = { text, until: Date.now() + NOTICE_MS, info };
   render();
 }
@@ -677,7 +682,7 @@ function taskSource(): WorkboardSource | null {
 function shownCurrent(): Card | null {
   const card = cardByKey(current);
   if (!card || currentLens() === "board") return card;
-  return groupsFor(currentLens(), cards, currentBoard(), filing()).some((g) => g.cards.some((c) => c.key === card.key))
+  return groupsFor(currentLens(), cards, currentBoard(), filing(), t).some((g) => g.cards.some((c) => c.key === card.key))
     ? card
     : null;
 }
@@ -715,6 +720,7 @@ function viewInput() {
     width: editor.getScreenSize().width,
     textWidth: (s: string) => editor.stringWidth(s),
     keys: keyLabels(),
+    t,
   };
 }
 
@@ -846,7 +852,7 @@ function reveal(card: Card, keepFolds = false): void {
   onHeading.delete(tree);
   current = card.key;
   if (lens !== "board") {
-    const home = groupsFor(lens, cards, currentBoard(), filing()).find((g) => g.cards.some((c) => c.key === card.key));
+    const home = groupsFor(lens, cards, currentBoard(), filing(), t).find((g) => g.cards.some((c) => c.key === card.key));
     if (home && keepFolds && collapsed.has(home.id)) onHeading.set(tree, groupItemKey(home.id));
     else if (home) collapsed.delete(home.id);
   }
@@ -870,7 +876,7 @@ function focusedCard(): Card | null {
 function cardInTree(tree: string): Card | null {
   if (tree === BOARD_KEY) {
     if (currentLens() !== "board") return null;
-    const groups = groupsFor("board", cards, currentBoard(), filing());
+    const groups = groupsFor("board", cards, currentBoard(), filing(), t);
     const shown = groups.flatMap((g) => g.cards);
     const want = selected.get(BOARD_KEY);
     return shown.find((c) => c.key === want) ?? shown[0] ?? null;
@@ -897,7 +903,7 @@ function openBoard(): void {
   const spec = panelSpec(viewInput());
   itemKeysByTree = treeItemKeys(spec);
   lastFrame = JSON.stringify(spec);
-  panel.mount(spec, { widthPct: 100, heightPct: 100, title: "Workboard", closable: true, mode: MODE });
+  panel.mount(spec, { widthPct: 100, heightPct: 100, title: t("panel.title"), closable: true, mode: MODE });
   // Cover the whole frame, dock included: the board is the overview. And be
   // that tall, not as tall as the rows, so the trees fill it and scroll.
   editor.floatingPanelControl(panel.id(), "fullscreen", 1);
@@ -921,7 +927,7 @@ function focusLensStart(): void {
   // on.
   const lens = currentLens();
   const waiting = nextAttention(cards.filter((c) => !c.item.active));
-  const start = waiting ?? groupsFor(lens, cards, currentBoard(), filing()).flatMap((g) => g.cards)[0] ?? null;
+  const start = waiting ?? groupsFor(lens, cards, currentBoard(), filing(), t).flatMap((g) => g.cards)[0] ?? null;
   if (start) reveal(start);
   // An empty Board still takes the keys: left on the header's board
   // switch, the arrows would switch boards.
@@ -996,13 +1002,13 @@ function cycleBoard(delta: number): void {
  *  them, and round again. From a card that wants nothing, the first one
  *  after it — waiting before finished. */
 function selectNextWaiting(): void {
-  const order = groupsFor(currentLens(), cards, currentBoard(), filing()).flatMap((g) => g.cards);
+  const order = groupsFor(currentLens(), cards, currentBoard(), filing(), t).flatMap((g) => g.cards);
   const wanted = [
     ...order.filter((c) => stateOf(c) === "blocked"),
     ...order.filter((c) => stateOf(c) === "done"),
   ];
   if (wanted.length === 0) {
-    say("Nothing needs you right now", true);
+    say(t("notice.nothing_waiting"), true);
     return;
   }
   const cur = focusedCard()?.key;
@@ -1022,11 +1028,11 @@ function selectNextWaiting(): void {
  *  it did not. */
 async function openThroughBackend(card: Card): Promise<string | null> {
   const src = sources.get(card.source);
-  if (!src?.open) return "nothing opens it";
+  if (!src?.open) return t("reason.nothing_opens");
   try {
     return (await src.open(card.item.id)) || null;
   } catch (e) {
-    return (e instanceof Error ? e.message : String(e)) || "it failed";
+    return (e instanceof Error ? e.message : String(e)) || t("reason.failed");
   }
 }
 
@@ -1055,7 +1061,7 @@ async function openCard(card: Card): Promise<void> {
   const outside = opensOutside(card);
   if (outside?.commands?.length === 0) {
     // Its backend would run nothing for it: say so rather than ask.
-    say(`Could not open ${card.item.title}: its link is not a web address`);
+    say(t("notice.not_web_address", { title: card.item.title }));
     return;
   }
   if (outside) {
@@ -1071,7 +1077,8 @@ async function openCard(card: Card): Promise<void> {
 
 /** Why `card` did not open, as the board says it. */
 function couldNotOpen(card: Card, why: string): string {
-  return `Could not open ${card.item.title}${why ? `: ${why}` : ""}`;
+  const title = card.item.title;
+  return why ? t("notice.could_not_open_why", { title, why }) : t("notice.could_not_open", { title });
 }
 
 /** Put the board back up on `card` — opening it may have closed the board —
@@ -1107,14 +1114,12 @@ function askToOpenOutside(card: Card, open: OutsideOpen): void {
   const several = (open.commands?.length ?? 0) > 1;
   confirm({
     id: CONFIRM_ID,
-    title: "Open outside Fresh?",
-    message: outsideOpenText(card.item.title, open),
-    detail: several
-      ? "Only the opener this system has does anything; the others fail harmlessly. The board stays open."
-      : "The board stays open.",
+    title: t("confirm.outside_title"),
+    message: outsideOpenText(card.item.title, open, t),
+    detail: several ? t("confirm.outside_detail_several") : t("confirm.outside_detail"),
     buttons: [
-      { id: "yes", label: `Open in ${open.where}` },
-      { id: "no", label: "Cancel" },
+      { id: "yes", label: t("confirm.open_in", { where: open.where }) },
+      { id: "no", label: t("confirm.cancel") },
     ],
   });
 }
@@ -1169,7 +1174,7 @@ async function openOutsideConfirmed(asked: { key: string; open: OutsideOpen }): 
     return;
   }
   const why = await openThroughBackend(card);
-  if (why === null) backOnBoard(card, `Opened ${card.item.title} outside the editor`, true);
+  if (why === null) backOnBoard(card, t("notice.opened_outside", { title: card.item.title }), true);
   else backOnBoard(card, couldNotOpen(card, why));
 }
 
@@ -1304,7 +1309,7 @@ function addCard(): void {
   const src = taskSource();
   if (!src) {
     const k = editor.getKeybindingLabel("workboard_board_settings", MODE);
-    say(`This board shows no hand-made cards: turn them on in Board…${k ? ` (${k})` : ""}`, true);
+    say(k ? t("notice.no_tasks_key", { key: k }) : t("notice.no_tasks"), true);
     return;
   }
   // A card is shown on the Board lens only: made from a list lens, it
@@ -1342,18 +1347,18 @@ function saveCard(p: Extract<Page, { kind: "card" }>): void {
   const src = sources.get(p.source);
   const title = p.title.trim();
   const due = parseDue(p.due);
-  if (!title) return showError("A card needs a title.", PAGE_KEYS.cardTitle);
-  if (!due) return showError("Due must be a date as YYYY-MM-DD, or empty.", PAGE_KEYS.cardDue);
-  if (!src?.create || !src.update) return showError("Cards cannot be made here any more.");
+  if (!title) return showError(t("error.card_title"), PAGE_KEYS.cardTitle);
+  if (!due) return showError(t("error.due"), PAGE_KEYS.cardDue);
+  if (!src?.create || !src.update) return showError(t("error.cannot_make"));
   const fields: TaskFields = { title, notes: p.notes, labels: parseLabels(p.labels), due: due.due };
   let key = p.key;
   if (key === null) {
     const id = guarded(src, "create", () => src.create!(currentBoard().id, p.column, fields), "");
-    if (!id) return showError("The card could not be made.");
+    if (!id) return showError(t("error.not_made"));
     key = cardKey(src.id, id);
   } else {
     const card = cardByKey(key);
-    if (!card) return showError("The card is gone.");
+    if (!card) return showError(t("error.card_gone"));
     guarded(src, "update", () => src.update!(card.item.id, fields), undefined);
     if (columnOf(card, currentBoard()) !== p.column) guarded(src, "move", () => src.move?.(card.item.id, p.column), false);
   }
@@ -1369,17 +1374,17 @@ function deleteCard(card: Card | null): void {
   if (!card) return;
   const src = sources.get(card.source);
   if (!src?.remove) {
-    say(`${card.item.title} is not a card the board made: it cannot be deleted here`, true);
+    say(t("notice.not_deletable", { title: card.item.title }), true);
     return;
   }
   asking = { kind: "delete-card", key: card.key };
   confirm({
     id: CONFIRM_ID,
-    title: "Delete card?",
-    message: `Delete “${card.item.title}”? This cannot be undone.`,
+    title: t("confirm.delete_card_title"),
+    message: t("confirm.delete_card_message", { title: card.item.title }),
     buttons: [
-      { id: "yes", label: "Delete", destructive: true },
-      { id: "no", label: "Cancel" },
+      { id: "yes", label: t("confirm.delete"), destructive: true },
+      { id: "no", label: t("confirm.cancel") },
     ],
   });
 }
@@ -1403,7 +1408,7 @@ function deleteCardConfirmed(key: string): void {
 /** The cards beside `card` where the lens shows it, nearest first: the
  *  next in its column (or group), then the previous, then the rest. */
 function neighbours(card: Card): string[] {
-  const groups = groupsFor(currentLens(), cards, currentBoard(), filing());
+  const groups = groupsFor(currentLens(), cards, currentBoard(), filing(), t);
   const home = groups.find((g) => g.cards.some((c) => c.key === card.key));
   if (!home) return [];
   const i = home.cards.findIndex((c) => c.key === card.key);
@@ -1418,7 +1423,7 @@ function editColumns(): void {
 function saveColumns(p: Extract<Page, { kind: "columns" }>): void {
   const rows = p.rows.map((r) => ({ ...r, name: r.name.trim() }));
   const blank = rows.find((r) => !r.name);
-  if (blank) return showError("Every column needs a name.", `${PAGE_KEYS.colName}${blank.id}`);
+  if (blank) return showError(t("error.column_name"), `${PAGE_KEYS.colName}${blank.id}`);
   const board = currentBoard();
   board.columns = rows;
   const ids = rows.map((r) => r.id);
@@ -1450,9 +1455,9 @@ function boardPage(id: string | null): void {
 
 function saveBoard(p: Extract<Page, { kind: "board" }>): void {
   const name = p.name.trim();
-  if (!name) return showError("A board needs a name.", PAGE_KEYS.boardName);
+  if (!name) return showError(t("error.board_name"), PAGE_KEYS.boardName);
   const twin = saved.boards.find((b) => b.id !== p.board && b.name.toLowerCase() === name.toLowerCase());
-  if (twin) return showError(`There is already a board called ${twin.name}.`, PAGE_KEYS.boardName);
+  if (twin) return showError(t("error.board_taken", { name: twin.name }), PAGE_KEYS.boardName);
   // Every backend that is not a task one on: say `*`, so one registered
   // later shows here too, as it would on the board the editor starts with.
   const others = [...sources.values()].filter((s) => s.kind !== "tasks");
@@ -1467,11 +1472,11 @@ function saveBoard(p: Extract<Page, { kind: "board" }>): void {
     ...[...sources.values()].filter((s) => s.kind === "tasks" && p.sources.has(s.id)).map((s) => s.id),
     ...absent,
   ];
-  if (chosen.length === 0) return showError("Pick at least one kind of card to show.");
+  if (chosen.length === 0) return showError(t("error.no_sources"));
   if (p.board === null) {
     const id = freshId(name, saved.boards.map((b) => b.id));
     const order = Math.max(-1, ...saved.boards.map((b) => b.order ?? 0)) + 1;
-    saved.boards.push({ id, name, columns: taskColumns(), sources: chosen, lens: "board", pins: {}, order });
+    saved.boards.push({ id, name, columns: taskColumns(t), sources: chosen, lens: "board", pins: {}, order });
     page = null;
     switchBoard(id);
     return;
@@ -1495,12 +1500,14 @@ function deleteBoard(id: string | null): void {
   asking = { kind: "delete-board", board: b.id };
   confirm({
     id: CONFIRM_ID,
-    title: "Delete board?",
-    message: `Delete the board “${b.name}”${n > 0 ? ` and its ${n} card${n === 1 ? "" : "s"}` : ""}? This cannot be undone.`,
-    detail: "Workspaces and agent sessions it shows are not touched: they stay on every other board that shows them.",
+    title: t("confirm.delete_board_title"),
+    message: n === 0
+      ? t("confirm.delete_board_message", { name: b.name })
+      : t(n === 1 ? "confirm.delete_board_message_one" : "confirm.delete_board_message_other", { name: b.name, count: String(n) }),
+    detail: t("confirm.delete_board_detail"),
     buttons: [
-      { id: "yes", label: "Delete board", destructive: true },
-      { id: "no", label: "Cancel" },
+      { id: "yes", label: t("confirm.delete_board"), destructive: true },
+      { id: "no", label: t("confirm.cancel") },
     ],
   });
 }
@@ -1619,19 +1626,19 @@ function fileDropped(itemKey: string, target: string): void {
   if (!src.file || card.item.folder === undefined) {
     // Exactly the cards `folderGroups` puts under "Outside the editor", so
     // the refusal says it in that group's words, not the source's label.
-    say(`Could not move ${card.item.title}: sessions outside the editor can't be put in folders`, true);
+    say(t("notice.cannot_file_outside", { title: card.item.title }), true);
     return;
   }
   const into = folder ? folder.source : other!.source;
   if (into !== card.source) {
-    say(`Could not move ${card.item.title}: that folder holds another source's cards`, true);
+    say(t("notice.cannot_file_other", { title: card.item.title }), true);
     return;
   }
   const folderId = folder ? folder.folderId || null : other!.item.folder;
   if (folderId === undefined || folderId === card.item.folder) return;
   const why = guarded(src, "file", () => src.file!(card.item.id, folderId!), null);
   if (why) {
-    say(`Could not move ${card.item.title}: ${why}`);
+    say(t("notice.could_not_move", { title: card.item.title, why }));
     return;
   }
   refresh();
@@ -1675,7 +1682,7 @@ editor.on("widget_event", (e) => {
     pushedPick = payload.index;
     if (page) {
       // A page's edits are not thrown away by a click in the header.
-      say("Save or cancel this page first (Ctrl+S / Esc)");
+      say(t("notice.save_first"));
     } else if (payload.index >= saved.boards.length) {
       // The last option is "+ New board…".
       boardPage(null);
@@ -1809,11 +1816,11 @@ registerHandler("workboard_escape", () => {
   asking = { kind: "discard" };
   confirm({
     id: CONFIRM_ID,
-    title: "Discard changes?",
-    message: "Your changes on this page have not been saved.",
+    title: t("confirm.discard_title"),
+    message: t("confirm.discard_message"),
     buttons: [
-      { id: "yes", label: "Discard", destructive: true },
-      { id: "no", label: "Keep editing" },
+      { id: "yes", label: t("confirm.discard"), destructive: true },
+      { id: "no", label: t("confirm.keep_editing") },
     ],
   });
 });
@@ -1908,27 +1915,15 @@ const fromPalette = (f: () => void) => () => {
   if (!panel) openBoard();
   if (!page) f();
 };
-editor.registerCommand("Workboard: Open", "Your boards of tasks, workspaces and agent sessions", "workboard_toggle", null, {
-  terminalBypass: true,
-});
+editor.registerCommand("%cmd.open", "%cmd.open_desc", "workboard_toggle", null, { terminalBypass: true });
 registerHandler("workboard_new_board", fromPalette(() => boardPage(null)));
 registerHandler("workboard_edit_columns", fromPalette(editColumns));
 registerHandler("workboard_edit_board", fromPalette(() => boardPage(saved.board)));
-editor.registerCommand("Workboard: New Board", "Make a new board", "workboard_new_board", null, { terminalBypass: true });
-editor.registerCommand("Workboard: Columns", "Rename, reorder, add and remove the current board's columns", "workboard_edit_columns", null, {
-  terminalBypass: true,
-});
-editor.registerCommand("Workboard: Board Settings", "Rename the current board, pick what it shows, or delete it", "workboard_edit_board", null, {
-  terminalBypass: true,
-});
-editor.registerCommand(
-  "Workboard: Next Waiting Agent",
-  "Jump to the agent that has waited longest for you, else the oldest finished work",
-  "workboard_jump_next",
-  null,
-  { terminalBypass: true },
-);
-editor.addMenuItem({ menu: "View", label: "Workboard", action: "workboard_toggle" });
+editor.registerCommand("%cmd.new_board", "%cmd.new_board_desc", "workboard_new_board", null, { terminalBypass: true });
+editor.registerCommand("%cmd.columns", "%cmd.columns_desc", "workboard_edit_columns", null, { terminalBypass: true });
+editor.registerCommand("%cmd.board_settings", "%cmd.board_settings_desc", "workboard_edit_board", null, { terminalBypass: true });
+editor.registerCommand("%cmd.jump_next", "%cmd.jump_next_desc", "workboard_jump_next", null, { terminalBypass: true });
+editor.addMenuItem({ menu: "View", label: t("menu.workboard"), action: "workboard_toggle" });
 
 editor.exportPluginApi("workboard", {
   open: () => {

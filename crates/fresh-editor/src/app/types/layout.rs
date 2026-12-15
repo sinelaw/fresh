@@ -70,7 +70,9 @@ impl ViewLineMapping {
     pub fn contains_byte(&self, byte_pos: usize) -> bool {
         // A row contains a byte if it's in the char_source_bytes range
         // The first valid source byte marks the start, line_end_byte marks the end
-        if let Some(first_byte) = self.char_source_bytes.iter().find_map(|b| *b) {
+        // The smallest byte rather than the first cell's: a row of bidi
+        // text is in visual order, so its first cell need not be its start.
+        if let Some(first_byte) = self.char_source_bytes.iter().filter_map(|b| *b).min() {
             byte_pos >= first_byte && byte_pos <= self.line_end_byte
         } else if self.is_plugin_virtual {
             // A plugin-injected row owns no byte of its own: its
@@ -97,7 +99,8 @@ impl ViewLineMapping {
     /// Get the first source byte position in this row (if any)
     #[inline]
     pub fn first_source_byte(&self) -> Option<usize> {
-        self.char_source_bytes.iter().find_map(|b| *b)
+        // Smallest, not leftmost: see `contains_byte`.
+        self.char_source_bytes.iter().filter_map(|b| *b).min()
     }
 
     /// Visual column just past the last *content* cell: the last

@@ -8,7 +8,7 @@
  * without an editor (`tests/workboard_model.test.ts`).
  */
 
-import type { AgentState, WorkboardItem } from "./model.ts";
+import type { AgentState, Translate, WorkboardItem } from "./model.ts";
 
 /** The part of the Orchestrator's `WorkspaceSummary` this backend reads. */
 export interface WorkspaceLike {
@@ -69,18 +69,18 @@ export function changesText(ws: WorkspaceLike): string {
 }
 
 /** What a workspace says about itself, one short phrase. */
-export function workspaceStatus(ws: WorkspaceLike): string {
+export function workspaceStatus(ws: WorkspaceLike, t: Translate): string {
   if (ws.kind === "pending") {
     const p = ws.pending;
-    if (p?.phase === "error") return `failed: ${p.message}`;
-    if (p?.phase === "paused") return "not resumed (retry from the dock)";
-    return p?.message || "starting…";
+    if (p?.phase === "error") return t("ws.failed", { message: p.message });
+    if (p?.phase === "paused") return t("ws.not_resumed");
+    return p?.message || t("ws.starting");
   }
   switch (workspaceState(ws)) {
     case "done":
-      return "finished, not looked at";
+      return t("ws.finished");
     case "unknown":
-      return "no agent output";
+      return t("ws.no_output");
     default:
       return ws.title && !ws.name.includes(ws.title) ? ws.title : "";
   }
@@ -88,8 +88,8 @@ export function workspaceStatus(ws: WorkspaceLike): string {
 
 /** A workspace as a board item. `question` is its waiting agent's, when
  *  asked for; `machine` is where its root is (`local`, `window:<id>`), or
- *  null when it cannot be told. */
-export function workspaceItem(ws: WorkspaceLike, question: string | null, machine: string | null): WorkboardItem {
+ *  null when it cannot be told; `t` words its status. */
+export function workspaceItem(ws: WorkspaceLike, question: string | null, machine: string | null, t: Translate): WorkboardItem {
   const failed = ws.pending?.phase === "error";
   // A create that failed has no checkout of its own yet: what git reports
   // is the placeholder's surroundings, not this workspace.
@@ -107,7 +107,7 @@ export function workspaceItem(ws: WorkspaceLike, question: string | null, machin
     ...(ws.root ? { cwd: ws.root } : {}),
     ...(branch ? { branch } : {}),
     ...(question ? { question } : {}),
-    status: workspaceStatus(ws),
+    status: workspaceStatus(ws, t),
     ...(failed ? { alarm: true } : {}),
     changes: changesText(ws),
     ...((g?.dirty ?? 0) > 0 || (g?.ahead ?? 0) > 0 ? { unshipped: true } : {}),

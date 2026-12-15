@@ -241,6 +241,10 @@ pub struct GuiConfig {
     pub reset_fg: Color,
     /// ANSI base-16 color table. When `None`, [`dark_color_table`].
     pub color_table: Option<ColorTable>,
+    /// How rows with right-to-left text are drawn: reordered by the
+    /// renderer ([`BidiMode::Row`], the default), or drawn as the
+    /// application wrote them ([`BidiMode::VisualOrder`]).
+    pub bidi: BidiMode,
 }
 
 impl Default for GuiConfig {
@@ -252,6 +256,7 @@ impl Default for GuiConfig {
             reset_bg: Color::White,
             reset_fg: Color::Black,
             color_table: None,
+            bidi: BidiMode::default(),
         }
     }
 }
@@ -262,7 +267,7 @@ impl Default for GuiConfig {
 /// readability against dark editor backgrounds.
 // Re-export so consumers (e.g. fresh-editor/gui) can name the type
 // returned by `GuiApplication::take_color_update`.
-pub use renderer::ColorTable;
+pub use renderer::{BidiMode, ColorTable};
 
 pub fn dark_color_table() -> ColorTable {
     ColorTable {
@@ -840,7 +845,8 @@ impl<A: GuiApplication> WgpuRunner<A> {
                 height: NonZeroU32::new(size.height).unwrap_or(NonZeroU32::new(1).unwrap()),
             })
             .with_bg_color(self.config.reset_bg)
-            .with_fg_color(self.config.reset_fg);
+            .with_fg_color(self.config.reset_fg)
+            .with_bidi_mode(self.config.bidi);
         // One table for the backend's cells and for the colors images under
         // text are told apart from (`Palette`): they must agree.
         let table = self

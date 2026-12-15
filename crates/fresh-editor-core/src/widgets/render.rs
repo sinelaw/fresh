@@ -3028,6 +3028,65 @@ pub fn tree_row_rows(
     }
 }
 
+/// A tree row's right group as drawn in a right-to-left UI: a
+/// right-to-left isolate whose space-separated items are each a
+/// left-to-right isolate. Left to right it is the group's text unchanged.
+fn rtl_items(r: &TextPropertyEntry) -> String {
+    if !fresh_core::bidi::ui_rtl() {
+        return r.text.clone();
+    }
+    let mut out = String::with_capacity(r.text.len() + 16);
+    out.push('\u{2067}');
+    let mut in_item = false;
+    for c in r.text.chars() {
+        let space = c == ' ';
+        if !space && !in_item {
+            out.push('\u{2066}');
+            in_item = true;
+        } else if space && in_item {
+            out.push('\u{2069}');
+            in_item = false;
+        }
+        out.push(c);
+    }
+    if in_item {
+        out.push('\u{2069}');
+    }
+    out.push('\u{2069}');
+    out
+}
+
+/// Where byte `b` of a right group's text lands in [`rtl_items`]'s output
+/// (an offset on an item's edge stays inside the item).
+fn rtl_items_map(text: &str) -> impl Fn(usize) -> usize + '_ {
+    move |b| {
+        let isolate = '\u{2066}'.len_utf8();
+        let mut added = isolate; // the group's opening RLI
+        let mut in_item = false;
+        for (i, c) in text.char_indices() {
+            let space = c == ' ';
+            if !space && !in_item {
+                if i >= b {
+                    // `b` is where this item opens: after its LRI.
+                    return b + added + isolate;
+                }
+                added += isolate;
+                in_item = true;
+            } else if space && in_item {
+                if i >= b {
+                    return b + added;
+                }
+                added += isolate;
+                in_item = false;
+            }
+            if i >= b {
+                return b + added;
+            }
+        }
+        b + added
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_tree_row(
     node: &TreeNode,
@@ -3051,9 +3110,23 @@ pub fn render_tree_row(
         item_height
     };
     let indent_cols = (node.depth as usize) * (indent_cols as usize);
+    // **Right to left the row is mirrored**: drawn as a right-to-left
+    // paragraph (the leading RLM below), the indent and disclosure glyph
+    // stand on the right, the right group on the left. Each part is an
+    // isolate so its own text keeps its order; the byte ranges below are
+    // taken after the marks are pushed, so hit targets and overlays still
+    // name the same text.
+    let rtl = fresh_core::bidi::ui_rtl();
+    let (fsi, pdi) = if rtl {
+        ("\u{2068}", "\u{2069}")
+    } else {
+        ("", "")
+    };
     let disclosure_glyph: &str = if node.has_children {
         if expanded {
             "▼"
+        } else if rtl {
+            "◀"
         } else {
             "▶"
         }
@@ -3089,6 +3162,9 @@ pub fn render_tree_row(
             + checkbox_extra
             + node.text.text.len(),
     );
+    if rtl {
+        text.push('\u{200F}');
+    }
     for _ in 0..indent_cols {
         text.push(' ');
     }
@@ -3105,6 +3181,7 @@ pub fn render_tree_row(
     } else {
         None
     };
+    text.push_str(fsi);
     let body_start = text.len();
     // **The host fits the row, not the plugin.** The prefix above is pinned
     // and only the body slides, which is what makes a pan read as a frozen
@@ -3170,6 +3247,7 @@ pub fn render_tree_row(
         wants_fade(&node.text),
     );
     text.push_str(&window.text);
+    text.push_str(pdi);
 
     // The right group, flush against the edge (or the action button's gap).
     let right_range = right_group.as_ref().map(|r| {
@@ -3181,8 +3259,21 @@ pub fn render_tree_row(
             .max(1);
         text.extend(std::iter::repeat_n(' ', pad));
         let start = text.len();
-        text.push_str(&r.text);
+        text.push_str(&rtl_items(r));
         start
+    });
+    // Right to left, the group's items (`+2`, `−1`, the state glyph) run
+    // right to left too, so the state stays the row's outer cell; each item
+    // keeps its own order. Its overlays follow their bytes.
+    let right_group = right_group.map(|mut r| {
+        if rtl {
+            let map = rtl_items_map(&r.text);
+            for o in &mut r.inline_overlays {
+                o.start = map(o.start);
+                o.end = map(o.end);
+            }
+        }
+        r
     });
 
     // The action button, against the panel's right edge, so a column of
@@ -3200,11 +3291,14 @@ pub fn render_tree_row(
         for _ in 0..pad {
             text.push(' ');
         }
+        text.push_str(fsi);
         let start = text.len();
         text.push_str("[ ");
         text.push_str(label);
         text.push_str(" ]");
-        (start, text.len())
+        let end = text.len();
+        text.push_str(pdi);
+        (start, end)
     });
 
     // Carry over the plugin's inline overlays. The pinned head keeps its

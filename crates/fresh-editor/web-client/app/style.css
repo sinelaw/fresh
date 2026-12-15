@@ -80,8 +80,8 @@ body {
    (its 8px and a fact's 4px). */
 #topbar { display: flex; gap: 12px; align-items: center; padding: 4px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
 #topbar .brand { font-weight: 600; color: var(--emphasis); }
-#ws-name { margin-left: 6px; }
-#topbar .hint { margin-left: auto; color: var(--muted); }
+#ws-name { margin-inline-start: 6px; }
+#topbar .hint { margin-inline-start: auto; color: var(--muted); }
 /* The top bar is one line at any width (a phone's too): what has no room
    gives way in turn — the keys' hint first, then the workspace's name, each
    cut at its end, then the menu bar, which scrolls sideways; the brand and
@@ -94,16 +94,16 @@ body {
 #topbar > #menubar { flex-shrink: 1; overflow-x: auto; scrollbar-width: none; }
 #menubar > .mtop { flex: none; }
 #main { flex: 1; display: flex; min-height: 0; }
-#sidebar { width: 260px; background: var(--panel); border-right: 1px solid var(--border); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; }
+#sidebar { width: 260px; background: var(--panel); border-inline-end: 1px solid var(--border); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; }
 #sidebar.hidden { display: none; }
-#left-dock { width: 280px; background: var(--panel); border-right: 1px solid var(--border); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; }
+#left-dock { width: 280px; background: var(--panel); border-inline-end: 1px solid var(--border); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; }
 #left-dock.hidden { display: none; }
 .panel-left { flex: 1 1 0; }
 #side-panels { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 #work { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 #center { flex: 1; display: flex; min-height: 0; }
 #editor-area { flex: 1; display: flex; min-height: 0; min-width: 0; }
-#right-dock { width: 320px; border-left: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+#right-dock { width: 320px; border-inline-start: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
 #right-dock.hidden, #bar.hidden, #dock.hidden { display: none; }
 #bar { border-bottom: 1px solid var(--border); background: var(--panel); }
 #dock { height: 32%; min-height: 120px; border-top: 1px solid var(--border); display: flex; flex-direction: column; background: var(--panel); }
@@ -123,7 +123,7 @@ body {
 /* A split's sash is its dividing line (js/sash.js). */
 /* A maximized split: the others (and their sashes) are hidden. */
 #editor-area.maximized :is(.pane:not(.max), .split:not(:has(.pane.max)), .sash) { display: none; }
-.split.h > .sash { border-left: 1px solid var(--border); }
+.split.h > .sash { border-inline-start: 1px solid var(--border); }
 .split.v > .sash { border-top: 1px solid var(--border); }
 .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1 1 0; }
 :is(.pane, .group-host) .tabs { display: flex; background: var(--panel); overflow-x: auto; flex-shrink: 0; min-height: 28px; }
@@ -133,10 +133,10 @@ body {
 .group-host > .split, .group-host > .pane { flex: 1 1 0; }
 .pane.panel > .tabs { display: none; }
 .group-host:has(.pane.active) > .tabs .tab.active { border-top: 1px solid var(--accent); }
-.tab { padding: 5px 10px; border-right: 1px solid var(--border); border-top: 1px solid transparent; white-space: nowrap; cursor: pointer; color: var(--muted); user-select: none; }
+.tab { padding: 5px 10px; border-inline-end: 1px solid var(--border); border-top: 1px solid transparent; white-space: nowrap; cursor: pointer; color: var(--muted); user-select: none; }
 .tab.active { background: var(--bg); color: var(--fg); }
 .pane.active .tab.active { border-top: 1px solid var(--accent); }
-.tab .x { margin-left: 8px; opacity: .5; }
+.tab .x { margin-inline-start: 8px; opacity: .5; }
 .tab.preview { font-style: italic; }
 /* A dragged tab's landing place (app.tabPress). */
 .tab.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
@@ -167,6 +167,7 @@ body {
    drawing it wider cannot move the columns after it; a composite's row's
    cell too. */
 :is(.row, .crow) .cl { display: inline-block; vertical-align: top; height: var(--lh); }
+:is(.row, .crow) .cl.r { text-align: center; }
 :is(.row, .crow) .cl.w0 { width: 0; overflow: hidden; }
 :is(.row, .crow) .cl.w1 { width: var(--cw); }
 :is(.row, .crow) .cl.w2 { width: calc(2 * var(--cw)); }
@@ -246,7 +247,7 @@ body {
 .panel-head .x { cursor: pointer; padding: 0 4px; border-radius: 3px; font-size: var(--ui-font-sm); line-height: 1; text-transform: none; }
 .panel-head .x:hover { background: var(--hover-bg); color: var(--fg); }
 .panel-head .t { flex: 1; }
-.panel-actions { display: flex; gap: 2px; margin-right: 6px; }
+.panel-actions { display: flex; gap: 2px; margin-inline-end: 6px; }
 .panel-action { background: none; border: 0; padding: 0 4px; color: inherit; font: inherit; font-size: var(--ui-font-sm); line-height: 1; cursor: pointer; border-radius: 3px; text-transform: none; }
 .panel-action:hover { background: var(--hover-bg); color: var(--fg); }
 .panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 4px 6px; gap: 4px; overflow: hidden; }
@@ -334,8 +335,8 @@ body {
 /* A fixed spacer is the page's gap, once: between two pieces it parts them
    by --wgap (not a gap either side of it), and at a row's edge it parts
    nothing (the panel's padding is the margin there). */
-.wrow > .wspacer:not(.flex) { margin-left: calc(-1 * var(--wgap)); }
-.wrow > .wspacer:not(.flex):first-child { margin-left: 0; margin-right: calc(-1 * var(--wgap)); }
+.wrow > .wspacer:not(.flex) { margin-inline-start: calc(-1 * var(--wgap)); }
+.wrow > .wspacer:not(.flex):first-child { margin-inline-start: 0; margin-inline-end: calc(-1 * var(--wgap)); }
 .wdivider { border-top: 1px solid var(--border); margin: calc(var(--w-lh) / 2 - 1px) 0; align-self: stretch; }
 .wdivider.titled { display: flex; align-items: center; gap: var(--wgap); border-top: 0; color: var(--muted); }
 .wdivider.titled::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
@@ -352,7 +353,7 @@ body {
 .wtab.sel { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
 /* The key a control answers to, on the control (a tab, a button): one
    look for both, quieter than the label. Skins restyle it here. */
-:is(.wtab, .wbutton) kbd { margin-left: .6ch; font: var(--w-small) var(--w-mono); color: inherit; opacity: .7; }
+:is(.wtab, .wbutton) kbd { margin-inline-start: .6ch; font: var(--w-small) var(--w-mono); color: inherit; opacity: .7; }
 /* Every boxed control is one height: buttons, tabs, dropdowns, one-line
    fields side by side line up, in every skin. */
 :is(.wbutton:not(.bare), .wtab, .wdropdown-value, input.wfield) { box-sizing: border-box; height: var(--w-ctl-h); padding-block: 0; }
@@ -365,7 +366,7 @@ body {
 .wbutton.full { justify-content: flex-start; }
 .whints { display: flex; flex-wrap: wrap; gap: 0 2ch; color: var(--muted); }
 /* A key, as a key cap. */
-.whint kbd { font: var(--w-small) var(--w-mono); color: var(--fg); margin-right: .6ch; padding: 0 .5ch; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--control-bg); line-height: 1.3; }
+.whint kbd { font: var(--w-small) var(--w-mono); color: var(--fg); margin-inline-end: .6ch; padding: 0 .5ch; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--control-bg); line-height: 1.3; }
 .wlabel { white-space: pre; min-width: 0; }
 .wlabel.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .wlabel.elide { overflow: hidden; text-overflow: ellipsis; }
@@ -399,11 +400,11 @@ body {
 .woverlay { position: absolute; z-index: 2; left: 6px; right: 6px; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wcaption { white-space: pre; color: var(--fg); flex: 0 0 auto; }
 .wcaption.column { width: var(--wlabel); overflow: hidden; text-overflow: ellipsis; }
-.labels-right .wcaption.column { text-align: right; }
+.labels-right .wcaption.column { text-align: end; }
 /* In the field column: a note under a field, a toggle's box. An empty
    label there is the caption column, left blank. */
-.wlabel.infield, .wtoggle.infield { margin-left: calc(var(--wlabel) + var(--wgap)); }
-.wlabel.infield:empty { margin-left: 0; width: var(--wlabel); flex: none; }
+.wlabel.infield, .wtoggle.infield { margin-inline-start: calc(var(--wlabel) + var(--wgap)); }
+.wlabel.infield:empty { margin-inline-start: 0; width: var(--wlabel); flex: none; }
 .wreadout { display: flex; align-items: baseline; gap: var(--wgap); min-width: 0; }
 .wreadout > .wlabel { flex: 1; }
 /* Text that wraps takes what its row leaves, so what follows it in the
@@ -417,7 +418,7 @@ body {
 .wbutton.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .wbutton.danger { border-color: var(--error); color: var(--error); }
 .wbutton.bare { background: none; border: 0; border-radius: 3px; color: inherit; padding: 0; }
-.wbutton.full { align-self: stretch; flex: 1; text-align: left; }
+.wbutton.full { align-self: stretch; flex: 1; text-align: start; }
 /* A bare button that fills its row (a menu's item) has room inside its
    band; the page gives it, the label carries none. */
 .wbutton.bare.full { padding: 0 .5em; }
@@ -464,7 +465,7 @@ body {
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 0.6em 0 0.3em; line-height: 1.25; font-weight: 600; }
 .md h1 { font-size: 1.4em; } .md h2 { font-size: 1.25em; } .md h3 { font-size: 1.1em; } .md h4, .md h5, .md h6 { font-size: 1em; }
 .md p, .md blockquote, .md .md-table, .md .md-code { margin: 0 0 0.6em; }
-.md blockquote { padding-left: 1ch; border-left: 3px solid var(--border); color: var(--muted); }
+.md blockquote { padding-inline-start: 1ch; border-inline-start: 3px solid var(--border); color: var(--muted); }
 .md .md-item { position: relative; margin: 0 0 0.2em; }
 .md .md-mark { position: absolute; transform: translateX(-2ch); color: var(--muted); }
 .md .md-code { padding: 0.4em 1ch; background: var(--control-bg); border-radius: 4px; overflow: auto; font: var(--w-mono-size) var(--w-mono); line-height: var(--w-lh); }
@@ -473,20 +474,20 @@ body {
 .md a { color: var(--accent); }
 .md hr { border: 0; border-top: 1px solid var(--border); margin: 0.6em 0; }
 .md .md-table { border-collapse: collapse; }
-.md .md-table th, .md .md-table td { border: 1px solid var(--border); padding: 0.1em 1ch; text-align: left; }
-.wcombo { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 .5ch; cursor: pointer; margin-left: -1ch; }
+.md .md-table th, .md .md-table td { border: 1px solid var(--border); padding: 0.1em 1ch; text-align: start; }
+.wcombo { background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); padding: 0 .5ch; cursor: pointer; margin-inline-start: -1ch; }
 .wcompletions { position: absolute; top: 100%; left: 0; right: 0; z-index: 3; max-height: calc(8 * var(--w-lh)); overflow: auto; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
 .wcompletion { padding: 0 1ch; white-space: pre; cursor: pointer; }
 .wcompletion:hover { background: var(--hover-bg); }
 .wcompletion.sel { background: var(--sel-bg); color: var(--sel-fg); }
 .wlist, .wtree { display: flex; flex-direction: column; min-height: 0; overflow: auto; outline: none; }
 .wlist-row, .wtree-row { cursor: pointer; min-width: 0; }
-.wtree-row { padding-left: calc(.5ch + var(--depth, 0) * 1.25em); padding-right: .5ch; }
+.wtree-row { padding-inline-start: calc(.5ch + var(--depth, 0) * 1.25em); padding-inline-end: .5ch; }
 /* A plugin's tree in a side column (the Orchestrator's workspaces) reads as
    the column's list (the explorer): its rows the list's height, inset and
    type, its lines centred in them. (Not its cards or its tables: their own.) */
 :is(#left-dock, #sidebar, #right-dock) .wtree:not(.cards, .table) > .wtree-row { display: flex; flex-direction: column; justify-content: center;
-  min-height: var(--ui-row-h); padding-left: calc(var(--ui-row-pad) + var(--depth, 0) * 1.25em); padding-right: var(--ui-row-pad); font-size: var(--ui-row-font); }
+  min-height: var(--ui-row-h); padding-inline-start: calc(var(--ui-row-pad) + var(--depth, 0) * 1.25em); padding-inline-end: var(--ui-row-pad); font-size: var(--ui-row-font); }
 .wlist-row:hover, .wtree-row:hover { background: var(--hover-bg); }
 .wlist-row.sel, .wtree-row.sel { background: var(--sel-inactive-bg); }
 .wlist:focus .wlist-row.sel, .wtree:focus .wtree-row.sel { background: var(--sel-bg); color: var(--sel-fg); }
@@ -530,8 +531,8 @@ body {
 .wboard-col { flex: 1 1 0; min-width: 6ch; min-height: 0; display: flex; flex-direction: column; }
 .wboard-head { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .wboard-rule { border-bottom: 1px solid var(--border); margin: 2px 0 4px; }
-.wboard-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding-right: 2px; }
-.wboard-empty { color: var(--muted); font-style: italic; padding-left: 1ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wboard-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding-inline-end: 2px; }
+.wboard-empty { color: var(--muted); font-style: italic; padding-inline-start: 1ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wboard-card { flex: 0 0 auto; border: 1px solid var(--border); border-radius: 4px; padding: 2px 1ch; cursor: pointer; user-select: none; }
 .wboard-card.draggable { cursor: grab; }
 .wboard:not(.dragging) .wboard-card:hover { background: var(--hover-bg); }
@@ -565,7 +566,7 @@ body {
 .ui-row.settings-bar { flex: none; }
 .settings-bar .ui-input { max-width: 360px; font-family: var(--ui-font); }
 .ui-row.settings-body { flex: 1; min-height: 0; align-items: stretch; gap: 12px; }
-.ui-list.settings-pages { flex: none; width: 210px; border-right: 1px solid var(--border); }
+.ui-list.settings-pages { flex: none; width: 210px; border-inline-end: 1px solid var(--border); }
 .settings-pages .ui-list-row { font-size: var(--ui-font-size); }
 .ui-col.settings-items { min-height: 0; overflow: auto; gap: 8px; padding: 2px 8px 12px 2px; }
 .ui-text.settings-section { flex: none; margin-top: 10px; font-size: var(--ui-font-sm); font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
@@ -615,7 +616,7 @@ body {
 .layout-narrow .ui-row.settings-bar { flex-wrap: wrap; }
 .layout-narrow .settings-bar .ui-input { min-width: 100%; max-width: none; }
 .layout-narrow .ui-row.settings-body { flex-direction: column; gap: 8px; }
-.layout-narrow .ui-list.settings-pages { flex: 0 0 30%; width: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+.layout-narrow .ui-list.settings-pages { flex: 0 0 30%; width: auto; border-inline-end: 0; border-bottom: 1px solid var(--border); }
 .layout-narrow .ui-col.settings-items { padding: 2px 2px 12px; }
 .layout-narrow .ui-col.settings-item { grid-template-columns: minmax(0, 1fr) auto; }
 .layout-narrow .ui-row.settings-action { grid-column: 2; grid-row: 1; }
@@ -667,7 +668,7 @@ body {
 .ui-tree-row { gap: 0; }
 /* A tree row's lead: an indent of its depth, and its folder's arrow (a
    leaf keeps the arrow's room). */
-.ui-twisty { flex: none; width: 1.1em; margin-left: calc(var(--depth) * 1em); text-align: center; color: var(--muted); }
+.ui-twisty { flex: none; width: 1.1em; margin-inline-start: calc(var(--depth) * 1em); text-align: center; color: var(--muted); }
 /* A row's leading slot (an icon): a box of its own, so the names line up. */
 .ui-text.ui-slot { flex: none; min-width: 1.5em; text-align: center; }
 .ui-text.ui-current { color: var(--explorer-current-fg); }
@@ -700,7 +701,7 @@ body {
 #left-dock.drawer:has(~ #sidebar.drawer) { bottom: 50%; }
 #left-dock.drawer ~ #sidebar.drawer { top: 50%; }
 .drawer-scrim { position: absolute; inset: 0; z-index: 11; background: var(--shadow); }
-#drawer-btn { flex: none; background: none; border: 0; color: inherit; font: inherit; font-size: var(--ui-font-lg); line-height: 1; padding: 2px 6px; margin-left: -6px; border-radius: 3px; cursor: pointer; }
+#drawer-btn { flex: none; background: none; border: 0; color: inherit; font: inherit; font-size: var(--ui-font-lg); line-height: 1; padding: 2px 6px; margin-inline-start: -6px; border-radius: 3px; cursor: pointer; }
 #drawer-btn:hover { background: var(--hover-bg); }
 
 /* A narrow window (narrow.js): the bottom dock a sheet over the lower half
@@ -726,9 +727,9 @@ body {
 .mtop:hover, .mtop.open { background: var(--hover-bg); }
 .ctxmenu { position: fixed; z-index: 30; background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); padding: 4px 0; min-width: 180px; font-size: var(--ui-font-sm); outline: none; user-select: none; }
 .ctxmenu .menu-item { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; padding: 3px 14px; cursor: default; white-space: nowrap; }
-.ctxmenu.checks .menu-item { grid-template-columns: 14px 1fr auto; padding-left: 8px; }
+.ctxmenu.checks .menu-item { grid-template-columns: 14px 1fr auto; padding-inline-start: 8px; }
 .ctxmenu:not(.checks) .menu-item .check { display: none; }
-.ctxmenu .menu-item .keys { color: var(--muted); font-size: var(--ui-font-xs); padding-left: 16px; }
+.ctxmenu .menu-item .keys { color: var(--muted); font-size: var(--ui-font-xs); padding-inline-start: 16px; }
 .ctxmenu .menu-item.hi { background: var(--sel-bg); color: var(--sel-fg); }
 .ctxmenu .menu-item.hi .keys { color: inherit; opacity: .8; }
 .ctxmenu .menu-item.disabled { opacity: .45; }
@@ -767,7 +768,7 @@ body {
 .doc-body h6 { font-size: .9em; color: var(--muted); }
 /* An item's text sits at its source column (`--indent`), so a nested item
    sits under its parent's text as written. */
-.doc-li { padding-left: calc(var(--indent) * .8em); }
+.doc-li { padding-inline-start: calc(var(--indent) * .8em); }
 .doc-li > .l { position: relative; }
 .doc-li .mk { position: absolute; right: calc(100% + .45em); color: var(--syntax-keyword); white-space: pre; }
 .doc-li .mk.num { font-variant-numeric: tabular-nums; }
@@ -782,19 +783,19 @@ body {
 .doc-img img { display: block; max-width: 100%; height: auto; margin: .3em 0; }
 .doc-table { border-collapse: collapse; margin: .4em 0 !important; align-self: flex-start; }
 .doc-table th, .doc-table td { border: 1px solid var(--border); padding: 3px 12px; vertical-align: top; }
-.doc-table th { background: var(--panel); font-weight: 600; text-align: left; }
+.doc-table th { background: var(--panel); font-weight: 600; text-align: start; }
 .doc-table tr:nth-child(odd) td { background: color-mix(in srgb, var(--panel) 60%, transparent); }
 .doc-table tr.raw td { color: var(--faint); font: var(--ui-font-sm) var(--mono); }
 .doc-hr { position: relative; color: var(--faint); }
 .doc-hr::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid var(--border); pointer-events: none; }
 .doc-body .vt, .doc-body .vline { color: var(--muted); }
-.doc-body .vt.edge { margin-left: 2em; }
+.doc-body .vt.edge { margin-inline-start: 2em; }
 /* Fold toggles sit in the margin, left of their block's first line. */
 .doc-body > * { position: relative; }
 .doc-fold { position: absolute; left: -1.3em; width: 1em; text-align: center; color: var(--muted); cursor: pointer; opacity: 0; }
 .doc-li .doc-fold { left: -2.9em; }
 .doc-body > :hover .doc-fold, .doc-fold.folded { opacity: 1; }
-.doc-more { margin-left: .4em; padding: 0 .4em; border-radius: 4px; background: var(--code-bg); color: var(--muted); cursor: pointer; }
+.doc-more { margin-inline-start: .4em; padding: 0 .4em; border-radius: 4px; background: var(--code-bg); color: var(--muted); cursor: pointer; }
 
 /* The top bar's workspace name (it opens the dock), the dock's tree, and
    the UI kit's joined groups. */
@@ -815,12 +816,12 @@ body .ctxmenu.attached { border-top-left-radius: 0; border-top-right-radius: 0; 
 /* A box's list of values is in the box's type (.ui-input's). */
 body .ctxmenu.attached.of-field { background: var(--control-bg); color: var(--control-fg); border-top: 0; margin-top: 0; font: var(--ui-font-sm) var(--mono); }
 body .ui-joined.open > :is(.ui-input, .ui-field-button) { border-bottom-color: color-mix(in srgb, var(--border) 45%, transparent); }
-body .ctxmenu.of-field .menu-item { padding-left: var(--field-text, 14px); text-transform: inherit; letter-spacing: inherit; }
+body .ctxmenu.of-field .menu-item { padding-inline-start: var(--field-text, 14px); text-transform: inherit; letter-spacing: inherit; }
 body .ctxmenu.attached.overhang-left { border-top-left-radius: var(--attached-radius, 0); }
 body .ctxmenu.attached.overhang-right { border-top-right-radius: var(--attached-radius, 0); }
 /* An editable box with a ▾ for its recent values, joined to it. */
 .ui-field-button { padding: 0 8px; border: 1px solid var(--border); background: var(--control-bg); color: var(--control-fg); cursor: pointer; font: var(--ui-font-sm) var(--ui-font); }
-body .ui-joined > .ui-field-button { border-left: 0; }
+body .ui-joined > .ui-field-button { border-inline-start: 0; }
 .ui-joined:focus-within > .ui-field-button { border-color: var(--accent); }
 
 /* The workspace gallery (js/gallery.js): over the editor, a grid of cards,
@@ -842,7 +843,7 @@ body .ui-joined > .ui-field-button { border-left: 0; }
 .gallery-split { display: flex; min-width: 0; min-height: 0; }
 .gallery-split.h { flex-direction: row; }
 .gallery-split.v { flex-direction: column; }
-.gallery-split.h > * + * { border-left: 1px solid var(--border); }
+.gallery-split.h > * + * { border-inline-start: 1px solid var(--border); }
 .gallery-split.v > * + * { border-top: 1px solid var(--border); }
 .gallery-pane { display: flex; min-width: 0; min-height: 0; overflow: hidden; }
 .gallery-surface { flex: 1; display: flex; min-width: 0; min-height: 0; }
@@ -860,7 +861,7 @@ body .ui-joined > .ui-field-button { border-left: 0; }
 .gallery-here { flex: none; }
 .gallery-state { flex: none; color: var(--muted); }
 /* The dot sits on the word's x-height, so the word keeps the line's baseline. */
-.gallery-state::before { content: ""; display: inline-block; width: .55em; height: .55em; margin-right: .4em; vertical-align: .05em; border-radius: 50%; background: currentColor; }
+.gallery-state::before { content: ""; display: inline-block; width: .55em; height: .55em; margin-inline-end: .4em; vertical-align: .05em; border-radius: 50%; background: currentColor; }
 .gallery-state.state-working { color: var(--info); }
 .gallery-state.state-waiting { color: var(--warning); }
 .gallery-state.state-done { color: var(--git-added); }
@@ -871,3 +872,21 @@ body .ui-joined > .ui-field-button { border-left: 0; }
   .gallery-hint { display: none; }
   .float-body.gallery-grid { grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); gap: 10px; padding: 10px; }
 }
+/* Bidirectional text. A buffer row's cells arrive in the order they are
+   seen (js/bidi.js reorders them), so the browser must not reorder them
+   again; chrome text (prompt, palette, menus, tabs, the file tree, the
+   status bar) takes its direction from its first strong character, so a
+   Hebrew or Arabic name reads right to left and starts at the right. */
+.text .row { direction: ltr; unicode-bidi: bidi-override; }
+#prompt input, #prompt .item > *, .tab .name, #status-left > span { unicode-bidi: plaintext; }
+#prompt input { text-align: start; }
+/* A right-to-left page (an RTL editor locale): the page's rows run from the
+   right (flex follows `dir`), and a pane's gutter stands right of its text
+   with the scrollbar on the left (view.js places the text between them). */
+html[dir="rtl"] .gutter { left: auto; right: 0; }
+html[dir="rtl"] .scrollbar { right: auto; left: 0; }
+html[dir="rtl"] .gutter .row { padding-right: 0; }
+/* In a right-to-left page a menu's English label ("Open File...") and its
+   keys ("Ctrl+'") are each a paragraph of their own, so their trailing
+   punctuation stays theirs; the label still starts at the menu's right. */
+html[dir="rtl"] .ctxmenu .menu-item :is(.label, .keys) { unicode-bidi: plaintext; text-align: right; }

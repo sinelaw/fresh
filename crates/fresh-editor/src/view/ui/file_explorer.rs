@@ -285,8 +285,21 @@ pub fn describe_row(d: RowDesc<'_>) -> crate::view::shell::file_explorer::Row {
     // for the lane paints over that cell while the hit goes to the gap: here
     // the space is the first thing such a label loses, which is what should
     // give.
+    //
+    // The cell goes on the slot's side of the name *as drawn*: the label is
+    // one text laid out in its own direction (first strong character, else
+    // the UI's). In a right-to-left UI the slot is on the left, so a
+    // left-to-right name (an English file name) takes the cell first; a
+    // trailing one would land between the name and its indent and push the
+    // name a column off its siblings.
     if slots.trailing.is_some() {
-        name.push((" ".to_string(), pair(neutral, ground)));
+        let gap = (" ".to_string(), pair(neutral, ground));
+        let label: String = name.iter().map(|(t, _)| t.as_str()).collect();
+        if fresh_core::bidi::ui_rtl() && !fresh_core::bidi::ui_text_rtl(&label) {
+            name.insert(0, gap);
+        } else {
+            name.push(gap);
+        }
     }
 
     fe::Row {

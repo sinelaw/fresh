@@ -4,12 +4,12 @@
 import { listOf, found, some } from "./maybe.js";
 
 import { setClass, escapeHtml } from "./dom.js";
-import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, rowEndOf } from "./layout.js";
+import { layoutOf, measuring, layoutKey, rowsFrom, blockRows, blockOf, ignoreMark, applies, active, columnIn, byteAtColumn, caretColumn, rowEndOf } from "./layout.js";
 import { RowIndex, rowStart, settledTop, rowsDown, rowsUp, earlier, textPlace, columnStart, columnOf, fractionOf, topAtFraction, lineRows, rowsAbove, rowsInto } from "./rows.js";
 import { byteLen } from "./utf8.js";
 import { clustersAround, widthFrom, wordCharAt, cellHtml } from "./clusters.js";
 import { shiftPos } from "./ot.js";
-import { ENSURE_AFTER, terminalOf, filePath } from "./buffer.js";
+import { ENSURE_AFTER, terminalOf, filePath, Lines } from "./buffer.js";
 import { color, themed } from "./highlight.js";
 import { OPEN, balanceOf } from "./brackets.js";
 import { EMPTY, synAt, cssFor, styleKey, restyler, collisionRestyler, withWavy, plainStyle, linkAttrs } from "./paint.js";
@@ -19,6 +19,7 @@ import { DocView, drawsDocument, laysOut, hiding } from "./doc.js";
 import { DocIndex } from "./docindex.js";
 import { PluginPanel } from "./widget_runtime.js";
 import { CompositeView } from "./composite.js";
+import { hasRtl, paragraphRtl, levelsOf, visualOrder, mirror, shapeUnits } from "./bidi.js";
 
 
 let nextPaneId = 1;
@@ -79,8 +80,14 @@ function diagKey(severity) { return ["diagnostic.error", "diagnostic.warning", "
 // printable ASCII character is drawn in a box exactly its columns wide, so
 // a fallback font that draws it wider cannot move the columns after it.
 /** type Run = {key: String, style: Drawn, html: String} */
-/** function rowHtml(cls: String, fill: String | Null, cells: Cell[], col0: Number) => String */
-function rowHtml(cls, fill, cells, col0) {
+/** function rowHtml(
+ *   cls: String,
+ *   fill: String | Null,
+ *   cells: Cell[],
+ *   col0: Number,
+ *   rtl: Boolean,
+ * ) => String */
+function rowHtml(cls, fill, cells, col0, rtl) {
   /** const runs: Run[] */
   const runs = [];
   for (const c of cells) {
@@ -91,8 +98,36 @@ function rowHtml(cls, fill, cells, col0) {
     else runs.push({ key, style: c.style, html });
   }
   const spans = runs.map((x) => (x.key !== "" ? `<span style="${cssFor(x.style, x.key)}"${linkAttrs(x.style)}>${x.html}</span>` : x.html)).join("");
-  const css = [fill === null ? "" : `background:${fill}`, col0 > 0 ? `margin-left:calc(${col0} * var(--cw))` : ""].filter((x) => x !== "").join(";");
+  const css = [fill === null ? "" : `background:${fill}`, col0 > 0 ? `${rtl ? "padding" : "margin"}-left:calc(${col0} * var(--cw))` : ""].filter((x) => x !== "").join(";");
   return `<div class="${cls}"${css === "" ? "" : ` style="${css}"`}>${cells.length > 0 ? spans : "\u200b"}</div>`;
+}
+// Row `r` as it is seen: its cells reordered (Unicode bidi), Arabic
+// joined, and a right-to-left paragraph's row drawn up to column `right`.
+// Its line's first strong character gives the paragraph's direction.
+// `seen` remembers, by line, whether it has right-to-left text, so a long
+// line wrapped into many rows is scanned once.
+/** function bidiRow(r: Row, L: Lines, right: Number, seen: Map<Number, Boolean>) => Undefined */
+function bidiRow(r, L, right, seen) {
+  for (const li of listOf(r.lineIdx)) {
+    const text = L.lines[li] ?? "";
+    const known = seen.get(li);
+    const any = known === undefined ? hasRtl(text) : known;
+    if (known === undefined) seen.set(li, any);
+    if (!any) return;
+    const rtl = paragraphRtl(text);
+    const units = r.cells.map((c) => c.ch);
+    const shaped = shapeUnits(units);
+    const levels = levelsOf(units, rtl);
+    const order = visualOrder(levels);
+    r.cells = order.map((i) => ({ ...r.cells[i], ch: levels[i] % 2 === 1 ? mirror(shaped[i]) : shaped[i] }));
+    r.lv = order.map((i) => levels[i]);
+    if (rtl) {
+      const w = r.col - r.col0;
+      r.col0 = Math.max(0, right - w);
+      r.col = r.col0 + w;
+      r.rtl = true;
+    }
+  }
 }
 // No screen place.
 /** function noXY() => XY[] */
@@ -117,6 +152,9 @@ function nextClicks(last, t, x, y) {
   return { t, x, y, n: close ? last.n + 1 : 1 };
 }
 
+
+// The scrollbar's width (style.css `.scrollbar`).
+const SCROLLBAR_PX = 12;
 
 // A line's decorations are gathered this many UTF-16 units at a time.
 const DECO_UNITS = 4096;
@@ -1129,12 +1167,19 @@ export class Pane {
       v.left = Math.max(0, this.maxCols - 1);
       ({ rows, g } = this.computeRows(v, x));
     }
+    const rtlLines = new Map();
+    for (const r of rows) bidiRow(r, L, v.left + g.width, rtlLines);
     this.rows = rows;
     this.sinceDrawn = [];
     const s = this.editor.settings();
     this.gutterEl.style.width = `${g.gutter * cw}px`;
-    const left = (g.gutter + g.margin - v.left) * cw;
+    // A right-to-left page: the gutter on the right of the text and the
+    // scrollbar on its left (style.css), so the text starts past the
+    // scrollbar and ends at the gutter.
+    const rtlPage = document.documentElement.dir === "rtl";
+    const left = (rtlPage ? 0 : g.gutter * cw) + (g.margin - v.left) * cw + (rtlPage ? SCROLLBAR_PX : 0);
     this.textEl.style.left = this.caretsEl.style.left = this.rulersEl.style.left = `${left}px`;
+    this.textEl.style.right = this.caretsEl.style.right = rtlPage ? `${g.gutter * cw}px` : "";
     // Gutter marks and the worst diagnostic, by line, over the lines drawn.
     const marks = new Map();
     const dline = new Map();
@@ -1171,7 +1216,7 @@ export class Pane {
       const line = r.kind === "text" ? listOf(r.lineIdx) : [];
       const current = (v.opts.currentLine.at(0) ?? s.flags.highlight_current_line) === true && line.some((li) => curLines.has(li)) && v.selection() === null;
       const cls = "row" + (r.kind === "virtual" ? " virtual" : "") + (current && !r.fill ? " current" : "");
-      textEls.push(take(textPool, rowHtml(cls, r.fill, r.cells, r.col0)));
+      textEls.push(take(textPool, rowHtml(cls, r.fill, r.cells, r.col0, r.rtl)));
       // The gutter: line number and one mark (fold, diagnostic or plugin);
       // a virtual line's own mark (`gutterGlyph`) where a number would be.
       let ghtml = `<div class="row">\u200b</div>`;
@@ -1239,7 +1284,7 @@ export class Pane {
       }
     }
     if (this.drawn.carets !== html) { this.caretsEl.innerHTML = html; this.drawn.carets = html; }
-    this.renderPictures(v, rows, (g.gutter + g.margin) * cw, cw, lh);
+    this.renderPictures(v, rows, left + v.left * cw, cw, lh);
     this.finishRender(v, g);
     this.indexLater(v);
   }
@@ -1451,12 +1496,14 @@ export class Pane {
       const row = this.rows[r];
       if (row.kind !== "text") continue;
       let x = row.col0;
-      for (const c of row.cells) {
-        if (c.src === p) return [{ r, x }];
+      for (let i = 0; i < row.cells.length; i++) {
+        const c = row.cells[i];
+        // (Before a cell drawn right to left is right of it.)
+        if (c.src === p) return [{ r, x: (row.lv[i] ?? 0) % 2 === 1 ? x + c.w : x }];
         for (const src of listOf(c.src)) if (src < p) best = [{ r, x: x + c.w }];
         x += c.w;
       }
-      if (row.eol === p) return [{ r, x: row.col }];
+      if (row.eol === p) return [{ r, x: row.rtl ? row.col0 : row.col }];
       for (const eol of listOf(row.eol)) if (eol > p) for (const b of best) if (b.r === r) return [b];
     }
     return noXY();
@@ -1481,6 +1528,21 @@ export class Pane {
     const from = x.o.wrap ? { at: top, col: 0 } : columnStart(x, v.index, li, col);
     for (const r of blockRows(x, li, from.at, from.col, x.o.wrap ? Infinity : col + 2, ignoreMark)) if (r.kind === "text") return r;
     throw new Error(`no text row at byte ${top}`);
+  }
+  // The whole text row of view `v` (layout `x`) starting at byte `top` as
+  // it is drawn, reordered: none when its line has no right-to-left text.
+  /** method seenRowAt(v: View, x: TextLayout, top: Number) => Row[] */
+  seenRowAt(v, x, top) {
+    const L = x.L;
+    const li = blockOf(x, L.indexOf(top));
+    if (!hasRtl(L.lines[li] ?? "")) return [];
+    const from = x.o.wrap ? { at: top, col: 0 } : columnStart(x, v.index, li, 0);
+    for (const r of blockRows(x, li, from.at, from.col, Infinity, ignoreMark)) {
+      if (r.kind !== "text") continue;
+      bidiRow(r, L, v.left + this.geometry(v).width, new Map());
+      return r.lv.length > 0 ? [r] : [];
+    }
+    return [];
   }
   // The start of the row holding byte `p` of view `v` (without wrapping,
   // its line's start).
@@ -1645,10 +1707,14 @@ export class Pane {
     if (v.buf.held.indexOf(c.pos) < 0) return;
     const x = measuring(this.layoutFor(v));
     const here = this.rowOf(v, x, c.pos);
-    const goal = c.goalX ?? (v.opts.wrap ? columnIn(this.textRowAt(v, x, here, 0), c.pos) : columnOf(x, v.index, c.pos));
+    // Columns as drawn: a row with right-to-left text counts them on its
+    // reordered cells.
+    const seen = this.seenRowAt(v, x, here);
+    const goal = c.goalX ?? (seen.length > 0 ? caretColumn(seen[0], c.pos) : v.opts.wrap ? columnIn(this.textRowAt(v, x, here, 0), c.pos) : columnOf(x, v.index, c.pos));
     const to = n > 0 ? rowsDown(x, v.index, here, 0, n, true) : rowsUp(x, v.index, here, 0, -n, true);
     if (to.moved === 0) return;
-    this.editor.place(this, byteAtColumn(this.textRowAt(v, x, to.top, goal), goal), extend);
+    const dest = this.seenRowAt(v, x, to.top);
+    this.editor.place(this, byteAtColumn(dest.length > 0 ? dest[0] : this.textRowAt(v, x, to.top, goal), goal), extend);
     c.goalX = goal;
   }
 

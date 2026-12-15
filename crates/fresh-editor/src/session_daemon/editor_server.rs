@@ -212,6 +212,13 @@ struct ConnectedClient {
     /// What this client's terminal answered to the graphics query sent in
     /// its setup (`GRAPHICS_QUERY`).
     graphics_probe: crate::services::terminal::GraphicsProbe,
+    /// This client's terminal, as far as its bidi handling goes: from the
+    /// environment it sent, then from its answer to XTVERSION (asked in
+    /// its setup), which also comes over SSH.
+    bidi_terminal: crate::services::terminal_modes::BidiTerminal,
+    /// What this client's terminal was last told about bidi; brought in
+    /// line with the setting and `bidi_terminal` before each frame.
+    bidi_applied: crate::services::terminal_modes::BidiSetup,
     /// Per-workspace capability token presented in this client's `Hello`
     /// (from `$FRESH_CMD_TOKEN`). Authorizes `RunScript` against the token's
     /// grant; `None` for clients that carry no token.
@@ -409,6 +416,11 @@ impl EditorServer {
             if let Some(idx) = input_source {
                 self.last_input_client = Some(idx);
             }
+            // A terminal owed a bidi switch (it said its name, or the
+            // setting changed) gets it with a frame.
+            if self.clients.iter().any(ConnectedClient::owes_bidi_switch) {
+                needs_render = true;
+            }
             if !input_events.is_empty() {
                 tracing::debug!(
                     "[server] process_clients returned {} events",
@@ -437,7 +449,7 @@ impl EditorServer {
                     if idx < self.clients.len() {
                         tracing::info!("Client {} requested detach", self.clients[idx].id);
                         let client = self.clients.remove(idx);
-                        let teardown = terminal_teardown_sequences();
+                        let teardown = terminal_teardown_sequences(client.bidi_applied);
                         // Best-effort: client may already be disconnected
                         #[allow(clippy::let_underscore_must_use)]
                         let _ = client.data_writer.try_write(&teardown);
@@ -485,6 +497,10 @@ impl EditorServer {
                         // full paint once the client resumes and reconnects its
                         // terminal.
                         self.clients[idx].needs_full_render = true;
+                        // Its teardown handed the terminal its bidi back:
+                        // nothing of the setup holds on resume.
+                        self.clients[idx].bidi_applied.reordering =
+                            crate::config::BidiReordering::Terminal;
                     }
                 } else {
                     tracing::warn!("Suspend requested but no input source; ignoring");
@@ -908,7 +924,11 @@ impl EditorServer {
                 .map(|e| &e.config().editor)
                 .unwrap_or(&self.config.editor_config.editor),
         );
-        let setup = terminal_setup_sequences(mouse_hover_enabled, &keyboard);
+        let bidi_terminal = crate::services::terminal_modes::BidiTerminal::detect(|name| {
+            hello.env.get(name).cloned().flatten()
+        });
+        let bidi = crate::services::terminal_modes::BidiSetup::current(bidi_terminal);
+        let setup = terminal_setup_sequences(mouse_hover_enabled, &keyboard, bidi);
         conn.write_data(&setup)?;
         // Ask how it draws images, where its environment leaves that open:
         // its answer comes with its input, and is kept with the client
@@ -946,6 +966,8 @@ impl EditorServer {
             gpm_pointer: false,
             cell_px: None,
             graphics_probe: Default::default(),
+            bidi_terminal,
+            bidi_applied: bidi,
             control_buf: Vec::new(),
             cmd_token: hello.cmd_token,
         })
@@ -1299,7 +1321,7 @@ impl EditorServer {
                 }
             }
             // Best-effort teardown via the non-blocking writer
-            let teardown = terminal_teardown_sequences();
+            let teardown = terminal_teardown_sequences(client.bidi_applied);
             let _ = client.data_writer.try_write(&teardown);
             tracing::info!("Client {} disconnected", client.id);
             // Invalidate input source if that client disconnected
@@ -1533,7 +1555,10 @@ impl EditorServer {
         let mut output = terminal.backend_mut().take_buffer();
         output.extend(editor.take_graphics_output());
 
-        if output.is_empty() && pending_sequences.is_empty() {
+        if output.is_empty()
+            && pending_sequences.is_empty()
+            && !self.clients.iter().any(ConnectedClient::owes_bidi_switch)
+        {
             return Ok(true);
         }
 
@@ -1542,17 +1567,13 @@ impl EditorServer {
             if client.wait_id.is_some() {
                 continue;
             }
+            // Its terminal's bidi handling, if the setting changed or the
+            // terminal said its name since the last frame.
+            let bidi = crate::services::terminal_modes::BidiSetup::current(client.bidi_terminal);
+            let bidi_switch = client.bidi_applied.switch_to(bidi);
+            client.bidi_applied = bidi;
             // Combine pending sequences and output into a single frame
-            let frame = if !pending_sequences.is_empty() && !output.is_empty() {
-                let mut combined = Vec::with_capacity(pending_sequences.len() + output.len());
-                combined.extend_from_slice(&pending_sequences);
-                combined.extend_from_slice(&output);
-                combined
-            } else if !pending_sequences.is_empty() {
-                pending_sequences.clone()
-            } else {
-                output.clone()
-            };
+            let frame = [bidi_switch.as_slice(), &pending_sequences, &output].concat();
 
             // Clear full render flag after sending
             client.needs_full_render = false;
@@ -1576,8 +1597,8 @@ impl EditorServer {
 
     /// Disconnect all clients
     fn disconnect_all_clients(&mut self, reason: &str) -> io::Result<()> {
-        let teardown = terminal_teardown_sequences();
         for client in &mut self.clients {
+            let teardown = terminal_teardown_sequences(client.bidi_applied);
             // Best-effort: client may already be disconnected
             #[allow(clippy::let_underscore_must_use)]
             let _ = client.data_writer.try_write(&teardown);
@@ -1615,6 +1636,31 @@ fn client_graphics_reply(client: &mut ConnectedClient, event: &Event) -> bool {
                 );
             }
         }
+        // Its name: which terminal it is, for its bidi handling. Sent to
+        // it with the next frame (`render_and_broadcast`).
+        Event::TerminalVersion(version) => {
+            let terminal = crate::services::terminal_modes::BidiTerminal::from_version(version);
+            tracing::info!(
+                "Client {}'s terminal is {:?} (bidi: {:?})",
+                client.id,
+                version,
+                terminal
+            );
+            if terminal != client.bidi_terminal
+                && crate::services::terminal_modes::bidi_reordering()
+                    == crate::config::BidiReordering::Auto
+            {
+                if let Some(note) = terminal.limitation() {
+                    tracing::info!("{}", note);
+                }
+            }
+            if terminal != client.bidi_terminal {
+                // Repainted after the switch, which reaches it with the
+                // next frame (`render_and_broadcast`).
+                client.needs_full_render = true;
+            }
+            client.bidi_terminal = terminal;
+        }
         _ => return false,
     }
     true
@@ -1629,6 +1675,12 @@ fn claims_session_size(event: &Event) -> bool {
 }
 
 impl ConnectedClient {
+    /// Whether this client's terminal was told something about bidi other
+    /// than what the setting and its terminal now call for.
+    fn owes_bidi_switch(&self) -> bool {
+        crate::services::terminal_modes::BidiSetup::current(self.bidi_terminal) != self.bidi_applied
+    }
+
     /// Get the client's TERM environment variable
     pub fn term(&self) -> Option<&str> {
         self.env.get("TERM").and_then(|v| v.as_deref())

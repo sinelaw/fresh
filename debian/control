@@ -121,6 +121,8 @@ Build-Depends:
  librust-tree-sitter-go-0.25+default-dev,
  librust-tree-sitter-highlight-0.26+default-dev,
  librust-tree-sitter-json-0.24+default-dev,
+ librust-unicode-bidi-0.3+default-dev (>= 0.3.18-~~),
+ librust-unicode-bidi-mirroring-0.4+default-dev,
  librust-unicode-linebreak-0.1+default-dev,
  librust-unicode-segmentation-1+default-dev (>= 1.12-~~),
  librust-unicode-width-0.2+default-dev,

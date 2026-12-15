@@ -1,4 +1,13 @@
 {
+  "ar": {
+    "cmd.next_change": "التغيير التالي",
+    "cmd.next_change_desc": "الانتقال إلى المنطقة المتغيرة التالية",
+    "cmd.prev_change": "التغيير السابق",
+    "cmd.prev_change_desc": "الانتقال إلى المنطقة المتغيرة السابقة",
+    "status.no_changes": "لا توجد تغييرات",
+    "status.change": "التغيير %{n}/%{total}",
+    "status.change_wrapped": "التغيير %{n}/%{total} [تمت العودة إلى البداية]"
+  },
   "bg": {
     "cmd.next_change": "Следваща промяна",
     "cmd.next_change_desc": "Преминаване към следващата променена област",
@@ -52,6 +61,15 @@
     "status.no_changes": "Aucune modification",
     "status.change": "Modification %{n}/%{total}",
     "status.change_wrapped": "Modification %{n}/%{total} [bouclé]"
+  },
+  "he": {
+    "cmd.next_change": "השינוי הבא",
+    "cmd.next_change_desc": "קפיצה לאזור השינוי הבא",
+    "cmd.prev_change": "השינוי הקודם",
+    "cmd.prev_change_desc": "קפיצה לאזור השינוי הקודם",
+    "status.no_changes": "אין שינויים",
+    "status.change": "שינוי %{n}/%{total}",
+    "status.change_wrapped": "שינוי %{n}/%{total} [חזרה להתחלה]"
   },
   "it": {
     "cmd.next_change": "Modifica successiva",

@@ -686,6 +686,21 @@ impl<'a> Iterator for ViewLineIterator<'a> {
                     self.token_idx += 1;
                     break;
                 }
+                ViewTokenWireKind::Marker(m) => {
+                    // A visible stand-in for an invisible character: every
+                    // cell maps to its source byte, in the warning colour.
+                    let style = token_style.clone().or_else(|| {
+                        Some(ViewTokenStyle {
+                            fg: Some(fresh_core::api::TokenColor::Named(
+                                "diagnostic.warning_fg".into(),
+                            )),
+                            bold: true,
+                            ..Default::default()
+                        })
+                    });
+                    acc.push_escape(m, token.source_offset, style);
+                    self.token_idx += 1;
+                }
                 ViewTokenWireKind::BinaryByte(b) => {
                     // Binary byte rendered as <XX> - all chars map to same source byte
                     acc.push_escape(

@@ -492,8 +492,42 @@ pub fn cell_of(rows: &[Row], whole: &str, byte: usize) -> (usize, u16) {
     };
     let row = &rows[i];
     let end = byte.clamp(row.src.start, row.src.end);
+    if let Some(l) = row_bidi(row, whole) {
+        return (
+            i,
+            l.caret_col(end, row.indent.min(u16::MAX as usize) as u16),
+        );
+    }
     let col = row.indent + UnicodeWidthStr::width(&whole[row.src.start..end]);
     (i, col.min(u16::MAX as usize) as u16)
+}
+
+/// [`cell_of`] for a block caret: the cell it covers, which on a
+/// right-to-left row can be just left of the row's first column.
+fn caret_cell(rows: &[Row], whole: &str, byte: usize) -> (usize, i32) {
+    let (i, col) = cell_of(rows, whole, byte);
+    if let Some(row) = rows.get(i) {
+        if let Some(l) = row_bidi(row, whole) {
+            let end = byte.clamp(row.src.start, row.src.end);
+            return (
+                i,
+                l.caret_cell(end, row.indent.min(u16::MAX as usize) as i32),
+            );
+        }
+    }
+    (i, col as i32)
+}
+
+/// The visual layout of a shaped row whose text needs reordering (bidi):
+/// right-to-left text, or a row in a right-to-left paragraph. The paragraph
+/// is the whole run, so every row of a wrapped run shares its direction.
+fn row_bidi(row: &Row, whole: &str) -> Option<crate::render::bidi::RowLayout> {
+    crate::render::bidi::layout(
+        whole,
+        row.src.clone(),
+        row.indent.min(u16::MAX as usize) as u16,
+        Some(crate::render::bidi::base_rtl(whole)),
+    )
 }
 
 /// The cells each row shows of the byte range `bytes`: `(row, columns)`.
@@ -519,6 +553,12 @@ pub(crate) fn selected_spans(
         let lo = bytes.start.clamp(row.src.start, row.src.end);
         let hi = bytes.end.clamp(row.src.start, row.src.end);
         if lo >= hi {
+            continue;
+        }
+        if let Some(l) = row_bidi(row, whole) {
+            for span in l.spans(lo..hi) {
+                out.push((i, span));
+            }
             continue;
         }
         let col = |at: usize| -> u16 {
@@ -563,6 +603,9 @@ pub(crate) fn selected_spans(
 pub fn byte_of(rows: &[Row], whole: &str, row: usize, col: i32) -> Option<usize> {
     use unicode_segmentation::UnicodeSegmentation;
     let r = rows.get(row)?;
+    if let Some(l) = row_bidi(r, whole) {
+        return Some(l.byte_at(col, r.src.clone()));
+    }
     if col < r.indent as i32 {
         return Some(r.src.start);
     }
@@ -1195,6 +1238,23 @@ pub struct TextRender {
     /// a walk over the bytes, against a shaping that allocates per row and
     /// per fragment.
     shaped_from: Option<Rc<[crate::desc::Run]>>,
+    /// The width the run was last painted at, so a press maps through the
+    /// same start alignment paint used (right-aligned in a right-to-left UI).
+    painted_w: std::cell::Cell<u16>,
+}
+
+/// How far a row is pushed right so that it sits against its rect's right
+/// edge, in a right-to-left UI: the interface's start side. Zero in a
+/// left-to-right UI or when the row fills the rect.
+fn start_shift(row: &[Frag], w: u16) -> i32 {
+    if !crate::render::bidi::ui_rtl() {
+        return 0;
+    }
+    let fw: i32 = row
+        .iter()
+        .map(|f| crate::render::glyph::width(&f.text) as i32)
+        .sum();
+    (w as i32 - fw).max(0)
 }
 
 impl TextRender {
@@ -1204,6 +1264,7 @@ impl TextRender {
             shaped: Shaping::default(),
             stale: false,
             shaped_from: None,
+            painted_w: std::cell::Cell::new(0),
         }
     }
 
@@ -1337,24 +1398,65 @@ impl RenderObject for TextRender {
         // keeps its one-theme-per-item contract and no backend has to learn
         // about spans. `LayoutSpec::index` already maps a key to a *range* of
         // items, so several items for one node is the existing model.
+        self.painted_w.set(g.rect.w);
+        let shifts: Vec<i32> = rows.iter().map(|r| start_shift(r, g.rect.w)).collect();
+        let shift_of = |i: usize| shifts.get(i).copied().unwrap_or(0);
+        let para_rtl = crate::render::bidi::base_rtl(&shaping.whole);
+        // A row's hanging indent stays where it is, left of its text, as
+        // `cell_of` and `byte_of` (through `row_bidi`) read it.
+        let indent_of = |i: usize| shaping.rows.get(i).map_or(0, |r| r.indent);
         if rows.iter().all(|r| r.iter().all(|f| f.theme.is_none())) {
             let lines: Vec<Rc<str>> = rows
                 .iter()
-                .map(|r| {
+                .enumerate()
+                .map(|(i, r)| {
                     // An elided row is more than one fragment even unstyled —
                     // the content and the mark — so this joins rather than
                     // taking the first.
-                    match r.len() {
+                    let line: Rc<str> = match r.len() {
                         0 => Rc::from(""),
                         1 => r[0].text.clone(),
                         _ => Rc::from(r.iter().map(|f| &*f.text).collect::<String>().as_str()),
+                    };
+                    // Right-to-left or mixed text goes out in visual order.
+                    if !para_rtl && !crate::render::bidi::has_rtl(&line) {
+                        return line;
+                    }
+                    let indent = indent_head(&line, indent_of(i));
+                    match crate::render::bidi::layout(
+                        &line,
+                        indent..line.len(),
+                        indent as u16,
+                        Some(para_rtl),
+                    ) {
+                        Some(l) => Rc::from(
+                            format!("{}{}", &line[..indent], l.glyphs(&line).concat()).as_str(),
+                        ),
+                        None => line,
                     }
                 })
                 .collect();
-            out.push(Draw::Lines(lines), g);
+            if shifts.iter().all(|&s| s == 0) {
+                out.push(Draw::Lines(lines), g);
+            } else {
+                // Start-aligned on the right, row by row.
+                for (i, line) in lines.into_iter().enumerate() {
+                    let w = crate::render::glyph::width(&line);
+                    if w == 0 {
+                        continue;
+                    }
+                    let rect = Rect::new(g.rect.x + shift_of(i), g.rect.y + i as i32, w, 1);
+                    out.push_at(Draw::Lines(vec![line]), rect, g.clip);
+                }
+            }
         } else {
             for (i, row) in rows.iter().enumerate() {
-                let mut x = g.rect.x;
+                let mut gi = g;
+                gi.rect.x += shift_of(i);
+                if paint_bidi_row(row, para_rtl, indent_of(i), gi, i, out) {
+                    continue;
+                }
+                let mut x = gi.rect.x;
                 for frag in row {
                     // Display cells, as layout measured and as every backend
                     // advances (`glyph`), so the next fragment starts where
@@ -1382,7 +1484,7 @@ impl RenderObject for TextRender {
         if let Some((bytes, theme)) = &self.props.selection {
             for (row, span) in selected_spans(&shaping.rows, &shaping.whole, bytes.clone()) {
                 let rect = Rect::new(
-                    g.rect.x + span.start as i32,
+                    g.rect.x + shift_of(row) + span.start as i32,
                     g.rect.y + row as i32,
                     span.end - span.start,
                     1,
@@ -1397,8 +1499,8 @@ impl RenderObject for TextRender {
         // wash could not say that: `selected_spans` yields the cells its bytes
         // are drawn in, and the end of a line is drawn nowhere.
         if let Some((byte, theme)) = &self.props.block_caret {
-            let (row, col) = cell_of(&shaping.rows, &shaping.whole, *byte);
-            let rect = Rect::new(g.rect.x + col as i32, g.rect.y + row as i32, 1, 1);
+            let (row, col) = caret_cell(&shaping.rows, &shaping.whole, *byte);
+            let rect = Rect::new(g.rect.x + shift_of(row) + col, g.rect.y + row as i32, 1, 1);
             out.push_themed(Draw::Wash, rect, g.clip, theme.clone());
         }
         // The caret is a byte of the run's own string, and this is where the
@@ -1406,8 +1508,8 @@ impl RenderObject for TextRender {
         // and a column is the point of stating it in bytes: only the shaping
         // above knows which row a byte landed on.
         if let Some(byte) = self.props.cursor {
-            let (row, col) = cell_of(&shaping.rows, &shaping.whole, byte);
-            let at = Point::new(g.rect.x + col as i32, g.rect.y + row as i32);
+            let (row, col) = caret_cell(&shaping.rows, &shaping.whole, byte);
+            let at = Point::new(g.rect.x + shift_of(row) + col, g.rect.y + row as i32);
             // A caret the window is not showing is not on screen. Wrapped text
             // is routinely taller than the rect it is scrolled inside, and a
             // terminal has one cursor — placing it on a clipped row would put
@@ -1461,11 +1563,17 @@ impl RenderObject for TextRender {
         if local.x < 0 || local.y < 0 {
             return None;
         }
+        let shift = self
+            .shaped
+            .frags
+            .get(local.y as usize)
+            .map(|r| start_shift(r, self.painted_w.get()))
+            .unwrap_or(0);
         byte_of(
             &self.shaped.rows,
             &self.shaped.whole,
             local.y as usize,
-            local.x,
+            local.x - shift,
         )
     }
 
@@ -2656,4 +2764,87 @@ mod byte_mapping_tests {
         assert_eq!(byte_of(&rows, "ab", 1, 0), None);
         assert_eq!(cell_of(&[], "", 0), (0, 0), "and none above the first");
     }
+}
+
+/// The leading `indent` bytes of a painted row when they are the hanging
+/// indent's spaces (else none: an elided row, say, is not cut there).
+fn indent_head(text: &str, indent: usize) -> usize {
+    if indent <= text.len() && text.as_bytes()[..indent].iter().all(|&b| b == b' ') {
+        indent
+    } else {
+        0
+    }
+}
+
+/// Paint one row of styled fragments in visual order, when its text needs
+/// reordering. Consecutive clusters of the same fragment that stay next to
+/// each other on screen go out as one item. `false`: nothing to reorder,
+/// the caller paints the row as usual.
+fn paint_bidi_row(
+    row: &[Frag],
+    para_rtl: bool,
+    indent: usize,
+    g: Geom,
+    i: usize,
+    out: &mut DrawList,
+) -> bool {
+    use crate::render::bidi;
+    // Nothing to reorder, decided before anything is allocated.
+    if row.is_empty() || (!para_rtl && !row.iter().any(|f| bidi::has_rtl(&f.text))) {
+        return false;
+    }
+    let text: String = row.iter().map(|f| &*f.text).collect();
+    // The hanging indent stays on the left, as the caret reads it.
+    let indent = indent_head(&text, indent);
+    let Some(layout) = bidi::layout(&text, indent..text.len(), indent as u16, Some(para_rtl))
+    else {
+        return false;
+    };
+    // Which fragment each byte belongs to.
+    let mut frag_end: Vec<usize> = Vec::with_capacity(row.len());
+    let mut at = 0usize;
+    for f in row {
+        at += f.text.len();
+        frag_end.push(at);
+    }
+    let frag_of = |b: usize| {
+        frag_end
+            .iter()
+            .position(|&e| b < e)
+            .unwrap_or(row.len() - 1)
+    };
+    let mut pending: Option<(usize, u16, String, u16)> = None; // (frag, col, text, width)
+    let flush = |p: Option<(usize, u16, String, u16)>, out: &mut DrawList| {
+        if let Some((fi, col, s, w)) = p {
+            if w == 0 {
+                return;
+            }
+            let rect = Rect::new(g.rect.x + col as i32, g.rect.y + i as i32, w, 1);
+            let draw = Draw::Lines(vec![Rc::from(s.as_str())]);
+            match &row[fi].theme {
+                Some(t) => out.push_themed(draw, rect, g.clip, t.clone()),
+                None => out.push_at(draw, rect, g.clip),
+            }
+        }
+    };
+    if indent > 0 {
+        pending = Some((frag_of(0), 0, text[..indent].to_string(), indent as u16));
+    }
+    let glyphs = layout.glyphs(&text);
+    for (c, glyph) in layout.cells.iter().zip(glyphs) {
+        let fi = frag_of(c.bytes.start);
+        let glyph = glyph.into_owned();
+        match &mut pending {
+            Some((pf, pcol, ps, pw)) if *pf == fi && *pcol + *pw == c.col => {
+                ps.push_str(&glyph);
+                *pw += c.width;
+            }
+            _ => {
+                flush(pending.take(), out);
+                pending = Some((fi, c.col, glyph, c.width));
+            }
+        }
+    }
+    flush(pending.take(), out);
+    true
 }

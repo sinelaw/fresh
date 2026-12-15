@@ -1,4 +1,21 @@
 {
+  "ar": {
+    "cmd.project_setup": "Clangd: إعداد المشروع",
+    "cmd.project_setup_desc": "تحليل جاهزية clangd لمشروع C/C++ (compile_commands.json، .clangd)",
+    "cmd.switch_source_header": "Clangd: التبديل بين المصدر والرأس",
+    "cmd.switch_source_header_desc": "الانتقال إلى ملف الرأس أو المصدر المقابل باستخدام clangd",
+    "cmd.open_project_config": "Clangd: فتح تكوين المشروع",
+    "cmd.open_project_config_desc": "فتح أقرب ملف .clangd",
+    "status.plugin_loaded": "تم تحميل المكوِّن الإضافي لدعم Clangd (أوامر التبديل إلى الرأس والتكوين)",
+    "status.no_active_file": "Clangd: لا يوجد ملف نشط للتبديل",
+    "status.unsupported_file_type": "Clangd: نوع ملف غير مدعوم للتبديل إلى الرأس",
+    "status.opened_corresponding_file": "Clangd: تم فتح الملف المقابل",
+    "status.no_matching_found": "Clangd: لم يتم العثور على رأس أو مصدر مطابق",
+    "status.switch_failed": "تعذّر تبديل Clangd بين المصدر والرأس: %{error}",
+    "status.opened_config": "تم فتح تكوين .clangd",
+    "status.config_not_found": "تعذّر العثور على تكوين .clangd في مساحة العمل",
+    "status.file_status": "حالة ملف Clangd: %{status}"
+  },
   "bg": {
     "cmd.project_setup": "Clangd: Настройка на проекта",
     "cmd.project_setup_desc": "Анализиране на готовността на C/C++ clangd (compile_commands.json, .clangd)",
@@ -100,6 +117,23 @@
     "status.opened_config": "Configuration .clangd ouverte",
     "status.config_not_found": "Impossible de trouver la configuration .clangd dans l'espace de travail",
     "status.file_status": "Statut du fichier Clangd: %{status}"
+  },
+  "he": {
+    "cmd.project_setup": "Clangd: הגדרת הפרויקט",
+    "cmd.project_setup_desc": "ניתוח המוכנות של clangd לפרויקט C/C++ (compile_commands.json, .clangd)",
+    "cmd.switch_source_header": "Clangd: מעבר בין מקור לכותרת",
+    "cmd.switch_source_header_desc": "קפיצה לזוג קובץ הכותרת/המקור באמצעות clangd",
+    "cmd.open_project_config": "Clangd: פתיחת תצורת הפרויקט",
+    "cmd.open_project_config_desc": "פתיחת קובץ ה-.clangd הקרוב ביותר",
+    "status.plugin_loaded": "תוסף התמיכה ב-Clangd נטען (פקודות מעבר לכותרת ותצורה)",
+    "status.no_active_file": "Clangd: אין קובץ פעיל למעבר",
+    "status.unsupported_file_type": "Clangd: סוג הקובץ אינו נתמך במעבר לכותרת",
+    "status.opened_corresponding_file": "Clangd: הקובץ התואם נפתח",
+    "status.no_matching_found": "Clangd: לא נמצא קובץ כותרת/מקור תואם",
+    "status.switch_failed": "המעבר בין מקור לכותרת ב-Clangd נכשל: %{error}",
+    "status.opened_config": "תצורת ה-.clangd נפתחה",
+    "status.config_not_found": "לא נמצאה תצורת .clangd בסביבת העבודה",
+    "status.file_status": "מצב הקובץ ב-Clangd: %{status}"
   },
   "it": {
     "cmd.project_setup": "Clangd: Configurazione progetto",

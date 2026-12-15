@@ -428,7 +428,7 @@ fn do_action(
             let forward = matches!(action, Action::CompositeNextHunk);
             out.no_hunk = !composite_nav::jump_hunk(composite, view, forward, size.viewport_height);
         }
-        a => match composite_nav::apply_action(composite, view, a, lines, size)? {
+        a => match composite_nav::apply_action(composite, view, a, lines, size, false)? {
             Handled::Moved => {}
             Handled::Copied(text) => out.copied = text,
         },

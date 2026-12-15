@@ -488,6 +488,12 @@ pub struct Ui<M> {
         crate::render::object::RenderId,
         crate::render::object::RenderId,
     )>,
+    /// The UI direction the last arrange walk placed children for
+    /// (`render::bidi::ui_rtl`); a change re-places every node.
+    pub(crate) arranged_rtl: bool,
+    /// Set for one walk when the direction changed: no node may keep the
+    /// rectangle it had.
+    pub(crate) force_arrange: bool,
     pub(crate) spec: LayoutSpec,
 
     /// Pointer state.
@@ -580,6 +586,8 @@ impl<M: 'static> Ui<M> {
             layout_dirty: Vec::new(),
             host_anchors: std::collections::HashMap::new(),
             pending_layers: Vec::new(),
+            arranged_rtl: false,
+            force_arrange: false,
             spec: LayoutSpec::default(),
             hover: Vec::new(),
             pointer: None,

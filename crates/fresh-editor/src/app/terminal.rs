@@ -2945,6 +2945,26 @@ impl Window {
             images_to_screen,
             terminal_bg.bg,
         );
+        // The cursor names a logical cell; on a row drawn reordered it is
+        // shown where that cell went.
+        let cursor_pos = match content.get(cursor_pos.1 as usize) {
+            Some(row)
+                if fresh_core::bidi::enabled()
+                    && row.iter().any(|c| fresh_core::bidi::char_is_rtl(c.c)) =>
+            {
+                let glyphs: Vec<String> =
+                    row.iter().map(|c| format!("{}{}", c.c, c.marks)).collect();
+                let units: Vec<&str> = glyphs.iter().map(|s| s.as_str()).collect();
+                match fresh_core::bidi::reorder_units(&units, false) {
+                    Some(v) => match v.order.iter().position(|&l| l == cursor_pos.0 as usize) {
+                        Some(vis) => (vis as u16, cursor_pos.1),
+                        None => cursor_pos,
+                    },
+                    None => cursor_pos,
+                }
+            }
+            _ => cursor_pos,
+        };
         let inside = cursor_pos.0 < content_rect.width && cursor_pos.1 < content_rect.height;
         (cursor_shown && inside).then_some(cursor_pos)
     }
@@ -3119,12 +3139,38 @@ pub mod render {
 
             let y = area.y + row_idx as u16;
 
-            for (col_idx, cell) in row.iter().enumerate() {
-                if col_idx as u16 >= area.width {
+            // The outer terminal is told not to reorder (explicit bidi mode,
+            // see `terminal_modes`), so the pane does what an implicit-mode
+            // terminal would: each row is a left-to-right paragraph whose
+            // right-to-left runs are drawn reversed (and mirrored). The
+            // program still sees, and the cursor still names, logical cells.
+            // Pre-scan so a row with no right-to-left text (nearly all of
+            // them) costs no allocation.
+            let visual = if fresh_core::bidi::enabled()
+                && row.iter().any(|c| fresh_core::bidi::char_is_rtl(c.c))
+            {
+                let glyphs: Vec<String> =
+                    row.iter().map(|c| format!("{}{}", c.c, c.marks)).collect();
+                let units: Vec<&str> = glyphs.iter().map(|s| s.as_str()).collect();
+                fresh_core::bidi::reorder_units(&units, false)
+                    .map(|v| (v, fresh_core::arabic_shaping::shape_units(&units)))
+            } else {
+                None
+            };
+
+            for vis_idx in 0..row.len() {
+                let col_idx = visual.as_ref().map_or(vis_idx, |(v, _)| v.order[vis_idx]);
+                let cell = &row[col_idx];
+                let rtl_cell = visual.as_ref().is_some_and(|(v, _)| v.is_rtl_at(col_idx));
+                let shaped = visual
+                    .as_ref()
+                    .and_then(|(_, s)| s.as_ref())
+                    .map(|s| s[col_idx].as_str());
+                if vis_idx as u16 >= area.width {
                     break;
                 }
 
-                let x = area.x + col_idx as u16;
+                let x = area.x + vis_idx as u16;
 
                 // Build style from cell attributes. A cell without a color of
                 // its own takes the theme's default — with that key's text
@@ -3171,7 +3217,25 @@ pub mod render {
                     style = style.add_modifier(Modifier::REVERSED);
                 }
 
-                buf.set_string(x, y, cell.c.to_string(), style);
+                let ch = if rtl_cell {
+                    fresh_core::bidi::mirror(cell.c)
+                } else {
+                    cell.c
+                };
+                // The cell's combining marks (niqqud, harakat) go out with
+                // its base character, as one grapheme in one cell.
+                if let Some(s) = shaped {
+                    let s = if rtl_cell {
+                        fresh_core::bidi::mirror_str(s)
+                    } else {
+                        s.to_string()
+                    };
+                    buf.set_string(x, y, s, style);
+                } else if cell.marks.is_empty() {
+                    buf.set_string(x, y, ch.to_string(), style);
+                } else {
+                    buf.set_string(x, y, format!("{ch}{}", cell.marks), style);
+                }
             }
         }
     }

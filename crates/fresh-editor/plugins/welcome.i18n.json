@@ -1,4 +1,22 @@
 {
+  "ar": {
+    "cmd.open_help": "عرض المكونات الإضافية: فتح المساعدة",
+    "cmd.open_help_desc": "فتح صفحة مساعدة المحرر (يستخدم إجراءً مضمَّنًا)",
+    "cmd.save_file": "عرض المكونات الإضافية: حفظ الملف",
+    "cmd.save_file_desc": "حفظ الملف الحالي (يستخدم إجراءً مضمَّنًا)",
+    "cmd.say_hello": "عرض المكونات الإضافية: إلقاء التحية",
+    "cmd.say_hello_desc": "إدراج تحية ودية في المخزن المؤقت",
+    "cmd.insert_time": "عرض المكونات الإضافية: إدراج الوقت",
+    "cmd.insert_time_desc": "إدراج الوقت الحالي في موضع المؤشر",
+    "cmd.insert_comment": "عرض المكونات الإضافية: إدراج تعليق",
+    "cmd.insert_comment_desc": "إدراج تعليق نموذجي في موضع المؤشر",
+    "status.loaded": "المكونات الإضافية تعمل! تم تحميل مكوِّن الترحيب الإضافي بنجاح!",
+    "status.greeting_inserted": "تم إدراج التحية في موضع المؤشر",
+    "status.time_inserted": "تم إدراج الوقت في موضع المؤشر",
+    "status.comment_inserted": "تم إدراج التعليق بواسطة المكوِّن الإضافي",
+    "text.greeting": "مرحبًا من TypeScript! نظام المكونات الإضافية يعمل!",
+    "text.comment": "// تم إدراج هذا التعليق بواسطة مكوِّن إضافي مكتوب بلغة TypeScript!"
+  },
   "bg": {
     "cmd.open_help": "Демо на плъгин: Отваряне на Помощ",
     "cmd.open_help_desc": "Отваряне на помощна страница на редактора (използва вградена акция)",
@@ -106,6 +124,24 @@
     "status.comment_inserted": "Commentaire insere par le plugin",
     "text.greeting": "Bonjour depuis TypeScript! Le systeme de plugins fonctionne!",
     "text.comment": "// Ce commentaire a ete insere par un plugin TypeScript!"
+  },
+  "he": {
+    "cmd.open_help": "הדגמת תוסף: פתיחת העזרה",
+    "cmd.open_help_desc": "פתיחת דף העזרה של העורך (באמצעות פעולה מובנית)",
+    "cmd.save_file": "הדגמת תוסף: שמירת הקובץ",
+    "cmd.save_file_desc": "שמירת הקובץ הנוכחי (באמצעות פעולה מובנית)",
+    "cmd.say_hello": "הדגמת תוסף: אמירת שלום",
+    "cmd.say_hello_desc": "הוספת ברכה ידידותית לחוצץ",
+    "cmd.insert_time": "הדגמת תוסף: הוספת השעה",
+    "cmd.insert_time_desc": "הוספת השעה הנוכחית במיקום הסמן",
+    "cmd.insert_comment": "הדגמת תוסף: הוספת הערה",
+    "cmd.insert_comment_desc": "הוספת הערה לדוגמה במיקום הסמן",
+    "status.loaded": "התוספים עובדים! התוסף Welcome נטען בהצלחה!",
+    "status.greeting_inserted": "נוספה ברכה במיקום הסמן",
+    "status.time_inserted": "נוספה השעה במיקום הסמן",
+    "status.comment_inserted": "התוסף הוסיף הערה",
+    "text.greeting": "שלום מ-TypeScript! מערכת התוספים עובדת!",
+    "text.comment": "// ההערה הזו נוספה על ידי תוסף TypeScript!"
   },
   "it": {
     "cmd.open_help": "Demo plugin: Apri aiuto",

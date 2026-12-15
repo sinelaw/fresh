@@ -41,6 +41,24 @@ pub(crate) fn adjust_content_rect_for_compose(
     content_rect
 }
 
+/// Screen column `col` as a column of the pane's rows (gutter first): right
+/// to left the gutter is drawn on the right, and the row mappings speak the
+/// gutter-first layout.
+pub(crate) fn logical_content_col(
+    col: u16,
+    content_rect: Rect,
+    gutter_width: u16,
+    compose_width: Option<u16>,
+) -> u16 {
+    let rect = rows_rect(content_rect, gutter_width, compose_width);
+    let content_col = col.saturating_sub(rect.x);
+    if crate::view::ui::split_rendering::rtl_gutter(gutter_width as usize) {
+        crate::view::ui::split_rendering::gutter_logical_col(content_col, rect.width, gutter_width)
+    } else {
+        content_col
+    }
+}
+
 /// The rectangle a pane's rows are drawn in, gutter first: the content
 /// rectangle, centered on its paper in compose mode
 /// ([`adjust_content_rect_for_compose`]).
@@ -135,10 +153,8 @@ pub(crate) fn screen_to_buffer_position_with_overshoot(
     allow_gutter_click: bool,
     compose_width: Option<u16>,
 ) -> Option<ClickTarget> {
+    let content_col = logical_content_col(col, content_rect, gutter_width, compose_width);
     let content_rect = rows_rect(content_rect, gutter_width, compose_width);
-
-    // Calculate relative position in content area
-    let content_col = col.saturating_sub(content_rect.x);
     let content_row = row.saturating_sub(content_rect.y);
     // How far the pointer is *above* the first text row. `content_row`
     // saturates to 0 there, so this is the only record that the pointer

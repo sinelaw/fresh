@@ -391,6 +391,7 @@ impl Backend for CaptureBackend {
 pub fn terminal_setup_sequences(
     mouse_hover_enabled: bool,
     keyboard: &crate::services::terminal_modes::KeyboardConfig,
+    bidi: crate::services::terminal_modes::BidiSetup,
 ) -> Vec<u8> {
     use crate::services::terminal_modes::sequences as seq;
 
@@ -420,10 +421,14 @@ pub fn terminal_setup_sequences(
     buf.extend_from_slice(seq::ENABLE_SGR_MOUSE);
     // Enable focus events
     buf.extend_from_slice(seq::ENABLE_FOCUS_EVENTS);
+    // Bidi: the terminal shows cells as written where Fresh reorders them
+    buf.extend_from_slice(&bidi.enter());
     // Enable bracketed paste
     buf.extend_from_slice(seq::ENABLE_BRACKETED_PASTE);
-    // Ask the client's terminal its colors (its answers come with its input)
+    // Ask the client's terminal its colors and its name (its answers come
+    // with its input)
     buf.extend_from_slice(seq::QUERY_COLORS);
+    buf.extend_from_slice(seq::QUERY_TERMINAL_VERSION);
     // Hide cursor initially
     buf.extend_from_slice(seq::HIDE_CURSOR);
 
@@ -434,7 +439,7 @@ pub fn terminal_setup_sequences(
 ///
 /// Uses shared constants from `terminal_modes::sequences` to stay in sync
 /// with the cleanup in `TerminalModes::undo()` and `emergency_cleanup()`.
-pub fn terminal_teardown_sequences() -> Vec<u8> {
+pub fn terminal_teardown_sequences(bidi: crate::services::terminal_modes::BidiSetup) -> Vec<u8> {
     use crate::services::terminal_modes::sequences as seq;
 
     let mut buf = Vec::new();
@@ -443,6 +448,8 @@ pub fn terminal_teardown_sequences() -> Vec<u8> {
     buf.extend_from_slice(seq::SHOW_CURSOR);
     // Reset cursor style to default
     buf.extend_from_slice(seq::RESET_CURSOR_STYLE);
+    // Hand the terminal back its own bidi handling
+    buf.extend_from_slice(&bidi.leave());
     // Disable bracketed paste
     buf.extend_from_slice(seq::DISABLE_BRACKETED_PASTE);
     // Disable focus events
@@ -467,9 +474,18 @@ pub fn terminal_teardown_sequences() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::terminal_modes::KeyboardConfig;
+    use crate::config::BidiReordering;
+    use crate::services::terminal_modes::{BidiSetup, BidiTerminal, KeyboardConfig};
     use ratatui::buffer::Buffer;
     use ratatui::style::Style;
+
+    /// Fresh reorders, switching off `terminal`'s own reordering.
+    fn auto(terminal: BidiTerminal) -> BidiSetup {
+        BidiSetup {
+            reordering: BidiReordering::Auto,
+            terminal,
+        }
+    }
 
     #[test]
     fn test_size_tracks_dimensions() {
@@ -551,7 +567,8 @@ mod tests {
 
     #[test]
     fn test_setup_sequences_enable_features() {
-        let setup = terminal_setup_sequences(true, &KeyboardConfig::default());
+        let setup =
+            terminal_setup_sequences(true, &KeyboardConfig::default(), auto(BidiTerminal::Plain));
         let setup_str = String::from_utf8_lossy(&setup);
 
         // Alternate screen
@@ -562,17 +579,82 @@ mod tests {
         assert!(setup_str.contains("\x1b[?1004h"));
         // The terminal's colors, asked
         assert!(setup_str.contains("\x1b]10;?\x1b\\\x1b]11;?\x1b\\"));
+        // And its name (XTVERSION), which comes over SSH too
+        assert!(setup_str.contains("\x1b[>q"));
+    }
+
+    /// `editor.bidi_reordering`: `editor` sends only the standard request
+    /// even to Konsole; `terminal` sends nothing either way, leaving the
+    /// terminal's own reordering on.
+    #[test]
+    fn test_setup_follows_the_bidi_reordering_setting() {
+        let konsole = |reordering| BidiSetup {
+            reordering,
+            terminal: BidiTerminal::Konsole,
+        };
+        let setup = |b| {
+            String::from_utf8(terminal_setup_sequences(
+                true,
+                &KeyboardConfig::default(),
+                b,
+            ))
+            .unwrap()
+        };
+        let teardown = |b| String::from_utf8(terminal_teardown_sequences(b)).unwrap();
+
+        let editor = setup(konsole(BidiReordering::Editor));
+        assert!(editor.contains("\x1b[8l"));
+        assert!(!editor.contains("\x1b]50;"));
+        assert!(teardown(konsole(BidiReordering::Editor)).contains("\x1b[8h"));
+
+        let terminal = setup(konsole(BidiReordering::Terminal));
+        assert!(!terminal.contains("\x1b[8l") && !terminal.contains("\x1b]50;"));
+        let terminal = teardown(konsole(BidiReordering::Terminal));
+        assert!(!terminal.contains("\x1b[8h") && !terminal.contains("\x1b]50;"));
     }
 
     #[test]
     fn test_teardown_sequences_disable_features() {
-        let teardown = terminal_teardown_sequences();
+        let teardown = terminal_teardown_sequences(auto(BidiTerminal::Plain));
         let teardown_str = String::from_utf8_lossy(&teardown);
 
         // Leave alternate screen
         assert!(teardown_str.contains("\x1b[?1049l"));
         // Reset attributes
         assert!(teardown_str.contains("\x1b[0m"));
+    }
+
+    /// A client in mlterm or Konsole (from the environment it sent) gets the
+    /// terminal's own switch for its bidi in the setup, and it is turned
+    /// back on in the teardown.
+    #[test]
+    fn test_setup_turns_off_a_reordering_terminals_bidi() {
+        let setup = String::from_utf8(terminal_setup_sequences(
+            true,
+            &KeyboardConfig::default(),
+            auto(BidiTerminal::Konsole),
+        ))
+        .unwrap();
+        assert!(setup.contains("\x1b[8l"));
+        assert!(setup.contains("\x1b]50;BidiRenderingEnabled=false\x07"));
+        let teardown =
+            String::from_utf8(terminal_teardown_sequences(auto(BidiTerminal::Konsole))).unwrap();
+        assert!(teardown.contains("\x1b]50;BidiRenderingEnabled=true\x07"));
+
+        let setup = String::from_utf8(terminal_setup_sequences(
+            true,
+            &KeyboardConfig::default(),
+            auto(BidiTerminal::Mlterm),
+        ))
+        .unwrap();
+        assert!(setup.contains("\x1b]5379;use_ctl=false\x07"));
+        let plain = String::from_utf8(terminal_setup_sequences(
+            true,
+            &KeyboardConfig::default(),
+            auto(BidiTerminal::Plain),
+        ))
+        .unwrap();
+        assert!(!plain.contains("\x1b]50;") && !plain.contains("\x1b]5379;"));
     }
 
     /// Issue #3618: an attached client gets the same keyboard enhancement
@@ -586,12 +668,18 @@ mod tests {
             report_alternate_keys: true,
             report_all_keys_as_escape_codes: false,
         };
-        let setup = String::from_utf8(terminal_setup_sequences(true, &keyboard)).unwrap();
+        let setup = String::from_utf8(terminal_setup_sequences(
+            true,
+            &keyboard,
+            auto(BidiTerminal::Plain),
+        ))
+        .unwrap();
         let alt = setup.find("\x1b[?1049h").unwrap();
         let push = setup.find("\x1b[>5u").expect("keyboard flags pushed");
         assert!(alt < push, "push must follow entering the alternate screen");
 
-        let teardown = String::from_utf8(terminal_teardown_sequences()).unwrap();
+        let teardown =
+            String::from_utf8(terminal_teardown_sequences(auto(BidiTerminal::Plain))).unwrap();
         let pop = teardown.find("\x1b[<1u").expect("keyboard flags popped");
         assert!(pop < teardown.find("\x1b[?1049l").unwrap());
     }
@@ -604,8 +692,14 @@ mod tests {
             report_alternate_keys: false,
             report_all_keys_as_escape_codes: false,
         };
-        let setup = String::from_utf8(terminal_setup_sequences(true, &keyboard)).unwrap();
-        assert!(!setup.contains("\x1b[>"));
+        let setup = String::from_utf8(terminal_setup_sequences(
+            true,
+            &keyboard,
+            auto(BidiTerminal::Plain),
+        ))
+        .unwrap();
+        // (`CSI > q` is the XTVERSION question, not a push.)
+        assert!(!setup.replace("\x1b[>q", "").contains("\x1b[>"));
     }
 
     /// A cell's underline color reaches the client (a kitty graphics

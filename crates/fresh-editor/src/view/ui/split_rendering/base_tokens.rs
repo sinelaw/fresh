@@ -234,6 +234,19 @@ fn emit_line_text(
                         style: None,
                     });
                 }
+                // Bidi controls reorder text without being seen (the "Trojan
+                // Source" attack): drawn as a named marker instead, which
+                // also stops them from reordering what is displayed.
+                _ if fresh_core::bidi::marker_name(ch).is_some() => {
+                    tokens.push(ViewTokenWire {
+                        source_offset,
+                        kind: ViewTokenWireKind::Marker(format!(
+                            "<{}>",
+                            fresh_core::bidi::marker_name(ch).unwrap_or("?")
+                        )),
+                        style: None,
+                    });
+                }
                 _ => {
                     if let Some(last) = tokens.last_mut() {
                         if let ViewTokenWireKind::Text(ref mut s) = last.kind {

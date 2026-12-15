@@ -144,6 +144,17 @@ pub enum Event {
     /// The terminal's primary device attributes (`CSI ? Ps ; … c`, answering
     /// `CSI c`): its class, then the features it has (`4`: sixel graphics).
     DeviceAttributes(Vec<u16>),
+    /// The terminal's name and version (`DCS > | text ST`, answering
+    /// XTVERSION, `CSI > q`), such as `kitty(0.32.2)` or `Konsole 23.08.5`.
+    /// It comes over SSH, where the terminal's environment does not.
+    TerminalVersion(String),
+}
+
+/// The text of an XTVERSION answer's body (`>|kitty(0.32.2)`), if it is one.
+fn parse_xtversion(body: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(body.strip_prefix(b">|")?).ok()?;
+    let text = text.trim();
+    (!text.is_empty() && !text.chars().any(char::is_control)).then(|| text.to_string())
 }
 
 /// A kitty graphics protocol answer: to the image (or query) `id`, `ok` or
@@ -231,7 +242,10 @@ impl Event {
             Event::Mouse(mouse) => C::Mouse(mouse),
             Event::Paste(text) => C::Paste(text),
             Event::Resize(w, h) => C::Resize(w, h),
-            Event::Color(_) | Event::KittyGraphics(_) | Event::DeviceAttributes(_) => return None,
+            Event::Color(_)
+            | Event::KittyGraphics(_)
+            | Event::DeviceAttributes(_)
+            | Event::TerminalVersion(_) => return None,
         })
     }
 }
@@ -392,6 +406,9 @@ pub struct InputParser {
     /// Likewise the body of an APC string, while it may still be a
     /// [`KittyGraphicsReply`].
     apc: Option<Vec<u8>>,
+    /// Likewise the body of a DCS string, while it may still be the answer
+    /// to XTVERSION.
+    dcs: Option<Vec<u8>>,
 }
 
 impl Default for InputParser {
@@ -410,6 +427,7 @@ impl InputParser {
             carried: None,
             osc: None,
             apc: None,
+            dcs: None,
         }
     }
 
@@ -624,6 +642,8 @@ impl InputParser {
                 self.osc = (byte == b']').then(Vec::new);
                 // An APC's too: the answer to a kitty graphics query.
                 self.apc = (byte == b'_').then(Vec::new);
+                // A DCS's too: the terminal's name (XTVERSION).
+                self.dcs = (byte == b'P').then(Vec::new);
                 self.state = State::StringSeq {
                     saw_esc: false,
                     pending_alt: Some(byte),
@@ -856,6 +876,7 @@ impl InputParser {
                 // byte as the disambiguator.
                 self.osc = None;
                 self.apc = None;
+                self.dcs = None;
                 self.state = State::Escape;
                 false
             }
@@ -891,6 +912,13 @@ impl InputParser {
                             self.apc = None;
                         }
                     }
+                    if let Some(body) = &mut self.dcs {
+                        if body.len() < MAX_OSC_KEPT {
+                            body.push(byte);
+                        } else {
+                            self.dcs = None;
+                        }
+                    }
                     self.state = State::StringSeq {
                         saw_esc: false,
                         pending_alt: None,
@@ -913,6 +941,9 @@ impl InputParser {
             .and_then(|body| KittyGraphicsReply::parse(&body))
         {
             out.push(Event::KittyGraphics(reply));
+        }
+        if let Some(version) = self.dcs.take().and_then(|body| parse_xtversion(&body)) {
+            out.push(Event::TerminalVersion(version));
         }
     }
 
@@ -1161,6 +1192,13 @@ impl InputParser {
                 // layout can hide the character the user thinks they pressed.
                 // Carry that character alongside so the keymap can consider it.
                 layout_char = hidden_layout_char(key_field, code, modifiers);
+            }
+            // A shortcut typed on a non-Latin layout (Ctrl+ש on Hebrew,
+            // Ctrl+ش on Arabic) arrives as the letter it types; the kitty
+            // base-layout field (`unicode:shifted:base`) names the key on a
+            // US layout, which is what bindings are written against.
+            if layout_char.is_none() {
+                layout_char = base_layout_char(key_field, code, modifiers);
             }
             out.push(Event::Key(KeyPress::with_layout_char(
                 KeyEvent::new_with_kind(code, modifiers, kind),
@@ -1456,6 +1494,23 @@ fn hidden_layout_char(key_field: &str, code: KeyCode, modifiers: KeyModifiers) -
         }
         _ => None,
     }
+}
+
+/// The US-layout key a non-Latin letter's chord was typed on, from the kitty
+/// base-layout sub-parameter, for a Ctrl or Alt chord only (plain typing is
+/// text, not a shortcut).
+fn base_layout_char(key_field: &str, code: KeyCode, modifiers: KeyModifiers) -> Option<char> {
+    if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        return None;
+    }
+    let KeyCode::Char(c) = code else {
+        return None;
+    };
+    if c.is_ascii() {
+        return None;
+    }
+    let base: u32 = key_field.split(':').nth(2)?.parse().ok()?;
+    char::from_u32(base).filter(|b| b.is_ascii_graphic())
 }
 
 /// The shifted codepoint of a kitty `unicode:shifted:base` key field, if the

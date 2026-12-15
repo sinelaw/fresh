@@ -188,6 +188,13 @@ impl PaneView {
     /// The visual column of `byte_pos` within its row.
     pub fn byte_to_visual_column(&self, byte_pos: usize) -> Option<usize> {
         let row = self.rows.get(self.find_visual_row(byte_pos)?)?;
+        // An exact hit first, anywhere on the row: bidi rows are in visual
+        // order, so the bytes do not rise left to right.
+        for (visual_col, &char_idx) in row.visual_to_char.iter().enumerate() {
+            if row.char_source_bytes.get(char_idx).and_then(|b| *b) == Some(byte_pos) {
+                return Some(visual_col);
+            }
+        }
         for (visual_col, &char_idx) in row.visual_to_char.iter().enumerate() {
             if let Some(source_byte) = row.char_source_bytes.get(char_idx).and_then(|b| *b) {
                 if source_byte == byte_pos {

@@ -109,7 +109,18 @@ impl Editor {
         // lay the tree out from the facts first (`shell_description_stale`).
         self.shell_description_stale = true;
 
-        // Record action to macro if recording
+        // Bidi: in a right-to-left paragraph the arrow keys move the other
+        // way through the text — Left is forward, Right is back — so they
+        // still move the caret in the direction of the arrow on screen.
+        // Only the arrow keys: what any other source asks for is logical.
+        let action = if self.bidi_arrow_key {
+            self.bidi_swap_horizontal(action)
+        } else {
+            action
+        };
+
+        // Record action to macro if recording (as it runs, so a replay
+        // moves the same way through the text).
         self.record_macro_action(&action);
 
         // Reset dabbrev cycling session on any non-dabbrev action.
@@ -650,6 +661,73 @@ impl Editor {
             }
             Action::OpenTerminalInDock => {
                 self.handle_open_terminal_in_dock()?;
+            }
+            Action::BidiCycleParagraphDirection => {
+                let mode = fresh_core::bidi::paragraph_mode().next();
+                fresh_core::bidi::set_paragraph_mode(mode);
+                self.set_status_message(
+                    t!("status.bidi_paragraph_direction", mode = mode.name()).to_string(),
+                );
+            }
+            Action::BidiToggleUiDirection => {
+                let on = !fresh_core::bidi::ui_rtl();
+                crate::i18n::set_ui_rtl(on);
+                self.set_status_message(
+                    t!(
+                        "status.bidi_ui_direction",
+                        dir = if on { "rtl" } else { "ltr" }
+                    )
+                    .to_string(),
+                );
+            }
+            Action::BidiToggleControlMarkers => {
+                let on = !fresh_core::bidi::show_controls();
+                fresh_core::bidi::set_show_controls(on);
+                self.set_status_message(
+                    t!(
+                        "status.bidi_control_markers",
+                        state = if on { "on" } else { "off" }
+                    )
+                    .to_string(),
+                );
+            }
+            Action::BidiToggle => {
+                // For this session only: hands reordering to the terminal,
+                // or takes it back as the setting says (`auto` if the
+                // setting is the terminal).
+                use crate::config::BidiReordering;
+                let next = if crate::services::terminal_modes::bidi_reordering()
+                    == BidiReordering::Terminal
+                {
+                    match self.config.editor.bidi_reordering {
+                        BidiReordering::Terminal => BidiReordering::Auto,
+                        setting => setting,
+                    }
+                } else {
+                    BidiReordering::Terminal
+                };
+                self.set_bidi_reordering(next);
+                let on = next != BidiReordering::Terminal;
+                self.set_status_message(
+                    t!("status.bidi_enabled", state = if on { "on" } else { "off" }).to_string(),
+                );
+            }
+            Action::BidiReorderAuto | Action::BidiReorderEditor | Action::BidiReorderTerminal => {
+                use crate::config::BidiReordering;
+                let (reordering, label) = match action {
+                    Action::BidiReorderAuto => (BidiReordering::Auto, t!("menu.view.bidi_auto")),
+                    Action::BidiReorderEditor => {
+                        (BidiReordering::Editor, t!("menu.view.bidi_editor"))
+                    }
+                    _ => (BidiReordering::Terminal, t!("menu.view.bidi_terminal")),
+                };
+                self.config_mut().editor.bidi_reordering = reordering;
+                self.sync_windows_config();
+                self.persist_config_change(crate::config_keys::EDITOR_BIDI_REORDERING, reordering);
+                self.set_bidi_reordering(reordering);
+                self.set_status_message(
+                    t!("status.bidi_reordering", mode = label.to_string()).to_string(),
+                );
             }
             Action::ToggleLineWrap => {
                 let new_value = !self.config.editor.line_wrap;
@@ -2194,4 +2272,65 @@ pub(crate) fn prompt_action_key(action: &Action) -> Option<(KeyCode, KM)> {
         Action::PromptSelectWordRight => (KeyCode::Right, KM::CONTROL | KM::SHIFT),
         _ => return None,
     })
+}
+
+impl Editor {
+    /// Whether the active buffer's primary cursor sits in a right-to-left
+    /// paragraph (its logical line, under the current paragraph mode).
+    pub(crate) fn bidi_cursor_paragraph_rtl(&self) -> bool {
+        use crate::view::folding::indent_folding;
+        if !fresh_core::bidi::enabled() {
+            return false;
+        }
+        // A side-by-side diff swaps on its own pane's line
+        // (`composite_nav::apply_action`); its buffer here is a placeholder.
+        if self
+            .active_window()
+            .is_composite_buffer(self.active_buffer())
+        {
+            return false;
+        }
+        let state = self.active_state();
+        let pos = self.active_cursors().primary().position;
+        let start = indent_folding::line_start_byte_or_floor(&state.buffer, pos);
+        let end = indent_folding::line_end_byte_or_ceiling(&state.buffer, pos);
+        let end = end.min(start.saturating_add(4096));
+        let bytes = state.buffer.slice_bytes(start..end);
+        let text = String::from_utf8_lossy(&bytes);
+        fresh_core::bidi::line_is_rtl(&text, fresh_core::bidi::paragraph_mode())
+    }
+
+    /// Swap a horizontal caret motion for its mirror when the caret is in a
+    /// right-to-left paragraph. Other actions pass through.
+    fn bidi_swap_horizontal(
+        &self,
+        action: crate::input::keybindings::Action,
+    ) -> crate::input::keybindings::Action {
+        use crate::input::keybindings::Action as A;
+        let swapped = match action {
+            A::MoveLeft => A::MoveRight,
+            A::MoveRight => A::MoveLeft,
+            // A word step back pairs with the keymap's step forward, which
+            // the default and macOS keymaps bind to "word end" (Ctrl+Right).
+            A::MoveWordLeft => A::MoveWordEnd,
+            A::MoveWordRight | A::MoveWordEnd => A::MoveWordLeft,
+            A::MoveLeftInLine => A::MoveRightInLine,
+            A::MoveRightInLine => A::MoveLeftInLine,
+            A::SelectLeft => A::SelectRight,
+            A::SelectRight => A::SelectLeft,
+            A::SelectWordLeft => A::SelectWordEnd,
+            A::SelectWordRight | A::SelectWordEnd => A::SelectWordLeft,
+            A::BlockSelectLeft => A::BlockSelectRight,
+            A::BlockSelectRight => A::BlockSelectLeft,
+            // The explorer tree in a right-to-left UI opens toward the left.
+            A::FileExplorerExpand if fresh_core::bidi::ui_rtl() => return A::FileExplorerCollapse,
+            A::FileExplorerCollapse if fresh_core::bidi::ui_rtl() => return A::FileExplorerExpand,
+            other => return other,
+        };
+        if self.bidi_cursor_paragraph_rtl() {
+            swapped
+        } else {
+            action
+        }
+    }
 }

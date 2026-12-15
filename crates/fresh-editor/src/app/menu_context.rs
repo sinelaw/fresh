@@ -143,6 +143,11 @@ impl Editor {
         // Keybinding map state
         let active_keymap: &str = &self.config.active_keybinding_map;
 
+        // Who reorders right-to-left text, as in effect (Bidi: Toggle
+        // changes it for the session only).
+        use crate::config::BidiReordering;
+        let bidi_reordering = crate::services::terminal_modes::bidi_reordering();
+
         // Apply all context values
         self.menu_state
             .context
@@ -157,6 +162,23 @@ impl Editor {
             .set(context_keys::KEYMAP_VSCODE, active_keymap == "vscode")
             .set(context_keys::KEYMAP_MACOS, active_keymap == "macos")
             .set(context_keys::KEYMAP_MACOS_GUI, active_keymap == "macos-gui")
+            .set(
+                context_keys::BIDI_REORDER_AUTO,
+                bidi_reordering == BidiReordering::Auto,
+            )
+            .set(
+                context_keys::BIDI_REORDER_EDITOR,
+                bidi_reordering == BidiReordering::Editor,
+            )
+            .set(
+                context_keys::BIDI_REORDER_TERMINAL,
+                bidi_reordering == BidiReordering::Terminal,
+            )
+            .set(context_keys::BIDI_RTL_UI, fresh_core::bidi::ui_rtl())
+            .set(
+                context_keys::BIDI_CONTROL_MARKERS,
+                fresh_core::bidi::show_controls(),
+            )
             .set(context_keys::LINE_NUMBERS, line_numbers)
             .set(context_keys::LINE_WRAP, line_wrap)
             .set(context_keys::PAGE_VIEW, page_view)

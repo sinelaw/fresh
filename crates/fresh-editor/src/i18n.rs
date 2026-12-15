@@ -39,6 +39,25 @@ pub fn init() {
     ensure_registered();
     let locale = fresh_i18n::detect_locale().unwrap_or_else(|| "en".to_string());
     fresh_i18n::set_locale(&locale);
+    apply_direction(&locale);
+}
+
+/// Lay the UI out right to left for a right-to-left language (Hebrew,
+/// Arabic, …), or left to right otherwise. `FRESH_UI_DIRECTION=rtl|ltr`
+/// overrides the locale.
+pub fn apply_direction(locale: &str) {
+    let rtl = match std::env::var("FRESH_UI_DIRECTION").ok().as_deref() {
+        Some("rtl") => true,
+        Some("ltr") => false,
+        _ => fresh_core::bidi::locale_is_rtl(locale),
+    };
+    set_ui_rtl(rtl);
+}
+
+/// Set the UI direction everywhere that reads it.
+pub fn set_ui_rtl(rtl: bool) {
+    fresh_core::bidi::set_ui_rtl(rtl);
+    fresh_ui::render::bidi::set_ui_rtl(rtl);
 }
 
 /// Initialize i18n with a specific locale from user configuration.
@@ -65,6 +84,7 @@ pub fn init_with_config(config_locale: Option<&str>) {
     };
 
     fresh_i18n::set_locale(&locale);
+    apply_direction(&locale);
 }
 
 /// Get the currently active locale.
@@ -80,6 +100,7 @@ pub fn current_locale() -> String {
 pub fn set_locale(locale: &str) {
     ensure_registered();
     fresh_i18n::set_locale(locale);
+    apply_direction(locale);
 }
 
 /// Get a list of all available locales.
@@ -97,12 +118,14 @@ pub fn available_locales() -> Vec<&'static str> {
 /// Returns None if the locale is not recognized.
 pub fn locale_display_name(locale: &str) -> Option<(&'static str, &'static str)> {
     match locale {
+        "ar" => Some(("Arabic", "العربية")),
         "bg" => Some(("Bulgarian", "Български")),
         "cs" => Some(("Czech", "Čeština")),
         "de" => Some(("German", "Deutsch")),
         "en" => Some(("English", "English")),
         "es" => Some(("Spanish", "Español")),
         "fr" => Some(("French", "Français")),
+        "he" => Some(("Hebrew", "עברית")),
         "it" => Some(("Italian", "Italiano")),
         "ja" => Some(("Japanese", "日本語")),
         "ko" => Some(("Korean", "한국어")),
@@ -173,6 +196,42 @@ mod tests {
         let (base, category) = key.rsplit_once('.')?;
         let is_category = ["zero", "one", "two", "few", "many", "other"].contains(&category);
         (is_category && keys.contains(&format!("{base}.other"))).then_some(base)
+    }
+
+    /// A command's name is its row's id in the command palette, so two commands
+    /// a locale names alike would put two rows with one id in the list (which
+    /// the prompt refuses). Every locale keeps the names English keeps apart:
+    /// the commands (`cmd.*`) and the actions the keybinding editor lists
+    /// (`action.*`).
+    #[test]
+    fn test_command_names_stay_distinct_in_every_locale() {
+        use std::collections::HashMap;
+        use std::fs;
+        use std::path::Path;
+
+        let locales_dir = Path::new(embedded::LOCALES_DIR);
+        for locale in available_locales() {
+            let content = fs::read_to_string(locales_dir.join(format!("{locale}.json")))
+                .unwrap_or_else(|_| panic!("Failed to read {locale}.json"));
+            let json: serde_json::Value = serde_json::from_str(&content)
+                .unwrap_or_else(|_| panic!("Failed to parse {locale}.json"));
+            let object = json.as_object().expect("a locale is an object");
+            for prefix in ["cmd.", "action."] {
+                let mut seen: HashMap<String, &str> = HashMap::new();
+                for (key, value) in object {
+                    let Some(rest) = key.strip_prefix(prefix) else {
+                        continue;
+                    };
+                    if rest.contains('.') || rest.ends_with("_desc") {
+                        continue;
+                    }
+                    let name = value.as_str().unwrap_or_default().trim().to_lowercase();
+                    if let Some(other) = seen.insert(name.clone(), key) {
+                        panic!("Locale '{locale}' names `{other}` and `{key}` alike: {name:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// Validate that all locale files have the same keys as the English locale.

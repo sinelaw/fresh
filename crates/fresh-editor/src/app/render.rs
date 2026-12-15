@@ -1689,16 +1689,18 @@ impl Editor {
         let view = self.active_window().pane_view(active)?;
         let (cx, cy) = view.caret?;
         let caret = (view.rect.x + cx, view.rect.y + cy);
-        // The word start's column, on the caret's row: as many cells left of
-        // the caret as the rows put between the two bytes.
-        let back = match (
+        // The word start's column, on the caret's row: as many cells from
+        // the caret as the rows put between the two bytes (to its right in
+        // right-to-left text).
+        let shift = match (
             view.byte_to_visual_column(primary),
             view.byte_to_visual_column(word_start),
         ) {
-            (Some(c), Some(w)) => c.saturating_sub(w) as u16,
+            (Some(c), Some(w)) => w as i64 - c as i64,
             _ => 0,
         };
-        Some((caret, (caret.0.saturating_sub(back), caret.1)))
+        let x = (caret.0 as i64 + shift).clamp(0, u16::MAX as i64) as u16;
+        Some((caret, (x, caret.1)))
     }
 
     /// How many popups the description carries, and how many of those are the

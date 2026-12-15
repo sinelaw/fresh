@@ -126,7 +126,22 @@ pub fn layout_reading(
     kb: &KeybindingResolver,
     context: KeyContext,
 ) -> Option<(KeyCode, KeyModifiers)> {
-    let layout_char = press.layout_char?;
+    let layout_char = match press.layout_char {
+        Some(c) => c,
+        // A Ctrl/Alt chord on a Hebrew or Arabic layout from a terminal that
+        // reports no base-layout key: the key's US-layout letter, from the
+        // standard layouts, so Ctrl+ש is Ctrl+A.
+        None if press
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            match press.code {
+                KeyCode::Char(c) if !c.is_ascii() => fresh_core::bidi::us_key_for(c)?,
+                _ => return None,
+            }
+        }
+        None => return None,
+    };
     // Shift is spent producing the character, so it is not part of the
     // chord built from it: the German `/` is `ctrl+/`, not `ctrl+shift+/`.
     let modifiers = press.modifiers - KeyModifiers::SHIFT;

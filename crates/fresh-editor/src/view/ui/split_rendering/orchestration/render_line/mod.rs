@@ -24,6 +24,7 @@ use trailing::{
     fill_eof_rows, render_implicit_trailing_line, EofGutter, PostRowAccumulator, PostRowContext,
 };
 
+pub(crate) mod bidi_row;
 mod cells;
 mod trailing;
 
@@ -633,6 +634,19 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
 
     let is_empty_buffer = state.buffer.is_empty();
 
+    // Base direction of each view row's paragraph (bidi).
+    let row_para_rtl = bidi_row::paragraph_directions(view_lines, |byte| {
+        use crate::view::folding::indent_folding;
+        let start = indent_folding::line_start_byte_or_floor(&state.buffer, byte);
+        let end = indent_folding::line_end_byte_or_ceiling(&state.buffer, byte);
+        let end = end.min(start.saturating_add(4096));
+        let bytes = state.buffer.slice_bytes(start..end);
+        fresh_core::bidi::line_is_rtl(
+            &String::from_utf8_lossy(&bytes),
+            fresh_core::bidi::paragraph_mode(),
+        )
+    });
+
     loop {
         // Get the current ViewLine from the pipeline
         let current_view_line_idx = view_iter_idx;
@@ -872,6 +886,11 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             })
         };
 
+        // Where the row's content starts in the span list and the view map:
+        // everything before is the gutter, which bidi leaves in place.
+        let content_span_start = line_spans.len();
+        let content_map_start = line_view_map.len();
+
         // Per-cell pass: walk the line's characters and emit styled spans
         let cells = render_line_cells(
             CellPassInput {
@@ -909,6 +928,57 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             &mut line_view_map,
         );
         let mut rendered_cols = cells.rendered_cols;
+
+        // Bidi: put the row's cells into visual order (and right-align an
+        // RTL paragraph). Runs before any caret is located, so the caret,
+        // the hit-test mapping and Up/Down all read the visual layout.
+        let para_rtl = row_para_rtl
+            .get(current_view_line_idx)
+            .copied()
+            .unwrap_or(false);
+        // The byte a caret at this row's logical end sits on: its newline's,
+        // or the buffer's end on a last line with none. A row that wraps
+        // has none (the byte after its last cell is the next row's start,
+        // where the caret belongs). Only an RTL row uses it.
+        let bidi_eol_byte: Option<usize> = if !para_rtl {
+            None
+        } else {
+            let n = line_char_source_bytes.len();
+            if line_has_newline && n > 0 {
+                line_char_source_bytes.get(n - 1).copied().flatten()
+            } else {
+                current_view_line
+                    .char_source_bytes
+                    .iter()
+                    .zip(line_content.chars())
+                    .filter_map(|(m, ch)| m.map(|b| b + ch.len_utf8()))
+                    .last()
+                    .filter(|&end| end >= state.buffer.len())
+            }
+        };
+        let bidi_row = if fresh_core::bidi::enabled() {
+            let content_cols = render_area.width.saturating_sub(gutter_width as u16) as usize;
+            let pad_style = if is_on_cursor_line && highlight_current_line && is_active {
+                Style::default().theme_bg(theme, "editor.current_line_bg")
+            } else {
+                Style::default()
+            };
+            bidi_row::reorder_row(
+                &mut line_spans,
+                &mut line_view_map,
+                content_span_start,
+                content_map_start,
+                para_rtl,
+                Some(content_cols),
+                bidi_eol_byte,
+                pad_style,
+            )
+        } else {
+            None
+        };
+        if let Some(br) = &bidi_row {
+            rendered_cols += br.pad;
+        }
 
         // Virtual-space block selections are true rectangles: paint the part
         // of any block rect that extends past this row's content with the
@@ -982,6 +1052,10 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
                     left_col,
                     col_offset: cells.col_offset,
                     seg_y,
+                    rtl_pad_span: bidi_row
+                        .as_ref()
+                        .filter(|br| para_rtl && br.pad > 0)
+                        .map(|_| content_span_start),
                 },
                 &mut cursor,
                 &mut line_spans,
@@ -1204,6 +1278,25 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             }
         }
 
+        // Bidi: a caret at the logical end of an RTL paragraph's row sits
+        // at the text's visual (left) end, not after its last screen cell.
+        if let (Some(br), Some(eol)) = (&bidi_row, bidi_eol_byte) {
+            if para_rtl && eol == primary_cursor_position && cursor.found && cursor.y == current_row
+            {
+                // A drawn line-ending indicator carries the byte itself and
+                // was reordered to the visual end; otherwise use the padding
+                // cell next to the text.
+                let x = line_view_map
+                    .iter()
+                    .enumerate()
+                    .skip(content_map_start)
+                    .find(|(_, b)| **b == Some(eol))
+                    .map(|(x, _)| x as u16)
+                    .unwrap_or(br.eol_x);
+                cursor.force(x, current_row);
+            }
+        }
+
         if lines_rendered >= visible_line_count {
             break;
         }
@@ -1335,6 +1428,11 @@ struct LineEndCursorInput<'a> {
     col_offset: usize,
     /// Row to place the cursor on, when already known (see call site).
     seg_y: Option<u16>,
+    /// On a right-to-left row padded to the pane's width: the index of the
+    /// padding span, whose last cell (next to the text's visual end) is
+    /// where the line-end indicator goes, as appending it would land past
+    /// the row's edge.
+    rtl_pad_span: Option<usize>,
 }
 
 /// On a line that doesn't end with `\n`, place the cursor when it sits
@@ -1426,6 +1524,24 @@ fn place_line_end_cursor(
         cursor.painted = true;
     }
     if should_add_indicator {
+        if let Some(i) = input.rtl_pad_span {
+            if let Some(pad) = line_spans
+                .get(i)
+                .filter(|s| !s.content.is_empty() && s.content.chars().all(|c| c == ' '))
+            {
+                // The padding's last cell becomes the indicator; the map
+                // keeps its width, so nothing after it moves.
+                let pad_len = pad.content.chars().count();
+                let pad_style = pad.style;
+                let indicator = Span::styled(
+                    " ".to_string(),
+                    cursor_indicator_style(input.theme, input.is_active),
+                );
+                line_spans[i] = Span::styled(" ".repeat(pad_len - 1), pad_style);
+                line_spans.insert(i + 1, indicator);
+            }
+            return;
+        }
         if virtual_pad > 0 {
             push_span_with_map(
                 line_spans,

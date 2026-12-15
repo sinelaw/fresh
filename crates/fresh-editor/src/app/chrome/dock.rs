@@ -382,7 +382,13 @@ impl Editor {
             return;
         }
         let before = self.dock_width_percent;
-        self.set_dock_width_cols(self.clamp_dock_width(col.saturating_add(1)));
+        // The dock hangs off the start edge: the right one in a mirrored UI.
+        let want = if fresh_core::bidi::ui_rtl() {
+            self.terminal_width.saturating_sub(col)
+        } else {
+            col.saturating_add(1)
+        };
+        self.set_dock_width_cols(self.clamp_dock_width(want));
         if self.dock_width_percent != before {
             self.relayout();
         }

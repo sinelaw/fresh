@@ -374,6 +374,10 @@ pub struct NamedLanguage {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct Strings {
     pub strings: std::collections::BTreeMap<String, String>,
+    /// Whether the editor's UI runs right to left (an RTL locale, or
+    /// `FRESH_UI_DIRECTION=rtl`): the page mirrors its layout.
+    #[serde(default)]
+    pub rtl: bool,
 }
 
 /// What the editor's Enter reads of a language's configuration: whether it
