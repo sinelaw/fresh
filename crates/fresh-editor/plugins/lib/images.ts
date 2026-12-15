@@ -6,8 +6,14 @@
  */
 
 /** A picture placed in a buffer, as `loadImageFile` and
- * `captureProgramImage` give it. */
-export type Picture = { handle: number; cols: number; rows: number };
+ * `captureProgramImage` give it. An animation is its frames' handles, the
+ * first of them `handle`, shown in turn `frameMs` apart, in a loop. */
+export type Picture = { handle: number; cols: number; rows: number; frames?: number[]; frameMs?: number };
+
+/** Every handle `picture` holds: its own, or its frames'. */
+export function pictureHandles(picture: Picture): number[] {
+  return picture.frames ?? [picture.handle];
+}
 
 /** Image files the editor reads itself (`loadImageFile`): no program runs,
  * so they are shown whatever `editor.external_image_programs` says. A build

@@ -160,6 +160,33 @@ The translation understands:
 
 The translation skips grace notes and volta numbers. The upbeat is taken from the first bar when that bar is short.
 
+#### Animations
+
+A `png` tool can draw an animation: instead of `{out}`, it writes PNG frames beside it, named `{name}-1.png`, `{name}-2.png` and so on (any number of digits, so `{name}-001.png` works too). The block shows the frames in a loop, in their numbers' order, `fps` frames a second (12 by default, up to 60). Use it for a spinning model, a plot that changes over time, or the steps of a simulation.
+- **Frames.** Up to 120 are read; the rest are left out. Each frame is read once. In kitty, each is sent to the terminal once, and the loop only switches which one is shown.
+- **When it plays.** The loop runs while the block is on screen, also while the cursor is in it, under its source. Scrolled out of view, it stops.
+- **Animations off.** With **Animations** off (`editor.animations`), the first frame is shown and stays.
+
+This tool draws ` ```python ` blocks that define a `draw(t)` returning a [Pillow](https://python-pillow.org/) image, `t` running from 0 to 1 over the loop, and a `FRAMES` count:
+
+```json
+"renderer_tools": {
+  "python-frames": {
+    "command": "python3", "args": ["{file}", "{name}"], "output": "png", "fps": 16, "requires": ["pixels"],
+    "template": [
+      "{source}",
+      "if __name__ == '__main__':",
+      "    import sys",
+      "    for i in range(FRAMES):",
+      "        draw(i / FRAMES).save(f'{sys.argv[1]}-{i + 1}.png')"
+    ]
+  }
+},
+"renderer_languages": { "python": { "tools": ["python-frames"] } }
+```
+
+A tool has 15 seconds to draw. To fit more frames, draw them in parallel, with Python's `concurrent.futures.ProcessPoolExecutor`, say.
+
 #### LilyPond and ABC, and what the cursor is on
 
 LilyPond takes a couple of seconds to start and a fraction of a second to engrave a block. So the built-in `lilypond` tool starts it once, the first time a block needs it, and keeps it running (`server: "lilypond"`). Each drawing of a block is compiled in that session.
@@ -206,6 +233,7 @@ A tool's row opens to edit its fields. The help under each field says what it ta
 | `output` | `text` (or empty): the tool prints the drawing. `png`: it writes the drawing to `{out}`, shown as a picture. `kitty`: it prints kitty graphics (for images). `check`: it checks the block, which stays code, with what it printed and a verdict under it (see [Checks](#checks)). |
 | `server` | For a `check` tool: the command is a language server (LSP on stdin and stdout), started once and kept running. Each block is a document sent to it as it changes, and the problems and messages it reports are what shows under the block. `"lsp"`: a server that gives a document's diagnostics on request (LSP pull diagnostics); one that doesn't offer them can't be used. `"lean"`: Lean's server, asked with its `textDocument/waitForDiagnostics`. A check ends when the server says the document's diagnostics are complete. For a `png` tool, `"lilypond"`: the command is LilyPond's Scheme sandbox (`lilypond … scheme-sandbox`), started once and kept running, the options before `scheme-sandbox` giving the output its form (`--png -dcrop`). Each drawing compiles `{file}` in it, and the cropped PNG it writes is the picture. A drawing ends when the session says it has. |
 | `translate` | `"abc"`: the block is ABC notation, and the tool is given it translated to LilyPond. `{selection}` still marks what the cursors are on. |
+| `fps` | For a `png` tool that writes an animation: frames a second (see [Animations](#animations)). |
 | `requires` | What the terminal must do for the tool to be used. `pixels`: pictures are drawn in pixels (kitty graphics or sixel), not half blocks. Where a requirement isn't met, the language's next tool is used. |
 | `template` | The text the tool is given, a line per row, with `{source}` standing for the block's text. A TeX preamble around a formula, say. |
 

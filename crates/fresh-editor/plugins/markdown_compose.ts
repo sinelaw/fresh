@@ -7,7 +7,7 @@
 //
 // Syntax highlighting is handled by the TextMate grammar (built-in to the editor)
 // This plugin only adds the compose mode layout features.
-import { externalImageProgramsOn, fillArgs, type Picture, READ_IN_PROCESS } from "./lib/images.ts";
+import { externalImageProgramsOn, fillArgs, type Picture, pictureHandles, READ_IN_PROCESS } from "./lib/images.ts";
 import { byteLength as utf8Length, wrapToWidth } from "./lib/text.ts";
 import {
   charToByte, DOC_NS, expandListIndent, fenceLanguages, getFenceLanguage, isCodeRegion, lineText, sourceColumns,
@@ -687,6 +687,9 @@ type Tool = {
   /** "abc": the block is ABC notation, given to the tool translated to
    * LilyPond (see "ABC notation, translated to LilyPond"). */
   translate?: "abc";
+  /** For a png tool that writes an animation (see "Animations"): frames a
+   * second. */
+  fps?: number;
   /** An old `renderers` entry: a png tool is given `{file}` and `{out}` as
    * whole paths and run where Fresh runs, as it was (a script that changes
    * directory still finds them). */
@@ -883,6 +886,13 @@ editor.defineConfigMap("renderer_tools", {
         "\"check\": it checks the block (a compiler, a proof checker); the block stays code, with what " +
         "the tool printed under it and a mark for whether it passed.",
     },
+    fps: {
+      type: "integer",
+      description:
+        "For a \"png\" tool that writes an animation: frames a second (12 when empty, at most 60). " +
+        "An animation is PNG frames written beside {out}, named {name}-1.png, {name}-2.png and on " +
+        "(any number of digits), shown in a loop in their numbers' order, in place of {out}.",
+    },
     server: {
       type: "string",
       description:
@@ -986,6 +996,9 @@ function parseTool(entry: Record<string, unknown> | undefined): Tool | null {
       ? { server: entry.server }
       : {}),
     ...(entry.translate === "abc" ? { translate: "abc" as const } : {}),
+    ...(output === "png" && typeof entry.fps === "number" && entry.fps > 0
+      ? { fps: Math.min(MAX_FPS, Math.max(1, Math.round(entry.fps))) }
+      : {}),
   };
 }
 
@@ -1147,7 +1160,7 @@ let currentPrelude = "";
 /** What a tool's drawing of a block is cached by. */
 function toolKey(kind: string, lang: string, t: NamedTool, input: string, width: number): string {
   const steps = toolCommands(t.tool).join("\u0001") + "\u0002" + t.tool.args.join("\u0001") +
-    "\u0002" + (t.tool.then?.args.join("\u0001") ?? "");
+    "\u0002" + (t.tool.then?.args.join("\u0001") ?? "") + "\u0002" + (t.tool.fps ?? "");
   return [kind, lang, t.name, steps, String(width), input].join("\u0000");
 }
 
@@ -2399,11 +2412,16 @@ function filesAreLocal(): boolean {
   return window === undefined || !window.remote;
 }
 
+/** `picture`'s handles let go of: each of an animation's frames. */
+function releasePicture(picture: Picture): void {
+  for (const handle of pictureHandles(picture)) editor.releaseProgramImage(handle);
+}
+
 /** The pictures cache let go of: placed pictures stay shown, the handles
  * are released. */
 function forgetPictures(): void {
   for (const entry of pictureCache.values()) {
-    if (entry !== null && !(entry instanceof Pending)) editor.releaseProgramImage(entry.handle);
+    if (entry !== null && !(entry instanceof Pending)) releasePicture(entry);
   }
   pictureCache.clear();
   lastBlockPictures.clear();
@@ -2423,7 +2441,7 @@ function makeRoomForPicture(): void {
   for (const [key, entry] of pictureCache) {
     if (pictureCache.size < PICTURE_CACHE_LIMIT * 0.75) break;
     if (entry instanceof Pending || (entry !== null && shown.has(entry))) continue;
-    if (entry !== null) editor.releaseProgramImage(entry.handle);
+    if (entry !== null) releasePicture(entry);
     pictureCache.delete(key);
   }
 }
@@ -2433,7 +2451,7 @@ function makeRoomForPicture(): void {
 function forgetPicturesOf(path: string): void {
   for (const [key, entry] of pictureCache) {
     if (key.split("\u0000")[2] !== path) continue;
-    if (entry !== null && !(entry instanceof Pending)) editor.releaseProgramImage(entry.handle);
+    if (entry !== null && !(entry instanceof Pending)) releasePicture(entry);
     pictureCache.delete(key);
   }
 }
@@ -2579,7 +2597,7 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
     (drawn) => {
       // Let go of while it was drawn: its handle isn't kept.
       if (pictureCache.get(key) !== request) {
-        if (drawn !== null) editor.releaseProgramImage(drawn.handle);
+        if (drawn !== null) releasePicture(drawn);
         return;
       }
       pictureCache.set(key, drawn);
@@ -2628,6 +2646,109 @@ async function inToolDir<T>(run: (dir: string, name: string) => Promise<T>): Pro
   } finally {
     await editor.scratchDiscard(token);
   }
+}
+
+// -----------------------------------------------------------------------------
+// Animations: a png tool's frames, shown in turn
+// -----------------------------------------------------------------------------
+//
+// A png tool may write an animation instead of one picture: PNG frames beside
+// `{out}`, named `{name}-1.png`, `{name}-2.png` and on (any number of digits:
+// `{name}-001.png` sorts the same), shown in a loop in their numbers' order,
+// `fps` a second. A spinning model, a plot of something changing, a
+// simulation's steps. Each frame is read once into a picture of its own, and
+// the block's lines are redrawn as the frames turn, which places the frame of
+// the moment (`shownFrame`); in an outer kitty each frame is sent to it once,
+// and a turn only moves which one is placed. The frames turn while the block
+// is drawn: scrolled away, or in a buffer no pane shows, it stops. With the
+// editor's animations off (`editor.animations`) the first frame is shown, and
+// stays.
+
+/** Frames a second, when the tool doesn't say. */
+const DEFAULT_FPS = 12;
+const MAX_FPS = 60;
+/** Frames read of an animation, at most: the rest are left out. Each is a
+ * picture the editor keeps, and it keeps a few hundred. */
+const MAX_FRAMES = 120;
+
+/** The frames a tool run named `name` wrote in `dir`, in their numbers' order. */
+function frameFiles(dir: string, name: string): string[] {
+  // `name` is letters, digits, `_` and `-` (`inToolDir`): nothing to escape.
+  const pattern = new RegExp(`^${name}-(\\d+)\\.png$`);
+  const frames: { n: number; path: string }[] = [];
+  for (const entry of editor.readDir(dir)) {
+    const m = pattern.exec(entry.name);
+    if (m && entry.is_file) frames.push({ n: Number(m[1]), path: editor.pathJoin(dir, entry.name) });
+  }
+  return frames.sort((a, b) => a.n - b.n).slice(0, MAX_FRAMES).map((f) => f.path);
+}
+
+/** Frames `paths` read into an animation, each at most `width` columns wide,
+ * shown `fps` a second. A frame that can't be read fails the drawing, as a
+ * picture that can't be read does; those read before it are let go of. */
+async function loadAnimation(paths: string[], width: number, fps: number): Promise<Picture> {
+  const frames: Picture[] = [];
+  try {
+    for (const path of paths) frames.push(await editor.loadImageFile(path, width, BLOCK_PICTURE_MAX_ROWS));
+  } catch (e) {
+    for (const frame of frames) editor.releaseProgramImage(frame.handle);
+    throw e;
+  }
+  // Sized as the first: the rows kept for it are the same for every frame.
+  const first = frames[0];
+  return {
+    handle: first.handle, cols: first.cols, rows: first.rows,
+    frames: frames.map((f) => f.handle), frameMs: Math.round(1000 / fps),
+  };
+}
+
+/** Buffers drawing an animation, and when each last did. */
+const animating = new Map<number, { seen: number; frameMs: number }>();
+let animationTurning = false;
+
+/** The handle of `picture` to place now: of an animation, the frame of the
+ * moment, and `bufferId`'s lines are redrawn when the next is due. */
+function shownFrame(picture: Picture, bufferId: number): number {
+  const frames = picture.frames;
+  if (!frames || frames.length < 2 || !picture.frameMs) return picture.handle;
+  if (editor.getConfig()?.editor?.animations === false) return frames[0];
+  const now = Date.now();
+  const seen = animating.get(bufferId);
+  // The fastest animation the buffer draws sets the pace.
+  const frameMs = seen && now - seen.seen < 2 * seen.frameMs ? Math.min(seen.frameMs, picture.frameMs) : picture.frameMs;
+  animating.set(bufferId, { seen: now, frameMs });
+  turnAnimations();
+  return frames[Math.floor(now / picture.frameMs) % frames.length];
+}
+
+/** Keeps the buffers drawing an animation redrawn, each at its pace, while
+ * they draw one: a buffer that hasn't for a second is let go. */
+function turnAnimations(): void {
+  if (animationTurning) return;
+  animationTurning = true;
+  void (async () => {
+    const due = new Map<number, number>();
+    while (animating.size > 0) {
+      const now = Date.now();
+      let next = Infinity;
+      for (const [bufferId, a] of animating) {
+        if (now - a.seen > 1000) {
+          animating.delete(bufferId);
+          due.delete(bufferId);
+          continue;
+        }
+        const at = due.get(bufferId) ?? now;
+        if (at <= now) {
+          editor.refreshLines(bufferId);
+          due.set(bufferId, now + a.frameMs);
+          next = Math.min(next, now + a.frameMs);
+        } else next = Math.min(next, at);
+      }
+      if (next === Infinity) break;
+      await editor.delay(Math.max(5, next - Date.now()));
+    }
+    animationTurning = false;
+  })();
 }
 
 /** Runs `run` with `input` in a file of a tool run's own (`{file}`), named
@@ -2730,6 +2851,8 @@ function blockPicture(
     if (!(await editor.replaceFile(editor.localPath(file), toolText))) throw new Error(`cannot write ${file}`);
     if (tool.server === "lilypond") await lilypondDraw(t, dir, values.file, values.out);
     else await runToolSteps(tool, values, tool.legacy ? undefined : dir);
+    const frames = tool.legacy || tool.server === "lilypond" ? [] : frameFiles(dir, name);
+    if (frames.length > 0) return await loadAnimation(frames, width, tool.fps ?? DEFAULT_FPS);
     return await editor.loadImageFile(out, width, BLOCK_PICTURE_MAX_ROWS);
   });
   queue.next = {
@@ -7068,7 +7191,7 @@ editor.on("lines_changed", (data) => {
       data.buffer_id, "md-syntax", line.byte_start, Math.max(end, line.byte_end), null,
       "unless-cursor-in", range.start, range.end,
     );
-    if (picture) editor.placeProgramImage(data.buffer_id, line.byte_start, picture.handle, IMAGE_NS, true);
+    if (picture) editor.placeProgramImage(data.buffer_id, line.byte_start, shownFrame(picture, data.buffer_id), IMAGE_NS, true);
     if (!rangesForBuf.includes(range)) rangesForBuf.push(range);
   }
 
@@ -7098,7 +7221,9 @@ editor.on("lines_changed", (data) => {
           "unless-cursor-in", scopeStart, scopeEnd,
         );
       }
-      editor.placeProgramImage(data.buffer_id, sb.closeLine.byte_start, sb.picture.handle, IMAGE_NS, true);
+      editor.placeProgramImage(
+        data.buffer_id, sb.closeLine.byte_start, shownFrame(sb.picture, data.buffer_id), IMAGE_NS, true,
+      );
     } else if (sb.kind === "fence") {
       const rendered = { title: `${sb.lang} · ${sb.toolName ?? toolName(sb.lang)}`, lines: sb.rows! };
 

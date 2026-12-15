@@ -586,7 +586,9 @@ pub(super) struct RowWindow {
 /// With a `window`, only the virtual rows it can show are built: a virtual
 /// row above it is left out, and the stream ends once it is full. Returns the
 /// stream and how many rows above the window were left out, which the caller
-/// takes off its count of rows above the window. A line can carry a great
+/// takes off its count of rows above the window. `reaches_end`: the stream
+/// was built through the end of the buffer, whatever conceals took out of it
+/// since. A line can carry a great
 /// many virtual lines (a comparison hangs every filler row for a change off
 /// one line); building them all to draw a screenful took ~60 ms a frame with
 /// 50 000. Without a window (the stream is folded after this, which can
@@ -598,6 +600,7 @@ pub(super) fn inject_virtual_lines(
     wrap_width: Option<usize>,
     is_compose: bool,
     window: Option<RowWindow>,
+    reaches_end: bool,
 ) -> (Vec<ViewLine>, usize) {
     // Compose-only lines (markdown_compose's table borders and list spacing)
     // belong only to a Compose-mode split: virtual lines live on the buffer,
@@ -729,9 +732,13 @@ pub(super) fn inject_virtual_lines(
             // Up to where the next row's line starts: a line hidden whole
             // (compose hides a block drawn as a picture) has no row, and the
             // lines below it go below the row before it, where it would be.
+            // With no row after it, and the stream reaching the end of the
+            // buffer, up to that: the file's last lines hidden whole (a
+            // picture block that ends it) put their lines below here too.
             let next_start = logical_start_of
                 .get(idx + 1..)
-                .and_then(|rest| rest.iter().find_map(|s| *s));
+                .and_then(|rest| rest.iter().find_map(|s| *s))
+                .or_else(|| reaches_end.then(|| state.buffer.len()));
             let line_end_byte = match (line_end_byte, next_start) {
                 (Some(end), Some(next)) => Some(end.max(next)),
                 (end, _) => end,

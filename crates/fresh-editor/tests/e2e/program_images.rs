@@ -479,10 +479,15 @@ fn with_external_image_programs_off_compose_names_the_image() {
 
 /// A `width` × `height` PNG, all red.
 fn red_png(width: u32, height: u32) -> Vec<u8> {
+    solid_png(width, height, [255, 0, 0])
+}
+
+/// A `width` × `height` PNG, all `rgb`.
+fn solid_png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Rgb);
-    let pixels: Vec<u8> = std::iter::repeat_n([255, 0, 0], (width * height) as usize)
+    let pixels: Vec<u8> = std::iter::repeat_n(rgb, (width * height) as usize)
         .flatten()
         .collect();
     encoder
@@ -818,6 +823,78 @@ fn a_picture_shows_under_its_source_while_the_cursor_is_in_its_block() {
     h.send_key(KeyCode::Home, KeyModifiers::CONTROL).unwrap();
     h.wait_until(|h| !picture_rows(h).is_empty() && !h.screen_to_string().contains("alphaX"))
         .unwrap();
+}
+
+/// A block drawn as a picture that ends the file shows its picture: its
+/// lines are hidden, the last of them the file's, and the picture goes where
+/// they were, above the empty line after the file's last newline.
+#[test]
+fn a_picture_of_the_files_last_block_shows() {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = png_drawer(tools.path());
+    let (mut h, _tmp, root) = harness_with(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "pic": { "command": drawer, "args": ["{file}", "{out}"], "output": "png" }
+        } }),
+        |_| {},
+    );
+    let path = root.join("doc.md");
+    std::fs::write(&path, "# Doc\n\nText.\n\n```pic\nalpha\n```\n").unwrap();
+    h.open_file(&path).unwrap();
+    h.wait_for_screen_contains("doc.md").unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    h.wait_until(|h| {
+        let text = row_of(h, "Text.");
+        let rows = picture_rows(h);
+        !rows.is_empty()
+            && text.is_some_and(|t| rows.iter().all(|&(y, _)| y > t))
+            && !h.screen_to_string().contains("alpha")
+    })
+    .unwrap();
+}
+
+/// A png tool that writes frames, `{name}-1.png`, `{name}-2.png`, has its
+/// block shown as an animation: the frames in turn, in a loop.
+#[test]
+fn a_tools_frames_are_shown_in_turn() {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = tempfile::TempDir::new().unwrap();
+    std::fs::write(tools.path().join("red.png"), solid_png(40, 40, [255, 0, 0])).unwrap();
+    std::fs::write(
+        tools.path().join("blue.png"),
+        solid_png(40, 40, [0, 0, 255]),
+    )
+    .unwrap();
+    let drawer = tools.path().join("frames-drawer");
+    std::fs::write(
+        &drawer,
+        "#!/bin/sh\nd=\"$(dirname \"$0\")\"\ncp \"$d/red.png\" \"$1-1.png\"\ncp \"$d/blue.png\" \"$1-2.png\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&drawer, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (mut h, _tmp, root) = harness_with(
+        "markdown_compose",
+        serde_json::json!({
+            "renderer_tools": { "frames": {
+                "command": drawer.to_string_lossy(), "args": ["{name}"], "output": "png", "fps": 10
+            } },
+            "renderer_languages": { "pic": { "tools": ["frames"] } }
+        }),
+        |config| config.editor.animations = true,
+    );
+    let path = root.join("doc.md");
+    std::fs::write(&path, "# Doc\n\n```pic\nalpha\n```\n\nTail.\n").unwrap();
+    h.open_file(&path).unwrap();
+    h.wait_for_screen_contains("doc.md").unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    let blue = ratatui::style::Color::Rgb(0, 0, 255);
+    h.wait_until(|h| !picture_rows(h).is_empty()).unwrap();
+    h.wait_until(|h| !picture_rows_of(h, blue).is_empty())
+        .unwrap();
+    h.wait_until(|h| !picture_rows(h).is_empty()).unwrap();
 }
 
 /// In dual mode, a block the composed pane's own cursor is in shows its

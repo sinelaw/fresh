@@ -332,6 +332,16 @@ pub(super) fn build_view_data(
     };
 
     let mut tokens = base_tokens;
+    // Whether the tokens run through the end of the buffer (as
+    // `at_buffer_end` below reckons it), taken before conceals hide lines:
+    // with the file's last lines hidden whole, the stream after them ends
+    // early, yet the lines below those hidden lines are still to be drawn.
+    let reaches_buffer_end = !fold_skip.iter().any(|r| r.end >= state.buffer.len())
+        && tokens
+            .iter()
+            .filter_map(|t| t.source_offset)
+            .max()
+            .is_some_and(|max| max + 2 >= state.buffer.len());
 
     // Apply soft breaks — marker-based line wrapping that survives edits
     // without flicker. Only apply in Compose mode; Source mode shows the raw
@@ -510,6 +520,7 @@ pub(super) fn build_view_data(
         virtual_line_wrap_width,
         is_compose,
         window,
+        reaches_buffer_end,
     );
     let rows_before_window = rows_before_window - left_out;
     let placeholder_style = fold_placeholder_style(theme);
