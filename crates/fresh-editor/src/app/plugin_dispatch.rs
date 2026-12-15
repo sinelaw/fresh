@@ -3866,9 +3866,15 @@ impl Editor {
         // targets) shouldn't show up in quick-switch / tab strip, and
         // shouldn't be auto-reverted on file change — the plugin is
         // driving the file's contents itself via `extend_streaming`.
+        // A workspace document's file is followed by the server instead,
+        // which sends what is appended as edits: it keeps doing so whatever
+        // the user's auto-revert setting.
         if let Some(meta) = self.active_window_mut().buffer_metadata.get_mut(&buffer_id) {
             meta.hidden_from_tabs = true;
             meta.auto_revert_enabled = false;
+        }
+        if let Some(sync) = self.active_window().shared_docs.get(&buffer_id) {
+            sync.set_auto_revert(true);
         }
         let active_split = self.active_window().split_manager().active_split();
         if let Some(vs) = self
@@ -3924,6 +3930,24 @@ impl Editor {
             self.resolve_json_callback::<Option<usize>>(request_id, None);
             return;
         };
+
+        if self
+            .active_window()
+            .shared_docs
+            .contains_key(&actual_buffer_id)
+        {
+            // A workspace document: the server alone reads its file, and
+            // sends what was appended as edits from it, as it does for any
+            // change on disk. The buffer is never extended from a read of
+            // its own, which could find other bytes than the server's.
+            self.check_disk_now();
+            let len = self
+                .buffers()
+                .get(&actual_buffer_id)
+                .map(|s| s.buffer.total_bytes());
+            self.resolve_json_callback(request_id, len);
+            return;
+        }
 
         let new_size = match self.authority().filesystem.metadata(path.as_host()) {
             Ok(m) => m.size as usize,

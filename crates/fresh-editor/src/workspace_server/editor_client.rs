@@ -1822,6 +1822,34 @@ mod tests {
         (dir, state_dir, rt, editor)
     }
 
+    /// A file written again within its mtime's tick (as `git show` writes
+    /// a commit's diff the git log streams) keeps its mtime: the server's
+    /// look sees by its length that it changed, and follows it.
+    #[test]
+    fn a_file_that_grew_within_its_mtime_is_followed() {
+        let (dir, _state, _rt, editor) = editor_on_server();
+        let path = dir.path().canonical().unwrap().join("diff.txt");
+        std::fs::write(&path, "one\n").unwrap();
+        let opened = editor.open(&path, false).unwrap();
+        let doc = opened.info.doc;
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, b"two\n").unwrap();
+        file.set_modified(mtime).unwrap();
+        drop(file);
+
+        editor.check_disk_blocking();
+        let (_, current) = editor.current(doc).unwrap();
+        let Current::Text(text) = current else {
+            panic!("a small file is held whole");
+        };
+        assert_eq!(text.text.to_str_lossy(), "one\ntwo\n");
+    }
+
     /// A file the server holds whole but larger than one read of a
     /// document's text (`READ_CAP`) opens with all of its text: it is read
     /// in pieces, at one version.

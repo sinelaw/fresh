@@ -590,7 +590,7 @@ impl Workspace {
         let Some(path) = d.origin.path().map(Path::to_path_buf) else {
             fail!(NotFound, "{} has no file", d.display());
         };
-        let now = root::mtime(&fs, &path);
+        let (now, len) = root::mtime_and_len(&fs, &path);
         if now.is_none() {
             fail!(NotFound, "{} is not on disk", path.display());
         }
@@ -614,7 +614,7 @@ impl Workspace {
         if fresh.is_binary() {
             fail!(Binary, "{} is now a binary file", path.display());
         }
-        self.reload_with(d, fresh, now)?;
+        self.reload_with(d, fresh, now, len)?;
         Ok(d.info())
     }
 
@@ -729,7 +729,7 @@ impl Workspace {
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(doc)?;
         if let Some(p) = d.origin.path() {
-            d.disk = root::mtime(&self.ws.fs(), p);
+            (d.disk, d.disk_len) = root::mtime_and_len(&self.ws.fs(), p);
         }
         d.reported = None;
         d.buffer.set_modified(false);
@@ -1871,7 +1871,7 @@ impl Workspace {
                     Some((
                         d.id,
                         d.origin.path()?.to_path_buf(),
-                        d.disk,
+                        (d.disk, d.disk_len),
                         d.buffer.is_large_file() || !d.buffer.is_modified(),
                     ))
                 })
@@ -1879,9 +1879,12 @@ impl Workspace {
         };
         seen.sort_by_key(|x| x.0);
         let fs = self.ws.fs();
-        for (id, path, disk, would_reload) in seen {
-            let actual = root::mtime(&fs, &path);
-            if actual == disk {
+        for (id, path, (disk, disk_len), would_reload) in seen {
+            let (actual, len) = root::mtime_and_len(&fs, &path);
+            // Written again within its mtime's tick, as a file still being
+            // written is: only its length moved.
+            let resized = actual == disk && disk_len.is_some() && len.is_some() && len != disk_len;
+            if actual == disk && !resized {
                 continue;
             }
             // Whether it changed, by the editor's rule: that may hash the
@@ -1891,37 +1894,47 @@ impl Workspace {
                 let mut docs = self.docs.lock().unwrap();
                 let Ok(d) = docs.get(id) else { continue };
                 // Renamed or saved meanwhile: look again next time.
-                if d.origin.path() != Some(path.as_path()) || d.disk != disk {
+                if d.origin.path() != Some(path.as_path())
+                    || d.disk != disk
+                    || d.disk_len != disk_len
+                {
                     continue;
                 }
-                let now = d.disk_now(&fs);
-                if now == disk {
-                    // Only the timestamp moved on what it saved: take the
-                    // new one, so it is not hashed again. (Its own torn
-                    // save keeps the mtime it is known by.)
-                    if let Some(a) = actual {
-                        if !crate::services::disk_change::torn_by_own_write(&[&d.buffer], &path, a)
-                        {
-                            d.disk = Some(a);
+                if resized {
+                    actual
+                } else {
+                    let now = d.disk_now(&fs);
+                    if now == disk {
+                        // Only the timestamp moved on what it saved: take the
+                        // new one, so it is not hashed again. (Its own torn
+                        // save keeps the mtime it is known by.)
+                        if let Some(a) = actual {
+                            if !crate::services::disk_change::torn_by_own_write(
+                                &[&d.buffer],
+                                &path,
+                                a,
+                            ) {
+                                d.disk = Some(a);
+                            }
                         }
+                        continue;
                     }
-                    continue;
+                    now
                 }
-                now
             };
             // The new text, when it may replace the document's.
             let fresh = (now.is_some() && would_reload)
                 .then(|| docs::Buffer::load_from_file_for_editing(&path, threshold, fs.clone()));
             let mut docs = self.docs.lock().unwrap();
             let Ok(d) = docs.get(id) else { continue };
-            if d.origin.path() != Some(path.as_path()) || d.disk != disk {
+            if d.origin.path() != Some(path.as_path()) || d.disk != disk || d.disk_len != disk_len {
                 continue;
             }
-            self.disk_changed(d, now, fresh);
+            self.disk_changed(d, now, len, fresh);
         }
     }
 
-    /// The file of `d` changed on disk, to mtime `now`:
+    /// The file of `d` changed on disk, to mtime `now` and length `len`:
     /// - gone: the document keeps its text, unsaved (`doc.deleted`);
     /// - a huge document reads its unedited text from the file, so it is
     ///   reloaded whatever it holds (`doc.reloaded`, with `lost` when it had
@@ -1935,6 +1948,7 @@ impl Workspace {
         &self,
         d: &mut docs::Doc,
         now: Option<std::time::SystemTime>,
+        len: Option<u64>,
         fresh: Option<Result<docs::Buffer>>,
     ) {
         if let Some(p) = d.origin.path() {
@@ -1947,6 +1961,7 @@ impl Workspace {
         }
         if now.is_none() {
             d.disk = None;
+            d.disk_len = None;
             d.reported = None;
             d.buffer.set_modified(true);
             self.send_to(
@@ -1960,7 +1975,7 @@ impl Workspace {
             Some(Ok(b))
                 if !b.is_binary() && (d.buffer.is_large_file() || (!modified && d.auto_revert)) =>
             {
-                if let Err(e) = self.reload_with(d, b, now) {
+                if let Err(e) = self.reload_with(d, b, now, len) {
                     eprintln!("{}: not followed: {e}", d.display());
                 }
             }
@@ -1975,12 +1990,14 @@ impl Workspace {
         }
     }
 
-    /// Make `d` hold `fresh`, the file as it is now with signature `now`.
+    /// Make `d` hold `fresh`, the file as it is now with mtime `now` and
+    /// length `len` (looked at before it was read).
     fn reload_with(
         &self,
         d: &mut docs::Doc,
         mut fresh: docs::Buffer,
         now: Option<std::time::SystemTime>,
+        len: Option<u64>,
     ) -> Result<()> {
         if d.buffer.is_large_file() || fresh.is_large_file() {
             // A huge file: a new buffer and a new log; clients fetch their
@@ -1992,6 +2009,7 @@ impl Workspace {
             d.version += 1;
             d.log.clear();
             d.disk = now;
+            d.disk_len = len;
             d.reported = None;
             if self.trusted() {
                 self.lsp_open(d)?;
@@ -2020,6 +2038,7 @@ impl Workspace {
         d.buffer.set_modified(false);
         self.forget_recovery(d);
         d.disk = now;
+        d.disk_len = len;
         d.reported = None;
         if !ops.is_empty() {
             self.broadcast_ops(d, 0, ops);
