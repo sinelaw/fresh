@@ -97,7 +97,7 @@ pub struct TextMateEngine {
     syntax_set: Arc<SyntaxSet>,
     syntax_index: usize,
     checkpoint_markers: MarkerList,
-    checkpoint_states: HashMap<MarkerId, ParseSnapshot>,
+    checkpoint_states: CheckpointStates,
     dirty_from: Option<usize>,
     // Furthest end of any edit since the cache was last clean (the largest
     // edit end, in current buffer offsets: later edits before it shift it);
@@ -574,6 +574,109 @@ struct ParseSnapshot {
     conflict: Option<OpenConflict>,
 }
 
+/// The parse state stored at each checkpoint, one shared copy per distinct
+/// state.
+///
+/// Checkpoints sit every `CHECKPOINT_INTERVAL` bytes, and most of them hold a
+/// state some other checkpoint already holds: every line at the top level of
+/// a file, or inside one function body, parses to the same scope stack. On
+/// this repository's own large Rust and TypeScript files 85-95% of the
+/// checkpoints repeat an earlier state, and a `ParseSnapshot` costs ~2 KiB
+/// once its syntect stacks are counted, so storing each by value made the
+/// checkpoints the largest single cost of an open file -- about six times the
+/// file's own size. Sharing them keeps the interval, and with it the parse
+/// work an edit costs, unchanged.
+///
+/// States are found again through a hash of their scope stack and confirmed
+/// with `==`, the same comparison convergence uses: a state that never
+/// compares equal (one carrying regex captures) is simply stored on its own.
+/// The lookup holds weak references, so a state is freed with the last
+/// checkpoint that uses it.
+#[derive(Default)]
+struct CheckpointStates {
+    by_marker: HashMap<MarkerId, Arc<ParseSnapshot>>,
+    shared: HashMap<u64, Vec<std::sync::Weak<ParseSnapshot>>>,
+}
+
+impl CheckpointStates {
+    fn key(snapshot: &ParseSnapshot) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        snapshot.scopes.as_slice().hash(&mut hasher);
+        snapshot.embedded.is_some().hash(&mut hasher);
+        snapshot.streams.len().hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn get(&self, id: &MarkerId) -> Option<&ParseSnapshot> {
+        self.by_marker.get(id).map(|state| &**state)
+    }
+
+    fn insert(&mut self, id: MarkerId, snapshot: &ParseSnapshot) {
+        let bucket = self.shared.entry(Self::key(snapshot)).or_default();
+        let mut found = None;
+        bucket.retain(|weak| match weak.upgrade() {
+            Some(state) => {
+                if found.is_none() && *state == *snapshot {
+                    found = Some(state);
+                }
+                true
+            }
+            None => false,
+        });
+        let state = found.unwrap_or_else(|| {
+            let state = Arc::new(snapshot.clone());
+            bucket.push(Arc::downgrade(&state));
+            state
+        });
+        if let Some(old) = self.by_marker.insert(id, state) {
+            self.release(old);
+        }
+    }
+
+    fn remove(&mut self, id: &MarkerId) {
+        if let Some(old) = self.by_marker.remove(id) {
+            self.release(old);
+        }
+    }
+
+    /// Drop a checkpoint's hold on a state, and the state's lookup entry
+    /// with it once no checkpoint uses it.
+    fn release(&mut self, state: Arc<ParseSnapshot>) {
+        if Arc::strong_count(&state) > 1 {
+            return;
+        }
+        let key = Self::key(&state);
+        drop(state);
+        if let Some(bucket) = self.shared.get_mut(&key) {
+            bucket.retain(|weak| weak.strong_count() > 0);
+            if bucket.is_empty() {
+                self.shared.remove(&key);
+            }
+        }
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &MarkerId> {
+        self.by_marker.keys()
+    }
+
+    fn clear(&mut self) {
+        self.by_marker.clear();
+        self.shared.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.by_marker.len()
+    }
+
+    /// Distinct states held, for tests.
+    #[cfg(test)]
+    fn distinct(&self) -> usize {
+        self.shared.values().map(Vec::len).sum()
+    }
+}
+
 /// An open version-control conflict.
 #[derive(Debug, Clone, PartialEq)]
 struct OpenConflict {
@@ -1029,7 +1132,7 @@ impl TextMateEngine {
             syntax_set,
             syntax_index,
             checkpoint_markers: MarkerList::new(),
-            checkpoint_states: HashMap::new(),
+            checkpoint_states: CheckpointStates::default(),
             dirty_from: None,
             dirty_end: 0,
             cache: None,
@@ -1295,7 +1398,7 @@ impl TextMateEngine {
         );
         if nearby.is_empty() {
             let marker_id = self.checkpoint_markers.create(current_offset);
-            self.checkpoint_states.insert(marker_id, snapshot.clone());
+            self.checkpoint_states.insert(marker_id, snapshot);
         }
     }
 
@@ -2256,7 +2359,7 @@ impl TextMateEngine {
                     break;
                 }
                 self.stats.checkpoints_updated += 1;
-                self.checkpoint_states.insert(marker_id, snapshot.clone());
+                self.checkpoint_states.insert(marker_id, &snapshot);
             }
 
             if converged_at.is_some() {
@@ -2691,7 +2794,7 @@ impl TextMateEngine {
                     self.checkpoint_markers.delete(marker_id);
                     self.checkpoint_states.remove(&marker_id);
                 } else {
-                    self.checkpoint_states.insert(marker_id, snapshot.clone());
+                    self.checkpoint_states.insert(marker_id, &snapshot);
                 }
             }
         }
