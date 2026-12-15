@@ -1443,9 +1443,14 @@ impl Editor {
                 window.build_workspace_file_state(&path, Some(content)),
                 None,
             ),
+            // One the server cannot open (a large file it would read whole
+            // only once the user agreed, among others) is shown from this
+            // read, not edited: nothing but the server writes it.
             Err(e) => {
-                tracing::warn!("remote buffer {buffer_id:?}: its document did not open: {e:#}");
-                return;
+                let mut state = window.build_workspace_file_state(&path, Some(content));
+                state.editing_disabled = true;
+                window.status_message = Some(format!("{}: read-only: {e:#}", path.display()));
+                (state, None)
             }
         };
         window.finalize_file_buffer(buffer_id, state, &path, &path, &path, true, shared);

@@ -796,14 +796,19 @@ impl Editor {
             .configure_for_line_numbers(self.config.editor.line_numbers);
         state.apply_occurrence_highlight(self.config.editor.highlight_occurrences);
 
+        // A buffer that took the server's unsaved text (another client's, or
+        // restored from recovery) starts away from its file: no point in its
+        // undo history is the saved one, so undo never marks it unmodified.
+        let mut log = crate::model::event::EventLog::new();
+        if state.buffer.is_modified() {
+            log.clear_saved_position();
+        }
         self.windows
             .get_mut(&self.active_window)
             .map(|w| &mut w.buffers)
             .expect("active window present")
             .insert(buffer_id, state);
-        self.active_window_mut()
-            .event_logs
-            .insert(buffer_id, crate::model::event::EventLog::new());
+        self.active_window_mut().event_logs.insert(buffer_id, log);
 
         let metadata = super::types::BufferMetadata::with_file(
             &*std::sync::Arc::clone(&self.authority().filesystem),
@@ -1526,11 +1531,23 @@ impl crate::app::window::Window {
         // The workspace server's document of the file, which the buffer is
         // built from when the window works through a server: the file is
         // read there, once, never here as well.
-        let (document, shared) = match self.open_file_document(&canonical_path, false)? {
-            Some((buffer, sync)) => (Some(buffer), Some(sync)),
-            None => (None, None),
+        let mut refused = None;
+        let (document, shared) = match self.open_file_document(&canonical_path, false) {
+            Ok(Some((buffer, sync))) => (Some(buffer), Some(sync)),
+            Ok(None) => (None, None),
+            // The user is asked first (the caller's prompt), and the file is
+            // opened again if they agree.
+            Err(e) if e.is::<crate::model::buffer::LargeFileEncodingConfirmation>() => {
+                return Err(e)
+            }
+            // One the server cannot open is shown from the editor's own
+            // read, not edited: nothing but the server writes it.
+            Err(e) => {
+                refused = Some(e);
+                (None, None)
+            }
         };
-        let state = if file_exists {
+        let mut state = if file_exists {
             // Load from canonical path (for I/O and dedup), detect language from
             // display path (for glob pattern matching against user-visible names).
             let buffer = match document {
@@ -1594,6 +1611,10 @@ impl crate::app::window::Window {
             );
             state
         };
+        if let Some(e) = refused {
+            state.editing_disabled = true;
+            self.status_message = Some(format!("{}: read-only: {e:#}", path.display()));
+        }
         // Note: line_wrap_enabled is set on SplitViewState.viewport when the split is created
 
         // Install the built buffer + all its side effects (binary/read-only,

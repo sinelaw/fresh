@@ -75,9 +75,11 @@ impl DocSync {
 /// land where the document holds other text. Its format is the document's.
 ///
 /// NOTE: a file the server holds whole has its text sent to the editor on
-/// every open: nothing for a server in this process, the file's size over
-/// the wire for a remote one, which the editor's own read through the
-/// server cost before as well.
+/// every open. For a server in this process that is no I/O, but the text
+/// is still copied through the calls' JSON values, which costs more than
+/// a plain read of the file; for a remote one it is the file's size over
+/// the wire, which the editor's own read through the server cost before
+/// as well.
 fn document_buffer(
     info: &msg::DocInfo,
     current: Current,
@@ -464,8 +466,10 @@ impl Editor {
         if let Some(info) = format {
             self.follow_doc_format(window.clone(), buffer, &info);
         }
-        if refused.is_some() {
-            // What came before the server's text is in it.
+        if refused.is_some() || reloaded {
+            // The buffer starts again from the document as the server has it
+            // now (`restart_from_server`): every edit drained here, the ones
+            // after a reload included, is in it already.
             remote.clear();
         }
         // A read of the file leaves the cursors where they were (clamped to
