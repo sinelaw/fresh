@@ -293,11 +293,19 @@ impl<M: 'static> Ui<M> {
             .and_then(|p| self.element_of(p))
             .and_then(|pe| self.nearest_focus(pe));
         let mut fout = Vec::new();
+        // A subtree relinked on its own (a reader that rebuilt) inherits its
+        // render parent's direction as a full relink would hand it down;
+        // without it the subtree would be laid out in the UI's direction for
+        // a frame, then flipped back by the next full relink.
+        let direction = parent
+            .and_then(|p| self.render.get(p))
+            .and_then(|n| n.direction);
         self.relink_from(
             e,
             Carry {
                 parent,
                 theme,
+                direction,
                 focus_parent,
                 ..Carry::default()
             },
@@ -410,7 +418,11 @@ impl<M: 'static> Ui<M> {
         let pointer = carry.pointer.or(el.desc.pointer);
         // Unlike the floors, a direction is inherited by everything below,
         // and the nearest node that names one decides.
-        let direction = el.desc.direction.or(carry.direction);
+        let direction = el
+            .desc
+            .direction
+            .or_else(|| resolve(&el.desc).direction)
+            .or(carry.direction);
         let theme = el
             .desc
             .theme

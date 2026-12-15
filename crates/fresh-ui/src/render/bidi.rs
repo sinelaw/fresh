@@ -48,10 +48,17 @@ thread_local! {
 /// what the framework wraps around every call into a render object that
 /// sits under a node with a direction of its own ([`crate::Node::direction`]).
 pub(crate) fn in_direction<T>(dir: Option<bool>, f: impl FnOnce() -> T) -> T {
-    let prev = NODE_DIR.with(|d| d.replace(dir));
-    let out = f();
-    NODE_DIR.with(|d| d.set(prev));
-    out
+    /// Puts the enclosing direction back however `f` leaves, unwinding
+    /// included, so a panicking paint cannot leave the next node drawn in
+    /// this one's direction.
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NODE_DIR.with(|d| d.set(self.0));
+        }
+    }
+    let _restore = Restore(NODE_DIR.with(|d| d.replace(dir)));
+    f()
 }
 
 /// The direction text with no strong character of its own takes, and the

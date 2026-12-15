@@ -97,6 +97,18 @@ pub(crate) fn line_rtl(p: &PromptRow) -> bool {
     fresh_core::bidi::ui_line_rtl([p.message.as_str(), p.input.as_str()])
 }
 
+/// Which way the query itself reads, for the arrow keys: its own first
+/// letter's direction, and for a query with no letters (`123`, `>`) the
+/// direction its row is drawn in — the line's in a right-to-left UI, left to
+/// right otherwise. The same answer the drawn input gives, since its node
+/// carries [`line_rtl`] and neutral text takes its node's direction, so
+/// Left always moves the caret left.
+pub(crate) fn input_rtl(message: &str, input: &str) -> bool {
+    fresh_core::bidi::first_strong_rtl(input).unwrap_or_else(|| {
+        fresh_core::bidi::ui_rtl() && fresh_core::bidi::ui_line_rtl([message, input])
+    })
+}
+
 /// The query's window at `cols` cells, with the caret stated inside it when
 /// `show_cursor` — the bottom row and the overlay card's input band show the
 /// same query the same way. A press on it places the caret by byte.
@@ -115,7 +127,7 @@ pub(crate) fn input_window(p: &PromptRow, cols: u16, show_cursor: bool) -> Node<
     if show_cursor {
         runs = runs.cursor_byte(cursor.saturating_sub(skip));
     }
-    gesture(runs).key(input_key()).on(
+    let node = gesture(runs).key(input_key()).on(
         GestureKind::Press,
         Rc::new(move |e: &Event| {
             if e.button != MouseButton::Left {
@@ -125,7 +137,14 @@ pub(crate) fn input_window(p: &PromptRow, cols: u16, show_cursor: bool) -> Node<
             e.stop();
             Some(UiMsg::Ui(UiFact::PromptInputPress { byte: skip + byte }))
         }),
-    )
+    );
+    // The query reads in its line's direction wherever it is drawn — the
+    // bottom row, or the overlay card's band, which itself follows the UI —
+    // and the arrow keys go by the same answer (`input_rtl`).
+    match fresh_core::bidi::ui_rtl() {
+        true => node.direction(line_rtl(p)),
+        false => node,
+    }
 }
 
 /// The byte where the input's window starts, so that `scroll` cells are

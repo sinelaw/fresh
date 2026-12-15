@@ -3725,7 +3725,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // but never the config file — so without this the daemon renders its
     // whole UI in the environment's language and silently ignores `locale`
     // from `config.json` (#3149).
-    adopt_cli_locale(args, &mut editor_config, &dir_context, &working_dir);
+    adopt_cli_locale(args, &mut editor_config, &dir_context, &config_dir);
     fresh::i18n::init_with_config(resolve_locale_override(args, &editor_config));
 
     editor_config.apply_runtime_flags();
@@ -6424,7 +6424,6 @@ fn run_attach(
         use fresh::services::program_resume::{launch, own_program};
         let flags = launch::Flags {
             config,
-            locale,
             ..launch::Flags::default()
         };
         // An SSH daemon would have to be reconnected to.
@@ -6539,7 +6538,6 @@ fn direct_resume_command(
     };
     let flags = launch::Flags {
         config: args.config.as_deref(),
-        locale: args.locale.as_deref(),
         no_plugins: args.no_plugins,
         no_init: args.no_init,
         safe: args.safe,
