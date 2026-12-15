@@ -24,3 +24,5 @@ pub mod host;
 #[cfg(feature = "web")]
 pub mod http;
 pub mod protocol;
+#[cfg(test)]
+mod shared_doc_properties;

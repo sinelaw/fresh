@@ -58,6 +58,14 @@ impl DocSync {
         self.inflight.is_none() && self.pending.is_empty()
     }
 
+    /// The version of the server's log this replica holds every edit of,
+    /// while none of its own is unacknowledged: then its text is the
+    /// document's at that version.
+    #[cfg(test)]
+    pub(crate) fn settled_at(&self) -> Option<u64> {
+        self.settled().then_some(self.version)
+    }
+
     /// Whether the server replaces the document's text when its file
     /// changes and it has no unsaved edits (the buffer's auto-revert).
     pub(crate) fn set_auto_revert(&self, on: bool) {
