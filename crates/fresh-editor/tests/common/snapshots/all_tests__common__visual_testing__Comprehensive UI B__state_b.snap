@@ -1,6 +1,5 @@
 ---
 source: crates/fresh-editor/tests/common/visual_testing.rs
-assertion_line: 90
 expression: "&screen_text"
 ---
  File   Edit   View   Selection   Go   LSP   Help                                                                       
@@ -20,16 +19,16 @@ expression: "&screen_text"
 ~                                                                                                                       
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  Plugin Demo: Open Help                        Open the editor help page (uses built-in action)               welcome 
-│  Show Signature Help                           Show function parameter hints                                  builtin 
-│  Shell Command (Replace)         Alt+Shift+|   Run shell command on buffer/selection, replace conte…          builtin 
-│  Search and Replace in Project   Alt+A         Search and replace text across all project files        search_replace 
-│  Search: Toggle All Workspaces                 Include matches from every open workspace, grouped b…        live_grep 
-│  Show Manual                     F1            Open the help manual                                           builtin 
-│  Git Log: Close                                Close the git log panel                                        git_log 
-│  Toggle Inlay Hints                            Show or hide LSP inlay hints (type hints, parameter …          builtin 
-│  Start/Restart LSP Server                      Start or restart the LSP server for the current lang…          builtin 
-│  Copy File Path                                Copy the absolute path of the current buffer's file …          builtin 
+│  Markdown: Install Help for Renderers                Show which programs the document's diagrams, f…  markdown_compo… 
+│  Plugin Demo: Open Help                              Open the editor help page (uses built-in actio…          welcome 
+│  Show Signature Help                                 Show function parameter hints                            builtin 
+│  Shell Command (Replace)               Alt+Shift+|   Run shell command on buffer/selection, replace…          builtin 
+│  Search and Replace in Project         Alt+A         Search and replace text across all project fil…   search_replace 
+│  Search: Toggle All Workspaces                       Include matches from every open workspace, gro…        live_grep 
+│  Show Manual                           F1            Open the help manual                                     builtin 
+│  Git Log: Close                                      Close the git log panel                                  git_log 
+│  Toggle Inlay Hints                                  Show or hide LSP inlay hints (type hints, para…          builtin 
+│  Start/Restart LSP Server                            Start or restart the LSP server for the curren…          builtin 
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
   file  |  >command  |  :line  |  #buffer                                                                               
 >help

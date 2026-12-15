@@ -84,7 +84,14 @@ A block is drawn by the first program on its language's list that can draw it he
 - laid out as text by `utftex` where not;
 - shown as written when neither works.
 
-The first time a needed program is missing and no other program draws the language, the status bar says what to install.
+### Installing the programs
+
+When a language's blocks are shown as written because none of its programs is installed, a notice at the top of the document says so. It names the programs, such as `termaid, typst`, and the languages waiting for them: `Not installed, so these blocks are shown as written: mermaid, typst.` The status bar says the same once.
+- Fresh checks for the programs the built-in tools run as soon as a document uses them, so the notice names one before you scroll to its block. A program of your own tool is noticed missing the first time it runs on a block.
+- Click **Install help…** in the notice, or run **Markdown: Install Help for Renderers** from the command palette, to see the official site of each missing program, which says how to install it. Choosing a program copies its link to the clipboard. A program of your own tool is to be put on your `PATH`, or given by its full path.
+- Once a program is installed, switch back to the document (or turn compose off and on) and its blocks are drawn.
+- **Don't show again**, beside **Install help…** in the notice, puts it away: it stops the notice naming those programs, for every document (as **Don't show the notice for …** in the help does). **Markdown: Hide Document Notice** does the same from the command palette. Run **Markdown: Install Help for Renderers** to show it again. To stop drawing a language altogether, empty its list in **Renderer Languages** (see [Configuring the renderers](#configuring-the-renderers)).
+- In a folder you haven't trusted, nothing runs, so nothing is known missing: the notice is the [trust notice](#trusted-folders-only), and the help lists every program the document's blocks would use.
 
 The `math` entry also draws math written in the delimiters MathJax, KaTeX, GitHub and GitLab use:
 - inline: `$x^2$`, `\(x^2\)`, or GitLab's ``$`x^2`$``;
@@ -101,7 +108,7 @@ Put the cursor in a drawn block to edit its source. A block drawn as text is dra
 A block's text belongs to the document, and a program run on it can do whatever that text asks: Lean's `#eval` runs programs, and TeX reads files. So no program runs on a document's blocks, images or math until you trust its folder **yourself**:
 - Run **Workspace Trust…** from the command palette (or click the `{trust}` element in the status bar), choose **Trust folder & Allow Tooling**, and confirm. The blocks are drawn at once.
 - A folder Fresh trusted by itself, because it holds no project files, isn't enough: a folder of only documents is just what a downloaded one looks like. It shows **Trusted** in the status bar, and its blocks still wait.
-- Until then a block shows as code (a Typst figure or formula, as its source), and a notice at the top of the document names the programs that would run: `Not run until you trust this folder.` Click **Workspace Trust…** in it to choose. Math stays as written, and image lines name the image.
+- Until then a block shows as code (a Typst figure or formula, as its source), and a notice at the top of the document names the programs that would run: `Not run until you trust this folder.` Click **Workspace Trust…** in it to choose, or **Dismiss** (or run **Markdown: Hide Document Notice**) to take the notice off the document until you open it again. Math stays as written, and image lines name the image.
 
 See [Workspace Trust](./workspace-trust.md).
 
@@ -178,7 +185,7 @@ More details:
 - Only local image files are drawn: a path relative to the document, or an absolute one, ending in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.tif` or `.tiff`. Other files, URLs, and documents in a window on another machine are shown as a line naming the image (`Image: alt — url`), as is an image that can't be drawn.
 - The picture moves with its line as you edit, and goes away in source mode.
 - TIFF, and a file Fresh can't read itself, need a program that shows pictures in kitty: the `image` language's tool (see [below](#configuring-the-renderers)), by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/), which comes with kitty. It runs in a terminal no pane shows, and only with **External Image Programs** on in Settings, under **Editor → Display** (off by default, because it runs a program on files a document points to). `chafa -f kitty` or `timg -pk` work in its place; its arguments take `{file}` (the image), `{width}` and `{height}` (the columns and rows the picture may fill).
-- Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown, and the status bar says what to install.
+- Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown, and the status bar says the program isn't installed.
 
 ### Configuring the renderers
 

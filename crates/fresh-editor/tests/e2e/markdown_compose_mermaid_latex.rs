@@ -132,6 +132,145 @@ fn without_a_tool_scripts_are_written_with_unicode() {
     .unwrap();
 }
 
+/// Click the middle of `text` where the screen shows it.
+fn click_text(h: &mut EditorTestHarness, text: &str) {
+    let (col, row) = h
+        .find_text_on_screen(text)
+        .unwrap_or_else(|| panic!("{text:?} not on screen:\n{}", h.screen_to_string()));
+    h.mouse_click(col + 2, row).unwrap();
+}
+
+/// A program that isn't installed is named in one notice at the top of the
+/// document, with the languages shown as written for want of it, and its
+/// "Install help…" link says what to do: a program Fresh knows nothing
+/// about is to be put on the PATH, or given by its full path.
+#[test]
+fn a_missing_program_is_named_at_the_top_with_install_help() {
+    let md =
+        "# Title\n\n```mermaid\ngraph TD\n    A --> B\n```\n\n```mermaid\ngraph LR\n```\n\nTail.\n";
+    let (mut h, _tmp) = harness_with_renderers(
+        md,
+        serde_json::json!({
+            "mermaid": { "command": "fresh-test-no-such-renderer", "args": ["{file}"] },
+        }),
+    );
+    run(&mut h, "Markdown: Toggle Compose");
+    let notice = "Not installed, so these blocks are shown as written: mermaid.";
+    h.wait_until(|h| {
+        screen_has(h, notice)
+            && screen_has(h, "fresh-test-no-such-renderer")
+            && screen_has(h, "A --> B")
+    })
+    .unwrap();
+    let screen = h.screen_to_string();
+    assert_eq!(screen.matches(notice).count(), 1, "{screen}");
+    assert!(
+        screen.find(notice).unwrap() < screen.find("Title").unwrap(),
+        "{screen}"
+    );
+
+    click_text(&mut h, "Install help…");
+    h.wait_until(|h| screen_has(h, "fresh-test-no-such-renderer - not on your PATH"))
+        .unwrap();
+    click_text(&mut h, "fresh-test-no-such-renderer - not on your PATH");
+    h.wait_until(|h| h.get_status_bar().contains("isn't a program Fresh knows"))
+        .unwrap();
+}
+
+/// The programs the built-in tools run are asked whether they are installed
+/// as soon as a document uses them, so the notice names one before its
+/// block is scrolled to; the help shows each program's official site, and
+/// copies the link when chosen. "Don't show" takes the notice away, and the
+/// help from the palette can bring it back.
+#[test]
+fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
+    let filler: String = (1..=80).map(|i| format!("Line {i}.\n\n")).collect();
+    let md = format!(
+        "# Title\n\n{filler}```mermaid\ngraph TD\n    A --> B\n```\n\n```typst\n$ x $\n```\n"
+    );
+    let (mut h, _tmp) = harness_with_settings(
+        &md,
+        serde_json::json!({
+            "renderer_tools": {
+                "termaid": { "command": "/fresh-test-no-such-dir/termaid", "args": ["{file}"] },
+                "typst": {
+                    "command": "/fresh-test-no-such-dir/typst",
+                    "args": ["compile", "{file}", "{out}"],
+                    "output": "png",
+                },
+            },
+        }),
+    );
+    run(&mut h, "Markdown: Toggle Compose");
+    let notice = "Not installed, so these blocks are shown as written: mermaid, typst.";
+    h.wait_until(|h| screen_has(h, notice) && screen_has(h, "termaid, typst"))
+        .unwrap();
+    // Neither block is on screen: what is missing was found by asking.
+    assert!(!screen_has(&h, "graph TD"), "{}", h.screen_to_string());
+
+    click_text(&mut h, "Install help…");
+    let termaid = "termaid - https://github.com/fasouto/termaid";
+    h.wait_until(|h| {
+        screen_has(h, termaid) && screen_has(h, "typst - https://github.com/typst/typst")
+    })
+    .unwrap();
+    click_text(&mut h, termaid);
+    h.wait_until(|h| {
+        h.get_status_bar()
+            .contains("Copied: https://github.com/fasouto/termaid")
+    })
+    .unwrap();
+
+    // No more notice for these programs.
+    click_text(&mut h, "Install help…");
+    h.wait_until(|h| screen_has(h, "Don't show the notice for termaid, typst"))
+        .unwrap();
+    click_text(&mut h, "Don't show the notice for termaid, typst");
+    h.wait_until(|h| !screen_has(h, notice)).unwrap();
+
+    // The palette's help still lists them, and shows the notice again.
+    run(&mut h, "Markdown: Install Help for Renderers");
+    h.wait_until(|h| screen_has(h, "Show the notice for termaid, typst again"))
+        .unwrap();
+    click_text(&mut h, "Show the notice for termaid, typst again");
+    h.wait_until(|h| screen_has(h, notice)).unwrap();
+}
+
+/// The notice has a button beside its link that puts it away: the install
+/// notice's "Don't show again" stops it naming those programs (the help can
+/// bring it back), and "Markdown: Hide Document Notice" does the same from
+/// the keyboard.
+#[test]
+fn the_install_notice_can_be_put_away() {
+    let md = "# Title\n\n```mermaid\ngraph TD\n```\n\n```dot\na\n```\n";
+    let (mut h, _tmp) = harness_with_renderers(
+        md,
+        serde_json::json!({
+            "mermaid": { "command": "fresh-test-no-such-renderer", "args": ["{file}"] },
+            "dot": { "command": "fresh-test-no-such-dot", "args": ["{file}"] },
+        }),
+    );
+    run(&mut h, "Markdown: Toggle Compose");
+    let notice = "Not installed, so these blocks are shown as written";
+    h.wait_until(|h| screen_has(h, notice) && screen_has(h, "Don't show again"))
+        .unwrap();
+    click_text(&mut h, "Don't show again");
+    h.wait_until(|h| !screen_has(h, notice) && screen_has(h, "graph TD"))
+        .unwrap();
+
+    // Shown again from the help, then put away from the keyboard.
+    run(&mut h, "Markdown: Install Help for Renderers");
+    h.wait_until(|h| screen_has(h, "Show the notice for"))
+        .unwrap();
+    click_text(&mut h, "Show the notice for");
+    h.wait_until(|h| screen_has(h, notice)).unwrap();
+    run(&mut h, "Markdown: Hide Document Notice");
+    h.wait_until(|h| !screen_has(h, notice)).unwrap();
+    run(&mut h, "Markdown: Hide Document Notice");
+    h.wait_until(|h| h.get_status_bar().contains("No notice is shown"))
+        .unwrap();
+}
+
 #[cfg(unix)]
 mod with_stub_tools {
     use super::*;
@@ -523,7 +662,8 @@ printf 'RESULT 42\n'"#,
     /// text is the document's to write. A folder Fresh trusted by itself (no
     /// project files) isn't enough — the block is code, and one notice at the
     /// top of the document names the tool and links to Workspace Trust, which
-    /// a click opens — and choosing to trust it draws the block.
+    /// a click opens, and its "Dismiss" takes it away — and choosing to trust
+    /// it draws the block.
     #[test]
     fn tools_wait_until_the_user_trusts_the_folder() {
         let tools = tempfile::TempDir::new().unwrap();
@@ -558,6 +698,11 @@ printf 'RESULT 42\n'"#,
         h.wait_until(|h| screen_has(h, "Trust folder & Allow Tooling"))
             .unwrap();
         h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+
+        // "Dismiss" takes the notice off the document; the blocks still wait.
+        click_text(&mut h, "Dismiss");
+        h.wait_until(|h| !screen_has(h, notice) && screen_has(h, "A --> B"))
+            .unwrap();
 
         h.editor_mut()
             .dispatch_action_for_tests(fresh::input::keybindings::Action::WorkspaceTrustTrust);
@@ -708,7 +853,8 @@ printf 'RESULT 42\n'"#,
 
     /// A renderer that could not be run is tried again when the buffer next
     /// enters preview: installing it, then turning compose off and on again,
-    /// draws the block without restarting the editor.
+    /// draws the block without restarting the editor, and the notice naming
+    /// it goes.
     #[test]
     fn a_renderer_installed_later_is_used_when_preview_is_entered_again() {
         let tools = tempfile::TempDir::new().unwrap();
@@ -719,13 +865,14 @@ printf 'RESULT 42\n'"#,
             serde_json::json!({ "mermaid": { "command": later.to_string_lossy(), "args": ["{file}"] } }),
         );
         run(&mut h, "Markdown: Toggle Compose");
-        h.wait_until(|h| screen_has(h, "A --> B") && screen_has(h, "not found"))
+        h.wait_until(|h| screen_has(h, "A --> B") && screen_has(h, "Not installed"))
             .unwrap();
         // "Install" it.
         stub(tools.path(), "installed-later", r#"printf 'NOW DRAWN\n'"#);
         run(&mut h, "Markdown: Toggle Compose");
         run(&mut h, "Markdown: Toggle Compose");
-        h.wait_until(|h| screen_has(h, "NOW DRAWN")).unwrap();
+        h.wait_until(|h| screen_has(h, "NOW DRAWN") && !screen_has(h, "Install help…"))
+            .unwrap();
     }
 
     /// A tool that prints colour: its escape codes are not drawn and take no
