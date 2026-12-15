@@ -6749,16 +6749,16 @@ fn run_if_subcommand(args: &Args) -> Option<AnyhowResult<()>> {
 }
 
 /// glibc gives every thread that allocates its own malloc arena (64 MiB of
-/// address space each, partly resident and never shared). The editor's
-/// threads mostly hand data to each other, so two arenas lose nothing and
-/// save ~10 MB resident with plugins on. `MALLOC_ARENA_MAX`, when set,
-/// still wins.
+/// address space each, partly resident and never shared): ~10 MB resident
+/// with plugins on. Four arenas keep that saving; two also do, but make the
+/// threads that load plugins at startup contend for them (startup CPU 0.9 s
+/// -> 1.5 s). `MALLOC_ARENA_MAX`, when set, still wins.
 fn limit_malloc_arenas() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
         // SAFETY: called first thing in `main`, before any other thread.
         unsafe {
-            libc::mallopt(libc::M_ARENA_MAX, 2);
+            libc::mallopt(libc::M_ARENA_MAX, 4);
         }
     }
 }
