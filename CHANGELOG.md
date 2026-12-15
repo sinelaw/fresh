@@ -1,5 +1,39 @@
 # Release Notes
 
+## 0.5.12
+
+For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
+
+> Most config options below can be changed in the **Settings UI** - run **Open Settings** from the command palette (`Ctrl+P`).
+
+### Features
+
+* **Right-to-left text (Hebrew, Arabic)** - mixed-direction lines are reordered and Arabic letters joined, in buffers and the integrated terminal; a right-to-left locale mirrors the UI; paragraph direction can be set per file from View > Bidirectional Text. New Hebrew and Arabic UI translations. See [Right-to-Left Text](https://getfresh.dev/docs/features/right-to-left) (#3997, #4003)
+* **Compose mode for Typst documents** (#3976, #3977)
+* **Markdown code blocks drawn as pictures** - built-in TeX, TikZ and Typst renderers, LilyPond and ABC scores that highlight the note under the cursor, falling back to text when a terminal can't show images; a notice names missing programs and links to their install pages (#3964, #3972, #3973, #3990, #3998)
+* **Lean 4 support** - syntax highlighting, the `lake serve` language server, and proof checks for Lean code blocks in Markdown (#3982, #3984)
+* **Markdown code-block tools only run in a trusted folder** (#3984)
+* **Themes can auto-hide scrollbars and split dividers**, turn off the `~` past end of file, and extend the gutter to the bottom of the pane (#3975)
+* **Pane maximize and close buttons are spaced apart and themeable** (#3929, reported by @hossamdash; #3992)
+* **Settings: a Reset button on each changed setting** replaces the footer's Reset (#3978)
+* **Ctrl+Right-Click is a rebindable mouse binding**, so plugins' `mouse_click` hooks receive it when it's unbound (#3932, reported by @milanpanic2; #3994)
+* **Plugin API: `editor.getRenderedRows()`** returns a split's rows as drawn (#3969)
+* **More plugins translated** - dashboard, flash, k8s-workspace, rust-lsp and workboard (#3997)
+
+### Bug Fixes
+
+* **Full-sync and universal LSP servers stay in step with edits** - they receive every change and save, their diagnostics no longer go stale, and two servers sharing a name each keep their own capabilities (#3970, reported by @FreeHarry; #3995)
+* **LSP semantic colours no longer flash back to grammar colours while typing** (#3933, reported by @milanpanic2; #3993)
+* **Emoji with a variation selector (e.g. `⚠️`) lay out correctly** - rulers, clicks, wrapping, panels, popups and tab labels no longer shift by a column (#3956, reported by @brunnerh; #3996)
+* **`fresh --diff` fixes** - the `+` button no longer opens stray tabs, and both sides are named when the tab bar auto-hides (#3960, #3961, reported by @Korkman; #3991)
+* **Dev containers on Windows hosts** - LSP paths under a mounted subfolder are correct, the terminal tab is named for the container, and the build log follows its output (#3963; #3965, #3968)
+* **Package manager fixes** - a failed install or upgrade restores the previous version, a same-named package from another source is refused, language packs apply their settings and LSP to their files, and `fresh init theme` writes a usable theme (#3967)
+* **A file still being written opens editable and complete** - e.g. a commit's diff in Git Log no longer opens read-only or misses appended text (#4000)
+
+### Internals
+
+* **Faster editor startup and per-frame conceal/wrap work**; test reliability fixes (#3957, #3966, #3989)
+
 ## 0.5.11
 
 For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
