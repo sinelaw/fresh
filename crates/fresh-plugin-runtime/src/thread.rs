@@ -1016,6 +1016,32 @@ mod plugin_thread_tests {
     }
 }
 
+/// How long the plugin thread must go without a request before it hands
+/// freed memory back to the OS (see `release_freed_memory`).
+const IDLE_TRIM_DELAY: Duration = Duration::from_secs(1);
+
+/// Return memory the allocator has freed but still holds to the OS.
+///
+/// glibc gives each thread that allocates its own arena, and an arena only
+/// shrinks from its top: what plugins free while reacting to the editor
+/// (hooks over buffers, renders, git output) stays resident in the plugin
+/// thread's arena between the chunks still in use. With ten large files
+/// open and walked, that was 8 MB with plugins on and 2 MB with them off.
+/// `malloc_trim` walks every arena, the editor's included, and releases the
+/// whole free pages inside them. It is called on an idle plugin thread, a
+/// second after its last request, so it never sits in the way of work.
+///
+/// Other allocators (musl, macOS, Windows) return memory on their own
+/// terms and have no such call; there this does nothing.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `malloc_trim` takes no pointers and only walks the
+    // allocator's own free lists, under the allocator's locks.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// Main loop for the plugin thread
 ///
 /// Uses `tokio::select!` to interleave request handling with periodic event loop
@@ -1031,6 +1057,11 @@ async fn plugin_thread_loop(
     // Interval for polling the JS event loop when there's pending work
     let poll_interval = Duration::from_millis(1);
     let mut has_pending_work = false;
+    // When to hand memory freed by the last burst of work back to the OS:
+    // `IDLE_TRIM_DELAY` after the last request. Each request moves it on, so
+    // it runs once per quiet spell, never mid-burst; the event-loop polling
+    // below does not move it, so a long-pending promise does not hold it off.
+    let mut trim_at: Option<tokio::time::Instant> = None;
 
     loop {
         // Check for fatal JS errors (e.g., unhandled promise rejections in test mode)
@@ -1050,6 +1081,7 @@ async fn plugin_thread_loop(
             biased; // Prefer handling requests over polling
 
             request = request_receiver.recv() => {
+                trim_at = Some(tokio::time::Instant::now() + IDLE_TRIM_DELAY);
                 match request {
                     Some(PluginRequest::ExecuteAction {
                         action_name,
@@ -1100,6 +1132,11 @@ async fn plugin_thread_loop(
             // Poll the JS event loop periodically to make progress on pending promises
             _ = tokio::time::sleep(poll_interval), if has_pending_work => {
                 has_pending_work = runtime.borrow_mut().poll_event_loop_once();
+            }
+
+            _ = tokio::time::sleep_until(trim_at.unwrap_or_else(tokio::time::Instant::now)), if trim_at.is_some() => {
+                trim_at = None;
+                release_freed_memory();
             }
         }
         runtime.borrow().wake_editor_if_sent();
