@@ -1234,7 +1234,12 @@ impl TextBuffer {
     /// For large files, this creates a reference to the disk file to save memory and sync offsets.
     /// For small files, this flattens all edits into a single in-memory buffer.
     fn consolidate_after_save(&mut self, path: &Path, file_size: usize) {
-        if self.file_kind.is_large_file() {
+        // Onto the file just written only when its bytes are the text: a
+        // large file read whole (in an encoding read only so, or with its CR
+        // line breaks normalized) keeps its text, as a small file does.
+        let bytes_are_text = reads_lazily(self.format.encoding(), self.file_kind.is_binary())
+            && !self.format.line_endings_normalized();
+        if self.file_kind.is_large_file() && bytes_are_text {
             self.consolidate_large_file(path, file_size);
         } else {
             self.consolidate_small_file();

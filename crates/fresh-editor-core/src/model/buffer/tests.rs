@@ -1641,6 +1641,31 @@ fn test_confirmed_full_load_fingerprints_only_up_to_the_threshold() {
     assert_eq!(save_edited(8), None);
 }
 
+/// A large file read whole, in an encoding read only so, keeps its text
+/// after a save: it is not taken again as the bytes of the file it wrote,
+/// which are that text encoded.
+#[test]
+fn a_large_file_read_whole_keeps_its_text_after_a_save() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let recovery_dir = temp_dir.path().join("recovery");
+    let file_path = temp_dir.path().join("notes.txt");
+    // UTF-16LE with a BOM: not UTF-8, so loaded whole and re-encoded on save.
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend("caf\u{e9}\n".encode_utf16().flat_map(u16::to_le_bytes));
+    std::fs::write(&file_path, bytes).unwrap();
+    let mut buffer = TextBuffer::load_large_file_confirmed(&file_path, 4, test_fs()).unwrap();
+    assert!(buffer.is_large_file());
+
+    buffer.insert(0, "+");
+    buffer.save(&recovery_dir).unwrap();
+
+    let len = buffer.len();
+    assert_eq!(
+        String::from_utf8(buffer.get_text_range_mut(0, len).unwrap()).unwrap(),
+        "+caf\u{e9}\n"
+    );
+}
+
 // ===== Line Ending Conversion Tests =====
 
 mod line_ending_conversion {
