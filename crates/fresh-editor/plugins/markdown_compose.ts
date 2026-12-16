@@ -1491,24 +1491,20 @@ editor.on("action_popup_result", (data) => {
 
 /** Type an install command into a new terminal, below the document, without
  * running it: the user reads it, and presses Enter there to run it (or
- * edits it, or closes the terminal). A window's terminals run where its
- * files are, but the renderer programs run on this computer: in a remote
- * or container window the command is copied instead, to run here. So it
- * is too when the terminal can't be opened. */
+ * edits it, or closes the terminal). The renderer programs run on this
+ * computer, so the terminal does too (`local`), even in a window whose
+ * terminals otherwise open on an SSH host or in a container. The command is
+ * copied instead when the terminal can't be opened. */
 async function typeInTerminal(command: string): Promise<void> {
-  const copy = (key: string) => {
+  const copy = () => {
     editor.setClipboard(command);
-    editor.setStatus(editor.t(key, { command }));
+    editor.setStatus(editor.t("install.copied", { command }));
   };
-  if (editor.getAuthorityLabel() !== "") {
-    copy("install.copied_remote");
-    return;
-  }
   let terminal: TerminalResult;
   try {
-    terminal = await editor.createTerminal({ direction: "horizontal", ratio: 0.65, focus: true });
+    terminal = await editor.createTerminal({ direction: "horizontal", ratio: 0.65, focus: true, local: true });
   } catch {
-    copy("install.copied");
+    copy();
     return;
   }
   // Input sent before the shell draws its prompt can be lost, or echoed
@@ -1522,7 +1518,7 @@ async function typeInTerminal(command: string): Promise<void> {
   if (editor.sendTerminalInput(terminal.terminalId, command)) {
     editor.setStatus(editor.t("install.typed", { command }));
   } else {
-    copy("install.copied");
+    copy();
   }
 }
 

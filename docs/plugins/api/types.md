@@ -783,6 +783,18 @@ type CreateTerminalOptions = {
   * describe a boundary that isn't there.
   */
   allowScript?: boolean;
+  /**
+  * Run the terminal on this computer — where the editor runs, and
+  * where `spawnHostProcess` runs — instead of where the window's files
+  * are. A window attached to an SSH host or a container otherwise opens
+  * its terminals there. `true` starts the user's local shell (or
+  * `command`) on this computer, in `cwd` when given, else in the
+  * window's folder if it exists here, else in the home directory. Such
+  * a terminal is not saved with the workspace: restoring it would put
+  * it back on the window's authority. `false` (the default) keeps the
+  * window's authority.
+  */
+  local?: boolean;
 };
 ```
 

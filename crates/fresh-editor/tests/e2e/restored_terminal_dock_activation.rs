@@ -63,6 +63,7 @@ fn spawn_session_terminal(window: &mut fresh::app::window::Window, argv: &[&str]
             ratio: None,
             focus: true,
             persistent: false,
+            local: false,
             command: Some(argv.clone()),
             title: None,
             env: std::collections::HashMap::new(),

@@ -1789,6 +1789,7 @@
   "terminal.closed": "تم إغلاق الوحدة الطرفية %{id}",
   "terminal.exited": "تم إنهاء الوحدة الطرفية %{id}",
   "terminal.failed_to_open": "تعذّر فتح الوحدة الطرفية: %{error}",
+  "terminal.local_title": "%{name} (محلي)",
   "terminal.blocked_by_trust": "الثقة في مساحة العمل: محظور، فلا تعمل الوحدات الطرفية في هذا المجلد. للتغيير: الثقة في مساحة العمل…",
   "terminal.no_terminal_open": "لا توجد وحدة طرفية مفتوحة — يرجى فتح وحدة طرفية أولًا",
   "terminal.opened": "تم فتح الوحدة الطرفية %{id} (%{exit_key} للخروج)",

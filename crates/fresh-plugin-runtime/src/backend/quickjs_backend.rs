@@ -10286,6 +10286,7 @@ impl JsEditorApi {
             relaunch: None,
             env: None,
             allow_script: None,
+            local: None,
         });
 
         // Track request_id → plugin_name for async resource tracking
@@ -10309,6 +10310,7 @@ impl JsEditorApi {
             relaunch: opts.relaunch,
             env: opts.env,
             allow_script: opts.allow_script.unwrap_or(false),
+            local: opts.local.unwrap_or(false),
             request_id: id,
         });
         Ok(id)

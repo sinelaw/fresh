@@ -2280,6 +2280,7 @@ impl Editor {
                 relaunch,
                 env,
                 allow_script,
+                local,
                 request_id,
             } => {
                 self.handle_create_terminal(
@@ -2294,6 +2295,7 @@ impl Editor {
                     crate::workspace::AgentResume::from_options(resume, resume_requires, relaunch),
                     env,
                     allow_script,
+                    local,
                     request_id,
                 );
             }
@@ -5397,6 +5399,7 @@ impl Editor {
         agent_resume: Option<crate::workspace::AgentResume>,
         env: Option<std::collections::HashMap<String, String>>,
         allow_script: bool,
+        local: bool,
         request_id: u64,
     ) {
         // Resolve target window. Explicit `windowId` wins when the
@@ -5448,10 +5451,13 @@ impl Editor {
                 direction: split_direction,
                 ratio,
                 focus: focus.unwrap_or(true),
-                persistent,
+                // A local terminal is never saved: restored, it would come
+                // back on the window's authority.
+                persistent: persistent && !local,
                 command: command.clone(),
                 title: title.filter(|t| !t.is_empty()),
                 env: terminal_env.clone(),
+                local,
             };
             let spawned = target.create_plugin_terminal(spec);
             // Record the launch/resume argv exactly as `create_window_with_terminal`
@@ -5460,7 +5466,9 @@ impl Editor {
             // terminal at all: it vanished on workspace save, and a restart
             // respawned a bare shell instead of the agent.
             if let Ok((terminal_id, _, _)) = &spawned {
-                target.mark_terminal_restorable(*terminal_id, command, agent_resume);
+                if !local {
+                    target.mark_terminal_restorable(*terminal_id, command, agent_resume);
+                }
                 // File the token this terminal's child was handed, so workspace
                 // capture persists the grant and a restore re-mints it.
                 target.record_terminal_script_token(*terminal_id, &terminal_env);

@@ -87,6 +87,9 @@ pub struct PluginTerminalSpec {
     /// process, on top of the inherited + activated env. Applied after
     /// the control vars (`TERM`, `FRESH_SESSION`). Empty adds nothing.
     pub env: HashMap<String, String>,
+    /// Run on this computer rather than the window's authority (an SSH
+    /// host, a container): see [`Window::spawn_local_terminal_session`].
+    pub local: bool,
 }
 
 /// Assemble the extra env for a terminal that hosts an agent which may drive
@@ -216,6 +219,12 @@ impl Window {
     pub(crate) fn terminal_has_script_access(&self, terminal_id: TerminalId) -> bool {
         self.terminal_script_tokens.contains_key(&terminal_id)
     }
+}
+
+/// A tab name with the mark of a terminal on this computer in a window whose
+/// terminals otherwise run elsewhere: `bash (local)`.
+fn local_title(name: &str) -> String {
+    t!("terminal.local_title", name = name).to_string()
 }
 
 /// Build a [`TerminalWrapper`] that runs `argv` directly as a local PTY child,
@@ -364,8 +373,13 @@ impl Window {
     /// Like [`Self::spawn_terminal_session`] but builds the command wrapper from
     /// the **local host** rather than this window's authority, so `argv` runs
     /// where the editor process itself runs even when the window is attached to
-    /// a remote (SSH / container) authority. Used by the self-update flow, whose
-    /// in-place binary swap must target the local `fresh`.
+    /// a remote (SSH / container) authority. Without `argv` it starts the local
+    /// shell (honouring `terminal.shell`). Without `cwd` it starts in the
+    /// window's folder when that exists on this computer (a container's
+    /// workspace is mounted from here), else in the home directory: an SSH
+    /// window's folder is a path on the remote host. Used by the self-update
+    /// flow, whose in-place binary swap must target the local `fresh`, and by
+    /// plugins' `createTerminal({ local: true })`.
     pub fn spawn_local_terminal_session(
         &mut self,
         cwd: Option<PathBuf>,
@@ -448,7 +462,13 @@ impl Window {
         let bridge = self.bridge.clone();
         self.terminal_manager.set_async_bridge(bridge);
 
-        let working_dir = cwd.unwrap_or_else(|| self.root.clone());
+        let working_dir = match cwd {
+            Some(dir) => dir,
+            None if force_local && !self.root.is_dir() => {
+                dirs::home_dir().unwrap_or_else(|| self.root.clone())
+            }
+            None => self.root.clone(),
+        };
         let terminal_root = self.resources.dir_context.terminal_dir_for(&working_dir);
         if let Err(e) = terminal_backing_fs().create_dir_all(terminal_root.as_host()) {
             tracing::warn!("Failed to create terminal directory: {}", e);
@@ -486,6 +506,8 @@ impl Window {
         let wrapper = match command_override {
             Some(argv) if !argv.is_empty() && force_local => local_direct_wrapper(&argv),
             Some(argv) if !argv.is_empty() => self.authority().terminal_command(&argv),
+            _ if force_local => TerminalWrapper::host_shell()
+                .with_user_shell_override(self.resources.config.terminal.shell.as_ref()),
             _ => self.resolved_terminal_wrapper(),
         };
         // A forced-local command must not inherit a remote authority's activated
@@ -679,6 +701,7 @@ impl Window {
             command,
             title,
             env,
+            local,
         } = spec;
         // Derive the auto-title from the command's executable name
         // (basename of argv[0]). The host writes this into the
@@ -695,9 +718,15 @@ impl Window {
             })
         });
         let resolved_title = title.or(auto_title);
-        let terminal_id = self
-            .spawn_terminal_session(cwd, persistent, command, env)
-            .ok_or_else(|| "Failed to spawn terminal".to_string())?;
+        // Named `(local)` only where that says something: in a window whose
+        // own terminals run on another machine.
+        let marked_local = local && !self.authority().display_label.is_empty();
+        let terminal_id = if local {
+            self.spawn_local_terminal_session(cwd, persistent, command, env)
+        } else {
+            self.spawn_terminal_session(cwd, persistent, command, env)
+        }
+        .ok_or_else(|| "Failed to spawn terminal".to_string())?;
 
         // Compute split-creation behaviour. The two cases (with /
         // without direction) diverge in whether we attach to the
@@ -841,6 +870,11 @@ impl Window {
         // simultaneous python3 sessions read as "python3" and
         // "python3 (2)" instead of colliding.
         if let Some(title) = resolved_title {
+            let title = if marked_local {
+                local_title(&title)
+            } else {
+                title
+            };
             let final_name = self.disambiguate_terminal_title(&title, buffer_id);
             if let Some(meta) = self.buffer_metadata.get_mut(&buffer_id) {
                 meta.display_name = final_name;
@@ -848,6 +882,15 @@ impl Window {
             // Mark this tab as explicitly titled so foreground-process
             // auto-naming leaves it alone (an OSC title still overrides).
             self.terminal_explicit_titles.insert(buffer_id);
+        } else if marked_local {
+            // Auto-named: `sync_terminal_titles` keeps the suffix on every
+            // name it derives; this is the name until it first does.
+            if let Some(meta) = self.buffer_metadata.get_mut(&buffer_id) {
+                meta.display_name = local_title(&meta.display_name);
+            }
+        }
+        if marked_local {
+            self.local_terminals.insert(buffer_id);
         }
 
         // When the new terminal ended up as this window's active buffer, focus
@@ -1010,6 +1053,11 @@ impl Window {
             let name = self
                 .auto_terminal_title(*buffer_id, tb.terminal_id)
                 .unwrap_or_else(|| format!("*Terminal {}*", tb.terminal_id.0));
+            let name = if self.local_terminals.contains(buffer_id) {
+                local_title(&name)
+            } else {
+                name
+            };
             updates.push((*buffer_id, name));
         }
 

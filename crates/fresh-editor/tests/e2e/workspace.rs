@@ -2081,6 +2081,7 @@ fn test_plugin_ephemeral_terminal_excluded_from_workspace() {
             relaunch: None,
             env: None,
             allow_script: false,
+            local: false,
             request_id: 0,
         })
         .unwrap();
@@ -2132,6 +2133,7 @@ fn test_plugin_persistent_terminal_included_in_workspace() {
             relaunch: None,
             env: None,
             allow_script: false,
+            local: false,
             request_id: 0,
         })
         .unwrap();
@@ -2189,6 +2191,7 @@ fn test_plugin_split_terminal_not_duplicated_in_active_split() {
             relaunch: None,
             env: None,
             allow_script: false,
+            local: false,
             request_id: 0,
         })
         .unwrap();

@@ -107,6 +107,7 @@ fn open_terminal_with_output(
             ratio: None,
             focus: true,
             persistent: false,
+            local: false,
             command: Some(vec!["sleep".into(), "30".into()]),
             title: None,
             env: std::collections::HashMap::new(),

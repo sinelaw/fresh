@@ -2207,6 +2207,7 @@
   "terminal.closed": "Terminal %{id} geschlossen",
   "terminal.exited": "Terminal %{id} beendet",
   "terminal.failed_to_open": "Terminal konnte nicht geöffnet werden: %{error}",
+  "terminal.local_title": "%{name} (lokal)",
   "terminal.blocked_by_trust": "Workspace trust is Blocked: terminals do not run in this folder. Use Workspace Trust… to change it.",
   "terminal.no_terminal_open": "Kein offenes Terminal — zuerst ein Terminal öffnen",
   "terminal.opened": "Terminal %{id} geöffnet (%{exit_key} zum Beenden)",

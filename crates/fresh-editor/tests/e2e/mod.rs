@@ -192,6 +192,7 @@ pub mod kotlin_language;
 pub mod language_dialog_esc_cancels_edit;
 pub mod language_dialog_tab_size;
 pub mod language_textmate_grammar;
+pub mod local_plugin_terminal;
 pub mod machine_run_closed;
 pub mod mouse_session_input;
 pub mod odin_language;

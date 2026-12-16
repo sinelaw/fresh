@@ -176,6 +176,7 @@ fn create_terminal_targets_inactive_session_via_session_id() {
             relaunch: None,
             env: None,
             allow_script: false,
+            local: false,
             request_id: 9999,
         })
         .unwrap();
