@@ -186,10 +186,6 @@ impl Editor {
                 paragraph_direction == ParagraphMode::Auto,
             )
             .set(
-                context_keys::BIDI_PARAGRAPH_AUTO_RTL,
-                paragraph_direction == ParagraphMode::AutoRtl,
-            )
-            .set(
                 context_keys::BIDI_PARAGRAPH_RTL,
                 paragraph_direction == ParagraphMode::Rtl,
             )

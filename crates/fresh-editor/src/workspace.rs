@@ -419,7 +419,7 @@ pub struct SerializedFileState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight_occurrences: Option<bool>,
 
-    /// The document's paragraph direction (`auto-rtl`, `rtl` or `ltr`;
+    /// The document's paragraph direction (`rtl` or `ltr`;
     /// `None` = `auto`). Persists the View > Bidirectional Text choice for
     /// this file across restarts.
     #[serde(default, skip_serializing_if = "Option::is_none")]

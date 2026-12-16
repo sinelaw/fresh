@@ -599,12 +599,8 @@ pub enum Action {
     BidiReorderEditor,
     /// `editor.bidi_reordering`: the terminal reorders; Fresh does not.
     BidiReorderTerminal,
-    /// This document's lines take their direction from their first letter;
-    /// lines without one are left-to-right.
+    /// This document's lines take their direction from their first letter.
     BidiParagraphAuto,
-    /// This document's lines take their direction from their first letter;
-    /// lines without one are right-to-left.
-    BidiParagraphAutoRtl,
     /// Every line of this document is right-to-left.
     BidiParagraphRtl,
     /// Every line of this document is left-to-right.
@@ -1193,7 +1189,6 @@ impl Action {
             "bidi_reorder_editor" => BidiReorderEditor,
             "bidi_reorder_terminal" => BidiReorderTerminal,
             "bidi_paragraph_auto" => BidiParagraphAuto,
-            "bidi_paragraph_auto_rtl" => BidiParagraphAutoRtl,
             "bidi_paragraph_rtl" => BidiParagraphRtl,
             "bidi_paragraph_ltr" => BidiParagraphLtr,
             "toggle_current_line_highlight" => ToggleCurrentLineHighlight,
@@ -3651,7 +3646,6 @@ impl KeybindingResolver {
             Action::BidiReorderEditor => t!("action.bidi_reorder_editor"),
             Action::BidiReorderTerminal => t!("action.bidi_reorder_terminal"),
             Action::BidiParagraphAuto => t!("action.bidi_paragraph_auto"),
-            Action::BidiParagraphAutoRtl => t!("action.bidi_paragraph_auto_rtl"),
             Action::BidiParagraphRtl => t!("action.bidi_paragraph_rtl"),
             Action::BidiParagraphLtr => t!("action.bidi_paragraph_ltr"),
             Action::ToggleCurrentLineHighlight => t!("action.toggle_current_line_highlight"),

@@ -863,3 +863,88 @@ fn a_picture_is_under_its_source_in_a_composed_pane_whose_cursor_is_in_it() {
     })
     .unwrap();
 }
+
+/// Compose view with `md` open, its ` ```pic ` blocks drawn by
+/// [`png_drawer`], the cursor at the start and the pictures drawn.
+fn composed_with_pictures(md: &str) -> (EditorTestHarness, tempfile::TempDir, tempfile::TempDir) {
+    let tools = tempfile::TempDir::new().unwrap();
+    let drawer = png_drawer(tools.path());
+    let (mut h, tmp, root) = harness_with(
+        "markdown_compose",
+        serde_json::json!({ "renderers": {
+            "pic": { "command": drawer, "args": ["{file}", "{out}"], "output": "png" }
+        } }),
+        |_| {},
+    );
+    let path = root.join("doc.md");
+    std::fs::write(&path, md).unwrap();
+    h.open_file(&path).unwrap();
+    h.wait_for_screen_contains("doc.md").unwrap();
+    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.wait_for_prompt_closed().unwrap();
+    h.wait_until(|h| !picture_rows(h).is_empty()).unwrap();
+    (h, tmp, tools)
+}
+
+/// Down walks into a block drawn as a picture, line by line, rather than
+/// over it: the block's lines are hidden and have no rows, so moving by rows
+/// used to go from the line above it straight to the line below, and its
+/// source could not be reached from the keyboard. The cursor on the opening
+/// fence shows the source; past the closing one it is hidden again.
+#[test]
+fn down_steps_into_a_picture_blocks_source() {
+    // Bytes: `# Doc` 0, blank 6, fence 7, `alpha` 14, fence 20, blank 24,
+    // `Tail.` 25.
+    let (mut h, _tmp, _tools) = composed_with_pictures("# Doc\n\n```pic\nalpha\n```\n\nTail.\n");
+    assert!(!h.screen_to_string().contains("alpha"));
+    for (expected, shows_source) in [
+        (6, false),
+        (7, true),
+        (14, true),
+        (20, true),
+        (24, false),
+        (25, false),
+    ] {
+        h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        h.wait_until(|h| {
+            h.cursor_position() == expected
+                && h.screen_to_string().contains("alpha") == shows_source
+        })
+        .unwrap();
+    }
+}
+
+/// Without a blank line before it the block is still stepped into, from
+/// the paragraph right above it.
+#[test]
+fn down_steps_into_a_picture_block_right_under_a_paragraph() {
+    // Bytes: `Text.` 0, fence 6, `alpha` 13, fence 19, `Tail.` 23.
+    let (mut h, _tmp, _tools) = composed_with_pictures("Text.\n```pic\nalpha\n```\nTail.\n");
+    h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| h.cursor_position() == 6 && h.screen_to_string().contains("alpha"))
+        .unwrap();
+}
+
+/// Up from below a block drawn as a picture stops on its closing fence,
+/// which shows its source, and goes on up through it.
+#[test]
+fn up_steps_into_a_picture_blocks_source_from_below() {
+    let (mut h, _tmp, _tools) = composed_with_pictures("# Doc\n\n```pic\nalpha\n```\n\nTail.\n");
+    h.send_key(KeyCode::End, KeyModifiers::CONTROL).unwrap();
+    h.wait_until(|h| h.cursor_position() == 31).unwrap();
+    for (expected, shows_source) in [
+        (25, false),
+        (24, false),
+        (20, true),
+        (14, true),
+        (7, true),
+        (6, false),
+    ] {
+        h.send_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        h.wait_until(|h| {
+            h.cursor_position() == expected
+                && h.screen_to_string().contains("alpha") == shows_source
+        })
+        .unwrap();
+    }
+}

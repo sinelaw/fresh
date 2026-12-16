@@ -18,7 +18,7 @@ impl InputHandler for Prompt {
         let swapped;
         let event = if matches!(event.code, KeyCode::Left | KeyCode::Right)
             && fresh_core::bidi::enabled()
-            && fresh_core::bidi::ui_text_rtl(&self.get_text())
+            && crate::view::shell::prompt_line::input_rtl(&self.message, &self.get_text())
         {
             let mut e = *event;
             e.code = if e.code == KeyCode::Left {

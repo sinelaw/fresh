@@ -58,6 +58,14 @@ fn buffer_line_byte_offset(
     }
 }
 
+/// Where and how an action popup shows: on a buffer (or over them all),
+/// with the keyboard or not, and how wide.
+struct ActionPopupPlace {
+    buffer_id: Option<usize>,
+    focus: bool,
+    width: Option<u16>,
+}
+
 impl Editor {
     /// Update the plugin state snapshot with current editor state.
     ///
@@ -1993,8 +2001,23 @@ impl Editor {
                 message,
                 actions,
                 buffer_id,
+                focus,
+                width,
             } => {
-                self.handle_show_action_popup(popup_id, title, message, actions, buffer_id);
+                self.handle_show_action_popup(
+                    popup_id,
+                    title,
+                    message,
+                    actions,
+                    ActionPopupPlace {
+                        buffer_id,
+                        focus,
+                        width,
+                    },
+                );
+            }
+            PluginCommand::CloseActionPopup { popup_id } => {
+                self.handle_close_action_popup(&popup_id);
             }
 
             PluginCommand::ShowConfirm {
@@ -4977,8 +5000,13 @@ impl Editor {
         title: String,
         message: String,
         actions: Vec<fresh_core::api::ActionPopupAction>,
-        buffer_id: Option<usize>,
+        place: ActionPopupPlace,
     ) {
+        let ActionPopupPlace {
+            buffer_id,
+            focus,
+            width,
+        } = place;
         tracing::info!(
             "Action popup requested: id={}, title={}, actions={}, buffer_id={:?}",
             popup_id,
@@ -5018,7 +5046,7 @@ impl Editor {
             transient: false,
             content: crate::model::event::PopupContentData::List { items, selected: 0 },
             position: crate::model::event::PopupPositionData::BottomRight,
-            width: 60,
+            width: width.unwrap_or(60),
             max_height: 15,
             bordered: true,
         };
@@ -5041,6 +5069,12 @@ impl Editor {
         popup_obj.resolver = crate::view::popup::PopupResolver::PluginAction {
             popup_id: popup_id.clone(),
         };
+        if !focus {
+            // Come up by itself: the keyboard stays where it was, and the
+            // title says which key gives it to the popup.
+            popup_obj.focused = false;
+            popup_obj.focus_key_hint = self.popup_focus_key_hint();
+        }
 
         // Buffer-scoped popup: a plugin raised this for one specific buffer
         // (e.g. asm-lsp's `.asm-lsp.toml` offer on `after_file_open`), so it
@@ -5123,6 +5157,24 @@ impl Editor {
             popup_id,
             self.global_popups.all().len()
         );
+    }
+
+    /// Close the action popups shown with `popup_id`, on every buffer and
+    /// over them all. No result is fired: the plugin closed them itself.
+    fn handle_close_action_popup(&mut self, popup_id: &str) {
+        let shown_with = |p: &crate::view::popup::Popup| {
+            matches!(
+                &p.resolver,
+                crate::view::popup::PopupResolver::PluginAction { popup_id: id } if id == popup_id,
+            )
+        };
+        let mut closed = self.global_popups.close_where(shown_with);
+        for window in self.windows.values_mut() {
+            for state in window.buffers.as_map_mut().values_mut() {
+                closed += state.popups.close_where(shown_with);
+            }
+        }
+        tracing::info!("Action popup closed: id={popup_id}, popups={closed}");
     }
 
     /// Install (or replace, or clear) a plugin's contributions for the

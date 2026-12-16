@@ -118,9 +118,9 @@ impl Editor {
                     .is_some_and(|b| b.buffer.is_modified());
 
                 let description = match (is_current, is_modified) {
-                    (true, true) => Some("(current, modified)".to_string()),
-                    (true, false) => Some("(current)".to_string()),
-                    (false, true) => Some("(modified)".to_string()),
+                    (true, true) => Some(t!("prompt.current_modified").to_string()),
+                    (true, false) => Some(t!("prompt.current").to_string()),
+                    (false, true) => Some(t!("prompt.modified").to_string()),
                     (false, false) => None,
                 };
 
@@ -138,7 +138,7 @@ impl Editor {
             .collect();
 
         self.set_prompt(crate::view::prompt::Prompt::with_suggestions(
-            "Switch to tab: ".to_string(),
+            t!("prompt.label.switch_tab").to_string(),
             PromptType::SwitchToTab,
             suggestions,
         ));

@@ -54,5 +54,9 @@ oxc_diagnostics = { workspace = true, optional = true }
 [target.'cfg(not(fresh_js_system))'.dependencies]
 rquickjs.workspace = true
 
+# `malloc_trim`, to return memory freed by plugin work to the OS (glibc only).
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true

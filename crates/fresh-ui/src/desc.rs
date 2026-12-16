@@ -80,6 +80,10 @@ pub struct Node<M> {
     /// wrapper became transparent while the container it wrapped stayed
     /// opaque.
     pub pointer: Option<PointerMode>,
+    /// The direction this node and everything under it is laid out in:
+    /// `Some(true)` right to left, `Some(false)` left to right, `None` the
+    /// enclosing node's (at the root, the UI's). See [`Node::direction`].
+    pub direction: Option<bool>,
     /// Per-item provenance for the display list. Inherited by descendants that
     /// do not set their own. The library never interprets it.
     pub theme: Option<Rc<str>>,
@@ -1165,6 +1169,7 @@ impl<M> Clone for Node<M> {
             min_h: self.min_h,
             priority: self.priority,
             pointer: self.pointer,
+            direction: self.direction,
             theme: self.theme.clone(),
             classes: self.classes.clone(),
             anchor: self.anchor.clone(),
@@ -1277,6 +1282,7 @@ impl<M> Node<M> {
             priority: 0,
             min_h: 0,
             pointer: None,
+            direction: None,
             theme: None,
             classes: None,
             anchor: None,
@@ -1296,6 +1302,7 @@ impl<M> Node<M> {
             priority: 0,
             min_h: 0,
             pointer: None,
+            direction: None,
             theme: None,
             classes: None,
             anchor: None,
@@ -2193,6 +2200,22 @@ impl<M> Node<M> {
     /// The pointer left this node. The partner of `on_enter`.
     pub fn on_leave(self, h: Handler<M>) -> Self {
         self.on(GestureKind::Leave, h)
+    }
+
+    /// Lay this node and its descendants out right to left (`true`) or left
+    /// to right (`false`), whichever way the UI runs.
+    ///
+    /// In a right-to-left UI every box is mirrored and every row of text
+    /// starts at the right. That is right for the UI's own words, and wrong
+    /// for a row that is wholly in another script — an English command name
+    /// in a Hebrew UI, its key binding and its description — which reads as
+    /// a left-to-right line: starting at the left, its columns in their
+    /// left-to-right order. This says so for one subtree: its boxes are
+    /// placed, and its text starts and takes its neutral direction, as the
+    /// node says. A descendant can say otherwise again.
+    pub fn direction(mut self, rtl: bool) -> Self {
+        self.direction = Some(rtl);
+        self
     }
 
     /// Whether pointer hits stop here.

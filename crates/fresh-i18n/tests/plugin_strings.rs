@@ -5,7 +5,8 @@ mod common;
 
 use common::{distinct_words, locale_guard, Rng};
 use fresh_i18n::{
-    register_plugin_strings, set_locale, translate_plugin_string, unregister_plugin_strings,
+    register_plugin_strings, register_plugin_strings_from, set_locale, translate_plugin_string,
+    unregister_plugin_strings,
 };
 use std::collections::HashMap;
 
@@ -92,6 +93,45 @@ fn the_active_locale_is_preferred_and_english_is_the_fallback() {
 
     set_locale("en");
     unregister_plugin_strings("p-locale");
+}
+
+#[test]
+fn strings_read_from_a_file_follow_a_locale_change() {
+    let _guard = locale_guard();
+    set_locale("en");
+    let source = std::env::temp_dir().join(format!(
+        "fresh-i18n-{}-p-file.i18n.json",
+        std::process::id()
+    ));
+    let all = catalog(&[
+        ("en", &[("shared", "Hello")]),
+        ("de", &[("shared", "Hallo")]),
+    ]);
+    std::fs::write(&source, serde_json::to_string(&all).unwrap()).unwrap();
+    // Registered while English is active: German is not kept, and is read
+    // back from the file once the locale changes to it.
+    register_plugin_strings_from("p-file", all, &source);
+    assert_eq!(
+        translate_plugin_string("p-file", "shared", &args(&[])),
+        "Hello"
+    );
+
+    set_locale("de");
+    assert_eq!(
+        translate_plugin_string("p-file", "shared", &args(&[])),
+        "Hallo"
+    );
+
+    set_locale("fr");
+    assert_eq!(
+        translate_plugin_string("p-file", "shared", &args(&[])),
+        "Hello",
+        "a locale the file does not have falls back to English"
+    );
+
+    set_locale("en");
+    unregister_plugin_strings("p-file");
+    let _ = std::fs::remove_file(&source);
 }
 
 #[test]

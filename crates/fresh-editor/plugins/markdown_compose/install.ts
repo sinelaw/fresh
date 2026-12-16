@@ -4,8 +4,8 @@
  * user's own tool runs, not listed here, is named with the plain advice to
  * put it on the PATH.
  *
- * The notice at the top of a composed document names the programs its
- * blocks need that could not be run; its link, and the command
+ * A composed document's notice names the programs its blocks need that
+ * could not be run; its "Install help…" button, and the command
  * "Markdown: Install Help for Renderers", open a popup with a row per
  * program showing its site, which copies the link when chosen.
  */

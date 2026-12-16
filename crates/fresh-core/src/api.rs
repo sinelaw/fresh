@@ -6396,6 +6396,21 @@ pub enum PluginCommand {
         /// stack. Use for popups raised in response to a specific buffer (an
         /// `after_file_open` config offer) rather than global notifications.
         buffer_id: Option<usize>,
+        /// Whether the popup takes the keyboard when it is shown. A popup
+        /// that comes up by itself (a notice) is shown without it: typing
+        /// goes on to where it went, Esc closes it, and the `popup_focus`
+        /// key gives it the keyboard.
+        focus: bool,
+        /// The popup's width in columns, its frame included (the screen's
+        /// width at most); `None` for the usual 60.
+        width: Option<u16>,
+    },
+
+    /// Close the action popups shown with this id, wherever they are (on a
+    /// buffer, or over every buffer), without an `ActionPopupResult`.
+    CloseActionPopup {
+        /// The `popup_id` they were shown with.
+        popup_id: String,
     },
 
     /// Ask a question in the editor's confirmation dialog: a card in the
@@ -8014,6 +8029,19 @@ pub struct ActionPopupOptions {
     #[serde(default)]
     #[ts(optional)]
     pub buffer_id: Option<usize>,
+    /// Whether the popup takes the keyboard when it is shown (default
+    /// true). Pass false for a popup that comes up by itself, such as a
+    /// notice: typing goes on to where it went, Esc closes it, and the
+    /// popup-focus key (Alt+T by default, shown in its title) gives it the
+    /// keyboard.
+    #[serde(default)]
+    #[ts(optional)]
+    pub focus: Option<bool>,
+    /// The popup's width in columns, its frame included (the screen's
+    /// width at most). Omitted, it is 60. The message wraps to fit.
+    #[serde(default)]
+    #[ts(optional)]
+    pub width: Option<u16>,
 }
 
 /// Syntax highlight span for a buffer range
@@ -9099,6 +9127,12 @@ mod fromjs_impls {
             assert_eq!(got.message, "m");
             assert_eq!(got.actions.len(), 1);
             assert_eq!(got.actions[0].id, "ok");
+            assert_eq!(got.focus, None);
+            let got: ActionPopupOptions = eval_as(
+                "({id: 'p', title: 't', message: 'm', actions: [], focus: false, width: 44})",
+            );
+            assert_eq!(got.focus, Some(false));
+            assert_eq!(got.width, Some(44));
         }
 
         #[test]

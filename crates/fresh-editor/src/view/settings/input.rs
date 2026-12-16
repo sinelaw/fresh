@@ -409,7 +409,14 @@ impl SettingsState {
         event: &KeyEvent,
         ctx: &mut InputContext,
     ) -> InputResult {
-        match event.code {
+        // A right-to-left UI lays the buttons out from the right: each
+        // arrow moves the way it points.
+        let code = match event.code {
+            KeyCode::Left if fresh_core::bidi::ui_rtl() => KeyCode::Right,
+            KeyCode::Right if fresh_core::bidi::ui_rtl() => KeyCode::Left,
+            code => code,
+        };
+        match code {
             KeyCode::Left | KeyCode::BackTab => {
                 if self.confirm_dialog_selection > 0 {
                     self.confirm_dialog_selection -= 1;

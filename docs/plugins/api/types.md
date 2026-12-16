@@ -35,6 +35,19 @@ type ActionPopupOptions = {
   * notifications like install help raised from a status-bar click.
   */
   buffer_id?: number;
+  /**
+  * Whether the popup takes the keyboard when it is shown (default
+  * true). Pass false for a popup that comes up by itself, such as a
+  * notice: typing goes on to where it went, Esc closes it, and the
+  * popup-focus key (Alt+T by default, shown in its title) gives it the
+  * keyboard.
+  */
+  focus?: boolean;
+  /**
+  * The popup's width in columns, its frame included (the screen's
+  * width at most). Omitted, it is 60. The message wraps to fit.
+  */
+  width?: number;
 };
 ```
 

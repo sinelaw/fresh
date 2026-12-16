@@ -1709,6 +1709,7 @@ dependencies = [
  "fresh-parser-js",
  "fresh-plugin-api-macros",
  "jsonc-parser",
+ "libc",
  "lsp-types",
  "oxc_allocator",
  "oxc_ast",

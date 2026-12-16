@@ -382,6 +382,10 @@ pub(crate) struct RenderNode {
     /// Whether pointer hits stop here, when the description says so. `None`
     /// leaves it to the render object.
     pub pointer: Option<crate::desc::PointerMode>,
+    /// The direction this node is laid out in, when it or an ancestor names
+    /// one (`Node::direction`), resolved down the tree at relink. `None`
+    /// follows the UI.
+    pub direction: Option<bool>,
     /// Cached from the object so the framework can ask while the object itself
     /// is checked out for `layout`.
     pub clips: bool,

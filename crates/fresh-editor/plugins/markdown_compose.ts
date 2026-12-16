@@ -13,7 +13,7 @@ import {
   charToByte, DOC_NS, expandListIndent, fenceLanguages, getFenceLanguage, isCodeRegion, lineText, sourceColumns,
 } from "./markdown_compose/lines.ts";
 import { abcMarks, abcTranslation } from "./markdown_compose/abc.ts";
-import { createTrustNotice, type NoticeLine } from "./markdown_compose/trust.ts";
+import { createTrustNotice } from "./markdown_compose/trust.ts";
 import { installRows, type Needed, programSite } from "./markdown_compose/install.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import type {
@@ -317,8 +317,8 @@ const TYPST: Dialect = createTypstDialect({
 
 const DIALECTS: Dialect[] = [MARKDOWN, TYPST];
 
-// The notice at the top of a document whose blocks wait for the folder to be
-// trusted, or for programs to be installed (see markdown_compose/trust.ts).
+// The popup that a document's blocks wait for the folder to be trusted, or
+// for programs to be installed (see markdown_compose/trust.ts).
 const trustNotice = createTrustNotice({
   dialectOf: (bufferId) => dialectOf(bufferId),
   isComposing: (bufferId) => isComposingInAnySplit(bufferId),
@@ -332,7 +332,6 @@ const trustNotice = createTrustNotice({
   probe: (langs) => probeLanguages(langs),
   openInstallHelp: (bufferId) => void showInstallHelp(bufferId, true),
   hidePrograms: (programs) => setProgramsHidden(programs, true),
-  frame: (measure, label, text, links) => noticeFrame(measure, label, text, links),
 });
 
 /** The dialect files at `path` are written in, or null for none. */
@@ -659,8 +658,8 @@ function markdownDisplayMathBlocks(lines: LineInfoLike[]): Array<[number, number
 // the first time it is seen while the command runs; the output is cached by
 // tool, width and text, and the lines are redrawn when it arrives. A command
 // that cannot be started is noted once and not retried this session (when no
-// other tool draws the language, the notice at the top of the document names
-// it, with install help: see "What to install").
+// other tool draws the language, the document's notice, a popup, names it,
+// with install help: see "What to install").
 
 /** A program that draws a block, from `renderer_tools`.
  *
@@ -1202,31 +1201,10 @@ function checkTool(lang: string): NamedTool | null {
 }
 
 /** The tool that would draw or check `lang` in a trusted folder, when this
- * one isn't: the notice at the top of the document names it. */
+ * one isn't: the document's notice names it. */
 function toolWaitingForTrust(lang: string): NamedTool | null {
   if (toolsMayRun()) return null;
   return configuredTools(lang).find((t) => t.tool.output !== "kitty") ?? null;
-}
-
-/** A notice's frame, as wide as a code block's on a page `measure` columns
- * wide: titled `label`, `text` wrapped inside it, and `link` on a row of its
- * own, shown as a link. */
-function noticeFrame(measure: number, label: string, text: string, links: string[]): NoticeLine[] {
-  // The links on one row, apart enough to tell (and click) one from another.
-  const gap = "    ";
-  const spans: ToolRow["spans"] = [];
-  let at = 0;
-  for (const link of links) {
-    spans.push({ start: at, end: at + link.length, fg: "syntax.link", underline: true });
-    at += link.length + gap.length;
-  }
-  const linkRow: ToolRow = { text: links.join(gap), spans };
-  const rows = [...wrappedRows(text, codeInnerWidth(measure)), linkRow].map((row) => buildDiagramRow(row, measure, 0));
-  return [
-    { text: buildCodeFrameLineWithLabel(measure, "┌", "┐", label), options: codeFrameStyle },
-    ...rows.map((row) => ({ text: row.text, options: { ...codeFrameStyle, textOverlays: row.overlays } })),
-    { text: buildCodeFrameLine(measure, "└", "┘"), options: codeFrameStyle },
-  ];
 }
 
 /** A program's own name, for a frame's title: `utftex`, not its path. */
@@ -1242,8 +1220,8 @@ function toolName(lang: string): string {
 
 /** A tool's command could not be run at all (missing, or refused by
  * Workspace Trust): it isn't run again until `retryUnavailableCommands` lets
- * it, the language's next tool draws instead, and when none does the notice
- * at the top of the document, and the status bar, say what to install. */
+ * it, the language's next tool draws instead, and when none does the
+ * document's notice, and the status bar, say what to install. */
 function noteNotRun(lang: string, command: string, reason: string): void {
   const added = !unavailableCommands.has(command);
   unavailableCommands.add(command);
@@ -1294,10 +1272,13 @@ function scheduleNotFoundStatus(): void {
   });
 }
 
-/** Draw again the notices of the composed buffers: what they name changed. */
+/** Redraw the composed buffers, and show their notices again where what
+ * they say changed. */
 function redrawNotices(): void {
   for (const b of editor.listBuffers()) {
-    if (isComposingInAnySplit(b.id)) editor.refreshLines(b.id);
+    if (!isComposingInAnySplit(b.id)) continue;
+    editor.refreshLines(b.id);
+    trustNotice.update(b.id);
   }
 }
 
@@ -1305,8 +1286,8 @@ function redrawNotices(): void {
 // What to install
 //
 // A language whose tools' programs could not be run is shown as written, and
-// the notice at the top of the document (`trust.ts`) names the programs, with
-// a link to the install help (`install.ts`). Whether a program is installed
+// the document's notice (`trust.ts`), a popup, names the programs, with a
+// button that opens the install help (`install.ts`). Whether a program is installed
 // is found by running it, as a block's drawing would, or, for the programs
 // the built-in tools run, by starting it with `--version` as soon as a
 // document uses it: so the notice names them before their blocks are
@@ -1476,12 +1457,6 @@ function setProgramsHidden(programs: string[], hide: boolean): void {
   redrawNotices();
 }
 
-/** The notice's "Dismiss" or "Don't show again", from the keyboard. */
-function markdownHideNotice(): void {
-  if (!trustNotice.hide(editor.getActiveBufferId())) editor.setStatus(editor.t("notice.none"));
-}
-registerHandler("markdownHideNotice", markdownHideNotice);
-
 function markdownInstallHelp(): void {
   const bufferId = editor.getActiveBufferId();
   const info = editor.getBufferInfo(bufferId);
@@ -1591,9 +1566,8 @@ editor.on("trust_changed", () => {
   }
 });
 
-// A click on the link in the notice that blocks wait for trust opens
-// Workspace Trust.
-editor.on("mouse_click", (ev) => void trustNotice.click(ev));
+// The notice's buttons: Workspace Trust, the install help, or putting it away.
+editor.on("action_popup_result", (data) => trustNotice.answer(data.popup_id, data.action_id));
 
 // Pictures came to be drawn in pixels, or stopped being (the terminal said
 // how it draws them, another of a session's clients took over, or the
@@ -4182,7 +4156,8 @@ function enableMarkdownCompose(bufferId: number, splitId: number | null = null):
   // What the dialect reads of the whole document (a Typst document's
   // definitions and numbering, for the programs that draw its blocks).
   void dialectOf(bufferId).documents?.refresh(bufferId);
-  // What waits for the folder to be trusted, for the notice at the top.
+  // What waits for the folder to be trusted, or programs to be installed,
+  // for the document's notice.
   void trustNotice.refresh(bufferId);
 
   editor.debug(`Markdown compose enabled for buffer ${bufferId}`);
@@ -7249,9 +7224,9 @@ editor.on("lines_changed", (data) => {
     });
   }
 
-  // Blocks waiting for the folder to be trusted: one notice above the
-  // document's first line says so.
-  if (data.lines.length > 0 && data.lines[0].byte_start === 0) trustNotice.draw(data.buffer_id, measure);
+  // Drawn before the notice read the document (its read when compose was
+  // turned on can come before the buffer shows as composed): read it now.
+  trustNotice.drawn(data.buffer_id);
 
   // A batch covers only some of the document: keep the blocks found by
   // earlier batches outside its span, and replace those inside it.
@@ -7579,13 +7554,6 @@ editor.registerCommand(
   "%cmd.toggle_dual",
   "%cmd.toggle_dual_desc",
   "markdownToggleDual",
-  null
-);
-
-editor.registerCommand(
-  "%cmd.hide_notice",
-  "%cmd.hide_notice_desc",
-  "markdownHideNotice",
   null
 );
 

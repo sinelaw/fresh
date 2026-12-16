@@ -319,6 +319,7 @@ pub(crate) fn register_status_token(
 }
 pub(crate) use path_utils::{normalize_path, resolve_prompt_path, ExplorerRoot};
 pub(crate) use toggle_actions::persist_config_pointer_in;
+pub use toggle_actions::persist_locale;
 
 use self::types::{LspMenuItem, LspMessageEntry, LspProgressInfo, DEFAULT_BACKGROUND_FILE};
 use crate::config::Config;

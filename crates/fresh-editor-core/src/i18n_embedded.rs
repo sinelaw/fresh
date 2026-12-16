@@ -87,7 +87,7 @@ const EMBEDDED_LOCALES: &[(&str, &str)] = &[
 ];
 
 /// Registration runs once, on the first call from any thread.
-static REGISTERED: Lazy<()> = Lazy::new(|| fresh_i18n::register_locales(EMBEDDED_LOCALES));
+static REGISTERED: Lazy<()> = Lazy::new(|| fresh_i18n::register_static_locales(EMBEDDED_LOCALES));
 
 /// Make Fresh's catalogs available to `fresh_i18n::t!`. Idempotent, and
 /// cheap enough to call from every entry point that reads locale state.

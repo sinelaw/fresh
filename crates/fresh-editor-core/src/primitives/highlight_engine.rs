@@ -49,6 +49,7 @@ use fresh_markers::marker::{MarkerId, MarkerList};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 use syntect::parsing::SyntaxSet;
 
@@ -97,7 +98,7 @@ pub struct TextMateEngine {
     syntax_set: Arc<SyntaxSet>,
     syntax_index: usize,
     checkpoint_markers: MarkerList,
-    checkpoint_states: HashMap<MarkerId, ParseSnapshot>,
+    checkpoint_states: CheckpointStates,
     dirty_from: Option<usize>,
     // Furthest end of any edit since the cache was last clean (the largest
     // edit end, in current buffer offsets: later edits before it shift it);
@@ -271,12 +272,36 @@ pub enum LineLanguage {
 
 #[derive(Debug, Clone)]
 struct CachedSpan {
-    range: Range<usize>,
+    /// Byte offset of the span in the buffer.
+    start: usize,
+    /// Byte length: 32 bits keep the struct at 16 bytes instead of 24 (the
+    /// cache holds one per token); a span never nears 4 GiB, and one that
+    /// did would be clamped, not wrapped.
+    len: u32,
     category: crate::primitives::highlighter::HighlightCategory,
     /// Optional independent background category. Embedded source tokens in
     /// unified diffs keep their language category for the foreground while
     /// inheriting Inserted/Deleted from the host diff row.
     background_category: Option<crate::primitives::highlighter::HighlightCategory>,
+}
+
+impl CachedSpan {
+    fn end(&self) -> usize {
+        self.start + self.len as usize
+    }
+
+    fn range(&self) -> Range<usize> {
+        self.start..self.end()
+    }
+
+    fn set(&mut self, start: usize, end: usize) {
+        self.start = start;
+        self.len = span_len(start, end);
+    }
+}
+
+fn span_len(start: usize, end: usize) -> u32 {
+    u32::try_from(end.saturating_sub(start)).unwrap_or(u32::MAX)
 }
 
 /// Declares how a host syntax delimits embedded-language regions whose
@@ -574,6 +599,98 @@ struct ParseSnapshot {
     conflict: Option<OpenConflict>,
 }
 
+/// The parse state stored at each checkpoint, one shared copy per distinct
+/// state.
+///
+/// Checkpoints sit every `CHECKPOINT_INTERVAL` bytes, and most of them hold a
+/// state some other checkpoint already holds: every line at the top level of
+/// a file, or inside one function body, parses to the same scope stack. On
+/// this repository's own large Rust and TypeScript files 85-95% of the
+/// checkpoints repeat an earlier state, and a `ParseSnapshot` costs ~2 KiB
+/// once its syntect stacks are counted, so storing each by value made the
+/// checkpoints the largest single cost of an open file -- about six times the
+/// file's own size. Sharing them keeps the interval, and with it the parse
+/// work an edit costs, unchanged.
+///
+/// States are found again through a hash of their scope stack and confirmed
+/// with `==`, the same comparison convergence uses: a state that never
+/// compares equal (one carrying regex captures) is simply stored on its own.
+/// The lookup holds weak references, so a state is freed with the last
+/// checkpoint that uses it.
+#[derive(Default)]
+struct CheckpointStates {
+    by_marker: HashMap<MarkerId, Rc<ParseSnapshot>>,
+    shared: HashMap<u64, Vec<std::rc::Weak<ParseSnapshot>>>,
+}
+
+impl CheckpointStates {
+    fn key(snapshot: &ParseSnapshot) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        snapshot.scopes.as_slice().hash(&mut hasher);
+        snapshot.embedded.is_some().hash(&mut hasher);
+        snapshot.streams.len().hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn get(&self, id: &MarkerId) -> Option<&ParseSnapshot> {
+        self.by_marker.get(id).map(|state| &**state)
+    }
+
+    fn insert(&mut self, id: MarkerId, snapshot: &ParseSnapshot) {
+        let bucket = self.shared.entry(Self::key(snapshot)).or_default();
+        let mut found = None;
+        bucket.retain(|weak| match weak.upgrade() {
+            Some(state) => {
+                if found.is_none() && *state == *snapshot {
+                    found = Some(state);
+                }
+                true
+            }
+            None => false,
+        });
+        let state = found.unwrap_or_else(|| {
+            let state = Rc::new(snapshot.clone());
+            bucket.push(Rc::downgrade(&state));
+            state
+        });
+        if let Some(old) = self.by_marker.insert(id, state) {
+            self.release(old);
+        }
+    }
+
+    fn remove(&mut self, id: &MarkerId) {
+        if let Some(old) = self.by_marker.remove(id) {
+            self.release(old);
+        }
+    }
+
+    /// Drop a checkpoint's hold on a state, and the state's lookup entry
+    /// with it once no checkpoint uses it.
+    fn release(&mut self, state: Rc<ParseSnapshot>) {
+        if Rc::strong_count(&state) > 1 {
+            return;
+        }
+        let key = Self::key(&state);
+        drop(state);
+        if let Some(bucket) = self.shared.get_mut(&key) {
+            bucket.retain(|weak| weak.strong_count() > 0);
+            if bucket.is_empty() {
+                self.shared.remove(&key);
+            }
+        }
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &MarkerId> {
+        self.by_marker.keys()
+    }
+
+    fn clear(&mut self) {
+        self.by_marker.clear();
+        self.shared.clear();
+    }
+}
+
 /// An open version-control conflict.
 #[derive(Debug, Clone, PartialEq)]
 struct OpenConflict {
@@ -821,7 +938,7 @@ fn color_span(span: CachedSpan, theme: &Theme) -> HighlightSpan {
         .and_then(|category| highlight_bg(category, theme))
         .or_else(|| highlight_bg(span.category, theme));
     HighlightSpan {
-        range: span.range,
+        range: span.range(),
         color: highlight_color(span.category, theme),
         bg,
         category: Some(span.category),
@@ -1029,7 +1146,7 @@ impl TextMateEngine {
             syntax_set,
             syntax_index,
             checkpoint_markers: MarkerList::new(),
-            checkpoint_states: HashMap::new(),
+            checkpoint_states: CheckpointStates::default(),
             dirty_from: None,
             dirty_end: 0,
             cache: None,
@@ -1200,11 +1317,10 @@ impl TextMateEngine {
         self.dirty_from = Some(self.dirty_from.map_or(position, |d| d.min(position)));
         if let Some(cache) = &mut self.cache {
             for span in &mut cache.spans {
-                if span.range.start >= position {
-                    span.range.start += length;
-                    span.range.end += length;
-                } else if span.range.end > position {
-                    span.range.end += length;
+                if span.start >= position {
+                    span.start += length;
+                } else if span.end() > position {
+                    span.set(span.start, span.end() + length);
                 }
             }
             // A line the insert lands in is stale until the partial update
@@ -1242,22 +1358,21 @@ impl TextMateEngine {
         self.dirty_from = Some(self.dirty_from.map_or(position, |d| d.min(position)));
         if let Some(cache) = &mut self.cache {
             cache.spans.retain_mut(|span| {
-                if span.range.start >= delete_end {
-                    span.range.start -= length;
-                    span.range.end -= length;
+                let (start, end) = (span.start, span.end());
+                if start >= delete_end {
+                    span.start -= length;
                     true
-                } else if span.range.end <= position {
+                } else if end <= position {
                     true
-                } else if span.range.start >= position && span.range.end <= delete_end {
+                } else if start >= position && end <= delete_end {
                     false
                 } else {
-                    if span.range.start < position {
-                        span.range.end = position.min(span.range.end);
+                    if start < position {
+                        span.set(start, position.min(end));
                     } else {
-                        span.range.start = position;
-                        span.range.end = position + span.range.end.saturating_sub(delete_end);
+                        span.set(position, position + end.saturating_sub(delete_end));
                     }
-                    span.range.start < span.range.end
+                    span.len > 0
                 }
             });
             // Lines the delete touches are dropped rather than clamped: the
@@ -1295,7 +1410,7 @@ impl TextMateEngine {
         );
         if nearby.is_empty() {
             let marker_id = self.checkpoint_markers.create(current_offset);
-            self.checkpoint_states.insert(marker_id, snapshot.clone());
+            self.checkpoint_states.insert(marker_id, snapshot);
         }
     }
 
@@ -2078,10 +2193,10 @@ impl TextMateEngine {
         // Sorted and disjoint, so the viewport's spans are one contiguous run.
         let first = cache
             .spans
-            .partition_point(|span| span.range.end <= viewport_start);
+            .partition_point(|span| span.end() <= viewport_start);
         let last = cache
             .spans
-            .partition_point(|span| span.range.start < viewport_end);
+            .partition_point(|span| span.start < viewport_end);
         cache.spans[first..last.max(first)].to_vec()
     }
 
@@ -2209,7 +2324,8 @@ impl TextMateEngine {
                         let clamped_start = byte_start.max(collect_from);
                         if clamped_start < byte_end {
                             new_spans.push(CachedSpan {
-                                range: clamped_start..byte_end,
+                                start: clamped_start,
+                                len: span_len(clamped_start, byte_end),
                                 category,
                                 background_category,
                             });
@@ -2256,7 +2372,7 @@ impl TextMateEngine {
                     break;
                 }
                 self.stats.checkpoints_updated += 1;
-                self.checkpoint_states.insert(marker_id, snapshot.clone());
+                self.checkpoint_states.insert(marker_id, &snapshot);
             }
 
             if converged_at.is_some() {
@@ -2306,22 +2422,18 @@ impl TextMateEngine {
 
         if let Some(cache) = &mut self.cache {
             let splice_start = actual_start;
-            let in_order = new_spans
-                .windows(2)
-                .all(|w| w[0].range.end <= w[1].range.start)
-                && new_spans
-                    .first()
-                    .is_none_or(|s| s.range.start >= splice_start)
-                && new_spans.last().is_none_or(|s| s.range.end <= splice_end);
+            let in_order = new_spans.windows(2).all(|w| w[0].end() <= w[1].start)
+                && new_spans.first().is_none_or(|s| s.start >= splice_start)
+                && new_spans.last().is_none_or(|s| s.end() <= splice_end);
             if in_order {
                 // The cache is sorted and disjoint: swap the re-parsed run in
                 // where it belongs and merge only at its two seams.
                 let lo = cache
                     .spans
-                    .partition_point(|span| span.range.end <= splice_start);
+                    .partition_point(|span| span.end() <= splice_start);
                 let hi = cache
                     .spans
-                    .partition_point(|span| span.range.start < splice_end)
+                    .partition_point(|span| span.start < splice_end)
                     .max(lo);
                 let inserted = new_spans.len();
                 cache.spans.splice(lo..hi, new_spans);
@@ -2330,11 +2442,11 @@ impl TextMateEngine {
                 Self::merge_adjacent_spans(&mut window);
                 cache.spans.splice(seams.start..seams.start, window);
             } else {
-                cache.spans.retain(|span| {
-                    span.range.end <= splice_start || span.range.start >= splice_end
-                });
+                cache
+                    .spans
+                    .retain(|span| span.end() <= splice_start || span.start >= splice_end);
                 cache.spans.extend(new_spans);
-                cache.spans.sort_by_key(|s| s.range.start);
+                cache.spans.sort_by_key(|s| s.start);
                 Self::merge_adjacent_spans(&mut cache.spans);
             }
             // The re-parsed lines replace every recorded line they overlap.
@@ -2376,8 +2488,8 @@ impl TextMateEngine {
             return;
         };
         cache.spans.retain_mut(|span| {
-            span.range.end = span.range.end.min(pos);
-            span.range.start < span.range.end
+            span.set(span.start, span.end().min(pos));
+            span.len > 0
         });
         cache.lines.retain(|line| line.end <= pos);
         cache.range.end = pos;
@@ -2464,7 +2576,8 @@ impl TextMateEngine {
                     &mut new_lines,
                     |byte_start, byte_end, category, background_category| {
                         new_spans.push(CachedSpan {
-                            range: byte_start..byte_end,
+                            start: byte_start,
+                            len: span_len(byte_start, byte_end),
                             category,
                             background_category,
                         });
@@ -2507,9 +2620,8 @@ impl TextMateEngine {
         // Unsafe spans are returned in this pass so the partial line is
         // still highlighted, but won't be cached — they'll be recomputed
         // on the next refresh once more bytes (and a newline) stream in.
-        let (safe_spans, unsafe_spans): (Vec<_>, Vec<_>) = new_spans
-            .into_iter()
-            .partition(|s| s.range.end <= safe_offset);
+        let (safe_spans, unsafe_spans): (Vec<_>, Vec<_>) =
+            new_spans.into_iter().partition(|s| s.end() <= safe_offset);
 
         let cache = self
             .cache
@@ -2528,7 +2640,7 @@ impl TextMateEngine {
         result.extend(
             unsafe_spans
                 .into_iter()
-                .filter(|s| s.range.start < viewport_end && s.range.end > viewport_start),
+                .filter(|s| s.start < viewport_end && s.end() > viewport_start),
         );
         result
     }
@@ -2633,7 +2745,8 @@ impl TextMateEngine {
                         let clamped_start = byte_start.max(desired_parse_start);
                         if clamped_start < byte_end {
                             spans.push(CachedSpan {
-                                range: clamped_start..byte_end,
+                                start: clamped_start,
+                                len: span_len(clamped_start, byte_end),
                                 category,
                                 background_category,
                             });
@@ -2691,7 +2804,7 @@ impl TextMateEngine {
                     self.checkpoint_markers.delete(marker_id);
                     self.checkpoint_states.remove(&marker_id);
                 } else {
-                    self.checkpoint_states.insert(marker_id, snapshot.clone());
+                    self.checkpoint_states.insert(marker_id, &snapshot);
                 }
             }
         }
@@ -2717,7 +2830,7 @@ impl TextMateEngine {
         let cache_range_end = safe_offset.max(desired_parse_start);
         let cached_spans: Vec<CachedSpan> = spans
             .iter()
-            .filter(|s| s.range.end <= cache_range_end)
+            .filter(|s| s.end() <= cache_range_end)
             .cloned()
             .collect();
 
@@ -2743,7 +2856,7 @@ impl TextMateEngine {
 
         spans
             .into_iter()
-            .filter(|span| span.range.start < viewport_end && span.range.end > viewport_start)
+            .filter(|span| span.start < viewport_end && span.end() > viewport_start)
             .collect()
     }
 
@@ -3136,9 +3249,11 @@ impl TextMateEngine {
         for read_idx in 1..spans.len() {
             if spans[write_idx].category == spans[read_idx].category
                 && spans[write_idx].background_category == spans[read_idx].background_category
-                && spans[write_idx].range.end == spans[read_idx].range.start
+                && spans[write_idx].end() == spans[read_idx].start
+                && u64::from(spans[write_idx].len) + u64::from(spans[read_idx].len)
+                    <= u64::from(u32::MAX)
             {
-                spans[write_idx].range.end = spans[read_idx].range.end;
+                spans[write_idx].len += spans[read_idx].len;
             } else {
                 write_idx += 1;
                 if write_idx != read_idx {
@@ -3179,9 +3294,9 @@ impl TextMateEngine {
         let cache = self.cache.as_ref()?;
         // Spans are sorted by start and disjoint; the cache can hold a whole
         // file's worth, and the indent rules ask on every keystroke.
-        let after = cache.spans.partition_point(|s| s.range.start <= position);
+        let after = cache.spans.partition_point(|s| s.start <= position);
         let span = cache.spans.get(after.checked_sub(1)?)?;
-        (position < span.range.end).then_some(span.category)
+        (position < span.end()).then_some(span.category)
     }
 
     /// Get syntax name
