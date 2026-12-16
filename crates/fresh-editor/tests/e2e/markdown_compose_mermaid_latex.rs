@@ -209,7 +209,8 @@ fn the_notice_leaves_the_keyboard_to_the_document() {
 /// The programs the built-in tools run are asked whether they are installed
 /// as soon as a document uses them, so the popup names one before its
 /// block is scrolled to; the help shows each program's official site, and
-/// copies the link when chosen. "Don't show" stops the popup naming them,
+/// copies the link when chosen, and the command that probably installs it
+/// here, which it copies too. "Don't show" stops the popup naming them,
 /// and the help from the palette brings it back.
 #[test]
 fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
@@ -237,9 +238,9 @@ fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
     assert!(!screen_has(&h, "graph TD"), "{}", h.screen_to_string());
 
     click_text(&mut h, "Install help…");
-    let termaid = "termaid - https://github.com/fasouto/termaid";
+    let termaid = "termaid - Copy URL: https://github.com/fasouto/termaid";
     h.wait_until(|h| {
-        screen_has(h, termaid) && screen_has(h, "typst - https://github.com/typst/typst")
+        screen_has(h, termaid) && screen_has(h, "typst - Copy URL: https://github.com/typst/typst")
     })
     .unwrap();
     click_text(&mut h, termaid);
@@ -248,6 +249,25 @@ fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
             .contains("Copied: https://github.com/fasouto/termaid")
     })
     .unwrap();
+
+    // Under the site, the command that probably installs termaid on this
+    // computer, a guess: Homebrew's formula on macOS, PyPI's package through
+    // pipx on Linux and Windows. Choosing it copies the command.
+    let maybe = if cfg!(target_os = "macos") {
+        Some("brew install termaid")
+    } else if cfg!(any(target_os = "linux", windows)) {
+        Some("pipx install termaid")
+    } else {
+        None
+    };
+    if let Some(command) = maybe {
+        run(&mut h, "Markdown: Install Help for Renderers");
+        let row = format!("termaid - Maybe: {command}");
+        h.wait_until(|h| screen_has(h, &row)).unwrap();
+        click_text(&mut h, &row);
+        h.wait_until(|h| h.get_status_bar().contains(&format!("Copied: {command}")))
+            .unwrap();
+    }
 
     // No more notice for these programs; the palette's help still lists
     // them, and brings the notice back.

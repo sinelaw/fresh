@@ -26,22 +26,28 @@ for (const program of ["termaid", "utftex", "pdflatex", "pdftocairo", "typst", "
   eq((programSite(program) ?? "").startsWith("https://"), true, `${program} has a site`);
 }
 
-// A row per program: its site, which the row copies; a program Fresh
-// doesn't know says it isn't on the PATH.
-const { rows, sites } = installRows(
-  [
-    { program: "termaid", languages: ["mermaid"] },
-    { program: "my-renderer", languages: ["dot"] },
-    { program: "typst", languages: ["typst"] },
-  ],
-  "not on your PATH",
-);
+// A row per program: its site, which the row copies, then the command that
+// probably installs it here, labelled a guess; a program Fresh doesn't know
+// says it isn't on the PATH.
+const labels = {
+  copyUrl: (program: string, url: string) => `${program} - Copy URL: ${url}`,
+  maybe: (program: string, command: string) => `${program} - Maybe: ${command}`,
+  notOnPath: "not on your PATH",
+};
+const needed = [
+  { program: "termaid", languages: ["mermaid"] },
+  { program: "my-renderer", languages: ["dot"] },
+  { program: "/opt/bin/typst", languages: ["typst"] },
+];
+const { rows, copies } = installRows(needed, labels, (p) => (p === "typst" ? "pacman -S typst" : null));
 eq(rows, [
-  { id: "site:0", label: "termaid - https://github.com/fasouto/termaid" },
+  { id: "copy:0", label: "termaid - Copy URL: https://github.com/fasouto/termaid" },
   { id: "unknown:my-renderer", label: "my-renderer - not on your PATH" },
-  { id: "site:1", label: "typst - https://github.com/typst/typst" },
+  { id: "copy:1", label: "/opt/bin/typst - Copy URL: https://github.com/typst/typst" },
+  { id: "copy:2", label: "/opt/bin/typst - Maybe: pacman -S typst" },
 ], "rows");
-eq(sites, ["https://github.com/fasouto/termaid", "https://github.com/typst/typst"], "sites");
+eq(copies, ["https://github.com/fasouto/termaid", "https://github.com/typst/typst", "pacman -S typst"], "copies");
+eq(installRows(needed.slice(0, 1), labels).rows.length, 1, "no command, no row");
 
 if (failures > 0) {
   console.log(`${failures} failed`);
