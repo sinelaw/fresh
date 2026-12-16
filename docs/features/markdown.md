@@ -99,7 +99,7 @@ The `math` entry also draws math written in the delimiters MathJax, KaTeX, GitHu
 
 Inline math is replaced only when the program draws it on one row, since a stacked fraction can't sit inside a sentence. A formula the program can't draw on one row, or that no program draws, is still written on one row when it is only letters, digits and signs with superscripts and subscripts that Unicode has characters for: `$V^4_3$` shows as V⁴₃, `$x^{n+1}$` as xⁿ⁺¹ and `$a_i$` as aᵢ. So in prose or in a table, type `^` and `_` between dollars to get them. Prices such as "$10 and $20" are not taken for math. This math is drawn as text only, by the first text program on the `math` list.
 
-Put the cursor in a drawn block to edit its source. A block drawn as text is drawn again when the cursor leaves. A block drawn as a picture keeps its picture under the source while you edit, and the picture follows what you type. In Source/Compose dual mode, the source side shows the Markdown and the compose side the drawings.
+Put the cursor in a drawn block to edit its source: Down from the line above it or Up from the line below steps onto its fence, which shows the source, and on through it line by line. A block drawn as text is drawn again when the cursor leaves. A block drawn as a picture keeps its picture under the source while you edit, and the picture follows what you type. In Source/Compose dual mode, the source side shows the Markdown and the compose side the drawings.
 
 ![Source/Compose dual mode: the Markdown source on the left, the drawn formula and diagram on the right](/images/markdown-preview-dual.png)
 

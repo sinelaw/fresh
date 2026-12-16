@@ -364,7 +364,8 @@ impl crate::app::window::Window {
             byte: view.top_byte,
             rows_above: pane_state.map_or(0, |v| v.viewport.top_view_line_offset()),
         };
-        let mut draws = Vec::new();
+        // Each picture shown: where its line is, its top row, and itself.
+        let mut shown: Vec<(usize, i32, Reserved, &Placed)> = Vec::new();
         let composing = pane_state.is_some_and(|v| v.is_page_view());
         for p in placed {
             if p.image.by_program && !programs_shown {
@@ -395,6 +396,10 @@ impl crate::app::window::Window {
             let Some(top) = picture_top(&view.rows, line_start, next_line, top_line, p.rows) else {
                 continue;
             };
+            shown.push((anchor, top, p.rows, p));
+        }
+        let mut draws = Vec::new();
+        for (top, p) in without_overlaps(shown) {
             draws.extend(p.image.draws.iter().map(|d| {
                 let mut d = d.clone();
                 d.at.1 += top;
@@ -418,6 +423,38 @@ impl crate::app::window::Window {
             Some(editor_bg),
         );
     }
+}
+
+/// The rows a picture takes, from its top: its line's own when it covers
+/// it, and its blank lines.
+fn rows_taken(rows: Reserved) -> i32 {
+    i32::from(rows.blank) + i32::from(rows.over_line)
+}
+
+/// The pictures to draw, from those found a place (`(line, top, rows,
+/// picture)`):
+/// in the document's order, leaving out one whose rows an earlier picture
+/// already takes. Two pictures never share a row, so the later one is not
+/// in view: a picture whose lines are hidden whole and lie below the pane
+/// finds the rows at the pane's end free of text and takes them, when they
+/// are the blank lines of the picture above it (a block whose source is
+/// shown pushes the next one off the pane).
+fn without_overlaps<T>(mut shown: Vec<(usize, i32, Reserved, T)>) -> Vec<(i32, T)> {
+    shown.sort_by_key(|(line, top, _, _)| (*line, *top));
+    let mut taken: Vec<std::ops::Range<i32>> = Vec::new();
+    let mut kept = Vec::new();
+    for (_, top, reserved, p) in shown {
+        let rows = top..top + rows_taken(reserved).max(1);
+        if taken
+            .iter()
+            .any(|t| t.start < rows.end && rows.start < t.end)
+        {
+            continue;
+        }
+        taken.push(rows);
+        kept.push((top, p));
+    }
+    kept
 }
 
 /// Where a pane starts: the line at its top, and how many of that line's
@@ -632,6 +669,41 @@ mod tests {
         );
         // The pane starting at another line: these rows aren't its.
         assert_eq!(picture_top(&rows, 10, Some(20), at(20, 1), under(3)), None);
+    }
+
+    /// The bug this guards: with the Typst block's source shown, its picture
+    /// takes the pane's last rows, and the LaTeX block under it, its lines
+    /// hidden whole and below the pane, found those rows free of text and
+    /// was drawn over them.
+    #[test]
+    fn a_picture_on_rows_an_earlier_one_takes_is_left_out() {
+        let shown = vec![(300, 17, under(2), "latex"), (200, 17, under(2), "typst")];
+        assert_eq!(without_overlaps(shown), vec![(17, "typst")]);
+    }
+
+    #[test]
+    fn pictures_on_rows_of_their_own_are_all_drawn() {
+        let over = Reserved {
+            blank: 1,
+            over_line: true,
+        };
+        let shown = vec![
+            (300, 9, under(3), "c"),
+            (100, 2, over, "a"),
+            (200, 4, under(2), "b"),
+        ];
+        assert_eq!(without_overlaps(shown), vec![(2, "a"), (4, "b"), (9, "c")]);
+    }
+
+    #[test]
+    fn a_picture_over_its_line_takes_the_line_row_too() {
+        let over = Reserved {
+            blank: 2,
+            over_line: true,
+        };
+        // Rows 5, 6 and 7: a picture starting on 7 shares the last.
+        let shown = vec![(100, 5, over, "a"), (200, 7, under(1), "b")];
+        assert_eq!(without_overlaps(shown), vec![(5, "a")]);
     }
 
     #[test]
