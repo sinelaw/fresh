@@ -260,6 +260,10 @@ pub struct TtyReader {
     wake_fd: Option<RawFd>,
     /// Since when a lone `ESC` has been buffered with nothing after it.
     escape_since: Option<Instant>,
+    /// How long that `ESC` waits before even a poll that doesn't wait
+    /// resolves it: [`ESC_GRACE`]. A test sets it to check a pending `ESC`
+    /// without racing the clock.
+    overdue_after: Duration,
 }
 
 impl TtyReader {
@@ -276,6 +280,7 @@ impl TtyReader {
             stdin_fd: std::io::stdin().as_raw_fd(),
             wake_fd: None,
             escape_since: None,
+            overdue_after: ESC_GRACE,
         }
     }
 
@@ -340,7 +345,7 @@ impl TtyReader {
     /// of a sequence: even a poll that doesn't wait may now resolve it.
     pub fn escape_overdue(&self) -> bool {
         self.escape_since
-            .is_some_and(|since| since.elapsed() >= ESC_GRACE)
+            .is_some_and(|since| since.elapsed() >= self.overdue_after)
     }
 
     /// Resolve a buffered lone `ESC` as the Escape key press, queueing the
@@ -499,6 +504,7 @@ impl TtyReader {
             stdin_fd: fd,
             wake_fd: None,
             escape_since: None,
+            overdue_after: ESC_GRACE,
         }
     }
 }
@@ -678,11 +684,18 @@ mod tests {
     /// A zero-timeout poll only asks what has arrived: a lone `ESC` stays
     /// pending through it, so the rest of its sequence still joins it, until it
     /// is overdue. A poll that waits and sees nothing resolves it as before.
+    ///
+    /// The `ESC` is kept from going overdue (`overdue_after`) where the test
+    /// needs it pending: with the real 15 ms grace a loaded runner can pass it
+    /// between reading the `ESC` and polling, and then the poll rightly
+    /// resolves it and the check fails.
     #[test]
     fn a_zero_wait_does_not_resolve_a_lone_escape() {
         let pipe = Pipe::new();
         let mut reader = TtyReader::for_test(pipe.0);
+        let never = Duration::from_secs(3600);
 
+        reader.overdue_after = never;
         pipe.write(b"\x1b");
         reader.drain_stdin();
         assert!(reader.poll(Duration::ZERO).unwrap().is_none());
@@ -706,6 +719,7 @@ mod tests {
         pipe.write(b"\x1b");
         reader.drain_stdin();
         assert!(reader.poll(Duration::ZERO).unwrap().is_none());
+        reader.overdue_after = ESC_GRACE;
         std::thread::sleep(ESC_GRACE);
         let event = reader.poll(Duration::ZERO).unwrap();
         assert!(
