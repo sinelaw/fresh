@@ -688,7 +688,7 @@ function commandHandle(started, as) {
  *   setReadOnly: (String, Boolean) => Undefined,
  *   startProcess: (WindowId, String, String[], {cwd: String}, String[]) => Promise<ProcessHandle>,
  *   startHostProcess: (WindowId, String, String[], String[]) => Promise<ProcessHandle>,
- *   startPipe: (WindowId, String, String[], String[], (String, String) => Undefined) => Promise<PipeHandle>,
+ *   startPipe: (WindowId, String, String[], String[], Boolean, (String, String) => Undefined) => Promise<PipeHandle>,
  *   watch: (WindowId, String, (String) => Undefined) => Promise<() => Undefined>,
  * } */
 
@@ -807,9 +807,10 @@ export class EditorPlugins {
     this.nextImage = 0;
     // The plugins' background processes (`spawnBackgroundProcess`), by the
     // id this client gave each (the plugin has it at once, before the
-    // server answers): its pipe once started, and the writes to its input,
-    // in order.
-    /** this.processes: Map<Number, {started: Promise<PipeHandle>, writes: Promise<Undefined>}> */
+    // server answers): the window it was started in (it is stopped with
+    // that window), its pipe once started, and the writes to its input, in
+    // order.
+    /** this.processes: Map<Number, {window: WindowId, started: Promise<PipeHandle>, writes: Promise<Undefined>}> */
     this.processes = new Map();
     this.nextProcess = 1;
     // The buffers whose cursor's line carries a plugin's overlay
@@ -953,6 +954,7 @@ export class EditorPlugins {
   async killProcess(pid) {
     const p = this.processes.get(pid);
     if (p === undefined) return false;
+    this.processes.delete(pid);
     try { return await (await p.started).kill(); } catch { return false; }
   }
 
@@ -979,6 +981,8 @@ export class EditorPlugins {
   // here, not released.
   /** method windowDropped(id: WindowId, buffers: Buffer[]) => Undefined */
   windowDropped(id, buffers) {
+    // Its background processes stop with it.
+    for (const [pid, p] of [...this.processes]) if (p.window === id) void this.killProcess(pid);
     for (const [key, held] of [...this.baselines]) if (held.workspace === id) this.baselines.delete(key);
     for (const b of buffers) {
       this.fire(bufferClosed(b.id, filePath(b.origin).at(0) ?? "", id));
@@ -2798,15 +2802,15 @@ export class EditorPlugins {
       // piped: what it prints is heard as `onProcessStdout` and
       // `onProcessStderr` (as it comes), `writeProcessStdin` writes to it,
       // and its result is its exit (-1: it never started, or was killed).
-      spawnBackgroundProcess: (command, args, cwd, _stdin) => {
+      spawnBackgroundProcess: (command, args, cwd, stdin) => {
         const pid = this.nextProcess++;
         const hear = (stream, text) => {
           if (text === "") return;
           if (stream === "err") this.fire({ hook: "onProcessStderr", args: { process_id: pid, data: text } });
           else this.fire({ hook: "onProcessStdout", args: { process_id: pid, data: text } });
         };
-        const started = this.tail.then(() => ed.startPipe(windowOf(ed), command, args ?? [], cwd ? [cwd] : [], hear));
-        this.processes.set(pid, { started, writes: Promise.resolve(undefined) });
+        const started = this.tail.then(() => ed.startPipe(windowOf(ed), command, args ?? [], cwd ? [cwd] : [], stdin === true, hear));
+        this.processes.set(pid, { window: windowOf(ed), started, writes: Promise.resolve(undefined) });
         const result = (async () => {
           let code = -1;
           try { code = (await (await started).result).code ?? -1; } catch (e) { logged(plugin, `spawnBackgroundProcess("${command}")`, e); }
@@ -2817,7 +2821,10 @@ export class EditorPlugins {
           processId: pid,
           result,
           kill: async () => this.killProcess(pid),
-          then: (ok) => result.then(ok),
+          // (`result` never rejects: a process that could not start ends
+          // with -1. So a rejection handler is taken and never called.)
+          then: (ok, _failed) => result.then(ok),
+          catch: (failed) => result.catch(failed),
         };
       },
       writeProcessStdin: (pid, text) => {
@@ -2827,8 +2834,10 @@ export class EditorPlugins {
         return true;
       },
       isProcessRunning: (pid) => this.processes.has(pid),
-      killProcess: (pid) => { void this.killProcess(pid); return this.processes.has(pid); },
-      killBackgroundProcess: (pid) => { void this.killProcess(pid); return this.processes.has(pid); },
+      // (Whether the kill was sent: the process is not running from then on,
+      // as the editor forgets one it kills.)
+      killProcess: (pid) => { const had = this.processes.has(pid); void this.killProcess(pid); return had; },
+      killBackgroundProcess: (pid) => { const had = this.processes.has(pid); void this.killProcess(pid); return had; },
       // Pictures programs draw with the kitty graphics protocol, run on
       // this computer (the server's) in a terminal no pane shows, as the
       // editor runs them (`image.capture`), at this client's cell size in

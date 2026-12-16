@@ -2270,18 +2270,25 @@ export class App {
   // A process on window `w`'s host with its standard streams piped
   // (`proc.pipe`, a plugin's `spawnBackgroundProcess`), in `cwd` (none: the
   // workspace's root): its handle, with `write` for its standard input.
-  // `hear(stream, text)` hears its output as it comes ("out" or "err").
+  // Without `stdin` its input is closed at once, so it reads nothing, as
+  // the editor starts one. `hear(stream, text)` hears its output as it
+  // comes ("out" or "err"), the last of it when it exits.
   /** method startPipe(
    *   w: EditorWindow,
    *   program: String,
    *   args: String[],
    *   cwd: String[],
+   *   stdin: Boolean,
    *   hear: (String, String) => Undefined,
    * ) => Promise<PipeHandle> */
-  async startPipe(w, program, args, cwd, hear) {
+  async startPipe(w, program, args, cwd, stdin, hear) {
     const workspace = w.id;
     w.pipesStarting++;
-    const proc = await this.openPipe(workspace, program, args, cwd).catch((e) => { w.pipesStarting--; throw e; });
+    const proc = await this.openPipe(workspace, program, args, cwd).catch((e) => {
+      w.pipesStarting--;
+      if (w.pipesStarting === 0) w.earlyData.clear();
+      throw e;
+    });
     w.pipesStarting--;
     const decoders = { out: new TextDecoder(), err: new TextDecoder() };
     const to = (stream, data) => { hear(stream, (stream === "err" ? decoders.err : decoders.out).decode(bytesOf(data), { stream: true })); };
@@ -2289,7 +2296,14 @@ export class App {
     for (const x of w.earlyData.get(proc) ?? []) to(x.stream, x.data);
     w.earlyData.delete(proc);
     if (w.pipesStarting === 0) w.earlyData.clear();
-    const result = this.exitOf(w, proc).then((r) => { w.piped.delete(proc); return r; });
+    if (!stdin) await rpcIn(workspace, "proc.close_stdin", { proc }).catch(() => undefined);
+    const result = this.exitOf(w, proc).then((r) => {
+      w.piped.delete(proc);
+      // A character split across its last output.
+      hear("out", decoders.out.decode());
+      hear("err", decoders.err.decode());
+      return r;
+    });
     return {
       id: proc,
       result,
@@ -2737,7 +2751,7 @@ export class App {
     mv("edit.deleteWordForward", "Delete Word Forward", mutate(() => ed().del(P(), true)));
     mv("edit.indent", "Indent", mutate(() => ed().indent(P(), 1)));
     mv("edit.dedent", "Dedent", mutate(() => ed().indent(P(), -1)));
-    mv("edit.escape", "Escape", () => { if (this.dismissNotice()) return; for (const v of listOf(this.view())) { v.cursors = [v.primary]; v.primary.anchor = none(); } this.hidePopup(); this.host.emit("escape"); P().scheduleRender(); });
+    mv("edit.escape", "Escape", () => { if (this.popupShown.length === 0 && this.dismissNotice()) return; for (const v of listOf(this.view())) { v.cursors = [v.primary]; v.primary.anchor = none(); } this.hidePopup(); this.host.emit("escape"); P().scheduleRender(); });
     cmd("edit.deleteLine", "Delete Line", mutate(() => ed().deleteLine(P())));
     cmd("edit.duplicateLine", "Duplicate Line", mutate(() => ed().duplicateLine(P())));
     cmd("edit.moveLineUp", "Move Line Up", mutate(() => ed().moveLines(P(), -1)));
@@ -2940,10 +2954,11 @@ export class App {
     this.chrome.mark();
   }
   // The notices shown now: those of no buffer and the active buffer's; a
-  // notice whose buffer has closed goes.
+  // notice whose buffer has closed (in every window) goes.
   /** method shownNotices() => Notice[] */
   shownNotices() {
-    const open = this.notices.filter((n) => n.buffer.every((id) => this.win.buffers.has(id)));
+    const windows = [...this.windows.values()];
+    const open = this.notices.filter((n) => n.buffer.every((id) => windows.some((w) => w.buffers.has(id))));
     if (open.length !== this.notices.length) this.notices = open;
     const active = listOf(this.view()).map((v) => v.buf.id);
     return open.filter((n) => n.buffer.every((id) => active.includes(id)));

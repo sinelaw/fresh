@@ -227,8 +227,10 @@ function atLeastHeight(ctx, blk, lh, from) {
   for (const node of nodeOf(blk)) {
     let n = 0;
     for (let k = from; k <= blk.last; k++) if (ctx.hidden(k).length === 0) n++;
-    // A picture may be smaller than a line; a drawing has its own rows.
+    // A picture may be smaller than a line (an image's, or a program's in a
+    // code block's place); a drawing has its own rows.
     if (node.kind === "image") return 0;
+    if (node.kind === "code" && picturesIn(ctx, ctx.L.starts[blk.first], ctx.L.lineEnd(blk.last)).length > 0) return 0;
     for (const d of node.drawing) n = Math.min(n, d.rows.length + 2);
     if (node.kind === "code") n -= 2;
     if (node.kind === "table") n -= 1;

@@ -178,6 +178,10 @@ pub struct Placed {
     /// screen does — `popups_capture_keys`'s rule, stated where the popup is
     /// described rather than re-derived by a walk.
     pub keys: Option<Keys>,
+    /// A notice: a plugin's action popup that came up by itself, without the
+    /// keyboard (`showActionPopup` with `focus: false`), such as the Markdown
+    /// renderers' trust and install notices. See [`is_notice`].
+    pub notice: bool,
 }
 
 /// The keyboard one popup owns.
@@ -340,13 +344,11 @@ pub fn placed_layers_where(ps: &[Placed], which: impl Fn(&Placed) -> bool) -> Ve
         .collect()
 }
 
-/// Whether `p` is a notice: a popup that came up by itself, holding neither
-/// the keyboard nor going away at a press elsewhere (an action popup shown
-/// with `focus: false`, such as the Markdown renderers' trust and install
-/// notices). A notice waits under the prompt: a palette opened over it is not
-/// covered by it.
+/// Whether `p` is a notice (a plugin's action popup that came up without
+/// the keyboard and has not been given it). A notice waits under the prompt:
+/// a palette opened over it is not covered by it.
 pub fn is_notice(p: &Placed) -> bool {
-    !p.transient && p.keys.is_none()
+    p.notice && p.keys.is_none()
 }
 
 /// The open popup's keyboard, declared on its layer.
@@ -1462,6 +1464,7 @@ mod tests {
                     },
                     transient: false,
                     keys: Some(Keys { kind, bound }),
+                    notice: false,
                 }],
                 ..Frame::default()
             }),
@@ -1503,6 +1506,7 @@ mod tests {
                     },
                     transient: false,
                     keys: None,
+                    notice: false,
                 }],
                 ..Frame::default()
             }),
