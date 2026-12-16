@@ -703,6 +703,42 @@ const CAPABILITIES: Record<string, () => boolean> = {
   pixels: () => editor.terminalDrawsPixels(),
 };
 
+// Pictures in composed documents: images on a line of their own, and the
+// blocks programs draw as pictures (TeX, TikZ, Typst, LilyPond, ABC). In a
+// terminal that can only draw colored half blocks they are coarse, so they
+// can be kept to terminals that draw pixels, or turned off; and turned off
+// or on again in one document with "Markdown: Toggle Pictures". Without
+// pictures an image's line names it, and a block is drawn by its language's
+// next tool that prints text (`latex` by utftex) or shown as code.
+type PicturesSetting = "always" | "pixels" | "never";
+editor.defineConfigEnum("pictures", {
+  values: ["always", "pixels", "never"] as const,
+  default: "always",
+  description:
+    "Pictures in composed documents: images on a line of their own, and blocks drawn as pictures " +
+    "(TeX, TikZ, Typst, LilyPond, ABC). 'always'; 'pixels': only where the terminal draws pixels " +
+    "(kitty graphics or sixel), not colored half blocks; 'never': an image's line names it, and a block " +
+    "is drawn by its language's next text tool or shown as code. " +
+    "'Markdown: Toggle Pictures' turns them off or on again in one document.",
+});
+
+/** Whether the setting lets pictures be drawn here. */
+function picturesAllowed(): boolean {
+  const setting = (editor.getPluginConfig() as { pictures?: PicturesSetting } | null)?.pictures ?? "always";
+  if (setting === "never") return false;
+  if (setting === "pixels") return editor.terminalDrawsPixels();
+  return true;
+}
+
+/** Buffers whose pictures were turned off with "Markdown: Toggle Pictures". */
+const picturesHidden = new Set<number>();
+
+/** Whether pictures are drawn in a buffer: the setting lets them, and they
+ * weren't turned off in it. */
+function picturesIn(bufferId: number): boolean {
+  return picturesAllowed() && !picturesHidden.has(bufferId);
+}
+
 /** The `renderer_languages` entry that draws images (`![alt](path)`), not code. */
 const IMAGE_RENDERER = "image";
 
@@ -1076,6 +1112,9 @@ function listedTools(lang: string): NamedTool[] {
     const tool = tools.get(name);
     if (!tool) continue;
     if (!tool.requires.every((c) => CAPABILITIES[c]?.() === true)) continue;
+    // A picture tool isn't used where the setting keeps pictures off: the
+    // language's next tool draws, and no program is missing for it.
+    if (tool.output === "png" && !picturesAllowed()) continue;
     out.push({ name, tool });
   }
   return out;
@@ -1154,12 +1193,15 @@ function toolKey(kind: string, lang: string, t: NamedTool, input: string, width:
 /** The tool that draws a fenced block of `lang` here: the first of its
  * tools that hasn't failed on this text. A png tool draws a picture at most
  * `pictureWidth` columns wide, showing `marks(t)` marked, a text tool rows
- * `textWidth` wide. */
+ * `textWidth` wide. Without `pictures` (turned off in the buffer), png
+ * tools are passed over. */
 function fenceTool(
   lang: string, source: string, pictureWidth: number, textWidth: number, marks: (t: NamedTool) => TextRange[],
+  pictures: boolean,
 ): NamedTool | null {
   for (const t of toolsFor(lang)) {
     if (t.tool.output === "png") {
+      if (!pictures) continue;
       const input = toolInput(t.tool, lang, source, pictureWidth, marks(t));
       if (pictureCache.get(toolKey("block", lang, t, input, pictureWidth)) !== null) return t;
     } else if (t.tool.output === "text") {
@@ -1642,7 +1684,47 @@ const TOOL_TIMEOUT_MS = 15_000;
 editor.on("config_changed", () => {
   retryUnavailableCommands();
   stopUnusedLilypondSessions();
+  redrawIfPicturesChanged();
 });
+
+/** Whether the setting let pictures be drawn, when last asked. */
+let lastPicturesAllowed = picturesAllowed();
+
+/** The setting turned pictures on or off (or the terminal came to draw
+ * pixels, or stopped, under "pixels"): the composed documents are drawn
+ * again, their pictures taken away or asked for, and their notices say
+ * what the tools now used need. */
+function redrawIfPicturesChanged(): void {
+  const allowed = picturesAllowed();
+  if (allowed === lastPicturesAllowed) return;
+  lastPicturesAllowed = allowed;
+  for (const b of editor.listBuffers()) {
+    if (isComposingInAnySplit(b.id)) editor.clearVirtualTextNamespace(b.id, IMAGE_NS);
+  }
+  redrawNotices();
+}
+
+/** "Markdown: Toggle Pictures": turn the pictures off in the active
+ * document, or on again. Where the setting keeps them off, it says so. */
+function markdownTogglePictures(): void {
+  const bufferId = editor.getActiveBufferId();
+  const info = editor.getBufferInfo(bufferId);
+  if (!info || !isComposableFile(info.path)) {
+    editor.setStatus(editor.t("status.not_markdown_file"));
+    return;
+  }
+  if (!picturesAllowed()) {
+    editor.setStatus(editor.t("status.pictures_off_in_settings"));
+    return;
+  }
+  const hide = !picturesHidden.has(bufferId);
+  if (hide) picturesHidden.add(bufferId);
+  else picturesHidden.delete(bufferId);
+  editor.clearVirtualTextNamespace(bufferId, IMAGE_NS);
+  editor.refreshLines(bufferId);
+  editor.setStatus(editor.t(hide ? "status.pictures_hidden" : "status.pictures_shown"));
+}
+registerHandler("markdownTogglePictures", markdownTogglePictures);
 
 // The folder was trusted (or no longer is): the tools that waited for it run,
 // or the drawings they made give way to the blocks' text.
@@ -1671,6 +1753,7 @@ editor.on("terminal_graphics_changed", () => {
   for (const b of editor.listBuffers()) {
     if (isComposingInAnySplit(b.id)) editor.refreshLines(b.id);
   }
+  redrawIfPicturesChanged();
 });
 
 /**
@@ -3146,7 +3229,7 @@ function strayPictureLines(
 ): StrayLine[] {
   const strays: StrayLine[] = [];
   const pictures = (specialBlockRangesByBuffer.get(bufferId) ?? []).filter((r) => r.picture);
-  if (pictures.length === 0 || lines.length === 0) return strays;
+  if (pictures.length === 0 || lines.length === 0 || !picturesIn(bufferId)) return strays;
   const inBlock = new Set<number>();
   for (const sb of foundBlocks) {
     for (const l of [sb.openLine, ...sb.bodyLines, sb.closeLine]) inBlock.add(l.byte_start);
@@ -5508,7 +5591,7 @@ function processLineConceals(
     // image does in a rendered document. The cursor on the line shows its
     // markup instead, to edit (the conceal steps aside, and so does a
     // picture over its line); without a picture the line names the image.
-    const path = localImagePath(bufferId, url);
+    const path = picturesIn(bufferId) ? localImagePath(bufferId, url) : null;
     const drawn = path === null ? null : picture(bufferId, path, Math.max(4, measure - leadingIndent(lineContent)));
     if (drawn !== null) {
       // A space, not nothing: a line hidden whole takes no row, and the
@@ -6883,8 +6966,9 @@ editor.on("lines_changed", (data) => {
       const follows = (c: NamedTool) => c.tool.template?.includes("{selection}") === true;
       const marksFor = (c: NamedTool) =>
         follows(c) ? cursorMarks(data.buffer_id, sb.bodyLines, c.tool.translate === "abc") : [];
+      const pictures = picturesIn(data.buffer_id);
       const t = sb.kind === "fence"
-        ? fenceTool(sb.lang, source, pictureWidth, innerWidth, marksFor)
+        ? fenceTool(sb.lang, source, pictureWidth, innerWidth, marksFor, pictures)
         : textTool("math", source, innerWidth);
       if (t) sb.toolName = commandName(t.tool.command);
       const place = [data.buffer_id, sb.lang, start].join("\u0000");
@@ -6892,7 +6976,7 @@ editor.on("lines_changed", (data) => {
       // dual mode's source pane): the block's previous picture stays, as it
       // does where the picture tool is the only one, rather than the block
       // turning to code and to the next tool's text until the line is whole.
-      const kept = sb.kind === "fence" && t?.tool.output !== "png" ? lastBlockPictures.get(place) : undefined;
+      const kept = pictures && sb.kind === "fence" && t?.tool.output !== "png" ? lastBlockPictures.get(place) : undefined;
       if (kept && failedPictureToolBefore(sb.lang, t)) {
         sb.picture = kept;
         sb.rows = [];
@@ -7521,6 +7605,7 @@ editor.on("buffer_activated", (data) => {
 
 editor.on("buffer_closed", (data) => {
   specialBlockRangesByBuffer.delete(data.buffer_id);
+  picturesHidden.delete(data.buffer_id);
   unfollowImages(data.buffer_id);
   for (const d of DIALECTS) d.documents?.forget(data.buffer_id);
   trustNotice.forget(data.buffer_id);
@@ -7662,6 +7747,13 @@ editor.registerCommand(
   "%cmd.toggle_dual",
   "%cmd.toggle_dual_desc",
   "markdownToggleDual",
+  null
+);
+
+editor.registerCommand(
+  "%cmd.toggle_pictures",
+  "%cmd.toggle_pictures_desc",
+  "markdownTogglePictures",
   null
 );
 

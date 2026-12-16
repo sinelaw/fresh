@@ -188,6 +188,14 @@ More details:
 - TIFF, and a file Fresh can't read itself, need a program that shows pictures in kitty: the `image` language's tool (see [below](#configuring-the-renderers)), by default [`kitten icat`](https://sw.kovidgoyal.net/kitty/kittens/icat/), which comes with kitty. It runs in a terminal no pane shows, and only with **External Image Programs** on in Settings, under **Editor → Display** (off by default, because it runs a program on files a document points to). `chafa -f kitty` or `timg -pk` work in its place; its arguments take `{file}` (the image), `{width}` and `{height}` (the columns and rows the picture may fill).
 - Without the program (kitty not installed, or an untrusted [workspace](./workspace-trust.md)), the line naming the image is shown, and the status bar says the program isn't installed.
 
+### Turning pictures off
+
+Pictures in a composed document are its images and the blocks drawn as pictures (TeX, TikZ, Typst, LilyPond, ABC). In a terminal that can only draw colored half blocks they are coarse, so they can be turned off:
+- **Pictures**, in Settings under *Plugins → markdown_compose* (`pictures`): `always` (the default), `pixels` (only where the terminal draws pixels, with kitty graphics or sixel, not half blocks), or `never`.
+- **Markdown: Toggle Pictures**, from the command palette, turns them off in the current document, or on again, until it is closed. Where the setting keeps pictures off, it says so.
+
+Without pictures an image's line names it (`Image: alt — url`), and a block is drawn by its language's next tool that prints text (`latex` by `utftex`) or shown as code. No program runs to draw a picture that wouldn't be shown. Where the setting keeps pictures off, the [notice](#installing-the-programs) doesn't name programs that only draw pictures.
+
 ### Configuring the renderers
 
 Two settings, in Settings under *Plugins → markdown_compose*, say what draws what:
