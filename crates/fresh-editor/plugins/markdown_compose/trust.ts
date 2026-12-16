@@ -71,6 +71,8 @@ export interface TrustNotice {
   refresh(bufferId: number): Promise<void>;
   /** After an edit: read again once typing settles. */
   afterEdit(bufferId: number): Promise<void>;
+  /** A composed buffer was drawn: read it if it hasn't been yet. */
+  drawn(bufferId: number): void;
   /** Show a buffer's notice if what it says changed since it was last
    * shown (a program found missing, or named again). */
   update(bufferId: number): void;
@@ -96,6 +98,8 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
   // The languages a buffer's blocks are in, as last read, joined.
   const languages = new Map<number, string>();
   const edits = new Map<number, number>();
+  /** Buffers being read, so a read isn't started again meanwhile. */
+  const reading = new Set<number>();
   /** What each buffer's notice last said, as a key: shown again only when
    * that changes. */
   const shownKey = new Map<number, string>();
@@ -106,6 +110,7 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
 
   async function refresh(bufferId: number): Promise<void> {
     const editor = getEditor();
+    reading.add(bufferId);
     try {
       // Compose is turned on by a command, which the editor's state shows
       // only once it has run: asked right after the call that turned it on,
@@ -121,6 +126,8 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       update(bufferId);
     } catch (e) {
       editor.debug(`Blocks waiting for trust not read for buffer ${bufferId}: ${e}`);
+    } finally {
+      reading.delete(bufferId);
     }
   }
 
@@ -210,6 +217,9 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       await getEditor().delay(TRUST_READ_SETTLE_MS);
       if (edits.get(bufferId) !== edit) return;
       await refresh(bufferId);
+    },
+    drawn(bufferId) {
+      if (!languages.has(bufferId) && !reading.has(bufferId)) void refresh(bufferId);
     },
     update,
     answer,

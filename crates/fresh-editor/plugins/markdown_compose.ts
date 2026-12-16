@@ -7224,6 +7224,10 @@ editor.on("lines_changed", (data) => {
     });
   }
 
+  // Drawn before the notice read the document (its read when compose was
+  // turned on can come before the buffer shows as composed): read it now.
+  trustNotice.drawn(data.buffer_id);
+
   // A batch covers only some of the document: keep the blocks found by
   // earlier batches outside its span, and replace those inside it.
   if (data.lines.length > 0) {

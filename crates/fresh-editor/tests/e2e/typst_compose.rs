@@ -272,9 +272,9 @@ fn typst_figures_are_drawn_each_in_its_own_run_and_numbered_as_in_the_document()
 }
 
 /// No figure or formula is drawn until the user trusts the folder: they
-/// stay as their source, and one notice at the top of the document, not
-/// one under each, names the program that waits. Choosing to trust the
-/// folder draws them, and the notice goes.
+/// stay as their source, and one notice, a popup in the bottom right
+/// corner rather than one under each, names the program that waits.
+/// Choosing to trust the folder draws them, and the notice goes.
 #[test]
 fn typst_figures_wait_until_the_user_trusts_the_folder() {
     let tools = tempfile::TempDir::new().unwrap();
@@ -308,11 +308,9 @@ fn typst_figures_wait_until_the_user_trusts_the_folder() {
     .unwrap();
     let screen = h.screen_to_string();
     assert_eq!(screen.matches(notice).count(), 1, "{screen}");
-    // Above the document's first line.
-    assert!(
-        screen.find(notice).unwrap() < screen.find("Pictures").unwrap(),
-        "{screen}"
-    );
+    // Below the document, not above its first line.
+    let row = |text: &str| h.find_text_on_screen(text).unwrap().1;
+    assert!(row(notice) > row("Tail."), "{screen}");
     assert!(runs(tools.path()).is_empty(), "a tool ran before trust");
     assert_eq!(picture_rows(&h), 0);
 
