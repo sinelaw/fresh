@@ -7208,6 +7208,21 @@ editor.on("lines_changed", (data) => {
   // Under a checked block, inside its frame: the check's report.
   rangesForBuf.push(...belowBlocks);
   for (const { sb, label, rows } of notes) {
+    // A client drawing from the document model (the web client) shows the
+    // report under the block's code: its opening line, declared again with
+    // the report, as a drawn block's is with its drawing.
+    {
+      const open = sb.openLine;
+      const s = open.byte_start;
+      const e = lineContentEndByte(open.content, s);
+      editor.clearDocumentLinesInRange(data.buffer_id, DOC_NS, s, Math.max(open.byte_end, s + 1));
+      editor.addDocumentLine(data.buffer_id, DOC_NS, s, {
+        kind: "code",
+        lang: sb.lang,
+        markup: e > s ? [{ start: s, end: e }] : [],
+        report: { title: label, rows: rows.map((row) => ({ text: row.text, overlays: rowOverlays(row, "") })) },
+      });
+    }
     const blockMeasure = Math.max(4, measure - sb.blockIndent);
     // A divider naming the tool sets what it said apart from the code.
     editor.addVirtualLine(

@@ -207,6 +207,9 @@ function indentationKey(b) { return JSON.stringify([filePath(b.origin).at(0) ?? 
 /** function noPopup() => PopupShown[] */
 function noPopup() { return []; }
 
+/** function noNotices() => Notice[] */
+function noNotices() { return []; }
+
 // The application: built by main.js from its parts (each made before it,
 // holding a getter for it), with the window of the workspace the page
 // shows first. The editor's own state is here, once; each workspace's is
@@ -265,6 +268,8 @@ export class App {
     this.statusSig = "";
     // The popup shown (a list of at most one).
     this.popupShown = noPopup();
+    // The plugins' notices, the latest last.
+    this.notices = noNotices();
     // What the top bar says of the keys: its hint, and the tooltips of the
     // workspace's name and the skin button.
     this.keysSaid = { hint: "", workspace: "", skin: "Select Skin…" };
@@ -2201,6 +2206,9 @@ export class App {
       w.trustChosen = true;
       w.lspLanguages = new Set(ev.lsp);
       if (shown) this.host.emit("workspace.trusted");
+      // The plugins hear it as the editor tells them (`trust_changed`),
+      // the window's trust already what it now is.
+      if (shown) this.editorPlugins.trustChanged(w.trustLevel);
       return;
     }
     if (ev.ev === "fs.changed") {
@@ -2574,6 +2582,18 @@ export class App {
       if (w.trusted && w.trustChosen) { this.setStatus("The workspace is trusted"); return; }
       await rpcIn(w.id, "workspace.trust", {});
     });
+    // The editor's trust question (`workspace_trust_prompt`, what a
+    // Markdown document's trust notice opens): trust the folder, or keep
+    // it as it is.
+    cmd("workspace.trustPrompt", "Workspace Trust…", async () => {
+      const choices = [
+        { label: "Trust folder & Allow Tooling", detail: "runs language servers, tasks and Markdown code-block tools", value: "trust" },
+        { label: "Keep as it is", detail: "", value: "keep" },
+      ];
+      for (const answer of await pickAmong(this.prompt, `Trust ${this.win.root}?`, choices, null)) {
+        if (answer === "trust") await this.run("workspace.trust", undefined);
+      }
+    });
     // The editor's manual (its Help, `show_help`), as the server lays it
     // out (its escape codes read as the editor reads them, as styles), in
     // the read-only buffer the editor shows it in, of the editor's help
@@ -2667,7 +2687,7 @@ export class App {
     mv("edit.deleteWordForward", "Delete Word Forward", mutate(() => ed().del(P(), true)));
     mv("edit.indent", "Indent", mutate(() => ed().indent(P(), 1)));
     mv("edit.dedent", "Dedent", mutate(() => ed().indent(P(), -1)));
-    mv("edit.escape", "Escape", () => { for (const v of listOf(this.view())) { v.cursors = [v.primary]; v.primary.anchor = none(); } this.hidePopup(); this.host.emit("escape"); P().scheduleRender(); });
+    mv("edit.escape", "Escape", () => { if (this.dismissNotice()) return; for (const v of listOf(this.view())) { v.cursors = [v.primary]; v.primary.anchor = none(); } this.hidePopup(); this.host.emit("escape"); P().scheduleRender(); });
     cmd("edit.deleteLine", "Delete Line", mutate(() => ed().deleteLine(P())));
     cmd("edit.duplicateLine", "Duplicate Line", mutate(() => ed().duplicateLine(P())));
     cmd("edit.moveLineUp", "Move Line Up", mutate(() => ed().moveLines(P(), -1)));
@@ -2851,6 +2871,69 @@ export class App {
       b.style("left", `${p.left}px`);
       b.style("top", `${p.top}px`);
       proseView(b, p.md);
+    }
+    b.close();
+  }
+
+  // Put up notice `n`, in place of one under its key.
+  /** method showNotice(n: Notice) => Undefined */
+  showNotice(n) {
+    this.notices = [...this.notices.filter((x) => x.key !== n.key), n];
+    this.chrome.mark();
+  }
+  // Take the notice under `key` down, unanswered.
+  /** method closeNotice(key: String) => Undefined */
+  closeNotice(key) {
+    const kept = this.notices.filter((x) => x.key !== key);
+    if (kept.length === this.notices.length) return;
+    this.notices = kept;
+    this.chrome.mark();
+  }
+  // The notices shown now: those of no buffer and the active buffer's; a
+  // notice whose buffer has closed goes.
+  /** method shownNotices() => Notice[] */
+  shownNotices() {
+    const open = this.notices.filter((n) => n.buffer.every((id) => this.win.buffers.has(id)));
+    if (open.length !== this.notices.length) this.notices = open;
+    const active = listOf(this.view()).map((v) => v.buf.id);
+    return open.filter((n) => n.buffer.every((id) => active.includes(id)));
+  }
+  // Notice `n` answered with `actionId`: it goes, and its plugin hears.
+  /** method answerNotice(n: Notice, actionId: String) => Undefined */
+  answerNotice(n, actionId) {
+    this.notices = this.notices.filter((x) => x !== n);
+    this.chrome.mark();
+    n.answer(actionId);
+  }
+  // Esc with a notice shown: the latest goes, dismissed. Whether one did.
+  /** method dismissNotice() => Boolean */
+  dismissNotice() {
+    for (const n of this.shownNotices().slice(-1)) { this.answerNotice(n, "dismissed"); return true; }
+    return false;
+  }
+  // The notices shown, in the page's bottom right, the latest lowest. A
+  // press on one keeps the keyboard where it was.
+  /** method noticeView(b: Builder) => Undefined */
+  noticeView(b) {
+    const shown = this.shownNotices();
+    b.open("div", "notices", shown.length > 0 ? "notices" : "notices hidden");
+    b.attr("id", "notices");
+    for (const n of shown) {
+      b.open("div", `notice:${n.key}`, "notice");
+      b.attr("role", "status");
+      b.on("mousedown", (e) => { e.preventDefault(); });
+      b.leaf("div", "title", "notice-title", n.title);
+      b.leaf("div", "message", "notice-message", n.message);
+      b.open("div", "actions", "notice-actions");
+      for (const a of n.actions) {
+        b.open("button", `action:${a.id}`, "notice-action");
+        b.attr("type", "button");
+        b.on("click", (_e) => { this.answerNotice(n, a.id); });
+        b.text(a.label);
+        b.close();
+      }
+      b.close();
+      b.close();
     }
     b.close();
   }

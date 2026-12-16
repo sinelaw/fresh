@@ -270,6 +270,24 @@ function concealHTML(c, base) {
 // Whether a cursor of the frame is on source bytes [ls, le].
 function cursorIn(ctx, ls, le) { return ctx.cursors.some((c) => c >= ls && c <= le); }
 
+// The source bytes of the block a program drew at page point (x, y) in
+// `content` (a list of at most one: none, no drawing there).
+/** function drawnBlockAt(
+ *   content: El,
+ *   x: Number,
+ *   y: Number,
+ * ) => {start: Number, end: Number}[] */
+function drawnBlockAt(content, x, y) {
+  const hit = document.elementFromPoint(x, y);
+  if (hit === null || !content.contains(hit)) return [];
+  const drawing = hit.closest(".doc-drawing");
+  if (drawing === null) return [];
+  const cc = drawing.querySelector(":scope > .cc");
+  if (cc === null) return [];
+  const start = Number(cc.getAttribute("data-at")), end = Number(cc.getAttribute("data-e"));
+  return Number.isFinite(start) && Number.isFinite(end) ? [{ start, end }] : [];
+}
+
 // An image line `n` of bytes [ls, le]: its picture, read from its file
 // (pictures.js) and laid out at its size, all of the line hidden under
 // it; while there is none (being read, or none to read) or a cursor is on
@@ -294,6 +312,15 @@ function drawingHTML(d, ls, le, tog) {
   let rows = "";
   for (const r of d.rows) rows += `<div class="ln">${partsHTML(r.text, r.parts, base)}​</div>`;
   return `<div class="doc-code doc-drawing" data-lang="${escapeHtml(d.title)}">${tog}<div class="cc" data-at="${ls}" data-e="${le}">${rows}</div></div>`;
+}
+
+// A check's report under its block's code: the program's name over its
+// rows. Not source text, so nothing in it maps to a byte.
+/** function reportHTML(r: DocDrawing) => String */
+function reportHTML(r) {
+  let rows = "";
+  for (const row of r.rows) rows += `<div class="ln">${partsHTML(row.text, row.parts, EMPTY)}​</div>`;
+  return `<div class="doc-report"><div class="doc-report-title">${escapeHtml(r.title)}</div>${rows}</div>`;
 }
 
 // hidden(li): the fold hiding line `li` and the last line it keeps
@@ -619,6 +646,9 @@ function blockHTML(ctx, blk) {
         if (!r.shown && L.lines[k] !== "") continue;
         html += `<div class="ln l">${r.html}${r.shown ? "" : anchor(L.lineEnd(k))}</div>`;
       }
+      // Under it, a check's report (what the program said and its
+      // verdict), in its frame below a divider naming the program.
+      if (!folded) for (const r of n.report) html += reportHTML(r);
       return html + (folded ? `<div class="ln">${more}</div>` : "") + "</div>";
   }
   if (type === "table") return tableHTML(ctx, blk, tog);
@@ -1044,7 +1074,17 @@ export class DocView {
         y -= shift; top -= shift; bot -= shift;
         continue;
       }
-      for (const q of listOf(this.posFromPoint(v, this.content.getBoundingClientRect().left + goal, y))) {
+      const x = this.content.getBoundingClientRect().left + goal;
+      // A block drawn by its program is stepped into, as the editor steps
+      // into one: onto its first line going down, its last going up, where
+      // the cursor shows its source.
+      for (const at of drawnBlockAt(this.content, x, y)) {
+        if (dir > 0) return some(at.start);
+        const L = v.buf.held;
+        const i = L.indexOf(at.end);
+        return some(i < 0 ? at.end : L.starts[i]);
+      }
+      for (const q of listOf(this.posFromPoint(v, x, y))) {
         const below = listOf(this.caretRect(q)).some((b) => (dir > 0 ? b.top >= bot - 2 : b.top + (b.height > 0 ? b.height : lh) <= top + 2));
         if (below) return some(q);
       }

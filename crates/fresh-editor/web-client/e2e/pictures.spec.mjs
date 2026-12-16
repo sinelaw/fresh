@@ -196,3 +196,150 @@ test.describe("a picture that follows the cursors", () => {
     expect(ed.consoleErrors).toEqual([]);
   });
 });
+
+test.describe("the renderers' notice, a program not installed", () => {
+  // Mermaid's program is one that isn't there.
+  const server = useServer({
+    "missing.md": "# Missing\n\n```mermaid\ngraph LR\n  A --> B\n```\n\nAfter.\n",
+  }, null, {
+    plugins: { markdown_compose: { settings: { renderer_tools: { termaid: { command: "/nonexistent/termaid", args: ["{file}"] } } } } },
+  });
+
+  test("says so in the bottom right without the keyboard; Esc puts it away; Install Help names the program", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await ed.open("missing.md");
+    await ed.command("Markdown: Toggle Compose/Preview");
+    const notice = page.locator("#notices .notice");
+    await expect(notice).toHaveCount(1);
+    await expect(notice).toContainText("termaid");
+    await expect(notice).toContainText("Not installed, so these blocks are shown as written: mermaid.");
+    await expect(notice.getByRole("button")).toHaveText(["Install help…", "Don't show again", "Dismiss"]);
+    // In the bottom right of the page.
+    const box = await notice.boundingBox();
+    const size = page.viewportSize();
+    expect(box.x + box.width).toBeGreaterThan(size.width - 40);
+    expect(box.y + box.height).toBeGreaterThan(size.height - 80);
+    // The keyboard stays with the document.
+    await expect(page.locator("#input")).toBeFocused();
+    // Esc puts it away.
+    await ed.press("Escape");
+    await expect(notice).toHaveCount(0);
+    // The palette's command lists the program's site, in the prompt it
+    // opens in place of the palette (so not `ed.command`, which waits for
+    // the prompt to close).
+    await ed.press("Control+p");
+    await expect(ed.prompt.locator("input")).toBeFocused();
+    await ed.type("Markdown: Install Help for Renderers");
+    await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Markdown: Install Help for Renderers");
+    await ed.press("Enter");
+    await expect(ed.prompt.locator(".list .item").first()).toContainText("termaid - https://github.com/fasouto/termaid");
+    await ed.press("Escape");
+    expect(ed.consoleErrors).toEqual([]);
+  });
+});
+
+test.describe("the renderers' notice, a folder not trusted", () => {
+  const server = useServer({
+    "untrusted.md": "# Untrusted\n\n```math\nx^2\n```\n\nAfter.\n",
+  }, null, {
+    plugins: { markdown_compose: { settings: { renderer_tools: { utftex: { command: "sh", args: ["-c", "printf 'DRAWN %s\\n' \"$1\"", "sh", "{source}"] } } } } },
+  }, { trusted: false });
+
+  test("waits for trust, and the notice's Workspace Trust… trusts the folder, which draws the blocks", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await ed.open("untrusted.md");
+    await ed.command("Markdown: Toggle Compose/Preview");
+    const notice = page.locator("#notices .notice");
+    await expect(notice).toContainText("Not run until you trust this folder.");
+    const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
+    await expect(doc.locator(".doc-drawing")).toHaveCount(0);
+    await notice.getByRole("button", { name: "Workspace Trust…" }).click();
+    await expect(ed.prompt.locator(".list .item.sel")).toContainText("Trust folder & Allow Tooling");
+    await ed.press("Enter");
+    await expect(doc.locator(".doc-drawing")).toContainText("DRAWN x^2");
+    await expect(notice).toHaveCount(0);
+    expect(ed.consoleErrors).toEqual([]);
+  });
+});
+
+test.describe("stepping into a drawn block", () => {
+  // A text tool that draws the block marked, so its drawing and its
+  // source read apart.
+  const server = useServer({
+    "stepping.md": "# Stepping\n\n```marked\nnotes\n```\n\nAfter.\n",
+  }, null, {
+    plugins: {
+      markdown_compose: {
+        settings: {
+          renderer_tools: { marker: { command: "sh", args: ["-c", "printf 'DRAWN '; cat \"$1\"", "sh", "{file}"] } },
+          renderer_languages: { marked: { tools: ["marker"] } },
+        },
+      },
+    },
+  });
+
+  test("Down from the line above steps onto its fence and shows its source; Up from below steps onto its last line", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await ed.open("stepping.md");
+    await ed.command("Markdown: Toggle Compose/Preview");
+    const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
+    const drawing = doc.locator(".doc-drawing");
+    await expect(drawing).toContainText("DRAWN notes");
+    // Line 2, the blank line above the block; then onto its fence.
+    await ed.press("ArrowDown");
+    await expect(ed.facts).toContainText("Ln 2, Col 1");
+    await ed.press("ArrowDown");
+    await expect(ed.facts).toContainText("Ln 3, Col 1");
+    await expect(drawing).toHaveCount(0);
+    await expect(doc).toContainText("```marked");
+    await ed.press("ArrowDown");
+    await expect(ed.facts).toContainText("Ln 4, Col 1");
+    // Out below it, the drawing back; then Up steps in from below.
+    await ed.press("Control+End");
+    await expect(drawing).toContainText("DRAWN notes");
+    // From the last line (8): After. (7), the blank line (6), the fence.
+    await ed.press("ArrowUp");
+    await ed.press("ArrowUp");
+    await expect(ed.facts).toContainText("Ln 6, Col 1");
+    await expect(drawing).toContainText("DRAWN notes");
+    await ed.press("ArrowUp");
+    await expect(ed.facts).toContainText("Ln 5, Col 1");
+    await expect(drawing).toHaveCount(0);
+    expect(ed.consoleErrors).toEqual([]);
+  });
+});
+
+test.describe("a block a program checks", () => {
+  // A check tool: prints what it was given, and fails on a block that says
+  // "bad".
+  const check = "printf 'SAW %s\\n' \"$(cat \"$1\")\"; ! grep -q bad \"$1\"";
+  const server = useServer({
+    "checked.md": "# Checked\n\n```checked\ngood\n```\n\n```checked\nbad\n```\n\nAfter.\n",
+  }, null, {
+    plugins: {
+      markdown_compose: {
+        settings: {
+          renderer_tools: { checker: { command: "sh", args: ["-c", check, "sh", "{file}"], output: "check" } },
+          renderer_languages: { checked: { tools: ["checker"] } },
+        },
+      },
+    },
+  });
+
+  test("shows the program's report and verdict under the block, which stays code", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await ed.open("checked.md");
+    await ed.command("Markdown: Toggle Compose/Preview");
+    const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
+    const reports = doc.locator(".doc-code .doc-report");
+    await expect(reports).toHaveCount(2);
+    await expect(reports.nth(0)).toContainText("SAW good");
+    await expect(reports.nth(0)).toContainText("✓ sh: no problems");
+    await expect(reports.nth(1)).toContainText("SAW bad");
+    await expect(reports.nth(1)).toContainText("✗ sh found problems");
+    // The blocks stay code.
+    await expect(doc.locator(".doc-drawing")).toHaveCount(0);
+    await expect(doc.locator(".doc-code").nth(0)).toContainText("good");
+    expect(ed.consoleErrors).toEqual([]);
+  });
+});

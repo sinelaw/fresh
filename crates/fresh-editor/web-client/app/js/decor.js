@@ -216,6 +216,7 @@ export class Decor {
       src: l.src,
       alt: l.alt,
       drawing: l.drawing,
+      report: l.report,
     })));
   }
   // Whether there is any document line.
@@ -366,6 +367,7 @@ export class Decor {
       src: d.src,
       alt: d.alt,
       drawing: d.drawing,
+      report: d.report,
     });
     this.joined(ns, id);
     this.touched(ls, ls);

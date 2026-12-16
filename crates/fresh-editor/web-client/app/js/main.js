@@ -480,6 +480,8 @@ async function main() {
     renderAll: () => { app.renderAll(); },
     updateStatus: () => { app.updateStatus(); },
     setStatus: (text) => { app.setStatus(text); },
+    showNotice: (n) => { app.showNotice(n); },
+    closeNotice: (key) => { app.closeNotice(key); },
     explorerSlotsChanged: () => { app.host.emit("explorer.slots"); },
     report: (text) => { app.report(text); },
     statusItem: (id) => app.statusItem(id),
@@ -712,6 +714,7 @@ async function main() {
       floats.view(b);
       gallery.view(b);
       prompt.view(b);
+      app.noticeView(b);
       app.popupView(b);
       app.ui.dialogs(b);
       layer.view(b);

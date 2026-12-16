@@ -58,10 +58,11 @@ function freePort() {
  * the capabilities (over its defaults) of testdata/fake-lsp.py, which then
  * is the host's python language server. `config`, when given, is more of
  * the user's configuration (`{editor: {...}, plugins: {...}}`), as the
- * editor reads it from its config.json. A file's content is text or bytes
+ * editor reads it from its config.json. `trusted: false` leaves the project
+ * as a folder nobody has trusted yet. A file's content is text or bytes
  * (a Buffer).
  */
-export async function startServer(files = {}, fakeLsp = null, config = null) {
+export async function startServer(files = {}, fakeLsp = null, config = null, { trusted = true } = {}) {
   const bin = binary();
   if (!existsSync(bin)) throw new Error(`${bin} not found: run \`cargo build -p fresh-editor --features web\` (or set FRESH_BIN)`);
   const root = mkdtempSync(join(tmpdir(), "fresh-web-e2e-"));
@@ -167,7 +168,7 @@ export async function startServer(files = {}, fakeLsp = null, config = null) {
   // (The server's one workspace, the project, named as every request
   // about a workspace names it.)
   const hello = await api("hello", null);
-  await api("workspace.trust", hello.client, { workspace: hello.workspaces[0].id });
+  if (trusted) await api("workspace.trust", hello.client, { workspace: hello.workspaces[0].id });
   return {
     url: `http://127.0.0.1:${port}/`,
     /** The token of the running server, which a page is given in its first
@@ -216,11 +217,11 @@ export async function startServer(files = {}, fakeLsp = null, config = null) {
 }
 
 /** One server for the tests of the spec file (or `describe`) that calls
- * this (`files`, `fakeLsp` and `config` as `startServer` takes them). */
-export function useServer(files = {}, fakeLsp = null, config = null) {
+ * this (`files`, `fakeLsp`, `config` and `opts` as `startServer` takes them). */
+export function useServer(files = {}, fakeLsp = null, config = null, opts = {}) {
   /** @type {{server: Awaited<ReturnType<typeof startServer>> | null}} */
   const held = { server: null };
-  test.beforeAll(async () => { held.server = await startServer(files, fakeLsp, config); });
+  test.beforeAll(async () => { held.server = await startServer(files, fakeLsp, config, opts); });
   test.afterAll(async () => { await held.server?.stop(); held.server = null; });
   return () => {
     if (held.server === null) throw new Error("no server");
