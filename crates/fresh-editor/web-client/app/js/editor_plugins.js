@@ -2260,21 +2260,42 @@ export class EditorPlugins {
     /** const getPluginConfig: () => PluginValue */
     const getPluginConfig = () => parsed(JSON.stringify(ed.editorConfig().plugins[plugin]?.settings ?? null));
     // ---------------------------------------------------------- splits and virtual buffers
+    // Cursor `c` of view `v` as the editor gives a cursor to a plugin: its
+    // position, its selection (none when its anchor is unset or on it) and
+    // its line (none when the line isn't known here).
+    /** const cursorInfo: (View, Cursor) => {
+     *   position: Number,
+     *   selection: {start: Number, end: Number} | Null,
+     *   line: Number | Null,
+     * } */
+    const cursorInfo = (v, c) => {
+      const pos = c.pos;
+      const a = c.anchor;
+      const L = v.buf.held;
+      const i = L.indexOf(pos);
+      return {
+        position: pos,
+        selection: a === null || a === pos ? null : { start: Math.min(a, pos), end: Math.max(a, pos) },
+        line: i < 0 ? null : listOf(L.firstLine).map((f) => f + i).at(0) ?? null,
+      };
+    };
     /** const getPrimaryCursor: () => {
      *   position: Number,
      *   selection: {start: Number, end: Number} | Null,
      *   line: Number | Null,
      * } | Null */
     const getPrimaryCursor = () => {
-      for (const v of listOf(ed.view())) {
-        const pos = v.primary.pos;
-        const sel = v.selection();
-        const L = v.buf.held;
-        const i = L.indexOf(pos);
-        return { position: pos, selection: sel === null ? null : { start: sel.start, end: sel.end }, line: i < 0 ? null : listOf(L.firstLine).map((f) => f + i).at(0) ?? null };
-      }
+      for (const v of listOf(ed.view())) return cursorInfo(v, v.primary);
       return null;
     };
+    // Every cursor of the active view, the primary first, as
+    // `getPrimaryCursor` gives one (none: no view).
+    /** const getAllCursors: () => {
+     *   position: Number,
+     *   selection: {start: Number, end: Number} | Null,
+     *   line: Number | Null,
+     * }[] */
+    const getAllCursors = () => listOf(ed.view()).flatMap((v) => v.cursors.map((c) => cursorInfo(v, c)));
     // The active split's viewport, in cells as the editor counts them.
     /** const getViewport: () => {
      *   height: Number,
@@ -2944,6 +2965,8 @@ export class EditorPlugins {
       getViewState: (bufferId, key) => found(this.viewState.get(bufferId)).flatMap((m) => found(m.get(key))).at(0),
 
       getPrimaryCursor,
+      getAllCursors,
+      getAllCursorPositions: () => getAllCursors().map((c) => c.position),
       getCursorLine: () => {
         for (const v of listOf(ed.view())) {
           const L = v.buf.held;

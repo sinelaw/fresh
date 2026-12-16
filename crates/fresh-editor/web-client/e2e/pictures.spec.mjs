@@ -163,3 +163,36 @@ test.describe("display math", () => {
     expect(ed.consoleErrors).toEqual([]);
   });
 });
+
+test.describe("a picture that follows the cursors", () => {
+  // A picture tool whose template takes `{selection}` (as LilyPond's and
+  // ABC's do) is given what the cursors are on (`getAllCursors`). Its
+  // picture isn't drawn here (the block shows as code), and the document's
+  // other blocks still are.
+  const server = useServer({
+    "follows.md": "# Follows\n\n```marked\nnotes\n```\n\n$$ x^2 $$\n\nAfter.\n",
+  }, null, {
+    plugins: {
+      markdown_compose: {
+        settings: {
+          renderers: { math: { command: "sh", args: ["-c", "printf 'DRAWN %s\\n' \"$1\"", "sh", "{source}"] } },
+          renderer_tools: { marker: { command: "sh", args: ["-c", "exit 1"], output: "png", template: ["{selection}", "{source}"] } },
+          renderer_languages: { marked: { tools: ["marker"] } },
+        },
+      },
+    },
+  });
+
+  test("a document with such a block still draws its other blocks", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await ed.open("follows.md");
+    await ed.press("Control+End");
+    await ed.command("Markdown: Toggle Compose/Preview");
+    const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
+    const drawings = doc.locator(".doc-drawing");
+    await expect(drawings).toHaveCount(1);
+    await expect(drawings.nth(0)).toContainText("DRAWN x^2");
+    await expect(doc).toContainText("notes");
+    expect(ed.consoleErrors).toEqual([]);
+  });
+});
