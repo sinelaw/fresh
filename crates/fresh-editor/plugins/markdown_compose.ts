@@ -1362,7 +1362,8 @@ function hiddenPrograms(): Set<string> {
 
 const INSTALL_POPUP_ID = "markdown-compose-install";
 /** What the open install popup's rows do: the programs listed, and the
- * sites their rows copy. */
+ * text of each row with something to give: a site its row copies, or a
+ * command its row types into a terminal. */
 let installPopupState: { needed: Needed[]; texts: string[] } | null = null;
 
 /** This computer's platform, learned once: the renderer programs run here
@@ -1390,7 +1391,13 @@ function thisComputer(): Promise<HostPlatform | null> {
       const text = await editor.readFile(editor.localPath(path));
       return typeof text === "string" ? text : null;
     },
-  }).catch(() => null);
+  })
+    .catch(() => null)
+    .then((host) => {
+      // Not learned (the machine didn't open): ask again next time.
+      if (host === null) hostPlatformPromise = null;
+      return host;
+    });
   return hostPlatformPromise;
 }
 
@@ -1507,12 +1514,22 @@ async function typeInTerminal(command: string): Promise<void> {
     copy();
     return;
   }
-  // Input sent before the shell draws its prompt can be lost, or echoed
-  // above it: wait (a few seconds at most) for the prompt.
-  for (let waited = 0; waited < 3000; waited += 50) {
+  // Input sent before the shell reads its line can be echoed twice, or
+  // land above the prompt: wait (a few seconds at most) until the screen
+  // shows something and then stops changing — the prompt, after whatever
+  // the shell's startup files print.
+  let last = "";
+  let steadySince = 0;
+  for (let waited = 0; waited < 4000; waited += 50) {
     const screens = await editor.getTerminalScreens();
     const screen = screens.find((s) => s.bufferId === terminal.bufferId);
-    if (screen && screen.lines.some((line) => line.trim() !== "")) break;
+    const text = screen ? screen.lines.join("\n").trimEnd() : "";
+    if (text !== last) {
+      last = text;
+      steadySince = waited;
+    } else if (text !== "" && waited - steadySince >= 300) {
+      break;
+    }
     await editor.delay(50);
   }
   if (editor.sendTerminalInput(terminal.terminalId, command)) {

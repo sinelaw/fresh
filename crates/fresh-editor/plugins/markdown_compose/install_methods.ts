@@ -2,7 +2,8 @@
  * How the programs the built-in renderer tools run are probably installed
  * on this computer: a single command per program and platform, shown in the
  * install help beside the program's site (`install.ts`) as a guess. Choosing
- * it copies the command; Fresh never runs it.
+ * it types the command into a terminal on this computer, without running it:
+ * the user reads it and presses Enter.
  *
  * The programs run where the editor runs (`spawnHostProcess`), whatever the
  * window's authority: a devcontainer or SSH window still draws its blocks

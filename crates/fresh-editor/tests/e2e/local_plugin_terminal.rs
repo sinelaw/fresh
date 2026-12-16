@@ -181,3 +181,37 @@ fn a_local_plugin_terminal_in_a_local_window_is_not_marked() {
 fn tab_bar(harness: &EditorTestHarness) -> String {
     harness.screen_row_text(1)
 }
+
+/// A local terminal whose shell exits is restarted where it ran: on this
+/// computer, not through the window's wrapper, and still named `(local)`.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses a Unix shell
+fn a_restarted_local_terminal_stays_on_this_computer() {
+    if !pty_available() {
+        eprintln!("Skipping: PTY not available");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = harness_with_remote_terminals(dir.path());
+    create_terminal(&mut harness, true);
+    shell_answers(&mut harness, "FIRST");
+    harness.type_text("exit").unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("⟳ Restart"))
+        .unwrap();
+    let (col, row) = harness.find_text_on_screen("⟳ Restart").unwrap();
+    harness.mouse_click(col + 2, row).unwrap();
+    harness.render().unwrap();
+    shell_answers(&mut harness, "AGAIN");
+    assert!(
+        !harness.screen_to_string().contains("IN-REMOTE-42"),
+        "{}",
+        harness.screen_to_string()
+    );
+    harness
+        .wait_until(|h| tab_bar(h).contains("(local)"))
+        .unwrap();
+}

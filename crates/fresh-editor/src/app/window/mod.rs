@@ -765,7 +765,9 @@ pub struct Window {
     pub terminal_explicit_titles: std::collections::HashSet<BufferId>,
     /// Terminals opened on this computer in a window whose own terminals run
     /// elsewhere (a plugin's `createTerminal({ local: true })` in an SSH or
-    /// container window): their tab names say `(local)`.
+    /// container window). A restart starts them here again, a reconnect or an
+    /// authority change leaves them be, and while their window's terminals
+    /// run elsewhere their tab names say `(local)`.
     pub local_terminals: std::collections::HashSet<BufferId>,
 
     /// Last time foreground-process names were polled for terminal tab

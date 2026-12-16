@@ -279,14 +279,27 @@ fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
         let row = format!("termaid - Maybe: {command}");
         h.wait_until(|h| screen_has(h, &row)).unwrap();
         click_text(&mut h, &row);
+        // The command is in the terminal: at the end of a line of its pane,
+        // not only in the status bar, which names it too.
+        let in_terminal = |h: &EditorTestHarness| {
+            let screen = h.screen_to_string();
+            let rows: Vec<&str> = screen.lines().collect();
+            rows[..rows.len().saturating_sub(1)]
+                .iter()
+                .any(|r| r.trim_end().ends_with(command))
+        };
         h.wait_until(|h| {
             h.get_status_bar()
                 .contains("Typed into a new terminal, not run")
                 && !screen_has(h, &row)
-                && screen_has(h, command)
+                && in_terminal(h)
         })
         .unwrap();
-        // Typed, not run: nothing but the command follows the prompt.
+        // Typed, not run: a moment later the command still ends its line,
+        // with nothing printed under it.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        h.render().unwrap();
+        assert!(in_terminal(&h), "{}", h.screen_to_string());
         assert!(
             !screen_has(&h, "command not found") && !screen_has(&h, "pipx: not found"),
             "{}",

@@ -252,6 +252,13 @@ impl Window {
     /// See `TerminalWrapper::with_user_shell_override` for the override
     /// rules; this is just the per-window wiring that supplies the
     /// active config.
+    /// Whether this window's terminals run on another machine: its wrapper
+    /// relays the shell (`ssh …`, `docker exec …`) and pins the remote cwd
+    /// itself, where a local shell leaves cwd to the PTY.
+    pub(crate) fn terminals_run_elsewhere(&self) -> bool {
+        self.authority().terminal_wrapper.manages_cwd
+    }
+
     pub(crate) fn resolved_terminal_wrapper(&self) -> TerminalWrapper {
         self.authority()
             .terminal_wrapper
@@ -718,9 +725,11 @@ impl Window {
             })
         });
         let resolved_title = title.or(auto_title);
-        // Named `(local)` only where that says something: in a window whose
-        // own terminals run on another machine.
-        let marked_local = local && !self.authority().display_label.is_empty();
+        // Only a window whose terminals run on another machine needs telling:
+        // in one whose terminals run here anyway, the ordinary path is the
+        // local one, and it keeps the activated env (venv/direnv/mise).
+        let local = local && self.terminals_run_elsewhere();
+        let marked_local = local;
         let terminal_id = if local {
             self.spawn_local_terminal_session(cwd, persistent, command, env)
         } else {
@@ -1053,7 +1062,8 @@ impl Window {
             let name = self
                 .auto_terminal_title(*buffer_id, tb.terminal_id)
                 .unwrap_or_else(|| format!("*Terminal {}*", tb.terminal_id.0));
-            let name = if self.local_terminals.contains(buffer_id) {
+            let name = if self.local_terminals.contains(buffer_id) && self.terminals_run_elsewhere()
+            {
                 local_title(&name)
             } else {
                 name
@@ -1255,6 +1265,11 @@ impl Window {
 
         let mut revived = 0usize;
         for (buffer_id, old_id) in bindings {
+            // A terminal on this computer neither died with the remote's
+            // carrier nor belongs on the window's new authority.
+            if self.local_terminals.contains(&buffer_id) {
+                continue;
+            }
             let handle = self.terminal_manager.get(old_id);
             if !include_live && handle.is_some_and(|h| h.is_alive()) {
                 continue;
@@ -1309,7 +1324,8 @@ impl Window {
     /// restart (`restart_terminal_buffer`), so the two can never drift on argv
     /// precedence, scrollback reuse, or id remapping. Argv is composed through
     /// the window's *current* authority, so the reborn PTY always runs inside
-    /// the session's backend.
+    /// the session's backend — except a terminal opened on this computer
+    /// (`local_terminals`), which is restarted here.
     ///
     /// Returns the new terminal id, or `None` when the spawn failed (logged;
     /// the old handle is left in place for the caller to report on).
@@ -1333,12 +1349,25 @@ impl Window {
             spec.launch_argv.as_ref(),
             spec.cwd.as_deref(),
         );
-        let wrapper = match spawn_argv {
-            Some(argv) => self.authority().terminal_command(argv),
-            None => self.resolved_terminal_wrapper(),
+        // A terminal opened on this computer (`createTerminal({ local })`)
+        // is restarted here too, as `spawn_local_terminal_session` started it.
+        let local = self.local_terminals.contains(&buffer_id);
+        let (wrapper, env_delta) = if local {
+            let wrapper = match spawn_argv {
+                Some(argv) if !argv.is_empty() => local_direct_wrapper(argv),
+                _ => TerminalWrapper::host_shell()
+                    .with_user_shell_override(self.resources.config.terminal.shell.as_ref()),
+            };
+            (wrapper, crate::services::env_provider::EnvDelta::default())
+        } else {
+            let wrapper = match spawn_argv {
+                Some(argv) => self.authority().terminal_command(argv),
+                None => self.resolved_terminal_wrapper(),
+            };
+            let wrapper = self.apply_remote_terminal_env(wrapper);
+            let env_delta = self.terminal_env_delta(&wrapper);
+            (wrapper, env_delta)
         };
-        let wrapper = self.apply_remote_terminal_env(wrapper);
-        let env_delta = self.terminal_env_delta(&wrapper);
 
         // An agent that was granted editor control keeps it across the
         // respawn: the reborn child gets a freshly-minted token bound to this
