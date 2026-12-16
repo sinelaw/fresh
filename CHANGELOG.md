@@ -8,9 +8,9 @@ For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
 
 ### Features
 
-* **Right-to-left text (Hebrew, Arabic)** - mixed-direction lines are reordered and Arabic letters joined, in buffers and the integrated terminal; a right-to-left locale mirrors the UI; paragraph direction can be set per file from View > Bidirectional Text. New Hebrew and Arabic UI translations. See [Right-to-Left Text](https://getfresh.dev/docs/features/right-to-left) (#3997, #4003)
+* **Right-to-left text (Hebrew, Arabic)** - mixed-direction lines are reordered and Arabic letters joined, in buffers and the integrated terminal; a right-to-left locale mirrors the UI; document direction can be set per file from View > Bidirectional Text. New Hebrew and Arabic UI translations. See [Right-to-Left Text](https://getfresh.dev/docs/features/right-to-left) (#3997, #4003, #4006)
 * **Compose mode for Typst documents** (#3976, #3977)
-* **Markdown code blocks drawn as pictures** - built-in TeX, TikZ and Typst renderers, LilyPond and ABC scores that highlight the note under the cursor, falling back to text when a terminal can't show images; a notice names missing programs and links to their install pages (#3964, #3972, #3973, #3990, #3998)
+* **Markdown code blocks drawn as pictures** - built-in TeX, TikZ and Typst renderers, LilyPond and ABC scores that highlight the note under the cursor, falling back to text when a terminal can't show images; a corner popup names missing programs and links to their install pages; Up/Down step into a picture block's source (#3964, #3972, #3973, #3990, #3998, #4008, #4012)
 * **Lean 4 support** - syntax highlighting, the `lake serve` language server, and proof checks for Lean code blocks in Markdown (#3982, #3984)
 * **Markdown code-block tools only run in a trusted folder** (#3984)
 * **Themes can auto-hide scrollbars and split dividers**, turn off the `~` past end of file, and extend the gutter to the bottom of the pane (#3975)
@@ -18,10 +18,12 @@ For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
 * **Settings: a Reset button on each changed setting** replaces the footer's Reset (#3978)
 * **Ctrl+Right-Click is a rebindable mouse binding**, so plugins' `mouse_click` hooks receive it when it's unbound (#3932, reported by @milanpanic2; #3994)
 * **Plugin API: `editor.getRenderedRows()`** returns a split's rows as drawn (#3969)
+* **`--locale` is remembered** for later starts (#4006)
 * **More plugins translated** - dashboard, flash, k8s-workspace, rust-lsp and workboard (#3997)
 
 ### Bug Fixes
 
+* **Lower memory use** - about a third less with ten files open (#4005)
 * **Full-sync and universal LSP servers stay in step with edits** - they receive every change and save, their diagnostics no longer go stale, and two servers sharing a name each keep their own capabilities (#3970, reported by @FreeHarry; #3995)
 * **LSP semantic colours no longer flash back to grammar colours while typing** (#3933, reported by @milanpanic2; #3993)
 * **Emoji with a variation selector (e.g. `⚠️`) lay out correctly** - rulers, clicks, wrapping, panels, popups and tab labels no longer shift by a column (#3956, reported by @brunnerh; #3996)
