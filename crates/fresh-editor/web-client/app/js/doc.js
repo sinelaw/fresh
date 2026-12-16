@@ -314,6 +314,27 @@ function drawingHTML(d, ls, le, tog) {
   return `<div class="doc-code doc-drawing" data-lang="${escapeHtml(d.title)}">${tog}<div class="cc" data-at="${ls}" data-e="${le}">${rows}</div></div>`;
 }
 
+// The programs' pictures (`placeProgramImage`, compose's) placed on source
+// bytes [ls, le].
+function picturesIn(ctx, ls, le) {
+  return ctx.d.picturesShown().filter((x) => x.picture.compose && x.pos >= ls && x.pos <= le).map((x) => x.picture);
+}
+
+// A picture at the size it was drawn for: its cells at the view's cell
+// size, scaled down to the page's width.
+function pictureHTML(ctx, p) {
+  const { cw, lh } = ctx.v.pane.metrics();
+  return `<img class="doc-picture-img" src="${p.url}" alt="" draggable="false" width="${Math.round(p.cols * cw)}" height="${Math.round(p.rows * lh)}">`;
+}
+
+// A code block's pictures in its place (bytes [ls, le]), the source hidden
+// under them, as a drawing is.
+function pictureBlockHTML(ctx, pics, lang, ls, le, tog) {
+  let imgs = "";
+  for (const p of pics) imgs += pictureHTML(ctx, p);
+  return `<div class="doc-code doc-drawing doc-picture"${lang ? ` data-lang="${escapeHtml(lang)}"` : ""}>${tog}<div class="cc" data-at="${ls}" data-e="${le}">${imgs}</div></div>`;
+}
+
 // A check's report under its block's code: the program's name over its
 // rows. Not source text, so nothing in it maps to a byte.
 /** function reportHTML(r: DocDrawing) => String */
@@ -636,6 +657,10 @@ function blockHTML(ctx, blk) {
       // A program's drawing of it in its place, unless a cursor is in it
       // (its source shows, to edit) or it is folded.
       if (!folded && !cursorIn(ctx, ls, le)) for (const d of n.drawing) return drawingHTML(d, ls, le, tog);
+      // A program's picture of it (`placeProgramImage`) likewise; while a
+      // cursor is in it, under its source, as the editor keeps it there.
+      const pics = folded ? [] : picturesIn(ctx, ls, le);
+      if (pics.length > 0 && !cursorIn(ctx, ls, le)) return pictureBlockHTML(ctx, pics, n.lang, ls, le, tog);
       // The grammar colours a fenced block in its own language.
       const syn = ctx.o.syntax;
       let html = `<div class="doc-code"${n.lang ? ` data-lang="${escapeHtml(n.lang)}"` : ""}>${tog}`;
@@ -647,8 +672,10 @@ function blockHTML(ctx, blk) {
         html += `<div class="ln l">${r.html}${r.shown ? "" : anchor(L.lineEnd(k))}</div>`;
       }
       // Under it, a check's report (what the program said and its
-      // verdict), in its frame below a divider naming the program.
+      // verdict), in its frame below a divider naming the program; or the
+      // picture its program drew, while it is edited.
       if (!folded) for (const r of n.report) html += reportHTML(r);
+      for (const p of pics) html += pictureHTML(ctx, p);
       return html + (folded ? `<div class="ln">${more}</div>` : "") + "</div>";
   }
   if (type === "table") return tableHTML(ctx, blk, tog);

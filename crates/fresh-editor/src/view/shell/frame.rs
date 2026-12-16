@@ -723,6 +723,12 @@ pub fn frame_tree(f: Frame) -> Node<UiMsg> {
     // and the list lands nowhere — with the card's own paint on top of it,
     // which is how it went unnoticed. Paint order agrees: the list belongs
     // over the card it sits in.
+    // Notices (popups that came up by themselves and hold no keyboard) go
+    // under the prompt: a palette opened while one is up paints over it.
+    let chrome = chrome.children(super::popup::placed_layers_where(
+        &f.popups,
+        super::popup::is_notice,
+    ));
     let chrome = match &f.card {
         Some(c) => chrome.child(super::overlay_prompt::card(c)),
         None => chrome,
@@ -737,7 +743,9 @@ pub fn frame_tree(f: Frame) -> Node<UiMsg> {
     // Popups sit over the frame and over the prompt's list, and under the
     // menus — a context menu opened from a popup row still paints on top, the
     // same declaration-order rule everything else here follows.
-    let chrome = chrome.children(super::popup::placed_layers(&f.popups));
+    let chrome = chrome.children(super::popup::placed_layers_where(&f.popups, |p| {
+        !super::popup::is_notice(p)
+    }));
     // **The prompt's keyboard, over the popups and under the menus.** This is
     // `layer_rank`'s `MENU > PROMPT > POPUP` said as declaration order instead
     // of as three integers: a `Modality::Focus` layer confines the keyboard to

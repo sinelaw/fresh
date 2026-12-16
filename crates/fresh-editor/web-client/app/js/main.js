@@ -516,6 +516,7 @@ async function main() {
     setReadOnly: (mode, on) => { if (on) app.readOnlyModes.add(mode); else app.readOnlyModes.delete(mode); },
     startProcess: (win, program, args, opts, stdoutTo) => app.startProcess(app.windowById(win), program, args, opts, stdoutTo),
     startHostProcess: (win, program, args, cwd) => app.startHostProcess(app.windowById(win), program, args, cwd),
+    startPipe: (win, program, args, cwd, hear) => app.startPipe(app.windowById(win), program, args, cwd, hear),
     watch: (win, path, f) => app.watch(app.windowById(win), path, f),
   };
   const editorPlugins = new EditorPlugins(pluginsEditor);

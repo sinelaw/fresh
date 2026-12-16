@@ -124,10 +124,10 @@ The built-in `lean` tool runs Lean's language server (`lean --server`), started 
 
 TeX, TikZ, Typst, LilyPond and ABC blocks are drawn as pictures: the program writes a PNG, which takes the block's place.
 - **Size.** It appears at its own size when it fits the page, scaled down when it doesn't, and at most 24 rows tall.
-- **Display.** Fresh reads the file itself, so no image program is involved (**External Image Programs** can stay off). The picture shows as kitty graphics, sixel, or colored half blocks, whichever your terminal can display.
+- **Display.** Fresh reads the file itself, so no image program is involved (**External Image Programs** can stay off). The picture shows as kitty graphics, sixel, or colored half blocks, whichever your terminal can display. The web client shows it in pixels.
 - **Colors.** The built-in TeX, Typst, LilyPond and ABC tools draw in your theme's text color.
 - **Redrawing.** When a block changes it is drawn again, one run at a time per block with the latest source next, so typing doesn't start a run per key. The previous picture stays up until the new one is drawn. It also stays if the program fails on the new source, as it will on a half-typed line in dual mode's source pane.
-- **Not drawn yet.** A block no program has drawn yet is shown as code. The web client shows these blocks as code blocks.
+- **Not drawn yet.** A block no program has drawn yet is shown as code.
 
 How each built-in picture tool reads its block:
 - A ` ```latex ` block holds a formula, in math mode. Lines split with `\\` stack left-aligned.

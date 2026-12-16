@@ -688,6 +688,7 @@ function commandHandle(started, as) {
  *   setReadOnly: (String, Boolean) => Undefined,
  *   startProcess: (WindowId, String, String[], {cwd: String}, String[]) => Promise<ProcessHandle>,
  *   startHostProcess: (WindowId, String, String[], String[]) => Promise<ProcessHandle>,
+ *   startPipe: (WindowId, String, String[], String[], (String, String) => Undefined) => Promise<PipeHandle>,
  *   watch: (WindowId, String, (String) => Undefined) => Promise<() => Undefined>,
  * } */
 
@@ -804,6 +805,13 @@ export class EditorPlugins {
     /** this.programImages: Map<Number, ProgramImage> */
     this.programImages = new Map();
     this.nextImage = 0;
+    // The plugins' background processes (`spawnBackgroundProcess`), by the
+    // id this client gave each (the plugin has it at once, before the
+    // server answers): its pipe once started, and the writes to its input,
+    // in order.
+    /** this.processes: Map<Number, {started: Promise<PipeHandle>, writes: Promise<Undefined>}> */
+    this.processes = new Map();
+    this.nextProcess = 1;
     // The buffers whose cursor's line carries a plugin's overlay
     // (`setCursorLineOverlay`): buffer id -> its style.
     /** this.cursorLines: Map<Number, Style> */
@@ -937,6 +945,15 @@ export class EditorPlugins {
     if (now - this.interactedAt < INTERACTION_EVERY) return;
     this.interactedAt = now;
     this.fire({ hook: "window_interaction", args: { window_id: windowOf(this.editor) } });
+  }
+
+  // Background process `pid` (`spawnBackgroundProcess`) stopped: whether
+  // it was still running.
+  /** method killProcess(pid: Number) => Promise<Boolean> */
+  async killProcess(pid) {
+    const p = this.processes.get(pid);
+    if (p === undefined) return false;
+    try { return await (await p.started).kill(); } catch { return false; }
   }
 
   // The shown window's trust changed: the plugins hear its level
@@ -2776,6 +2793,42 @@ export class EditorPlugins {
         const started = this.tail.then(() => ed.startHostProcess(win, command, args ?? [], cwd === undefined || cwd === null ? [] : [cwd]));
         return commandHandle(started, (r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code }));
       },
+      // A program kept running beside the editor (a language server, a
+      // LilyPond session), on the workspace's host, its standard streams
+      // piped: what it prints is heard as `onProcessStdout` and
+      // `onProcessStderr` (as it comes), `writeProcessStdin` writes to it,
+      // and its result is its exit (-1: it never started, or was killed).
+      spawnBackgroundProcess: (command, args, cwd, _stdin) => {
+        const pid = this.nextProcess++;
+        const hear = (stream, text) => {
+          if (text === "") return;
+          if (stream === "err") this.fire({ hook: "onProcessStderr", args: { process_id: pid, data: text } });
+          else this.fire({ hook: "onProcessStdout", args: { process_id: pid, data: text } });
+        };
+        const started = this.tail.then(() => ed.startPipe(windowOf(ed), command, args ?? [], cwd ? [cwd] : [], hear));
+        this.processes.set(pid, { started, writes: Promise.resolve(undefined) });
+        const result = (async () => {
+          let code = -1;
+          try { code = (await (await started).result).code ?? -1; } catch (e) { logged(plugin, `spawnBackgroundProcess("${command}")`, e); }
+          this.processes.delete(pid);
+          return { process_id: pid, exit_code: code };
+        })();
+        return {
+          processId: pid,
+          result,
+          kill: async () => this.killProcess(pid),
+          then: (ok) => result.then(ok),
+        };
+      },
+      writeProcessStdin: (pid, text) => {
+        const p = this.processes.get(pid);
+        if (p === undefined) return false;
+        p.writes = p.writes.then(async () => { await (await p.started).write(text); }).catch((e) => { logged(plugin, "writeProcessStdin", e); });
+        return true;
+      },
+      isProcessRunning: (pid) => this.processes.has(pid),
+      killProcess: (pid) => { void this.killProcess(pid); return this.processes.has(pid); },
+      killBackgroundProcess: (pid) => { void this.killProcess(pid); return this.processes.has(pid); },
       // Pictures programs draw with the kitty graphics protocol, run on
       // this computer (the server's) in a terminal no pane shows, as the
       // editor runs them (`image.capture`), at this client's cell size in

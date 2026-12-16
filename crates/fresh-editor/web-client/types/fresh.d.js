@@ -365,6 +365,8 @@
  *   | {hook: "mouse_click", args: MouseClickArgs}
  *   | {hook: "confirm_result", args: {id: String, button_id: String}}
  *   | {hook: "action_popup_result", args: {popup_id: String, action_id: String}}
+ *   | {hook: "onProcessStdout", args: {process_id: Number, data: String}}
+ *   | {hook: "onProcessStderr", args: {process_id: Number, data: String}}
  *   | {hook: "trust_changed", args: {level: String}}
  *   | {hook: "focus_gained", args: {}}
  *   | {hook: "config_changed", args: {}}
@@ -1265,6 +1267,14 @@
 // there: whether it was still running (its result then comes, without a
 // code).
 /** type ProcessHandle = {id: Number, result: Promise<ProcResult>, kill: () => Promise<Boolean>} */
+// A process with its standard streams piped (`startPipe`): as a
+// `ProcessHandle`, and `write`, which writes text to its standard input.
+/** type PipeHandle = {
+ *   id: Number,
+ *   result: Promise<ProcResult>,
+ *   kill: () => Promise<Boolean>,
+ *   write: (String) => Promise<Undefined>,
+ * } */
 
 // ---------------------------------------------------------------- protocol
 
@@ -1738,6 +1748,7 @@
  *   | LspDiagnostics
  *   | TermEvent
  *   | {ev: "proc.exit", proc: Number, code: Number | Null, stdout: String, stderr: String}
+ *   | {ev: "proc.data", proc: Number, stream: String, data: String}
  *   | {ev: "fs.changed", watch: Number, path: String}
  *   | {ev: "workspace.trusted", lsp: String[]}
  *   | {ev: "settings.changed"}

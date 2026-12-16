@@ -119,6 +119,14 @@ export class EditorWindow {
     this.waiting = new Map();
     /** this.exited: Map<Number, ProcResult> */
     this.exited = new Map();
+    // Processes with their streams piped (`startPipe`): who hears each's
+    // output, and while one is being started, the output that came before
+    // its start was answered.
+    /** this.piped: Map<Number, (String, String) => Undefined> */
+    this.piped = new Map();
+    /** this.earlyData: Map<Number, {stream: String, data: String}[]> */
+    this.earlyData = new Map();
+    this.pipesStarting = 0;
     /** this.watches: Map<Number, (String) => Undefined> */
     this.watches = new Map();
     // Its buffers whose files changed on disk under unsaved changes while

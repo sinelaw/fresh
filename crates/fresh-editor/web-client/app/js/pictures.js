@@ -39,6 +39,14 @@ export function bytesOf(b64) {
   return out;
 }
 
+// Text `text` as base64 of its UTF-8 bytes.
+/** function base64Of(text: String) => String */
+export function base64Of(text) {
+  let bin = "";
+  for (const b of new TextEncoder().encode(text)) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
 // The blob type of file `path`, by its extension ("" for none known).
 /** function typeOf(path: String) => String */
 export function typeOf(path) {

@@ -6997,9 +6997,9 @@ editor.on("lines_changed", (data) => {
   // A block its program drew is a code block whose drawing takes its place
   // (the source shows while a cursor is in it), as the cells draw it.
   for (const sb of [...specialBlocks, ...oneLineMath]) {
-    // A picture is placed in the cells only; the document model has no way to
-    // carry it, so a client drawing from that model (the web client) shows
-    // the block as the code block it is rather than an empty frame.
+    // A picture is not rows of a drawing: it is placed (`placeProgramImage`,
+    // below), where a client drawing from the document model (the web
+    // client) finds it under the block and draws it in the block's place.
     if (sb.picture) continue;
     const lines = sb.openLine === sb.closeLine ? [sb.openLine] : [sb.openLine, ...sb.bodyLines, sb.closeLine];
     const label = sb.kind === "fence" ? sb.lang : "math";

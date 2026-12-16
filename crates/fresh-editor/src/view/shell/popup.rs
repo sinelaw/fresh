@@ -303,16 +303,20 @@ pub fn keys_key(kind: crate::view::popup::PopupKind) -> Key {
     )
 }
 
-/// Each popup as a layer holding its body.
+/// The popups as layers, each holding its body.
 ///
 /// The doc here used to say the layer "occupies its rectangle and paints
 /// nothing", which was true for one commit: a layer is in the overlay band, so
 /// while the painter still owned the surface anything the layer drew landed on
 /// top of it and erased it. The painter is gone and the body is the layer's
 /// child, so the layer paints the popup outright.
-pub fn placed_layers(ps: &[Placed]) -> Vec<Node<UiMsg>> {
+///
+/// Only the popups `which` picks, each keyed by its place among all of them,
+/// so a frame can declare some of them under the prompt and the rest over it.
+pub fn placed_layers_where(ps: &[Placed], which: impl Fn(&Placed) -> bool) -> Vec<Node<UiMsg>> {
     ps.iter()
         .enumerate()
+        .filter(|(_, p)| which(p))
         .map(|(i, p)| {
             let mut l = placed(&p.position, p.at).key(popup_key(i));
             if p.transient {
@@ -334,6 +338,15 @@ pub fn placed_layers(ps: &[Placed]) -> Vec<Node<UiMsg>> {
             }
         })
         .collect()
+}
+
+/// Whether `p` is a notice: a popup that came up by itself, holding neither
+/// the keyboard nor going away at a press elsewhere (an action popup shown
+/// with `focus: false`, such as the Markdown renderers' trust and install
+/// notices). A notice waits under the prompt: a palette opened over it is not
+/// covered by it.
+pub fn is_notice(p: &Placed) -> bool {
+    !p.transient && p.keys.is_none()
 }
 
 /// The open popup's keyboard, declared on its layer.

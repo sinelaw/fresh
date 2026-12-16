@@ -4,6 +4,8 @@
 // each drawn again when its file changes on disk (the server's watch says
 // so). Display math, on one line or several, drawn by its program.
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // A 30 × 20 PNG, all one red.
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAB4AAAAUCAIAAAAVyRqTAAAAH0lEQVR4nGM4ISdHI8QwavSo0aNGjxo9avSo0UPRaAA31GF/fN+N0AAAAABJRU5ErkJggg==", "base64");
@@ -340,6 +342,75 @@ test.describe("a block a program checks", () => {
     // The blocks stay code.
     await expect(doc.locator(".doc-drawing")).toHaveCount(0);
     await expect(doc.locator(".doc-code").nth(0)).toContainText("good");
+    expect(ed.consoleErrors).toEqual([]);
+  });
+});
+
+test.describe("a block a language server checks", () => {
+  // The suite's language server as a check tool's server (`server: "lsp"`):
+  // kept running beside the editor (`spawnBackgroundProcess`), each block a
+  // document it is sent over its standard input. It warns on a line that
+  // says "bad".
+  const fakeLsp = resolve(dirname(fileURLToPath(import.meta.url)), "../testdata/fake-lsp.py");
+  const server = useServer({
+    "served.md": "# Served\n\n```served\nall bad here\n```\n\nAfter.\n",
+  }, null, {
+    plugins: {
+      markdown_compose: {
+        settings: {
+          renderer_tools: { served: { command: "python3", args: [fakeLsp], output: "check", server: "lsp" } },
+          renderer_languages: { served: { tools: ["served"] } },
+        },
+      },
+    },
+  });
+
+  test("runs the server in the background and shows what it reports under the block", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await ed.open("served.md");
+    await ed.command("Markdown: Toggle Compose/Preview");
+    const report = page.locator(".pane.active .surface.document .doc-code .doc-report");
+    await expect(report).toContainText("bad on line 1");
+    await expect(report).toContainText("passed, with warnings");
+    // Nothing says the program isn't installed.
+    await expect(page.locator("#notices .notice")).toHaveCount(0);
+    expect(ed.consoleErrors).toEqual([]);
+  });
+});
+
+test.describe("a block a program draws as a picture", () => {
+  // A picture tool that writes the red PNG above, whatever the block says.
+  const server = useServer({
+    "pictured-block.md": "# Pictured\n\n```painted\nanything\n```\n\nAfter.\n",
+  }, null, {
+    plugins: {
+      markdown_compose: {
+        settings: {
+          renderer_tools: { painter: { command: "sh", args: ["-c", `printf '%s' '${PNG.toString("base64")}' | base64 -d > "$1"`, "sh", "{out}"], output: "png" } },
+          renderer_languages: { painted: { tools: ["painter"] } },
+        },
+      },
+    },
+  });
+
+  test("draws the picture in the block's place; with the cursor in the block, its source over the picture", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await ed.open("pictured-block.md");
+    await ed.command("Markdown: Toggle Compose/Preview");
+    const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
+    const img = doc.locator(".doc-picture img.doc-picture-img");
+    await expect(img).toHaveCount(1);
+    // (Read as the editor reads it, fitted to whole cells.)
+    await expect.poll(() => img.evaluate((el) => el.complete && el.naturalWidth > 0)).toBe(true);
+    expect(await middle(img)).toEqual([200, 30, 30, 255]);
+    await expect(doc).not.toContainText("anything");
+    // Down twice: onto the block's fence; its source shows, the picture
+    // under it.
+    await ed.press("ArrowDown", "ArrowDown");
+    await expect(ed.facts).toContainText("Ln 3, Col 1");
+    await expect(doc.locator(".doc-picture")).toHaveCount(0);
+    await expect(doc.locator(".doc-code")).toContainText("anything");
+    await expect(doc.locator(".doc-code img.doc-picture-img")).toHaveCount(1);
     expect(ed.consoleErrors).toEqual([]);
   });
 });

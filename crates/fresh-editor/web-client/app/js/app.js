@@ -15,7 +15,7 @@ import { plural, interpolate } from "./words.js";
 import { fileBuffer, virtualBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
 import { Pane, View, copyTab, selecting, sel, showsLineNumbers } from "./view.js";
 import { drawsDocument } from "./doc.js";
-import { picturesOf, forgetPictures } from "./pictures.js";
+import { picturesOf, forgetPictures, bytesOf, base64Of } from "./pictures.js";
 import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
 import { THEME } from "./highlight.js";
 import { sashView, clamp } from "./sash.js";
@@ -2162,6 +2162,14 @@ export class App {
     if (ev.ev === "term.exit") { w.terminals.onEvent(ev); return; }
     if (ev.ev === "term.size") { w.terminals.onEvent(ev); return; }
     if (ev.ev === "term.colors") { w.terminals.onEvent(ev); return; }
+    if (ev.ev === "proc.data") {
+      // A piped process's output (`startPipe`), to who hears it; one
+      // still being started keeps it until it is.
+      const to = w.piped.get(ev.proc);
+      if (to !== undefined) to(ev.stream, ev.data);
+      else if (w.pipesStarting > 0) w.earlyData.set(ev.proc, [...(w.earlyData.get(ev.proc) ?? []), { stream: ev.stream, data: ev.data }]);
+      return;
+    }
     if (ev.ev === "proc.exit") {
       const r = procResult(ev.code, ev.stdout, ev.stderr);
       const done = w.waiting.get(ev.proc);
@@ -2258,6 +2266,48 @@ export class App {
     const workspace = w.id;
     const { proc } = await rpcIn(workspace, "proc.run", { program, args, cwd: cwd.at(0) ?? null, host: true });
     return { id: proc, result: this.exitOf(w, proc), kill: async () => (await rpcIn(workspace, "proc.kill", { proc })).killed };
+  }
+  // A process on window `w`'s host with its standard streams piped
+  // (`proc.pipe`, a plugin's `spawnBackgroundProcess`), in `cwd` (none: the
+  // workspace's root): its handle, with `write` for its standard input.
+  // `hear(stream, text)` hears its output as it comes ("out" or "err").
+  /** method startPipe(
+   *   w: EditorWindow,
+   *   program: String,
+   *   args: String[],
+   *   cwd: String[],
+   *   hear: (String, String) => Undefined,
+   * ) => Promise<PipeHandle> */
+  async startPipe(w, program, args, cwd, hear) {
+    const workspace = w.id;
+    w.pipesStarting++;
+    const proc = await this.openPipe(workspace, program, args, cwd).catch((e) => { w.pipesStarting--; throw e; });
+    w.pipesStarting--;
+    const decoders = { out: new TextDecoder(), err: new TextDecoder() };
+    const to = (stream, data) => { hear(stream, (stream === "err" ? decoders.err : decoders.out).decode(bytesOf(data), { stream: true })); };
+    w.piped.set(proc, to);
+    for (const x of w.earlyData.get(proc) ?? []) to(x.stream, x.data);
+    w.earlyData.delete(proc);
+    if (w.pipesStarting === 0) w.earlyData.clear();
+    const result = this.exitOf(w, proc).then((r) => { w.piped.delete(proc); return r; });
+    return {
+      id: proc,
+      result,
+      kill: async () => (await rpcIn(workspace, "proc.kill", { proc })).killed,
+      write: async (text) => { await rpcIn(workspace, "proc.write", { proc, data: base64Of(text) }); },
+    };
+  }
+  // A pipe opened on workspace `workspace`'s host: its process.
+  /** method openPipe(
+   *   workspace: String,
+   *   program: String,
+   *   args: String[],
+   *   cwd: String[],
+   * ) => Promise<Number> */
+  async openPipe(workspace, program, args, cwd) {
+    /** const opened: {proc: Number} */
+    const opened = await rpcIn(workspace, "proc.pipe", { program, args, cwd: cwd.at(0) ?? null });
+    return opened.proc;
   }
   // Window `w`'s process `proc`'s result: the one that came before its
   // start was answered, else the one to come.
