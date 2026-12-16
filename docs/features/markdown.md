@@ -86,11 +86,11 @@ A block is drawn by the first program on its language's list that can draw it he
 
 ### Installing the programs
 
-When a language's blocks are shown as written because none of its programs is installed, a notice at the top of the document says so. It names the programs, such as `termaid, typst`, and the languages waiting for them: `Not installed, so these blocks are shown as written: mermaid, typst.` The status bar says the same once.
+When a language's blocks are shown as written because none of its programs is installed, a popup in the bottom right corner says so, wherever the document is scrolled to. It names the programs, such as `termaid, typst`, and the languages waiting for them: `Not installed, so these blocks are shown as written: mermaid, typst.` The status bar says the same once.
 - Fresh checks for the programs the built-in tools run as soon as a document uses them, so the notice names one before you scroll to its block. A program of your own tool is noticed missing the first time it runs on a block.
 - Click **Install help…** in the notice, or run **Markdown: Install Help for Renderers** from the command palette, to see the official site of each missing program, which says how to install it. Choosing a program copies its link to the clipboard. A program of your own tool is to be put on your `PATH`, or given by its full path.
 - Once a program is installed, switch back to the document (or turn compose off and on) and its blocks are drawn.
-- **Don't show again**, beside **Install help…** in the notice, puts it away: it stops the notice naming those programs, for every document (as **Don't show the notice for …** in the help does). **Markdown: Hide Document Notice** does the same from the command palette. Run **Markdown: Install Help for Renderers** to show it again. To stop drawing a language altogether, empty its list in **Renderer Languages** (see [Configuring the renderers](#configuring-the-renderers)).
+- **Dismiss** (or Esc) closes the notice until what it names changes. **Don't show again** stops it naming those programs, for every document (as **Don't show the notice for …** in the help does). Run **Markdown: Install Help for Renderers** to show it again. To stop drawing a language altogether, empty its list in **Renderer Languages** (see [Configuring the renderers](#configuring-the-renderers)).
 - In a folder you haven't trusted, nothing runs, so nothing is known missing: the notice is the [trust notice](#trusted-folders-only), and the help lists every program the document's blocks would use.
 
 The `math` entry also draws math written in the delimiters MathJax, KaTeX, GitHub and GitLab use:
@@ -108,7 +108,7 @@ Put the cursor in a drawn block to edit its source. A block drawn as text is dra
 A block's text belongs to the document, and a program run on it can do whatever that text asks: Lean's `#eval` runs programs, and TeX reads files. So no program runs on a document's blocks, images or math until you trust its folder **yourself**:
 - Run **Workspace Trust…** from the command palette (or click the `{trust}` element in the status bar), choose **Trust folder & Allow Tooling**, and confirm. The blocks are drawn at once.
 - A folder Fresh trusted by itself, because it holds no project files, isn't enough: a folder of only documents is just what a downloaded one looks like. It shows **Trusted** in the status bar, and its blocks still wait.
-- Until then a block shows as code (a Typst figure or formula, as its source), and a notice at the top of the document names the programs that would run: `Not run until you trust this folder.` Click **Workspace Trust…** in it to choose, or **Dismiss** (or run **Markdown: Hide Document Notice**) to take the notice off the document until you open it again. Math stays as written, and image lines name the image.
+- Until then a block shows as code (a Typst figure or formula, as its source), and a popup in the bottom right corner names the programs that would run: `Not run until you trust this folder.` Choose **Workspace Trust…** in it to decide, or **Dismiss** (or Esc) to put the notice away until you open the document again. Math stays as written, and image lines name the image.
 
 See [Workspace Trust](./workspace-trust.md).
 

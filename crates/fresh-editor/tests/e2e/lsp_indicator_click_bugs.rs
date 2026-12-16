@@ -205,6 +205,8 @@ fn push_plugin_action_popup(
                 label: "Dismiss".to_string(),
             }],
             buffer_id: None,
+            focus: true,
+            width: None,
         })?;
     Ok(())
 }

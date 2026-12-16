@@ -793,6 +793,22 @@ showActionPopup(opts: ActionPopupOptions): boolean;
 |-----------|-------------|
 | `opts` | Popup configuration with id, title, message, and actions |
 
+### `closeActionPopup`
+
+Close an action popup
+
+Closes the popups shown with `showActionPopup` under this `id`,
+on a buffer or over every buffer, when what they say no longer
+holds. No `action_popup_result` is fired for them.
+
+```typescript
+closeActionPopup(id: string): boolean;
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `id` | The `id` the popup was shown with |
+
 ### `showConfirm`
 
 Ask a question in the editor's confirmation dialog
