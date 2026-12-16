@@ -62,7 +62,7 @@ Picking a skin with an editor theme switches the editor theme too (it is an
 ordinary choice after that: Select Theme… changes it). A skin's own theme is
 a theme like the editor's: `skin/<id>` in `theme.list`, resolved by the
 editor's loader (so `"extends": "builtin://dark"` works), and listed in
-Select Theme… as "<name> (skin)".
+Select Theme… as `<name> (skin)`.
 
 ## The skinning surface
 
