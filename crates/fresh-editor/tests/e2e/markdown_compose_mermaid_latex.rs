@@ -210,7 +210,7 @@ fn the_notice_leaves_the_keyboard_to_the_document() {
 /// as soon as a document uses them, so the popup names one before its
 /// block is scrolled to; the help shows each program's official site, and
 /// copies the link when chosen, and the command that probably installs it
-/// here, which it copies too. "Don't show" stops the popup naming them,
+/// here, which it types into a new terminal without running it. "Don't show" stops the popup naming them,
 /// and the help from the palette brings it back.
 #[test]
 fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
@@ -250,25 +250,6 @@ fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
     })
     .unwrap();
 
-    // Under the site, the command that probably installs termaid on this
-    // computer, a guess: Homebrew's formula on macOS, PyPI's package through
-    // pipx on Linux and Windows. Choosing it copies the command.
-    let maybe = if cfg!(target_os = "macos") {
-        Some("brew install termaid")
-    } else if cfg!(any(target_os = "linux", windows)) {
-        Some("pipx install termaid")
-    } else {
-        None
-    };
-    if let Some(command) = maybe {
-        run(&mut h, "Markdown: Install Help for Renderers");
-        let row = format!("termaid - Maybe: {command}");
-        h.wait_until(|h| screen_has(h, &row)).unwrap();
-        click_text(&mut h, &row);
-        h.wait_until(|h| h.get_status_bar().contains(&format!("Copied: {command}")))
-            .unwrap();
-    }
-
     // No more notice for these programs; the palette's help still lists
     // them, and brings the notice back.
     run(&mut h, "Markdown: Install Help for Renderers");
@@ -281,6 +262,37 @@ fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
     click_text(&mut h, "Show the notice for termaid, typst again");
     h.wait_until(|h| screen_has(h, "termaid, typst") && screen_has(h, "Install help…"))
         .unwrap();
+
+    // Under the site, the command that probably installs termaid on this
+    // computer, a guess: Homebrew's formula on macOS, PyPI's package through
+    // pipx on Linux and Windows. Choosing it types the command into a new
+    // terminal, without running it.
+    let maybe = if cfg!(target_os = "macos") {
+        Some("brew install termaid")
+    } else if cfg!(any(target_os = "linux", windows)) {
+        Some("pipx install termaid")
+    } else {
+        None
+    };
+    if let Some(command) = maybe {
+        run(&mut h, "Markdown: Install Help for Renderers");
+        let row = format!("termaid - Maybe: {command}");
+        h.wait_until(|h| screen_has(h, &row)).unwrap();
+        click_text(&mut h, &row);
+        h.wait_until(|h| {
+            h.get_status_bar()
+                .contains("Typed into a new terminal, not run")
+                && !screen_has(h, &row)
+                && screen_has(h, command)
+        })
+        .unwrap();
+        // Typed, not run: nothing but the command follows the prompt.
+        assert!(
+            !screen_has(&h, "command not found") && !screen_has(&h, "pipx: not found"),
+            "{}",
+            h.screen_to_string()
+        );
+    }
 }
 
 /// The popup has buttons that put it away: "Don't show again" stops it

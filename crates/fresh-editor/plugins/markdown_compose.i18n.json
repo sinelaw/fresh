@@ -50,7 +50,7 @@
     "install.none_missing": "كل البرامج التي تستخدمها كتل هذا المستند مثبّتة.",
     "install.no_blocks": "لا يحتوي هذا المستند على كتل يرسمها برنامج.",
     "install.title_untrusted": "البرامج التي تستخدمها كتل هذا المستند",
-    "install.choose": "ثبّت هذه البرامج (اختر صفًا لنسخ رابط، أو أمرًا قد يثبّت البرنامج هنا؛ لا يشغّله Fresh)، ثم عُد إلى المستند لرسم كتله.",
+    "install.choose": "ثبّت هذه البرامج: اختر موقعًا لنسخ رابطه، أو أمرًا (تخمين لهذا الحاسوب) لكتابته في طرفية جديدة، حيث يشغّله Enter. ثم عُد إلى المستند لرسم كتله.",
     "install.unhide": "إظهار الإشعار لـ %{programs} مجددًا",
     "install.not_on_path": "غير موجود في PATH",
     "install.unknown": "%{program} ليس برنامجًا يعرفه Fresh: ثبّته ليكون في PATH، أو أعطِ مساره الكامل كأمر الأداة في الإعداد renderer_tools.",
@@ -59,7 +59,9 @@
     "notice.dismiss": "إخفاء",
     "notice.hide": "عدم الإظهار مجددًا",
     "install.copy_url": "%{program} - نسخ الرابط: %{url}",
-    "install.maybe": "%{program} - ربما: %{command}"
+    "install.maybe": "%{program} - ربما: %{command}",
+    "install.typed": "كُتب في طرفية جديدة دون تشغيل: اضغط Enter هناك لتشغيل %{command}",
+    "install.copied_remote": "نُسخ لتشغيله على هذا الحاسوب (طرفيات هذه النافذة تعمل في مكان آخر): %{command}"
   },
   "bg": {
     "cmd.toggle_compose": "Markdown: Превключване на Композиция/Преглеждане",
@@ -112,7 +114,7 @@
     "install.none_missing": "Всички програми, които блоковете на документа използват, са инсталирани.",
     "install.no_blocks": "В документа няма блокове, които програма изобразява.",
     "install.title_untrusted": "Програми, които блоковете на документа използват",
-    "install.choose": "Инсталирайте тези програми (изберете ред, за да копирате връзка или команда, която може да инсталира програмата тук; Fresh не я изпълнява), после се върнете в документа, за да се изобразят блоковете му.",
+    "install.choose": "Инсталирайте тези програми: изберете сайт, за да копирате връзката, или команда (предположение за този компютър), за да я въведете в нов терминал, където Enter я изпълнява. После се върнете в документа, за да се изобразят блоковете му.",
     "install.unhide": "Отново показвай известие за %{programs}",
     "install.not_on_path": "не е в PATH",
     "install.unknown": "%{program} не е програма, която Fresh познава: инсталирайте я така, че да е в PATH, или задайте пълния ѝ път като команда на инструмента в настройката renderer_tools.",
@@ -121,7 +123,9 @@
     "notice.dismiss": "Затвори",
     "notice.hide": "Не показвай повече",
     "install.copy_url": "%{program} - Копиране на URL: %{url}",
-    "install.maybe": "%{program} - Може би: %{command}"
+    "install.maybe": "%{program} - Може би: %{command}",
+    "install.typed": "Въведено в нов терминал, без изпълнение: натиснете Enter там, за да изпълните %{command}",
+    "install.copied_remote": "Копирано, за изпълнение на този компютър (терминалите на този прозорец работят другаде): %{command}"
   },
   "cs": {
     "cmd.toggle_compose": "Markdown: Prepnout Compose/Preview",
@@ -174,7 +178,7 @@
     "install.none_missing": "Všechny programy, které bloky dokumentu používají, jsou nainstalovány.",
     "install.no_blocks": "Dokument nemá žádné bloky, které vykresluje program.",
     "install.title_untrusted": "Programy, které používají bloky dokumentu",
-    "install.choose": "Nainstalujte tyto programy (výběrem řádku zkopírujete odkaz, nebo příkaz, který zde program možná nainstaluje; Fresh ho nespouští) a pak se vraťte do dokumentu, aby se jeho bloky vykreslily.",
+    "install.choose": "Nainstalujte tyto programy: výběrem webu zkopírujete odkaz, výběrem příkazu (odhad pro tento počítač) ho napíšete do nového terminálu, kde ho Enter spustí. Pak se vraťte do dokumentu, aby se jeho bloky vykreslily.",
     "install.unhide": "Znovu zobrazovat upozornění pro %{programs}",
     "install.not_on_path": "není v PATH",
     "install.unknown": "%{program} není program, který Fresh zná: nainstalujte ho tak, aby byl v PATH, nebo zadejte jeho úplnou cestu jako příkaz nástroje v nastavení renderer_tools.",
@@ -183,7 +187,9 @@
     "notice.dismiss": "Zavřít",
     "notice.hide": "Už nezobrazovat",
     "install.copy_url": "%{program} - Kopírovat URL: %{url}",
-    "install.maybe": "%{program} - Možná: %{command}"
+    "install.maybe": "%{program} - Možná: %{command}",
+    "install.typed": "Napsáno do nového terminálu, nespuštěno: stiskněte tam Enter pro spuštění %{command}",
+    "install.copied_remote": "Zkopírováno ke spuštění na tomto počítači (terminály tohoto okna běží jinde): %{command}"
   },
   "de": {
     "cmd.toggle_compose": "Markdown: Compose/Preview umschalten",
@@ -236,7 +242,7 @@
     "install.none_missing": "Alle Programme, die die Blöcke dieses Dokuments verwenden, sind installiert.",
     "install.no_blocks": "Dieses Dokument hat keine Blöcke, die ein Programm zeichnet.",
     "install.title_untrusted": "Programme, die die Blöcke des Dokuments verwenden",
-    "install.choose": "Installieren Sie diese Programme (eine Zeile kopiert einen Link oder einen Befehl, der das Programm hier vermutlich installiert; Fresh führt ihn nicht aus) und wechseln Sie dann zurück zum Dokument, damit seine Blöcke gezeichnet werden.",
+    "install.choose": "Installieren Sie diese Programme: Eine Website kopiert ihren Link, ein Befehl (eine Vermutung für diesen Computer) wird in ein neues Terminal getippt, wo Enter ihn ausführt. Wechseln Sie dann zurück zum Dokument, damit seine Blöcke gezeichnet werden.",
     "install.unhide": "Hinweis für %{programs} wieder zeigen",
     "install.not_on_path": "nicht im PATH",
     "install.unknown": "%{program} ist kein Programm, das Fresh kennt: Installieren Sie es so, dass es im PATH liegt, oder geben Sie seinen vollen Pfad als Befehl des Werkzeugs in der Einstellung renderer_tools an.",
@@ -245,7 +251,9 @@
     "notice.dismiss": "Schließen",
     "notice.hide": "Nicht mehr zeigen",
     "install.copy_url": "%{program} - URL kopieren: %{url}",
-    "install.maybe": "%{program} - Vielleicht: %{command}"
+    "install.maybe": "%{program} - Vielleicht: %{command}",
+    "install.typed": "In ein neues Terminal getippt, nicht ausgeführt: Drücken Sie dort Enter, um %{command} auszuführen",
+    "install.copied_remote": "Kopiert, zum Ausführen auf diesem Computer (die Terminals dieses Fensters laufen anderswo): %{command}"
   },
   "en": {
     "cmd.toggle_compose": "Markdown: Toggle Compose/Preview",
@@ -298,7 +306,7 @@
     "install.none_missing": "Every program this document's blocks use is installed.",
     "install.no_blocks": "This document has no blocks a program draws.",
     "install.title_untrusted": "Programs this document's blocks use",
-    "install.choose": "Install these programs (choose a row to copy a link, or a command that may install the program here; Fresh doesn't run it), then switch back to the document to draw its blocks.",
+    "install.choose": "Install these programs: choose a site to copy its link, or a command (a guess for this computer) to type it into a new terminal, where Enter runs it. Then switch back to the document to draw its blocks.",
     "install.unhide": "Show the notice for %{programs} again",
     "install.not_on_path": "not on your PATH",
     "install.unknown": "%{program} isn't a program Fresh knows: install it so it is on your PATH, or give its full path as the tool's command in the renderer_tools setting.",
@@ -307,7 +315,9 @@
     "notice.dismiss": "Dismiss",
     "notice.hide": "Don't show again",
     "install.copy_url": "%{program} - Copy URL: %{url}",
-    "install.maybe": "%{program} - Maybe: %{command}"
+    "install.maybe": "%{program} - Maybe: %{command}",
+    "install.typed": "Typed into a new terminal, not run: press Enter there to run %{command}",
+    "install.copied_remote": "Copied, to run on this computer (this window's terminals run elsewhere): %{command}"
   },
   "es": {
     "cmd.toggle_compose": "Markdown: Alternar Compose/Preview",
@@ -360,7 +370,7 @@
     "install.none_missing": "Todos los programas que usan los bloques de este documento están instalados.",
     "install.no_blocks": "Este documento no tiene bloques que dibuje un programa.",
     "install.title_untrusted": "Programas que usan los bloques del documento",
-    "install.choose": "Instale estos programas (elija una fila para copiar un enlace, o un comando que quizás instale el programa aquí; Fresh no lo ejecuta) y vuelva al documento para dibujar sus bloques.",
+    "install.choose": "Instale estos programas: elija un sitio para copiar su enlace, o un comando (una suposición para este equipo) para escribirlo en un terminal nuevo, donde Enter lo ejecuta. Luego vuelva al documento para dibujar sus bloques.",
     "install.unhide": "Volver a mostrar el aviso para %{programs}",
     "install.not_on_path": "no está en el PATH",
     "install.unknown": "%{program} no es un programa que Fresh conozca: instálelo para que esté en su PATH, o indique su ruta completa como comando de la herramienta en el ajuste renderer_tools.",
@@ -369,7 +379,9 @@
     "notice.dismiss": "Cerrar",
     "notice.hide": "No volver a mostrar",
     "install.copy_url": "%{program} - Copiar URL: %{url}",
-    "install.maybe": "%{program} - Quizás: %{command}"
+    "install.maybe": "%{program} - Quizás: %{command}",
+    "install.typed": "Escrito en un terminal nuevo, sin ejecutar: pulse Enter allí para ejecutar %{command}",
+    "install.copied_remote": "Copiado, para ejecutarlo en este equipo (los terminales de esta ventana se ejecutan en otro lugar): %{command}"
   },
   "fr": {
     "cmd.toggle_compose": "Markdown: Basculer Compose/Preview",
@@ -422,7 +434,7 @@
     "install.none_missing": "Tous les programmes utilisés par les blocs de ce document sont installés.",
     "install.no_blocks": "Ce document n'a aucun bloc dessiné par un programme.",
     "install.title_untrusted": "Programmes utilisés par les blocs du document",
-    "install.choose": "Installez ces programmes (choisissez une ligne pour copier un lien, ou une commande qui installe peut-être le programme ici ; Fresh ne l'exécute pas), puis revenez au document pour dessiner ses blocs.",
+    "install.choose": "Installez ces programmes : choisissez un site pour copier son lien, ou une commande (une supposition pour cet ordinateur) pour la saisir dans un nouveau terminal, où Entrée l'exécute. Puis revenez au document pour dessiner ses blocs.",
     "install.unhide": "Afficher de nouveau l'avis pour %{programs}",
     "install.not_on_path": "absent du PATH",
     "install.unknown": "%{program} n'est pas un programme que Fresh connaît : installez-le pour qu'il soit dans votre PATH, ou indiquez son chemin complet comme commande de l'outil dans le réglage renderer_tools.",
@@ -431,7 +443,9 @@
     "notice.dismiss": "Fermer",
     "notice.hide": "Ne plus afficher",
     "install.copy_url": "%{program} - Copier l'URL : %{url}",
-    "install.maybe": "%{program} - Peut-être : %{command}"
+    "install.maybe": "%{program} - Peut-être : %{command}",
+    "install.typed": "Saisie dans un nouveau terminal, non exécutée : appuyez sur Entrée là-bas pour exécuter %{command}",
+    "install.copied_remote": "Copiée, à exécuter sur cet ordinateur (les terminaux de cette fenêtre s'exécutent ailleurs) : %{command}"
   },
   "he": {
     "cmd.toggle_compose": "Markdown: הפעלה/כיבוי של מצב חיבור/תצוגה מקדימה",
@@ -484,7 +498,7 @@
     "install.none_missing": "כל התוכנות שהבלוקים במסמך הזה משתמשים בהן מותקנות.",
     "install.no_blocks": "אין במסמך הזה בלוקים שתוכנה מציירת.",
     "install.title_untrusted": "התוכנות שהבלוקים במסמך הזה משתמשים בהן",
-    "install.choose": "יש להתקין את התוכנות האלה (בחירה בשורה מעתיקה קישור, או פקודה שאולי מתקינה כאן את התוכנה; Fresh לא מריץ אותה), ואז לחזור למסמך כדי לצייר את הבלוקים שלו.",
+    "install.choose": "יש להתקין את התוכנות האלה: בחירה באתר מעתיקה את הקישור, ובחירה בפקודה (ניחוש למחשב הזה) מקלידה אותה במסוף חדש, שבו Enter מריץ אותה. אחר כך לחזור למסמך כדי לצייר את הבלוקים שלו.",
     "install.unhide": "להציג שוב את ההודעה עבור %{programs}",
     "install.not_on_path": "לא נמצא ב-PATH",
     "install.unknown": "%{program} אינה תוכנה ש-Fresh מכיר: יש להתקין אותה כך שתהיה ב-PATH, או לתת את הנתיב המלא שלה כפקודת הכלי בהגדרה renderer_tools.",
@@ -493,7 +507,9 @@
     "notice.dismiss": "סגירה",
     "notice.hide": "לא להציג שוב",
     "install.copy_url": "%{program} - העתקת כתובת: %{url}",
-    "install.maybe": "%{program} - אולי: %{command}"
+    "install.maybe": "%{program} - אולי: %{command}",
+    "install.typed": "הוקלד במסוף חדש ולא הורץ: יש ללחוץ שם Enter כדי להריץ את %{command}",
+    "install.copied_remote": "הועתק, להרצה במחשב הזה (המסופים של החלון הזה רצים במקום אחר): %{command}"
   },
   "it": {
     "cmd.toggle_compose": "Markdown: Alterna Compose/Preview",
@@ -546,7 +562,7 @@
     "install.none_missing": "Tutti i programmi usati dai blocchi di questo documento sono installati.",
     "install.no_blocks": "Questo documento non ha blocchi disegnati da un programma.",
     "install.title_untrusted": "Programmi usati dai blocchi del documento",
-    "install.choose": "Installa questi programmi (scegli una riga per copiare un link, o un comando che forse installa il programma qui; Fresh non lo esegue), poi torna al documento per disegnarne i blocchi.",
+    "install.choose": "Installa questi programmi: scegli un sito per copiarne il link, o un comando (un'ipotesi per questo computer) per scriverlo in un nuovo terminale, dove Invio lo esegue. Poi torna al documento per disegnarne i blocchi.",
     "install.unhide": "Mostra di nuovo l'avviso per %{programs}",
     "install.not_on_path": "non nel PATH",
     "install.unknown": "%{program} non è un programma che Fresh conosce: installalo in modo che sia nel PATH, o indica il suo percorso completo come comando dello strumento nell'impostazione renderer_tools.",
@@ -555,7 +571,9 @@
     "notice.dismiss": "Chiudi",
     "notice.hide": "Non mostrare più",
     "install.copy_url": "%{program} - Copia URL: %{url}",
-    "install.maybe": "%{program} - Forse: %{command}"
+    "install.maybe": "%{program} - Forse: %{command}",
+    "install.typed": "Scritto in un nuovo terminale, non eseguito: premi Invio lì per eseguire %{command}",
+    "install.copied_remote": "Copiato, da eseguire su questo computer (i terminali di questa finestra girano altrove): %{command}"
   },
   "ja": {
     "cmd.toggle_compose": "Markdown: Compose/Preview 切り替え",
@@ -608,7 +626,7 @@
     "install.none_missing": "この文書のブロックが使うプログラムはすべてインストールされています。",
     "install.no_blocks": "この文書にはプログラムが描画するブロックがありません。",
     "install.title_untrusted": "この文書のブロックが使うプログラム",
-    "install.choose": "これらのプログラムをインストールしてください (行を選ぶとリンク、またはこの環境でインストールできそうなコマンドをコピーします。Fresh は実行しません)。その後、文書に戻るとブロックが描画されます。",
+    "install.choose": "これらのプログラムをインストールしてください。サイトを選ぶとリンクをコピーし、コマンド (このコンピューター向けの推測) を選ぶと新しいターミナルに入力します。Enter で実行されます。その後、文書に戻るとブロックが描画されます。",
     "install.unhide": "%{programs} の通知を再び表示する",
     "install.not_on_path": "PATH にありません",
     "install.unknown": "%{program} は Fresh が知らないプログラムです: PATH に入るようにインストールするか、renderer_tools 設定でツールのコマンドにフルパスを指定してください。",
@@ -617,7 +635,9 @@
     "notice.dismiss": "閉じる",
     "notice.hide": "今後表示しない",
     "install.copy_url": "%{program} - URL をコピー: %{url}",
-    "install.maybe": "%{program} - 候補: %{command}"
+    "install.maybe": "%{program} - 候補: %{command}",
+    "install.typed": "新しいターミナルに入力しました (未実行)。そこで Enter を押すと実行されます: %{command}",
+    "install.copied_remote": "このコンピューターで実行するためにコピーしました (このウィンドウのターミナルは別の場所で動いています): %{command}"
   },
   "ko": {
     "cmd.toggle_compose": "Markdown: Compose/Preview 전환",
@@ -670,7 +690,7 @@
     "install.none_missing": "이 문서의 블록이 사용하는 프로그램이 모두 설치되어 있습니다.",
     "install.no_blocks": "이 문서에는 프로그램이 그리는 블록이 없습니다.",
     "install.title_untrusted": "이 문서의 블록이 사용하는 프로그램",
-    "install.choose": "이 프로그램들을 설치하세요 (행을 선택하면 링크나 여기서 프로그램을 설치할 수도 있는 명령을 복사합니다. Fresh는 실행하지 않습니다). 그런 다음 문서로 돌아가면 블록이 그려집니다.",
+    "install.choose": "이 프로그램들을 설치하세요. 사이트를 선택하면 링크를 복사하고, 명령 (이 컴퓨터에 대한 추정)을 선택하면 새 터미널에 입력하며 Enter로 실행됩니다. 그런 다음 문서로 돌아가면 블록이 그려집니다.",
     "install.unhide": "%{programs} 알림 다시 표시",
     "install.not_on_path": "PATH에 없음",
     "install.unknown": "%{program}은(는) Fresh가 모르는 프로그램입니다: PATH에 있도록 설치하거나, renderer_tools 설정에서 도구의 명령으로 전체 경로를 지정하세요.",
@@ -679,7 +699,9 @@
     "notice.dismiss": "닫기",
     "notice.hide": "다시 표시 안 함",
     "install.copy_url": "%{program} - URL 복사: %{url}",
-    "install.maybe": "%{program} - 추정: %{command}"
+    "install.maybe": "%{program} - 추정: %{command}",
+    "install.typed": "새 터미널에 입력했습니다 (실행 안 됨). 그곳에서 Enter를 눌러 실행하세요: %{command}",
+    "install.copied_remote": "이 컴퓨터에서 실행하도록 복사했습니다 (이 창의 터미널은 다른 곳에서 실행됨): %{command}"
   },
   "pt-BR": {
     "cmd.toggle_compose": "Markdown: Alternar Compose/Preview",
@@ -732,7 +754,7 @@
     "install.none_missing": "Todos os programas usados pelos blocos deste documento estão instalados.",
     "install.no_blocks": "Este documento não tem blocos desenhados por um programa.",
     "install.title_untrusted": "Programas usados pelos blocos do documento",
-    "install.choose": "Instale estes programas (escolha uma linha para copiar um link, ou um comando que talvez instale o programa aqui; o Fresh não o executa) e volte ao documento para desenhar seus blocos.",
+    "install.choose": "Instale estes programas: escolha um site para copiar o link, ou um comando (um palpite para este computador) para digitá-lo em um terminal novo, onde Enter o executa. Depois volte ao documento para desenhar seus blocos.",
     "install.unhide": "Mostrar novamente o aviso para %{programs}",
     "install.not_on_path": "fora do PATH",
     "install.unknown": "%{program} não é um programa que o Fresh conhece: instale-o para que esteja no seu PATH, ou informe o caminho completo como comando da ferramenta na configuração renderer_tools.",
@@ -741,7 +763,9 @@
     "notice.dismiss": "Fechar",
     "notice.hide": "Não mostrar novamente",
     "install.copy_url": "%{program} - Copiar URL: %{url}",
-    "install.maybe": "%{program} - Talvez: %{command}"
+    "install.maybe": "%{program} - Talvez: %{command}",
+    "install.typed": "Digitado em um terminal novo, sem executar: pressione Enter lá para executar %{command}",
+    "install.copied_remote": "Copiado, para executar neste computador (os terminais desta janela rodam em outro lugar): %{command}"
   },
   "ru": {
     "cmd.toggle_compose": "Markdown: Переключить Compose/Preview",
@@ -794,7 +818,7 @@
     "install.none_missing": "Все программы, которые используют блоки этого документа, установлены.",
     "install.no_blocks": "В этом документе нет блоков, которые рисует программа.",
     "install.title_untrusted": "Программы, которые используют блоки документа",
-    "install.choose": "Установите эти программы (выберите строку, чтобы скопировать ссылку или команду, которая, возможно, установит программу здесь; Fresh её не запускает), затем вернитесь к документу, чтобы его блоки были нарисованы.",
+    "install.choose": "Установите эти программы: выберите сайт, чтобы скопировать ссылку, или команду (предположение для этого компьютера), чтобы ввести её в новом терминале, где Enter её запустит. Затем вернитесь к документу, чтобы его блоки были нарисованы.",
     "install.unhide": "Снова показывать уведомление для %{programs}",
     "install.not_on_path": "нет в PATH",
     "install.unknown": "Fresh не знает программу %{program}: установите её так, чтобы она была в PATH, или укажите полный путь как команду инструмента в настройке renderer_tools.",
@@ -803,7 +827,9 @@
     "notice.dismiss": "Закрыть",
     "notice.hide": "Больше не показывать",
     "install.copy_url": "%{program} - Копировать URL: %{url}",
-    "install.maybe": "%{program} - Возможно: %{command}"
+    "install.maybe": "%{program} - Возможно: %{command}",
+    "install.typed": "Введено в новом терминале, не запущено: нажмите там Enter, чтобы выполнить %{command}",
+    "install.copied_remote": "Скопировано для запуска на этом компьютере (терминалы этого окна работают в другом месте): %{command}"
   },
   "th": {
     "cmd.toggle_compose": "Markdown: สลับ Compose/Preview",
@@ -856,7 +882,7 @@
     "install.none_missing": "ติดตั้งโปรแกรมทั้งหมดที่บล็อกของเอกสารนี้ใช้แล้ว",
     "install.no_blocks": "เอกสารนี้ไม่มีบล็อกที่โปรแกรมวาด",
     "install.title_untrusted": "โปรแกรมที่บล็อกของเอกสารนี้ใช้",
-    "install.choose": "ติดตั้งโปรแกรมเหล่านี้ (เลือกแถวเพื่อคัดลอกลิงก์ หรือคำสั่งที่อาจติดตั้งโปรแกรมบนเครื่องนี้ได้ Fresh จะไม่รันคำสั่งนั้น) แล้วกลับไปที่เอกสารเพื่อวาดบล็อก",
+    "install.choose": "ติดตั้งโปรแกรมเหล่านี้: เลือกเว็บไซต์เพื่อคัดลอกลิงก์ หรือเลือกคำสั่ง (คาดเดาสำหรับเครื่องนี้) เพื่อพิมพ์ลงในเทอร์มินัลใหม่ ซึ่งกด Enter เพื่อรัน แล้วกลับไปที่เอกสารเพื่อวาดบล็อก",
     "install.unhide": "แสดงประกาศสำหรับ %{programs} อีกครั้ง",
     "install.not_on_path": "ไม่อยู่ใน PATH",
     "install.unknown": "%{program} ไม่ใช่โปรแกรมที่ Fresh รู้จัก: ติดตั้งให้อยู่ใน PATH หรือระบุพาธเต็มเป็นคำสั่งของเครื่องมือในการตั้งค่า renderer_tools",
@@ -865,7 +891,9 @@
     "notice.dismiss": "ปิด",
     "notice.hide": "ไม่ต้องแสดงอีก",
     "install.copy_url": "%{program} - คัดลอก URL: %{url}",
-    "install.maybe": "%{program} - อาจเป็น: %{command}"
+    "install.maybe": "%{program} - อาจเป็น: %{command}",
+    "install.typed": "พิมพ์ลงในเทอร์มินัลใหม่แล้ว ยังไม่ได้รัน: กด Enter ที่นั่นเพื่อรัน %{command}",
+    "install.copied_remote": "คัดลอกแล้ว เพื่อรันบนเครื่องนี้ (เทอร์มินัลของหน้าต่างนี้ทำงานที่อื่น): %{command}"
   },
   "uk": {
     "cmd.toggle_compose": "Markdown: Перемкнути Compose/Preview",
@@ -918,7 +946,7 @@
     "install.none_missing": "Усі програми, які використовують блоки цього документа, встановлено.",
     "install.no_blocks": "У цьому документі немає блоків, які малює програма.",
     "install.title_untrusted": "Програми, які використовують блоки документа",
-    "install.choose": "Встановіть ці програми (виберіть рядок, щоб скопіювати посилання або команду, яка, можливо, встановить програму тут; Fresh її не запускає), потім поверніться до документа, щоб його блоки було намальовано.",
+    "install.choose": "Встановіть ці програми: виберіть сайт, щоб скопіювати посилання, або команду (припущення для цього комп'ютера), щоб ввести її в новому терміналі, де Enter її запустить. Потім поверніться до документа, щоб його блоки було намальовано.",
     "install.unhide": "Знову показувати сповіщення для %{programs}",
     "install.not_on_path": "немає в PATH",
     "install.unknown": "Fresh не знає програми %{program}: встановіть її так, щоб вона була в PATH, або вкажіть повний шлях як команду інструмента в налаштуванні renderer_tools.",
@@ -927,7 +955,9 @@
     "notice.dismiss": "Закрити",
     "notice.hide": "Більше не показувати",
     "install.copy_url": "%{program} - Копіювати URL: %{url}",
-    "install.maybe": "%{program} - Можливо: %{command}"
+    "install.maybe": "%{program} - Можливо: %{command}",
+    "install.typed": "Введено в новому терміналі, не запущено: натисніть там Enter, щоб виконати %{command}",
+    "install.copied_remote": "Скопійовано для запуску на цьому комп'ютері (термінали цього вікна працюють деінде): %{command}"
   },
   "vi": {
     "cmd.toggle_compose": "Markdown: Bật/tắt Compose/Preview",
@@ -980,7 +1010,7 @@
     "install.none_missing": "Mọi chương trình mà các khối của tài liệu này dùng đều đã được cài đặt.",
     "install.no_blocks": "Tài liệu này không có khối nào do chương trình vẽ.",
     "install.title_untrusted": "Các chương trình mà các khối của tài liệu dùng",
-    "install.choose": "Cài các chương trình này (chọn một dòng để sao chép liên kết, hoặc lệnh có thể cài chương trình tại đây; Fresh không chạy lệnh đó), rồi quay lại tài liệu để vẽ các khối.",
+    "install.choose": "Cài các chương trình này: chọn một trang web để sao chép liên kết, hoặc một lệnh (phỏng đoán cho máy này) để gõ vào một terminal mới, nơi Enter sẽ chạy nó. Rồi quay lại tài liệu để vẽ các khối.",
     "install.unhide": "Hiện lại thông báo cho %{programs}",
     "install.not_on_path": "không có trong PATH",
     "install.unknown": "%{program} không phải chương trình Fresh biết: hãy cài nó để có trong PATH, hoặc ghi đường dẫn đầy đủ làm lệnh của công cụ trong cài đặt renderer_tools.",
@@ -989,7 +1019,9 @@
     "notice.dismiss": "Đóng",
     "notice.hide": "Không hiện lại",
     "install.copy_url": "%{program} - Sao chép URL: %{url}",
-    "install.maybe": "%{program} - Có thể: %{command}"
+    "install.maybe": "%{program} - Có thể: %{command}",
+    "install.typed": "Đã gõ vào terminal mới, chưa chạy: nhấn Enter ở đó để chạy %{command}",
+    "install.copied_remote": "Đã sao chép để chạy trên máy này (các terminal của cửa sổ này chạy ở nơi khác): %{command}"
   },
   "zh-CN": {
     "cmd.toggle_compose": "Markdown: 切换 Compose/Preview",
@@ -1042,7 +1074,7 @@
     "install.none_missing": "本文档各块用到的程序都已安装。",
     "install.no_blocks": "本文档没有由程序绘制的块。",
     "install.title_untrusted": "本文档各块用到的程序",
-    "install.choose": "请安装这些程序（选择一行可复制链接，或复制可能在此安装该程序的命令；Fresh 不会运行它），然后切回此文档即可绘制其中的块。",
+    "install.choose": "请安装这些程序：选择网站可复制其链接，选择命令（针对此计算机的猜测）会将其输入到新终端中，按 Enter 即可运行。然后切回此文档即可绘制其中的块。",
     "install.unhide": "重新为 %{programs} 显示提示",
     "install.not_on_path": "不在 PATH 中",
     "install.unknown": "%{program} 不是 Fresh 认识的程序：请安装它并确保在 PATH 中，或在 renderer_tools 设置中把完整路径填为工具的命令。",
@@ -1051,6 +1083,8 @@
     "notice.dismiss": "关闭",
     "notice.hide": "不再显示",
     "install.copy_url": "%{program} - 复制网址：%{url}",
-    "install.maybe": "%{program} - 也许：%{command}"
+    "install.maybe": "%{program} - 也许：%{command}",
+    "install.typed": "已输入到新终端，尚未运行：在那里按 Enter 运行 %{command}",
+    "install.copied_remote": "已复制，请在此计算机上运行（此窗口的终端运行在别处）：%{command}"
   }
 }

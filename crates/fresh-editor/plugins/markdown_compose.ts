@@ -1363,7 +1363,7 @@ function hiddenPrograms(): Set<string> {
 const INSTALL_POPUP_ID = "markdown-compose-install";
 /** What the open install popup's rows do: the programs listed, and the
  * sites their rows copy. */
-let installPopupState: { needed: Needed[]; copies: string[] } | null = null;
+let installPopupState: { needed: Needed[]; texts: string[] } | null = null;
 
 /** This computer's platform, learned once: the renderer programs run here
  * (`spawnHostProcess`) whatever the window's authority, so it is this
@@ -1439,10 +1439,10 @@ async function showInstallHelp(bufferId: number, fromNotice: boolean): Promise<v
 
 /** The popup: a row per program showing its official site, which copies
  * the link when chosen, and one with the command that probably installs it
- * on `host`, which copies the command; then the rows that hide or show the
- * notice. */
+ * on `host`, which types the command into a new terminal (`typeInTerminal`);
+ * then the rows that hide or show the notice. */
 function showInstallPopup(needed: Needed[], untrusted: boolean, host: HostPlatform | null): void {
-  const { rows, copies } = installRows(
+  const { rows, texts } = installRows(
     needed,
     {
       copyUrl: (program, url) => editor.t("install.copy_url", { program, url }),
@@ -1459,7 +1459,7 @@ function showInstallPopup(needed: Needed[], untrusted: boolean, host: HostPlatfo
     if (quiet.length > 0) rows.push({ id: "unhide", label: editor.t("install.unhide", { programs: quiet.join(", ") }) });
   }
   rows.push({ id: "dismiss", label: editor.t("install.dismiss") });
-  installPopupState = { needed, copies };
+  installPopupState = { needed, texts };
   editor.showActionPopup({
     id: INSTALL_POPUP_ID,
     title: editor.t(untrusted ? "install.title_untrusted" : "install.title"),
@@ -1474,17 +1474,57 @@ editor.on("action_popup_result", (data) => {
   installPopupState = null;
   const id = data.action_id;
   if (id.startsWith("copy:")) {
-    const text = state.copies[Number(id.slice("copy:".length))];
+    const text = state.texts[Number(id.slice("copy:".length))];
     if (text !== undefined) {
       editor.setClipboard(text);
       editor.setStatus(editor.t("install.copied", { command: text }));
     }
+  } else if (id.startsWith("type:")) {
+    const command = state.texts[Number(id.slice("type:".length))];
+    if (command !== undefined) void typeInTerminal(command);
   } else if (id.startsWith("unknown:")) {
     editor.setStatus(editor.t("install.unknown", { program: id.slice("unknown:".length) }));
   } else if (id === "hide" || id === "unhide") {
     setProgramsHidden(state.needed.map((n) => n.program), id === "hide");
   }
 });
+
+/** Type an install command into a new terminal, below the document, without
+ * running it: the user reads it, and presses Enter there to run it (or
+ * edits it, or closes the terminal). A window's terminals run where its
+ * files are, but the renderer programs run on this computer: in a remote
+ * or container window the command is copied instead, to run here. So it
+ * is too when the terminal can't be opened. */
+async function typeInTerminal(command: string): Promise<void> {
+  const copy = (key: string) => {
+    editor.setClipboard(command);
+    editor.setStatus(editor.t(key, { command }));
+  };
+  if (editor.getAuthorityLabel() !== "") {
+    copy("install.copied_remote");
+    return;
+  }
+  let terminal: TerminalResult;
+  try {
+    terminal = await editor.createTerminal({ direction: "horizontal", ratio: 0.65, focus: true });
+  } catch {
+    copy("install.copied");
+    return;
+  }
+  // Input sent before the shell draws its prompt can be lost, or echoed
+  // above it: wait (a few seconds at most) for the prompt.
+  for (let waited = 0; waited < 3000; waited += 50) {
+    const screens = await editor.getTerminalScreens();
+    const screen = screens.find((s) => s.bufferId === terminal.bufferId);
+    if (screen && screen.lines.some((line) => line.trim() !== "")) break;
+    await editor.delay(50);
+  }
+  if (editor.sendTerminalInput(terminal.terminalId, command)) {
+    editor.setStatus(editor.t("install.typed", { command }));
+  } else {
+    copy("install.copied");
+  }
+}
 
 /** Stop the notice naming `programs` (`hide`), or let it again. */
 function setProgramsHidden(programs: string[], hide: boolean): void {

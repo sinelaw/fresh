@@ -27,7 +27,7 @@ for (const program of ["termaid", "utftex", "pdflatex", "pdftocairo", "typst", "
 }
 
 // A row per program: its site, which the row copies, then the command that
-// probably installs it here, labelled a guess; a program Fresh doesn't know
+// probably installs it here, labelled a guess, which is typed into a terminal; a program Fresh doesn't know
 // says it isn't on the PATH.
 const labels = {
   copyUrl: (program: string, url: string) => `${program} - Copy URL: ${url}`,
@@ -39,14 +39,14 @@ const needed = [
   { program: "my-renderer", languages: ["dot"] },
   { program: "/opt/bin/typst", languages: ["typst"] },
 ];
-const { rows, copies } = installRows(needed, labels, (p) => (p === "typst" ? "pacman -S typst" : null));
+const { rows, texts } = installRows(needed, labels, (p) => (p === "typst" ? "pacman -S typst" : null));
 eq(rows, [
   { id: "copy:0", label: "termaid - Copy URL: https://github.com/fasouto/termaid" },
   { id: "unknown:my-renderer", label: "my-renderer - not on your PATH" },
   { id: "copy:1", label: "/opt/bin/typst - Copy URL: https://github.com/typst/typst" },
-  { id: "copy:2", label: "/opt/bin/typst - Maybe: pacman -S typst" },
+  { id: "type:2", label: "/opt/bin/typst - Maybe: pacman -S typst" },
 ], "rows");
-eq(copies, ["https://github.com/fasouto/termaid", "https://github.com/typst/typst", "pacman -S typst"], "copies");
+eq(texts, ["https://github.com/fasouto/termaid", "https://github.com/typst/typst", "pacman -S typst"], "texts");
 eq(installRows(needed.slice(0, 1), labels).rows.length, 1, "no command, no row");
 
 if (failures > 0) {
