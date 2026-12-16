@@ -796,7 +796,8 @@ body {
 .doc-report { margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--border); white-space: pre-wrap; user-select: text; }
 .doc-report-title { font: var(--ui-font-xs) var(--doc-font); color: var(--muted); margin-bottom: 2px; }
 .doc-img img { display: block; max-width: 100%; height: auto; margin: .3em 0; }
-/* A program's picture of a code block (TeX, Typst, LilyPond): at the size it was drawn for, scaled down to the page. */
+/* A program's picture of a code block (TeX, Typst, LilyPond), on the page as an image is, not in a code frame: at the size it was drawn for, scaled down to the page. */
+.doc-picture { position: relative; margin: .35em 0 !important; }
 .doc-picture-img { display: block; max-width: 100%; height: auto; margin: .2em 0; }
 .doc-table { border-collapse: collapse; margin: .4em 0 !important; align-self: flex-start; }
 .doc-table th, .doc-table td { border: 1px solid var(--border); padding: 3px 12px; vertical-align: top; }

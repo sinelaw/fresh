@@ -330,11 +330,13 @@ function pictureHTML(ctx, p) {
 }
 
 // A code block's pictures in its place (bytes [ls, le]), the source hidden
-// under them, as a drawing is.
-function pictureBlockHTML(ctx, pics, lang, ls, le, tog) {
+// under them, as a drawing is: on the page, as an image line's picture is,
+// not in the block's frame (its source, and its language, show once the
+// cursor is in it).
+function pictureBlockHTML(ctx, pics, ls, le, tog) {
   let imgs = "";
   for (const p of pics) imgs += pictureHTML(ctx, p);
-  return `<div class="doc-code doc-drawing doc-picture"${lang ? ` data-lang="${escapeHtml(lang)}"` : ""}>${tog}<div class="cc" data-at="${ls}" data-e="${le}">${imgs}</div></div>`;
+  return `<div class="doc-drawing doc-picture">${tog}<div class="cc" data-at="${ls}" data-e="${le}">${imgs}</div></div>`;
 }
 
 // A check's report under its block's code: the program's name over its
@@ -662,7 +664,7 @@ function blockHTML(ctx, blk) {
       // A program's picture of it (`placeProgramImage`) likewise; while a
       // cursor is in it, under its source, as the editor keeps it there.
       const pics = folded ? [] : picturesIn(ctx, ls, le);
-      if (pics.length > 0 && !cursorIn(ctx, ls, le)) return pictureBlockHTML(ctx, pics, n.lang, ls, le, tog);
+      if (pics.length > 0 && !cursorIn(ctx, ls, le)) return pictureBlockHTML(ctx, pics, ls, le, tog);
       // The grammar colours a fenced block in its own language.
       const syn = ctx.o.syntax;
       let html = `<div class="doc-code"${n.lang ? ` data-lang="${escapeHtml(n.lang)}"` : ""}>${tog}`;
