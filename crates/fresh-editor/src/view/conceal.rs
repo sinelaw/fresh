@@ -471,6 +471,51 @@ impl ConcealManager {
         results
     }
 
+    /// Starts, in `start..end`, of the conceals that hide text only until a
+    /// cursor comes into their scope, and that a cursor at that start would
+    /// switch off: hide-only (no replacement), `unless-cursor-in`, active for
+    /// `cursors`, with the start inside the scope. Sorted, deduplicated.
+    ///
+    /// A source line hidden whole this way (a Markdown block drawn as a
+    /// picture) has no row on screen, so moving by rows steps over it; these
+    /// are the places a vertical move can stop instead, to show it.
+    pub fn revealable_hidden_starts(
+        &self,
+        start: usize,
+        end: usize,
+        marker_list: &MarkerList,
+        composing: bool,
+        cursors: &[usize],
+    ) -> Vec<usize> {
+        let mut candidates: Vec<usize> = marker_list
+            .query_range(start, end)
+            .iter()
+            .filter_map(|(id, _, _)| self.marker_to_idx.get(id).copied())
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut starts: Vec<usize> = candidates
+            .into_iter()
+            .map(|idx| &self.ranges[idx])
+            .filter(|r| r.replacement.is_none() && (composing || !r.compose_only))
+            .filter_map(|r| {
+                let a = r.activation.as_ref()?;
+                if a.if_cursor_in || !a.is_active(marker_list, cursors) {
+                    return None;
+                }
+                let range = r.range(marker_list);
+                if range.is_empty() || range.start < start || range.start >= end {
+                    return None;
+                }
+                // A cursor there must be in the scope, or it would not show.
+                (!a.is_active(marker_list, &[range.start])).then_some(range.start)
+            })
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
+        starts
+    }
+
     /// Check if a byte position is inside any conceal range.
     /// Returns the conceal info if concealed.
     pub fn is_concealed(

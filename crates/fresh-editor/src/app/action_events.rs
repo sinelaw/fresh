@@ -536,7 +536,12 @@ impl crate::app::window::Window {
                         current_visual_col
                     };
 
-                    match self.move_visual_line(split_id, from_pos, goal_visual_col, *direction) {
+                    let moved = match self.move_visual_line(
+                        split_id,
+                        from_pos,
+                        goal_visual_col,
+                        *direction,
+                    ) {
                         Some((pos, goal)) => (pos, Some(goal)),
                         None => {
                             // Target visual row is past the cached view-line
@@ -579,7 +584,12 @@ impl crate::app::window::Window {
                                 None => return None,
                             }
                         }
-                    }
+                    };
+                    // Lines hidden until the cursor comes in (a block drawn
+                    // as a picture) have no rows to step onto: stop at the
+                    // first of them on the way, which shows them.
+                    let stop = self.stop_at_revealable_line(split_id, from_pos, moved.0);
+                    (stop, moved.1)
                 }
                 VisualAction::LineEnd { .. } => {
                     // Allow advancing to next visual segment only if not at a physical line ending
@@ -692,6 +702,61 @@ impl crate::app::window::Window {
             None => after,
             Some(_) => end_pos,
         }
+    }
+
+    /// Where a move by rows from `from` to `to` stops instead, when the
+    /// lines it passes over include one hidden until a cursor comes into it
+    /// (Markdown compose hides a block drawn as a picture this way, and puts
+    /// the picture in its place): the start of the first such line going
+    /// down, of the last going up. The cursor there shows the block's
+    /// source, so the next move steps through it. Otherwise `to`.
+    ///
+    /// Only lines strictly between the two rows count: `to`'s own line is
+    /// one the move found a row on, and may hide some of its text the same
+    /// way (a heading's `# `).
+    fn stop_at_revealable_line(&mut self, split_id: LeafId, from: usize, to: usize) -> usize {
+        if from == to {
+            return to;
+        }
+        let buffer_id = self.active_buffer();
+        self.buffers
+            .with_buffer_and_split(buffer_id, split_id, |state, vs| {
+                if state.conceals.is_empty() {
+                    return to;
+                }
+                let composing = matches!(vs.view_mode, crate::state::ViewMode::PageView);
+                let cursors: Vec<usize> = vs.cursors.iter().map(|(_, c)| c.position).collect();
+                let line_start = |state: &mut crate::state::EditorState, pos: usize| {
+                    state.buffer.line_iterator(pos, 80).current_position()
+                };
+                // The bytes between the two rows' lines.
+                let (lo, hi, down) = if to > from {
+                    (from + 1, line_start(state, to), true)
+                } else {
+                    (to + 1, line_start(state, from), false)
+                };
+                if lo >= hi {
+                    return to;
+                }
+                let starts = state.conceals.revealable_hidden_starts(
+                    lo,
+                    hi,
+                    &state.marker_list,
+                    composing,
+                    &cursors,
+                );
+                // A line's start: the byte before it ends a line.
+                let at_line_start = |state: &crate::state::EditorState, p: usize| {
+                    p == 0 || state.buffer.slice_bytes(p - 1..p).first() == Some(&b'\n')
+                };
+                let found = if down {
+                    starts.into_iter().find(|&p| at_line_start(state, p))
+                } else {
+                    starts.into_iter().rev().find(|&p| at_line_start(state, p))
+                };
+                found.unwrap_or(to)
+            })
+            .unwrap_or(to)
     }
 
     /// [`FoldManager::nearest_visible_position`](crate::view::folding::FoldManager::nearest_visible_position)
