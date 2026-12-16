@@ -2377,10 +2377,12 @@ async function lilypondDraw(t: NamedTool, dir: string, file: string, out: string
 }
 
 /** The sessions of LilyPond command lines no tool has now (the tool
- * changed or went), stopped. */
+ * changed or went, or the setting turned pictures off), stopped. */
 function stopUnusedLilypondSessions(): void {
   const used = new Set<string>();
+  const pictures = picturesAllowed();
   for (const tool of toolTable().tools.values()) {
+    if (tool.output === "png" && !pictures) continue;
     if (tool.server === "lilypond") used.add([tool.command, ...tool.args].join("\u0000"));
   }
   for (const [key, session] of lilypondSessions) {
@@ -2826,6 +2828,8 @@ async function drainPictureQueue(place: string): Promise<void> {
       const job = queue.next;
       queue.next = null;
       if (!job || pictureCache.has(job.key)) continue;
+      // Pictures turned off in its document while it waited: not drawn.
+      if (!picturesIn(job.bufferId)) continue;
       makeRoomForPicture();
       pictureCache.set(job.key, new Pending());
       running++;
@@ -6654,7 +6658,7 @@ function markdownDeclareLine(bufferId: number, line: LineInfoLike, verbatim: boo
   // cells do.
   const image = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(t.trim());
   if (image) {
-    const src = imageFilePath(bufferId, image[2]);
+    const src = picturesIn(bufferId) ? imageFilePath(bufferId, image[2]) : null;
     // Followed on disk where this editor's watches reach it (its own
     // computer): drawn again when it changes.
     const local = localImagePath(bufferId, image[2]);

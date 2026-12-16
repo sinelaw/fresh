@@ -101,9 +101,13 @@ fn screen_has(h: &EditorTestHarness, text: &str) -> bool {
     h.screen_to_string().contains(text)
 }
 
-/// Both the image and the block drawn as pictures, and neither named.
+/// Both the image and the block drawn as pictures: neither named, and the
+/// block neither drawn as text nor left as code.
 fn pictures_drawn(h: &EditorTestHarness) -> bool {
-    picture_rows(h) > 0 && !screen_has(h, "Image: red") && !screen_has(h, "TEXT DRAWN")
+    picture_rows(h) > 0
+        && !screen_has(h, "Image: red")
+        && !screen_has(h, "TEXT DRAWN")
+        && !screen_has(h, "a -> b")
 }
 
 /// No picture: the image's line names it, the block is drawn as text.
@@ -140,5 +144,27 @@ fn the_setting_keeps_pictures_off() {
         h.wait_until(|h| h.get_status_bar().contains("Pictures are of"))
             .unwrap();
         assert!(no_pictures(&h), "{setting}: {}", h.screen_to_string());
+    }
+}
+
+/// The setting changed while a document is composed (as saving Settings
+/// does): its pictures go at once under "never", and come back under
+/// "always".
+#[test]
+fn changing_the_setting_redraws_open_documents() {
+    let (mut h, _tmp) = composed(serde_json::json!({}));
+    h.wait_until(pictures_drawn).unwrap();
+
+    for (setting, drawn) in [("never", false), ("always", true)] {
+        let mut config = h.editor().config_for_tests().clone();
+        config.plugins.get_mut("markdown_compose").unwrap().settings["pictures"] =
+            serde_json::json!(setting);
+        h.editor_mut().set_config(config);
+        h.editor_mut().fire_config_changed_hook();
+        if drawn {
+            h.wait_until(pictures_drawn).unwrap();
+        } else {
+            h.wait_until(no_pictures).unwrap();
+        }
     }
 }

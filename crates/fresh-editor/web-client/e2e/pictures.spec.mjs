@@ -60,6 +60,23 @@ test.describe("a Markdown document's images", () => {
     server().write("images/changing.png", BLUE_PNG);
     await expect.poll(() => img.evaluate((el) => el.complete && [el.naturalWidth, el.naturalHeight])).toEqual([12, 8]);
     expect(await middle(img)).toEqual([20, 40, 220, 255]);
+  });
+
+  test("Markdown: Toggle Pictures names the image in its place, and draws it again", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await ed.open("pictured.md");
+    await ed.press("Control+End");
+    await ed.command("Markdown: Toggle Compose/Preview");
+    const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
+    const img = doc.locator(".doc-img img");
+    await expect(img).toHaveCount(1);
+    await ed.command("Markdown: Toggle Pictures");
+    await expect(img).toHaveCount(0);
+    await expect(doc).toContainText("Image: a red dot — images/dot.png");
+    await ed.command("Markdown: Toggle Pictures");
+    await expect(img).toHaveCount(1);
+    await expect(doc).not.toContainText("Image: a red dot");
+    expect(ed.consoleErrors).toEqual([]);
     expect(ed.consoleErrors).toEqual([]);
   });
 });
