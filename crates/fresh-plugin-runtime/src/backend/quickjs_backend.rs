@@ -3309,6 +3309,31 @@ impl JsEditorApi {
             .replace_file(Path::new(path.as_str()), content.as_bytes())
     }
 
+    /// Replace a file with bytes given as base64 (standard alphabet,
+    /// padded), as `replaceFile` does with text: atomically, so a reader
+    /// sees the old file or the new one. How a plugin puts a binary file it
+    /// made in a directory of its own (`scratchCreate`), a PDF a program
+    /// printed, where the user asked for it. Returns false if `base64` is
+    /// not base64 or the file cannot be written.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
+    pub fn replace_file_base64(
+        &self,
+        #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
+        path: fresh_core::api::PluginPath,
+        base64: String,
+    ) -> bool {
+        use base64::Engine as _;
+        match base64::engine::general_purpose::STANDARD.decode(base64.as_bytes()) {
+            Ok(bytes) => self
+                .fs_for(&path)
+                .replace_file(Path::new(path.as_str()), &bytes),
+            Err(_) => false,
+        }
+    }
+
     /// Read directory contents (returns array of {name, is_file, is_dir})
     ///
     /// Entries are in no particular order. Entry names are relative to the
@@ -15224,6 +15249,54 @@ mod tests {
                 let result: bool = global.get("_exists").unwrap();
                 assert!(result);
             });
+    }
+
+    #[test]
+    fn test_api_replace_file_base64_round_trips_bytes() {
+        let (mut backend, _rx) = create_test_backend();
+        let dir = std::env::temp_dir().join(format!(
+            "fresh-replace-b64-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("out.bin");
+        std::fs::write(&file, b"old").unwrap();
+        let path = file.to_string_lossy().replace('\\', "/");
+
+        backend
+            .execute_js(
+                &format!(
+                    r#"
+            const editor = getEditor();
+            // Bytes that are not UTF-8: 0x00 0xFF 0x10 0x80.
+            globalThis._wrote = editor.replaceFileBase64("{path}", "AP8QgA==");
+            globalThis._back = editor.readFileBase64("{path}");
+            globalThis._bad = editor.replaceFileBase64("{path}", "not base64!");
+        "#
+                ),
+                "test.js",
+            )
+            .unwrap();
+
+        backend
+            .plugin_contexts
+            .borrow()
+            .get("test")
+            .unwrap()
+            .clone()
+            .with(|ctx| {
+                let global = ctx.globals();
+                assert!(global.get::<_, bool>("_wrote").unwrap());
+                assert_eq!(global.get::<_, String>("_back").unwrap(), "AP8QgA==");
+                assert!(!global.get::<_, bool>("_bad").unwrap());
+            });
+        // What was not base64 left the file as it was.
+        assert_eq!(std::fs::read(&file).unwrap(), vec![0x00, 0xff, 0x10, 0x80]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1931,6 +1931,7 @@ mod tests {
             "readFileBase64",
             "writeFile",
             "replaceFile",
+            "replaceFileBase64",
             "readDir",
             "createDir",
             // No `removePath` / `renamePath` / `copyPath`: a plugin cannot

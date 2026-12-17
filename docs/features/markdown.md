@@ -287,7 +287,7 @@ A picture's pixels are drawn one for one at your terminal's cell size, so a draw
 | Size (px) | The text's size. |
 | Colors | **Light page**: dark ink on white. **Editor theme**: the theme's text and background colours, and its heading colours. |
 | Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too. |
-| Put images in the file | The document's images (`![…](…)`) are put in the page, so the one file is the whole export. Off: the page links to them. |
+| Put images in the file | The document's images (`![…](…)`) are put in the page, so the one file is the whole export. Off: an HTML page links to them. A PDF always has its images in it. |
 | Open the file when done | Opens the export in the program your system opens it with. |
 
 Your choices are kept for the next export.
@@ -317,7 +317,7 @@ dir: ltr                 # or rtl; usually left out
 ---
 ```
 
-`title` names the page; without it, the document's file name does. `lang` is the language the browser hyphenates by, and it is the editor's language when not given.
+`title` names the page; without it, the document's first top-level heading does, or else its file name. `lang` is the language the browser hyphenates by, and it is the editor's language when not given.
 
 A document in Hebrew, Arabic or another language written right to left is exported as a right-to-left page. The page's direction comes from `dir` in the front matter, or else from `lang`, or else from the letters most of the text is written in; code, links' addresses and formulas are not counted. On a right-to-left page:
 - **Layout:** the page is mirrored. Lists, quotations, drop capitals, columns and page numbers move to the other side.
@@ -335,13 +335,17 @@ main { max-width: 30em; }
 @page { size: letter; }
 ```
 
-A block is drawn for the page by its language's first tool that writes a picture or prints text, whatever your terminal can show: a tool that requires `pixels` is used too. A formula is drawn by the `latex` language's picture tools (TeX, by default), and failing those by the `math` language's tools. Pictures are drawn in ink on paper, or in the theme's colours with **Editor theme**.
+A block is drawn for the page by its language's first tool that writes a picture or prints text, whatever your terminal can show: a tool that requires `pixels` is used too. A formula is drawn by the `latex` language's picture tools (TeX, by default), and failing those by the `math` language's tools. Display math (`$$ … $$`, `\[ … \]`) must close on its first line, or on a later line before a blank line. An opener that never closes is text, such as `\[TODO\]` at the start of a line or `$$100 a month`. Pictures are drawn in ink on paper, or in the theme's colours with **Editor theme**.
 
-A PDF is the page printed by the first of these programs found: Chrome, Chromium, Edge or Brave, run headless, then [WeasyPrint](https://weasyprint.org), then [wkhtmltopdf](https://wkhtmltopdf.org). The page's scripts (HTML written in the document) are not run. To use another program, give it as the `export_pdf_command` setting (in Settings under *Plugins → markdown_compose*), its arguments after it, with these placeholders: `{html}` the page's file, `{url}` its `file://` URL, `{pdf}` the PDF to write, and `{dir}` a directory the program may use. For example:
+A PDF is the page printed by the first of these programs found: Chrome, Chromium, Edge or Brave, run headless, then [WeasyPrint](https://weasyprint.org), then [wkhtmltopdf](https://wkhtmltopdf.org). While it is printed or previewed, the page loads nothing but its own pictures and pictures on the web. The document's own HTML can't run scripts, open frames or objects, redirect the page, or show local files.
+
+To use another program, give it as the `export_pdf_command` setting (in Settings under *Plugins → markdown_compose*), its arguments after it, with these placeholders: `{html}` the page's file, `{url}` its `file://` URL, `{pdf}` the PDF to write, and `{dir}` a directory the program may use. For example:
 
 ```json
 "export_pdf_command": ["weasyprint", "{html}", "{pdf}"]
 ```
+
+`export_pdf_command` runs only in a folder you have [trusted](#trusted-folders-only). A folder's own settings (`.fresh/config.json`) can set it, and it can name any program. Until then, the PDF is printed by the programs listed above.
 
 The preview of a PDF is its first page, drawn with `pdftocairo` (from [Poppler](https://poppler.freedesktop.org)). The preview of an HTML page is its first screen, drawn by the same browsers; without one, it is the PDF's first page.
 

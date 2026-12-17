@@ -2792,6 +2792,10 @@ export class EditorPlugins {
       replaceFile: (path, content) => inOrderIn(this, plugin, "replaceFile", async (win) => {
         try { return (await rpcIn(win, "plugin.replace_file", { path, text: content })).ok; } catch (e) { logged(plugin, "replaceFile", e); return false; }
       }),
+      // A binary file's bytes, as base64 (`plugin.replace_file` takes them so).
+      replaceFileBase64: (path, data64) => inOrderIn(this, plugin, "replaceFileBase64", async (win) => {
+        try { return (await rpcIn(win, "plugin.replace_file", { path, data64 })).ok; } catch (e) { logged(plugin, "replaceFileBase64", e); return false; }
+      }),
       // A process on this computer (the server's), whatever host the
       // workspace is on, as the editor runs it (`proc.run` with `host`),
       // started after the plugin's commands still being applied (a file it

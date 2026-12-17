@@ -18,8 +18,8 @@ import { installRows, type Needed, programSite } from "./markdown_compose/instal
 import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import {
-  type Drawing, type DrawRequest, drawRequests, frontMatter, imageSources, parseMarkdown, plainText, pngInfo, readingOrder,
-  renderHtml, withoutScripts,
+  type Drawing, type DrawRequest, drawRequests, frontMatter, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
+  printable, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
 import {
   type ExportOptions, type PreviewRoom, openExportDialog, registerExportDialog, showExportPreview,
@@ -7794,13 +7794,8 @@ const EXPORT_IMAGE_TYPES: Record<string, string> = {
 /** An image the document shows, as a `data:` URL, or null for one that
  * isn't a local image file (a web address, a missing file). */
 async function exportImage(bufferId: number, src: string): Promise<string | null> {
-  if (src === "" || /^[a-z][a-z0-9+.-]*:/i.test(src)) return null;
-  let path = src;
-  try {
-    path = decodeURI(src);
-  } catch (_e) {
-    // Not percent-encoded: the path as written.
-  }
+  let path = imageSourcePath(src);
+  if (path === null) return null;
   const type = EXPORT_IMAGE_TYPES[editor.pathExtname(path).toLowerCase().replace(/^\./, "")];
   if (!type) return null;
   if (!editor.pathIsAbsolute(path)) {
@@ -7835,51 +7830,110 @@ const CHROME_COMMANDS = [
   "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
 ];
 
-/** The programs that may print the page to a PDF, in the order tried. */
-function pdfPrograms(): Array<{ command: string; args: string[] }> {
+/** The program `export_pdf_command` names, and its arguments, or null. */
+function pdfCommand(): { command: string; args: string[] } | null {
   const cfg = settingMap(editor.getPluginConfig()) as Record<string, unknown>;
   const custom = Array.isArray(cfg.export_pdf_command)
     ? cfg.export_pdf_command.filter((a): a is string => typeof a === "string")
     : [];
-  if (custom.length > 0 && custom[0].trim() !== "") return [{ command: custom[0].trim(), args: custom.slice(1) }];
+  return custom.length > 0 && custom[0].trim() !== "" ? { command: custom[0].trim(), args: custom.slice(1) } : null;
+}
+
+/** Whether `export_pdf_command` is set but held back: a folder's own
+ * settings (`.fresh/config.json`) can set it, and it runs any program, so
+ * as with every tool the settings name, not until the user trusts the
+ * folder (`toolsMayRun`). The browsers and printers Fresh knows print
+ * meanwhile. */
+function pdfCommandHeld(): boolean {
+  return pdfCommand() !== null && !toolsMayRun();
+}
+
+/** The programs that may print the page to a PDF, in the order tried. */
+function pdfPrograms(): Array<{ command: string; args: string[] }> {
+  const custom = pdfCommand();
+  if (custom && toolsMayRun()) return [custom];
   return [
     ...CHROME_COMMANDS.map((command) => ({ command, args: CHROME_ARGS })),
     { command: "weasyprint", args: ["--quiet", "{html}", "{pdf}"] },
-    { command: "wkhtmltopdf", args: ["--quiet", "--disable-javascript", "--enable-local-file-access", "{html}", "{pdf}"] },
+    // Local files stay out of reach (`printable`): the page has its pictures in it.
+    { command: "wkhtmltopdf", args: ["--quiet", "--disable-javascript", "--disable-local-file-access", "{html}", "{pdf}"] },
   ];
 }
 
+/** The programs a preview started, to stop once it is superseded or the
+ * dialog closes. */
+type Stopper = { stopped: boolean; running: Set<ProcessHandle<SpawnResult>> };
+
+function newStopper(): Stopper {
+  return { stopped: false, running: new Set() };
+}
+
+/** Stops what `s` started, and anything it would start. */
+function stopAll(s: Stopper | null): void {
+  if (!s || s.stopped) return;
+  s.stopped = true;
+  for (const handle of s.running) void handle.kill();
+  s.running.clear();
+}
+
+/** Runs `command` until it ends or `timeoutMs` passes (then it is
+ * stopped): its result, or null when it ran out of time or `stopper`
+ * stopped it. Throws when it cannot be started. */
+async function runFor(
+  command: string, args: string[], dir: string, timeoutMs: number, stopper?: Stopper,
+): Promise<SpawnResult | null> {
+  if (stopper?.stopped) return null;
+  const handle = editor.spawnHostProcess(command, args, dir);
+  stopper?.running.add(handle);
+  try {
+    const done = await Promise.race([handle.result, editor.delay(timeoutMs).then(() => null)]);
+    if (done === null) {
+      await handle.kill();
+      await Promise.race([handle.result, editor.delay(TOOL_KILL_WAIT_MS)]);
+      return null;
+    }
+    return stopper?.stopped ? null : done;
+  } finally {
+    stopper?.running.delete(handle);
+  }
+}
+
 /** Prints `html` to the PDF `out` with the first program that can; null
- * when it did, else why not. */
-async function printPdf(html: string, out: string): Promise<string | null> {
+ * when it did, else why not. The program prints into a directory of the
+ * run's own, and `out` is replaced only by what it printed there: a
+ * program that ends well having written nothing is not taken for one that
+ * printed, whatever `out` held before, and a failed print leaves it be. */
+async function printPdf(html: string, out: string, stopper?: Stopper): Promise<string | null> {
   return inToolDir(async (dir, name) => {
     const page = editor.pathJoin(dir, `${name}.html`);
-    if (!(await editor.replaceFile(editor.localPath(page), withoutScripts(html)))) return `cannot write ${page}`;
-    const values: Record<string, string> = { html: page, url: fileUrl(page), pdf: out, dir: editor.pathJoin(dir, "profile") };
+    const pdf = editor.pathJoin(dir, `${name}.pdf`);
+    if (!(await editor.replaceFile(editor.localPath(page), printable(html)))) return `cannot write ${page}`;
+    const values: Record<string, string> = { html: page, url: fileUrl(page), pdf, dir: editor.pathJoin(dir, "profile") };
     for (const program of pdfPrograms()) {
       const args = program.args.map((a) => a.replace(/\{(html|url|pdf|dir)\}/g, (_m, k: string) => values[k]));
-      let handle: ProcessHandle<SpawnResult>;
+      let done: SpawnResult | null;
       try {
-        handle = editor.spawnHostProcess(program.command, args, dir);
+        done = await runFor(program.command, args, dir, PDF_TIMEOUT_MS, stopper);
       } catch (_e) {
         continue;
       }
-      const done = await Promise.race([handle.result, editor.delay(PDF_TIMEOUT_MS).then(() => null)]);
-      if (done === null) {
-        await handle.kill();
-        await Promise.race([handle.result, editor.delay(TOOL_KILL_WAIT_MS)]);
-        return `${commandName(program.command)} took over ${PDF_TIMEOUT_MS / 1000} s; stopped`;
-      }
+      // A preview superseded: no one reads why.
+      if (stopper?.stopped) return "stopped";
+      if (done === null) return `${commandName(program.command)} took over ${PDF_TIMEOUT_MS / 1000} s; stopped`;
       // Not installed: the next one.
       if (done.exit_code === -1) continue;
-      if (done.exit_code === 0 && (await editor.fileExists(out))) return null;
+      if (done.exit_code === 0 && (await editor.fileExists(editor.localPath(pdf)))) {
+        const data = await editor.readFileBase64(editor.localPath(pdf));
+        if (data === null || !(await editor.replaceFileBase64(out, data))) return `cannot write ${out}`;
+        return null;
+      }
       // The last line said, but not a browser's log line (`[pid:tid:…:ERROR:…]`
       // about the session bus and the like, whatever went wrong).
       const lines = `${done.stderr}\n${done.stdout}`.split("\n").map((l) => l.trim());
       const said = lines.filter((l) => l !== "" && !/^\[\d+:\d+:/.test(l)).pop() ?? "";
       return `${commandName(program.command)}: ${said || `exit code ${done.exit_code}`}`;
     }
-    return editor.t("status.export_no_pdf_program");
+    return editor.t(pdfCommandHeld() ? "status.export_pdf_command_untrusted" : "status.export_no_pdf_program");
   });
 }
 
@@ -8049,30 +8103,26 @@ type ExportPreview = {
   gen: number;
   /** The latest drawing's scratch directory. */
   token: string | null;
+  /** What the drawing under way started: stopped when a newer one starts
+   * or the dialog closes. */
+  stopper: Stopper | null;
 };
 let exportPreview: ExportPreview | null = null;
 /** The browser that drew a screen last (`chromeScreenshot`). */
 let previewBrowser: string | null = null;
 
 /** Runs `command` in `dir` and says whether it succeeded. */
-async function runQuietly(command: string, args: string[], dir: string): Promise<boolean> {
-  let handle: ProcessHandle<SpawnResult>;
+async function runQuietly(command: string, args: string[], dir: string, stopper?: Stopper): Promise<boolean> {
   try {
-    handle = editor.spawnHostProcess(command, args, dir);
+    return (await runFor(command, args, dir, PDF_TIMEOUT_MS, stopper))?.exit_code === 0;
   } catch (_e) {
     return false;
   }
-  const done = await Promise.race([handle.result, editor.delay(PDF_TIMEOUT_MS).then(() => null)]);
-  if (done === null) {
-    await handle.kill();
-    return false;
-  }
-  return done.exit_code === 0;
 }
 
 /** An HTML page's first screen, `height` CSS pixels tall, as a headless
  * browser draws it, to `png`. */
-async function chromeScreenshot(page: string, png: string, height: number, dir: string): Promise<boolean> {
+async function chromeScreenshot(page: string, png: string, height: number, dir: string, stopper?: Stopper): Promise<boolean> {
   const args = [
     "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
     `--user-data-dir=${editor.pathJoin(dir, "profile")}`, "--hide-scrollbars",
@@ -8081,7 +8131,8 @@ async function chromeScreenshot(page: string, png: string, height: number, dir: 
   const browsers = previewBrowser ? [previewBrowser] : [];
   for (const c of CHROME_COMMANDS) if (!browsers.includes(c)) browsers.push(c);
   for (const browser of browsers) {
-    if (await runQuietly(browser, args, dir) && (await editor.fileExists(png))) {
+    if (stopper?.stopped) return false;
+    if (await runQuietly(browser, args, dir, stopper) && (await editor.fileExists(png))) {
       previewBrowser = browser;
       return true;
     }
@@ -8091,11 +8142,12 @@ async function chromeScreenshot(page: string, png: string, height: number, dir: 
 
 /** A PDF's first page, as pdftocairo draws it, to `<dir>/page.png`; null,
  * or why not. */
-async function pdfFirstPage(html: string, dir: string): Promise<string | null> {
+async function pdfFirstPage(html: string, dir: string, stopper?: Stopper): Promise<string | null> {
   const pdf = editor.pathJoin(dir, "page.pdf");
-  const failed = await printPdf(html, pdf);
+  const failed = await printPdf(html, pdf, stopper);
   if (failed !== null) return failed;
-  const ok = await runQuietly("pdftocairo", ["-png", "-singlefile", "-f", "1", "-l", "1", "-r", "110", "page.pdf", "page"], dir);
+  const args = ["-png", "-singlefile", "-f", "1", "-l", "1", "-r", "110", "page.pdf", "page"];
+  const ok = await runQuietly("pdftocairo", args, dir, stopper);
   return ok ? null : editor.t("export.preview_no_pdftocairo");
 }
 
@@ -8108,22 +8160,29 @@ async function drawPreview(pv: ExportPreview, options: ExportOptions, room: Prev
     }
   });
   if (!current()) return;
+  // What an older drawing still runs is of no more use.
+  stopAll(pv.stopper);
+  const stopper = newStopper();
+  pv.stopper = stopper;
   const token = await editor.scratchCreate("markdown-export-preview");
   const dir = token ? await editor.scratchPath(token) : null;
-  if (!token || !dir) return;
+  if (!token || !dir) {
+    if (token) void editor.scratchDiscard(token);
+    return;
+  }
   const html = editor.pathJoin(dir, "page.html");
   const png = editor.pathJoin(dir, "page.png");
-  await editor.replaceFile(editor.localPath(html), withoutScripts(page.html));
+  await editor.replaceFile(editor.localPath(html), printable(page.html));
   // The room's shape, in CSS pixels: a cell is about twice as tall as wide.
   const height = Math.round(PREVIEW_PAGE_PX * (room.rows * 2.1) / room.cols);
   let reason: string | null = null;
   let drawn = false;
   if (options.format === "html") {
-    drawn = await chromeScreenshot(html, png, height, dir);
-    if (!drawn) reason = await pdfFirstPage(page.html, dir);
+    drawn = await chromeScreenshot(html, png, height, dir, stopper);
+    if (!drawn) reason = await pdfFirstPage(page.html, dir, stopper);
   } else {
-    reason = await pdfFirstPage(page.html, dir);
-    if (reason !== null) drawn = await chromeScreenshot(html, png, height, dir);
+    reason = await pdfFirstPage(page.html, dir, stopper);
+    if (reason !== null) drawn = await chromeScreenshot(html, png, height, dir, stopper);
   }
   if (!current()) {
     void editor.scratchDiscard(token);
@@ -8161,6 +8220,8 @@ function schedulePreview(options: ExportOptions, room: PreviewRoom): void {
   const pv = exportPreview;
   if (!pv) return;
   const gen = ++pv.gen;
+  // The drawing under way is for choices no longer made.
+  stopAll(pv.stopper);
   void (async () => {
     await editor.delay(PREVIEW_SETTLE_MS);
     if (exportPreview !== pv || pv.gen !== gen) return;
@@ -8177,7 +8238,14 @@ function schedulePreview(options: ExportOptions, room: PreviewRoom): void {
 function endPreview(): void {
   const pv = exportPreview;
   exportPreview = null;
+  stopAll(pv?.stopper ?? null);
   if (pv?.token) void editor.scratchDiscard(pv.token);
+  // The drawings were kept for the dialog and its export: once neither is
+  // left, let them go. (The export the dialog closes for starts in this
+  // same turn, so it is under way by then; it lets them go when done.)
+  void editor.delay(0).then(() => {
+    if (!exporting && exportPreview === null) exportDrawings.clear();
+  });
 }
 
 // -----------------------------------------------------------------------------
@@ -8205,7 +8273,7 @@ async function markdownExport(): Promise<void> {
   const text = await editor.getBufferText(bufferId);
   forgetFailedExportDrawings();
   endPreview();
-  exportPreview = { docBufferId: bufferId, gen: 0, token: null };
+  exportPreview = { docBufferId: bufferId, gen: 0, token: null, stopper: null };
   openExportDialog({
     name,
     stem: editor.pathJoin(dir, name.replace(/\.[^.]*$/, "")),
@@ -8230,7 +8298,9 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
   const out = options.path;
   exporting = true;
   try {
-    const page = await buildPage(bufferId, options, false, (done, total) => {
+    // A PDF has its pictures in it whatever the choice (it is printed from a
+    // directory of its own, and may not read local files: `printable`).
+    const page = await buildPage(bufferId, options, options.format === "pdf", (done, total) => {
       if (total > 0) editor.setStatus(editor.t("status.export_drawing", { done: String(done), total: String(total) }));
     });
     if (options.format === "html") {
@@ -8248,7 +8318,9 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
     }
     const asWritten = page.wanted - page.drawn;
     editor.setStatus(
-      asWritten > 0 && options.draw && !toolsMayRun()
+      options.format === "pdf" && pdfCommandHeld()
+        ? editor.t("status.exported_pdf_command_untrusted", { path: out })
+        : asWritten > 0 && options.draw && !toolsMayRun()
         ? editor.t("status.exported_untrusted", { path: out })
         : asWritten > 0 && options.draw
         ? editor.t("status.exported_as_written", { path: out, count: String(asWritten) })
@@ -8262,6 +8334,7 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
     editor.setStatus(editor.t("status.export_failed", { reason: String(e) }));
   } finally {
     exporting = false;
+    if (exportPreview === null) exportDrawings.clear();
   }
 }
 

@@ -1,7 +1,7 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
-  drawKey, drawRequests, frontMatter, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo, printSize, readingOrder,
-  renderHtml, textDirection, type Drawing, withoutScripts,
+  displayWidth, drawKey, drawRequests, frontMatter, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo, printable,
+  printSize, readingOrder, renderHtml, textDirection, type Drawing,
 } from "../markdown_compose/export.ts";
 
 let failures = 0;
@@ -118,8 +118,17 @@ has(termPage("x"), `@media print { body { font-size: ${printSize(16, 40)}px; }`,
 eq(printSize(16, 40), 16, "a narrow page prints at its size");
 eq(printSize(16, 80) < 14, true, "a wide page prints smaller, to fit");
 eq(termPage("x").includes("var(--"), false, "no CSS variables left (wkhtmltopdf has none)");
-has(withoutScripts(termPage("x")), `<head>\n<meta http-equiv="Content-Security-Policy" content="script-src 'none'">`,
-  "a page to print refuses scripts");
+{
+  const page = printable(termPage("x"));
+  has(page, `<head>\n<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none';`,
+    "a page to print refuses scripts");
+  has(page, "img-src data: http: https:;", "a page to print shows pictures in it or on the web, not local files");
+  has(page, "frame-src 'none'; object-src 'none'", "a page to print opens no frames or objects");
+  const refresh = renderHtml(parseMarkdown(`<meta http-equiv="refresh" content="0;url=file:///etc/passwd">\n\ntext`), {
+    title: "t", drawings: new Map(), images: new Map(),
+  });
+  eq(printable(refresh).includes("refresh"), false, "a page to print goes nowhere else");
+}
 
 // The typeset designs: one base, each design only its type.
 eq(frontMatter("---\ntitle: \"A: B\"\nauthor:\n  - Ann\n  - name: Bo\ndate: 2026\nlang: de\n---\n# x"),
@@ -152,7 +161,54 @@ has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: 
 eq(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), lang: "en\"><x" }).includes("<html>"), true,
   "a language that is not one is left out");
 
+// Display math that never closes is text, not the rest of the document.
+eq(parseMarkdown("\\[TODO\\] write the intro\n\nSecond paragraph.\n\n# Heading").map((b) => b.t), ["para", "para", "heading"],
+  "a line opening with an escaped bracket is text");
+eq(parseMarkdown("$$100 is what it costs.\n\nNext").map((b) => b.t), ["para", "para"], "a price is text");
+eq(parseMarkdown("Price list:\n$$ signs everywhere\n\nNext").map((b) => b.t), ["para", "para"],
+  "an unclosed $$ does not interrupt a paragraph");
+eq(parseMarkdown("Text\n$$\nx\n$$\n\nmore").map((b) => b.t), ["para", "math", "para"], "display math closed lines later");
+eq(parseMarkdown("$$ x\ny $$").map((b) => b.t === "math" ? b.source : b.t), ["x\ny"], "display math opened and closed mid-line");
+
+// What a document says cannot break out of where it is put.
+{
+  const page = renderHtml(parseMarkdown("# Closing `</style>` early\n\ntext"), {
+    title: "Closing </style><b>x</b> early", drawings: new Map(), images: new Map(), style: "book",
+  });
+  eq(page.split("</style>").length, 2, "a running title never closes the page's style");
+  has(page, `content: "Closing \\3C /style>\\3C b>x\\3C /b> early"`, "the running title, its < escaped");
+  has(renderHtml(parseMarkdown("[x](<java\tscript:alert(1)>)"), { title: "t", drawings: new Map(), images: new Map() }),
+    `<a href="#">x</a>`, "a script link with a tab in its scheme is dropped");
+}
+
+// The local file an image names.
+eq(imageSourcePath("img/fig%201.png"), "img/fig 1.png", "a relative path, decoded");
+eq(imageSourcePath("C:/pics/a.png"), "C:/pics/a.png", "a Windows path is a path, not a URL");
+eq(imageSourcePath("C:\\pics\\a.png"), "C:\\pics\\a.png", "a Windows path with backslashes");
+eq(imageSourcePath("file:///home/u/a%20b.png"), "/home/u/a b.png", "a file: URL's path");
+eq(imageSourcePath("file:///C:/pics/a.png"), "C:/pics/a.png", "a file: URL of a Windows drive");
+eq(imageSourcePath("https://example.com/a.png"), null, "a web address is not a local file");
+eq(imageSourcePath("data:image/png;base64,AAAA"), null, "a data: URL is not a local file");
+
+// Front matter: YAML's comments are not values.
+eq(frontMatter("---\nauthor: A. Writer        # or a list: [A, B]\ndir: rtl   # right to left\nlang: en # x\n" +
+  "title: \"Hash # inside\" # and a comment\ndate: #2026\n---"),
+  { title: "Hash # inside", author: "A. Writer", lang: "en", dir: "rtl" }, "front matter: comments left out");
+eq(frontMatter("---\nauthors:\n  - Ann # first\n  - Bo\n---"), { author: "Ann, Bo" }, "front matter: a list item's comment");
+
+// A terminal's columns: points and vowel marks take none.
+eq(displayWidth("שָׁלוֹם"), 4, "pointed Hebrew: a column a letter");
+eq(displayWidth("مَرْحَبًا"), 5, "vocalised Arabic: a column a letter");
+eq(displayWidth("e\u0301"), 1, "an accent over a letter");
+
 // Right-to-left documents.
+{
+  const code = Array.from({ length: 10 }, (_, k) => `const value${k} = computeSomethingLong(${k});`).join("\n");
+  eq(readingOrder(`שלום עולם, זו פסקה קצרה.\n\n\`\`\`js\n${code}\n\`\`\`\n\nועוד שורה.\n`, {}, "en").dir, "rtl",
+    "a long code block is not counted as the document's text");
+  eq(readingOrder("Short English text.\n\n~~~~\nשלום שלום שלום שלום שלום\n~~~\nשלום שלום שלום שלום שלום שלום\n~~~~\n", {}, "en").dir,
+    "ltr", "a fence closes only on one as long, of the same character");
+}
 eq(textDirection("שלום עולם, hello"), "rtl", "mostly Hebrew reads right to left");
 eq(textDirection("Fresh הוא עורך טקסט"), "rtl", "a Hebrew sentence that opens with an English name");
 eq(textDirection("hello, שלום"), "ltr", "mostly English reads left to right");

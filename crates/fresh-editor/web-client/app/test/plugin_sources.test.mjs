@@ -23,7 +23,7 @@ function runs() {
 // The calls the editor answers at once and this client with a promise of
 // the same answer (its files are the server's): awaited wherever their
 // answer is used, so a plugin reads them the same in both clients.
-const FILE_CALLS = /editor\.(readFile|fileExists|readDir|writeFile|createDir|replaceFile)\(/g;
+const FILE_CALLS = /editor\.(readFile|readFileBase64|fileExists|readDir|writeFile|createDir|replaceFile|replaceFileBase64)\(/g;
 
 test("the plugins this client runs await the file calls whose answer they use", () => {
   const names = runs();
