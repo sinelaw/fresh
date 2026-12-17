@@ -128,6 +128,82 @@ Two problems the prototype showed:
 - **Paragraph direction.** An RTL paragraph needs `text(dir: rtl)` (or `lang`)
   on the paragraph, not on an inline span, to be aligned to the right.
 
+## Supply chain and binary contents
+
+These figures are measured against the editor's `Cargo.lock` (749 packages).
+A crate counts as "new" only if no semver-compatible version is already there,
+because cargo would merge those. `cargo deny` ran with the repo's own
+`deny.toml`.
+
+| Option | New crates | Their source | Upstream repos | `cargo deny` with our `deny.toml` |
+|---|---|---|---|---|
+| Typst (typst, -pdf, -render, -kit) | **162** | 140 MB, ~2.6 M lines of Rust | 132 | **bans fail**: see below |
+| hayro 0.10 alone | 38 | 37 MB | 40 | clean |
+| hayro 0.10 on top of Typst | 20 | – | – | clean. **0 extra if pinned to Typst's own hayro 0.7.1** |
+| merman (7 diagram types + ascii) | 107 (62 on top of Typst) | 67 MB | 83 | clean (MPL-2.0 cssparser, allowed) |
+| RaTeX + resvg | 32 (22 on top of Typst) | 10 MB | 48 | clean |
+| pulldown-latex + mitex | 37 | 10 MB | 44 | **advisory fails**: RUSTSEC-2026-0235 in `rkyv` 0.8 (via mitex) |
+
+Typst also adds:
+- 27 build scripts and 15 proc-macros;
+- no C libraries, but `psm`/`stacker` assemble stack-switching code through
+  `cc`;
+- 27 crates from ICU4X, 14 from typst, 11 from hayro, and 4 each from wasmi,
+  vello and fontations.
+
+The Typst crates have **no cargo features**, so nothing below can be switched
+off without a fork.
+
+**Policy conflicts Typst brings:**
+1. `[bans] deny image, wrappers = ["fresh-editor"]`: `typst-library`,
+   `typst-pdf`, `typst-render`, `typst-svg`, `hayro` and `hayro-svg` all
+   depend on `image` directly. Typst also enables `image/png`, which breaks
+   the `exact = true` feature list (bmp, gif, jpeg, webp). Allowing it means
+   untrusted images get decoded outside `services::image_decode`, which is
+   the thing that rule exists to prevent.
+2. The two `quick-xml` advisories (RUSTSEC-2026-0194 and -0195) are ignored
+   today as "build-time only, via wayland-scanner". With Typst, `quick-xml`
+   becomes a runtime dependency twice: through bibliographies
+   (hayagriva → citationberg) and through syntax highlighting
+   (syntect → plist). The ignore's reason would no longer be true.
+
+**What the 29.7 MB Typst binary (no bundled text fonts) is made of:**
+- 12.6 MB code;
+- 9.7 MB read-only data;
+- about 5 MB of relocations and unwind tables.
+
+Embedded files, matched byte-for-byte against the binary, total 7.4 MB. By
+use to us:
+
+| Part | Code | Data | Needed by the export? |
+|---|---|---|---|
+| Typst core (library, layout, eval, pdf, render) | ~4 MB | – | yes |
+| Text: ICU segmentation and line-break data, `hypher` hyphenation tries | – | ~2.3 MB ICU + 1.05 MB hyphenation | yes |
+| Math font (NewCM Math) | – | 1.3 MB | yes |
+| Bibliographies (hayagriva, citationberg, biblatex, CSL styles) | 1.45 MB | 2.66 MB (112 citation styles) | **no** |
+| Syntax highlighting (syntect, two-face, regex) | 0.66 MB | 1.76 MB | **no**: we highlight with tree-sitter and can pass colours in |
+| WASM plugin runtime (wasmi, wasmparser) | 0.67 MB | – | **no**: we disable packages |
+| PDF files as images (hayro 0.7: jbig2, jpeg2000, cmaps, Foxit fonts) | 1.28 MB | 0.26 MB | no, but the same crate can draw the browser-made PDF's preview |
+| Raster images (image, moxcms, pic-scale, pxfm) | 0.67 MB | – | yes (document images) |
+| HTML/SVG export, csv/toml/yaml/json loaders, lipsum | 0.23 MB | 0.05 MB | no |
+
+That makes about **7.5 MB (about 25%) of the Typst addition dead weight** for
+us: bibliographies, a second syntax highlighter, a WASM runtime and data
+loaders. It can only be removed by forking `typst-library`.
+
+**Implications for the plan:**
+- **Phase 1 (hayro):** pin hayro to the version Typst uses (0.7.1 for
+  Typst 0.15.1), not 0.10. Phase 2 then adds no second copy. The cost is an
+  older hayro, and a version bump has to wait for Typst to bump it.
+- **Phase 2 (Typst):** needs a deliberate `deny.toml` change: `image`
+  wrappers for the six Typst/hayro crates, the `png` feature, and honest
+  reasons for the `quick-xml` ignores. Better still, keep the Typst World from
+  ever handing raw document images to Typst: decode them through
+  `image_decode` and pass Typst plain pixels (PNG re-encoded by the host). The
+  ban then still protects the untrusted input, even though `image` is linked.
+- **Math:** use pulldown-latex alone, or a TS converter, rather than `mitex`
+  until its `rkyv` advisory is fixed.
+
 ## Options for the PDF
 
 ### A. Typst in the host (recommended for the PDF)
