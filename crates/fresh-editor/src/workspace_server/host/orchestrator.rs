@@ -1935,21 +1935,35 @@ impl Orchestrator {
             }
             // A page a plugin lays out: its text shaped, and its PDF or
             // picture made, in the server's fonts (`typesetMeasure`,
-            // `typesetRender`).
+            // `typesetRender`), and the fonts listed (`typesetFonts`).
             msg::TypesetMeasure::OP => {
                 self.known(client)?;
                 let r: msg::TypesetMeasure = args(op, m)?;
+                let dirs = self.data_dirs()?;
                 crate::workspace_server::host::typeset::call(
                     crate::workspace_server::host::typeset::Op::Measure,
                     r.request,
+                    &dirs.config_dir,
                 )?
             }
             msg::TypesetRender::OP => {
                 self.known(client)?;
                 let r: msg::TypesetRender = args(op, m)?;
+                let dirs = self.data_dirs()?;
                 crate::workspace_server::host::typeset::call(
                     crate::workspace_server::host::typeset::Op::Render,
                     r.request,
+                    &dirs.config_dir,
+                )?
+            }
+            msg::TypesetFonts::OP => {
+                self.known(client)?;
+                let _: msg::TypesetFonts = args(op, m)?;
+                let dirs = self.data_dirs()?;
+                crate::workspace_server::host::typeset::call(
+                    crate::workspace_server::host::typeset::Op::Fonts,
+                    serde_json::Value::Null,
+                    &dirs.config_dir,
                 )?
             }
             // The plugins' window state, kept with the client's workspace

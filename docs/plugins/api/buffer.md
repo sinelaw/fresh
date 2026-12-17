@@ -726,8 +726,6 @@ by index into `fonts`, which `typesetRender` draws with; with
 `images`, their sizes in pixels too.
 
 The fonts are listed on the first call, off the editor's thread.
-Rejects in a build without the typesetter (the `pdf-export`
-feature).
 
 ```typescript
 typesetMeasure(request: TypesetMeasureRequest): Promise<TypesetMeasureResult>;
@@ -745,8 +743,7 @@ used, its text copying out as it reads, its links, outline, title and
 language; and with `preview`, one page drawn as a PNG to a file on
 this computer, from the same items, for a preview.
 
-Rejects in a build without the typesetter (the `pdf-export`
-feature), or when a page names no font `typesetMeasure` gave.
+Rejects when a page names no font `typesetMeasure` gave.
 
 ```typescript
 typesetRender(request: TypesetRenderRequest): Promise<TypesetRenderResult>;
@@ -755,6 +752,19 @@ typesetRender(request: TypesetRenderRequest): Promise<TypesetRenderResult>;
 | Parameter | Description |
 |-----------|-------------|
 | `request` | The pages, and what to make of them |
+
+### `typesetFonts`
+
+The font families the typesetter can set text in (async): those
+installed on this computer and those in Fresh's own font folder
+(`dir`, in the config folder), by name, sorted. A font file put
+there, or a `font` package installed (`installScratch(token,
+"font", name, "")`, which lands in `dir/packages/&lt;name>`), is found
+on the next call.
+
+```typescript
+typesetFonts(): Promise<TypesetFontList>;
+```
 
 ### `replaceRange`
 

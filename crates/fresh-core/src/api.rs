@@ -6926,6 +6926,10 @@ pub enum PluginCommand {
         callback_id: JsCallbackId,
     },
 
+    /// The font families the typesetter can use, and the folder of Fresh's
+    /// own fonts (`typesetFonts`); resolves with a `TypesetFontList`.
+    TypesetFonts { callback_id: JsCallbackId },
+
     /// Close a machine opened by `openMachine`. Idempotent. `callback_id` is
     /// `None` when the runtime closes handles an unloaded plugin left behind.
     CloseMachine {

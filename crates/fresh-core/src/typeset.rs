@@ -1,5 +1,5 @@
 //! What a plugin hands the editor's typesetter, and what it gets back: the
-//! `typesetMeasure` and `typesetRender` plugin APIs.
+//! `typesetMeasure`, `typesetRender` and `typesetFonts` plugin APIs.
 //!
 //! The work is split as a typesetter splits it. The plugin lays the page
 //! out: where each line breaks, where each page and column ends, what goes
@@ -295,4 +295,25 @@ pub struct TypesetRenderResult {
     #[ts(optional)]
     pub pdf: Option<String>,
     pub pages: u32,
+}
+
+/// A font family the typesetter can set text in.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct TypesetFamily {
+    pub name: String,
+    /// Its faces are fixed-width.
+    pub monospace: bool,
+}
+
+/// `typesetFonts`'s answer: the families installed, by name, and the
+/// folder of Fresh's own fonts (fonts put there are found as installed
+/// ones are, on the next call).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct TypesetFontList {
+    pub families: Vec<TypesetFamily>,
+    pub dir: String,
 }

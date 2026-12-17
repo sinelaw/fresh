@@ -1,0 +1,85 @@
+/// <reference path="../lib/fresh.d.ts" />
+
+/**
+ * Fonts for "Markdown: Export…", downloaded when the user asks: the
+ * families `font_offer.ts` names, from Fontsource (fontsource.org), whose
+ * files are the Google Fonts and other open-licensed releases, served by
+ * the jsDelivr CDN. Nothing is fetched until the user asks.
+ *
+ * A family is downloaded as Fontsource gives it: a TrueType file for each
+ * script (Latin, Cyrillic, Hebrew…), weight and slant, with the license
+ * Fontsource ships with it. Only a family under the SIL Open Font License
+ * or the Apache License is taken: both let a font be embedded in a PDF and
+ * passed on with it. The files are staged in a directory of their own and
+ * installed as one `font` package (`installScratch`), so a download that
+ * fails half way leaves nothing behind; the typesetter finds them on its
+ * next call (`typesetFonts`).
+ */
+
+import { type FontsourceFamily, filesOf, type WantedFont } from "./font_offer.ts";
+
+const editor = getEditor();
+
+/** Fontsource's API: a family's files, weights, scripts and license. */
+const API = "https://api.fontsource.org/v1/fonts/";
+/** Where a family's license is: in its npm package, as published. */
+const PACKAGES = "https://cdn.jsdelivr.net/npm/@fontsource/";
+/** The licenses a family may be under (Fontsource's names for them). */
+const LICENSES = ["OFL-1.1", "Apache-2.0"];
+/** Files fetched at once. */
+const PARALLEL = 4;
+
+/** Fetches `url` to `path`: null, or why not. */
+async function fetchTo(url: string, path: string): Promise<string | null> {
+  const r = await editor.httpFetch(url, path);
+  if (r.exit_code === 0) return null;
+  return r.exit_code > 0 ? `HTTP ${r.exit_code}` : r.stderr.trim() || "no connection";
+}
+
+/** Downloads `font` into Fresh's fonts: null when it is installed, else
+ * why not. `progress` is told of each file fetched. */
+export async function downloadFont(
+  font: WantedFont, progress: (done: number, total: number) => void,
+): Promise<string | null> {
+  const token = editor.scratchCreate(`font-${font.id}`);
+  const dir = token ? editor.scratchPath(token) : null;
+  if (!token || !dir) return editor.t("export.fonts_no_folder");
+  try {
+    const metaPath = editor.pathJoin(dir, "fontsource.json");
+    const failed = await fetchTo(API + encodeURIComponent(font.id), metaPath);
+    if (failed === "HTTP 404") return editor.t("export.fonts_not_found", { family: font.family });
+    if (failed !== null) return failed;
+    let meta: FontsourceFamily;
+    try {
+      meta = JSON.parse(editor.readFile(metaPath) ?? "") as FontsourceFamily;
+    } catch (_e) {
+      return editor.t("export.fonts_bad_answer");
+    }
+    if (!LICENSES.includes(meta.license)) {
+      return editor.t("export.fonts_license", { family: font.family, license: String(meta.license) });
+    }
+    const files = filesOf(meta);
+    if (files.length === 0) return editor.t("export.fonts_bad_answer");
+    // The license first: a family is not installed without it.
+    const version = encodeURIComponent(meta.npmVersion);
+    const license = await fetchTo(`${PACKAGES}${encodeURIComponent(font.id)}@${version}/LICENSE`, editor.pathJoin(dir, "LICENSE.txt"));
+    if (license !== null) return license;
+    let done = 0;
+    let error: string | null = null;
+    let next = 0;
+    const worker = async () => {
+      while (error === null && next < files.length) {
+        const f = files[next++];
+        const why = await fetchTo(f.url, editor.pathJoin(dir, f.name));
+        if (why !== null) error ??= why;
+        else progress(++done, files.length);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PARALLEL, files.length) }, worker));
+    if (error !== null) return error;
+    return editor.installScratch(token, "font", font.id, "") ? null : editor.t("export.fonts_no_folder");
+  } finally {
+    // Spent once installed: then this removes nothing.
+    editor.scratchDiscard(token);
+  }
+}

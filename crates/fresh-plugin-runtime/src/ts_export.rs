@@ -104,6 +104,8 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         "TypesetPreview" => Some(decl_with_docs::<fresh_core::typeset::TypesetPreview>(&cfg)),
         "TypesetRenderRequest" => Some(decl_with_docs::<fresh_core::typeset::TypesetRenderRequest>(&cfg)),
         "TypesetRenderResult" => Some(decl_with_docs::<fresh_core::typeset::TypesetRenderResult>(&cfg)),
+        "TypesetFamily" => Some(decl_with_docs::<fresh_core::typeset::TypesetFamily>(&cfg)),
+        "TypesetFontList" => Some(decl_with_docs::<fresh_core::typeset::TypesetFontList>(&cfg)),
         "BackgroundProcessResult" => Some(decl_with_docs::<BackgroundProcessResult>(&cfg)),
 
         // Grep/Replace types
@@ -437,6 +439,8 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "TypesetPreview",                  // typesetMeasure / typesetRender
     "TypesetRenderRequest",            // typesetMeasure / typesetRender
     "TypesetRenderResult",             // typesetMeasure / typesetRender
+    "TypesetFamily",                   // typesetFonts
+    "TypesetFontList",                 // typesetFonts
     "WindowId",                        // A window's (and its workspace's) id, everywhere
     "TextPropertyEntry",               // Used in CreateVirtualBuffer*Options.entries
     "TsCompositeLayoutConfig",         // Used in createCompositeBuffer opts
@@ -1515,6 +1519,8 @@ mod tests {
             "TypesetPreview",
             "TypesetRenderRequest",
             "TypesetRenderResult",
+            "TypesetFamily",
+            "TypesetFontList",
             "BackgroundProcessResult",
             "TerminalResult",
             "TerminalScreen",

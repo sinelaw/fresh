@@ -2375,6 +2375,14 @@ impl Editor {
                 self.handle_typeset(super::typeset::TypesetCall::Render, request, callback_id);
             }
 
+            PluginCommand::TypesetFonts { callback_id } => {
+                self.handle_typeset(
+                    super::typeset::TypesetCall::Fonts,
+                    serde_json::Value::Null,
+                    callback_id,
+                );
+            }
+
             PluginCommand::ReplaceRange {
                 buffer_id,
                 start,

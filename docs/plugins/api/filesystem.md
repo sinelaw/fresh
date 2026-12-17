@@ -508,7 +508,7 @@ scratchDiscard(token: string): boolean;
 ### `installScratch`
 
 Publish a staging directory as the installed package `<kind>/<name>`,
-where `kind` is one of `plugin`, `theme`, `language` or `bundle`. Any
+where `kind` is one of `plugin`, `theme`, `language`, `bundle` or `font`. Any
 existing install under that name is moved aside, the new package is put
 in its place, and only then does the old one go to the system trash, so an
 upgrade is recoverable. If the new package cannot be put in place, the old

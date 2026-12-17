@@ -291,7 +291,7 @@ A picture's pixels are drawn one for one at your terminal's cell size, so a draw
 | Format | **HTML** writes one page, its styles and pictures inside it. **PDF** writes the document typeset for printed pages (see below). |
 | Save to | The file to write. It starts as the document's own name with the format's extension. |
 | Style | Four typeset designs, or the terminal's layout (see [Export styles](#export-styles)). |
-| Text font, Code font (Font) | A font family installed on this computer (suggested as you type), or the style's own when left empty. The Terminal style uses one font. |
+| Text font, Code font (Font) | A font family installed on this computer or downloaded for the styles (suggested as you type), or the style's own when left empty. The Terminal style uses one font. |
 | Size (px) | The text's size. |
 | Colors | **Light page**: dark ink on white. **Editor theme**: the theme's text and background colours, and its heading colours. |
 | Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too. |
@@ -335,7 +335,7 @@ dir: ltr                 # or rtl; usually left out
 ---
 ```
 
-`title` names the page; without it, the document's first top-level heading does, or else its file name. `lang` is the language the browser hyphenates by, and it is the editor's language when not given.
+`title` names the page; without it, the document's first top-level heading does, or else its file name. `lang` is the language words are hyphenated by, and it is the editor's language when not given.
 
 A document in Hebrew, Arabic or another language written right to left is exported as a right-to-left page. The page's direction comes from `dir` in the front matter, or else from `lang`, or else from the letters most of the text is written in; code, links' addresses and formulas are not counted. On a right-to-left page:
 - **Layout:** the page is mirrored. Lists, quotations, drop capitals, columns and page numbers move to the other side.
@@ -345,34 +345,36 @@ A document in Hebrew, Arabic or another language written right to left is export
 - **Language:** without a `lang`, the page is in Hebrew or Arabic, as its letters say. It is in the editor's language instead when that language uses the same script, such as Persian for an Arabic-script page.
 - **Fonts:** each style lists Hebrew and Arabic fonts after its own, such as Noto Serif Hebrew or Frank Ruehl for the serifs, and Noto Sans Hebrew or Rubik for the sans. The first installed one is used.
 
-To change a style, give a CSS file as the `export_css` setting (in Settings under *Plugins → markdown_compose*). A path that isn't absolute is read from the document's folder. The file is added after the style's own rules, so it needs to hold only what it changes:
+To change the style of an HTML page, give a CSS file as the `export_css` setting (in Settings under *Plugins → markdown_compose*). A path that isn't absolute is read from the document's folder. The file is added after the style's own rules, so it needs to hold only what it changes:
 
 ```css
 body.book h1 { color: #5a1a1a; }   /* or body.article, body.modern, body.terminal */
 main { max-width: 30em; }
-@page { size: letter; }
 ```
+
+A PDF keeps the style's own design.
 
 A block is drawn for the page by its language's first tool that writes a picture or prints text, whatever your terminal can show: a tool that requires `pixels` is used too. A formula is drawn by the `latex` language's picture tools (TeX, by default), and failing those by the `math` language's tools. Display math (`$$ … $$`, `\[ … \]`) must close on its first line, or on a later line before a blank line. An opener that never closes is text, such as `\[TODO\]` at the start of a line or `$$100 a month`. Pictures are drawn in ink on paper, or in the theme's colours with **Editor theme**.
 
-A PDF is typeset by the editor itself, with no other program: the same five styles, laid out for the printed page. Paragraphs are broken into lines the way TeX breaks them, justified and hyphenated in the styles that are, and a page never starts with a paragraph's last line or ends with its first. Headings stay with what follows them, Magazine's columns are balanced, and right-to-left pages are mirrored. Fonts come from the ones installed on this computer, as for the HTML page, with a fallback for any letter the font lacks. They are embedded in the PDF, which has the headings as bookmarks, its links, and the title and author from the front matter.
+A PDF is typeset by the editor itself, with no other program: the same five styles, laid out for the printed page. Paragraphs are broken into lines the way TeX breaks them, justified and hyphenated in the styles that are, and a page never starts with a paragraph's last line or ends with its first. Headings stay with what follows them, Magazine's columns are balanced, and right-to-left pages are mirrored. Fonts come from the ones installed on this computer and those downloaded for the styles (below), with a fallback for any letter the font lacks. They are embedded in the PDF, which has the headings as bookmarks, its links, and the title and author from the front matter.
 
-A browser prints the PDF from the HTML page instead in these cases:
-- **`export_css`** is set: only a browser reads your style sheet.
-- **`export_pdf_command`** is set: it names the program.
-- **Fresh was built without its typesetter** (the `pdf-export` feature).
+The dialog's preview is drawn the same way, for either format: an HTML page is shown as its first printed page.
 
-The browser is then the first of these found: Chrome, Chromium, Edge or Brave, run headless, then [WeasyPrint](https://weasyprint.org), then [wkhtmltopdf](https://wkhtmltopdf.org). It is also used when the typesetter fails. While it prints or previews, the page loads nothing but its own pictures and pictures on the web. The document's own HTML can't run scripts, open frames or objects, redirect the page, or show local files.
+### Fonts for the styles
 
-To use another program, give it as the `export_pdf_command` setting (in Settings under *Plugins → markdown_compose*), its arguments after it, with these placeholders: `{html}` the page's file, `{url}` its `file://` URL, `{pdf}` the PDF to write, and `{dir}` a directory the program may use. For example:
+Each style names its fonts best first, and the page is set in the first one installed. When a style's own font is missing, the dialog names it under the Page options, with a **Download fonts** button:
 
-```json
-"export_pdf_command": ["weasyprint", "{html}", "{pdf}"]
-```
+| Style | Its fonts |
+|---|---|
+| Book | EB Garamond |
+| Article | CMU Serif, and CMU Typewriter Text for code (Latin Modern, when installed, comes first) |
+| Modern | Inter |
+| Magazine | Source Serif 4, and Inter for headings |
+| Terminal | none: it uses your monospace font |
 
-`export_pdf_command` runs only in a folder you have [trusted](#trusted-folders-only). A folder's own settings (`.fresh/config.json`) can set it, and it can name any program. Until then, the PDF is printed by the programs listed above.
+A Hebrew or Arabic document is also offered the style's font for its script: Noto Serif Hebrew or Noto Naskh Arabic with the serif styles, and Noto Sans Hebrew or Noto Sans Arabic with the sans. A text or code font you typed that isn't installed is offered by its name.
 
-The preview of a PDF is its first page. A typeset one is drawn by the editor. A printed one is drawn with `pdftocairo` (from [Poppler](https://poppler.freedesktop.org)). The preview of an HTML page is its first screen, drawn by the same browsers. Without one, it is the PDF's first page.
+The fonts come from [Fontsource](https://fontsource.org), which serves the Google Fonts and other open-licensed families through the jsDelivr CDN. Nothing is downloaded until you press the button. Only a family under the SIL Open Font License or the Apache License is taken, because both allow a font to be embedded in a PDF and shared with it. Each family is downloaded with its license and kept in Fresh's config folder, in `fonts/packages/<family>/` (`~/.config/fresh` on Linux). The preview is drawn again in the new font straight away. Fonts you copy into the `fonts/` folder yourself are used too.
 
 ## Typst
 

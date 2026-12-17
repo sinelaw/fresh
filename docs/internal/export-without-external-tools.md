@@ -507,21 +507,27 @@ let png = typst_render::render(&doc.pages()[0], &RenderOptions { pixel_per_pt: 1
 
 ## What was built
 
-Option D′, with the split it describes. The PDF needs no program, and the PDF
-preview needs neither a browser nor `pdftocairo`.
+Option D′, with the split it describes, and with no external engine kept:
+the editor typesets every PDF and draws every preview itself. No browser,
+`pdftocairo` or `fc-list` is run.
 
-- **The host** (`crates/fresh-editor/src/services/typeset/`, behind the
-  `pdf-export` cargo feature, on by default):
+- **The host** (`crates/fresh-editor/src/services/typeset/`, part of the
+  `runtime` feature):
   - `fonts.rs`: finds families (`fontdb`) with per-character fallback.
+    It reads the system's fonts and Fresh's own folder
+    (`<config>/fonts`). A family that comes as several files of one
+    weight and slant, one per script as Fontsource ships them, is used as
+    one.
   - `measure.rs`: shapes (`rustybuzz`), gives bidi levels
     (`unicode-bidi`), break opportunities (`unicode-linebreak`) and
     hyphenation points (`hypher`).
   - `pdf.rs`: writes pages with subset fonts and ToUnicode, images, links
     and the outline (`pdf-writer`, `subsetter`).
   - `raster.rs`: draws one page as a PNG for the preview (`tiny-skia`).
-  - The plugin calls these through `editor.typesetMeasure()` and
-    `editor.typesetRender()`. The workspace server serves them too
-    (`typeset.measure`, `typeset.render`).
+  - The plugin calls these through `editor.typesetMeasure()`,
+    `editor.typesetRender()` and `editor.typesetFonts()`. The workspace
+    server serves them too (`typeset.measure`, `typeset.render`,
+    `typeset.fonts`).
 - **The plugin** (`plugins/markdown_compose/typeset/`) lays out the parsed
   Markdown blocks in the five designs:
   - `design.ts`: each design as data.
@@ -530,6 +536,9 @@ preview needs neither a browser nor `pdftocairo`.
   - `blocks.ts`, `code.ts`, `nested.ts`, `tables.ts`: the block types.
   - `flow.ts`: pages, columns (balanced), keeps, widows and orphans.
   - `index.ts`: running heads and folios.
-- **The browser** still prints the PDF when `export_css` or
-  `export_pdf_command` is set, when the editor is built without
-  `pdf-export`, or when the typesetter fails.
+- **Fonts** (`font_offer.ts`, `font_download.ts`): a design's own faces
+  that aren't installed are offered in the dialog. On the user's word they
+  are downloaded from Fontsource's CDN, only under the OFL or the Apache
+  License, with the license file. Each family is installed as a `font`
+  package (`installScratch`), so a failed download leaves nothing behind.
+- **`export_css`** restyles the HTML page only; a PDF keeps the design.

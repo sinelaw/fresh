@@ -11,6 +11,8 @@
  * One floating dialog: the form on the left, and on the right a picture of
  * the page as it will come out (drawn by the plugin, `ctx.preview`, and
  * handed back with `showExportPreview`), drawn again as the choices change.
+ * A design's fonts that aren't installed are offered for download
+ * (`showExportFonts`).
  * The choices are kept for the next export; the path is the document's own,
  * with the format's extension, each time.
  */
@@ -104,9 +106,6 @@ export type ExportDialogContext = {
   listing: boolean;
   /** The document's files are on this computer (a PDF can be made). */
   local: boolean;
-  /** A program prints the PDF (not the editor's own typesetting), so the
-   * dialog says which. */
-  printed: boolean;
   /** The font families this computer has (`mono`: fixed-width ones). */
   fonts(mono: boolean): Promise<string[]>;
   /** The choices changed (or the dialog opened): draw the preview, at most
@@ -124,7 +123,22 @@ export type PreviewRoom = { cols: number; rows: number };
 /** What the preview shows: the page's picture, or why there is none. */
 type Preview = { handle: number; cols: number; rows: number } | { message: string };
 
-type State = Kept & { path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview };
+/** Fonts the page wants that aren't installed and can be downloaded
+ * (`showExportFonts`). */
+export type FontOffer = {
+  /** Their names, for the note. */
+  families: string[];
+  /** Downloads them: null once they are installed, else why not;
+   * `progress` says how far it has got. */
+  download(progress: (message: string) => void): Promise<string | null>;
+};
+
+/** The fonts the dialog offers, and their download under way or failed. */
+type Fonts = { offer: FontOffer | null; busy: string; error: string };
+
+type State = Kept & {
+  path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview; fonts: Fonts;
+};
 
 const MODE = "markdown-export-dialog";
 const NOTE_STYLE = { fg: "ui.menu_disabled_fg", italic: true } as const;
@@ -239,6 +253,36 @@ export function showExportProgress(message: string): void {
   render();
 }
 
+/** Offers the fonts the page wants (none: `null`), with a button that
+ * downloads them. Kept while a download is under way. */
+export function showExportFonts(offer: FontOffer | null): void {
+  if (!state || state.fonts.busy) return;
+  const was = state.fonts.offer?.families.join("\n") ?? "";
+  state.fonts.offer = offer && offer.families.length > 0 ? offer : null;
+  if ((state.fonts.offer?.families.join("\n") ?? "") !== was) render();
+}
+
+/** Downloads the fonts offered, then draws the preview again in them. */
+async function downloadFonts(): Promise<void> {
+  const s = state;
+  const offer = s?.fonts.offer;
+  if (!s || !offer || s.fonts.busy) return;
+  s.fonts.error = "";
+  s.fonts.busy = t("export.fonts_starting");
+  render();
+  const failed = await offer.download((message) => {
+    if (state !== s) return;
+    s.fonts.busy = message;
+    render();
+  });
+  if (state !== s) return;
+  s.fonts.busy = "";
+  if (failed !== null) s.fonts.error = failed;
+  else s.fonts.offer = null;
+  render();
+  changed();
+}
+
 function options(s: State): ExportOptions {
   const path = s.path.trim();
   return {
@@ -328,11 +372,7 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   choice(["HTML", "PDF"], s.format === "pdf" ? 1 : 0, t("export.format"), "export-format");
   // A path too long for the field shows its end: the file's name.
   add(text({ value: s.path, label: t("export.path"), labelWidth: lw, fullWidth: true, elide: "head", key: "export-path" }));
-  if (s.format === "pdf") {
-    // Why there is no PDF stays; which program makes it can go.
-    if (!s.ctx.local) note(t("export.pdf_remote"));
-    else if (s.ctx.printed) note(t("export.pdf_note"), 2);
-  }
+  if (s.format === "pdf" && !s.ctx.local) note(t("export.pdf_remote"));
   gap();
   heading("export.section_page");
   choice(STYLES.map((st) => t(`export.style_${st}`)), STYLES.indexOf(s.style), t("export.style"), "export-style");
@@ -348,6 +388,14 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   }));
   add(number(s.fontSize, { min: 6, max: 48, step: 1, integer: true, label: t("export.font_size"), labelWidth: lw, key: "export-size" }));
   choice([t("export.colors_paper"), t("export.colors_theme")], s.colors === "theme" ? 1 : 0, t("export.colors"), "export-colors");
+  // The design's fonts, when they aren't installed: a button downloads
+  // them, under the note that names them.
+  if (s.fonts.busy) note(s.fonts.busy);
+  else if (s.fonts.offer) {
+    note(t("export.fonts_missing", { names: s.fonts.offer.families.join(", ") }));
+    add(row(spacer(lw + 2), button(t("export.fonts_download"), { key: "export-fonts" })));
+  }
+  if (s.fonts.error) note(`✗ ${s.fonts.error}`);
   gap();
   heading("export.section_options");
   // Toggles chip first: in the field column when each one's words fit on
@@ -460,7 +508,10 @@ export function openExportDialog(ctx: ExportDialogContext): void {
   close();
   const k = kept();
   const path = `${ctx.stem}.${k.format}`;
-  state = { ...k, path, error: "", ctx, room: frame().room, preview: { message: t("export.preview_wait") } };
+  state = {
+    ...k, path, error: "", ctx, room: frame().room, preview: { message: t("export.preview_wait") },
+    fonts: { offer: null, busy: "", error: "" },
+  };
   panel = new FloatingWidgetPanel();
   panel.mount(spec(state), {
     widthPct: WIDTH_PCT,
@@ -553,6 +604,7 @@ function handle(e: WidgetEvt): void {
     case "activate":
       if (e.widget_key === "export-run") submit();
       else if (e.widget_key === "export-cancel") close();
+      else if (e.widget_key === "export-fonts") void downloadFonts();
       return;
     case "cancel":
       close();

@@ -3448,7 +3448,7 @@ impl JsEditorApi {
     }
 
     /// Publish a staging directory as the installed package `<kind>/<name>`,
-    /// where `kind` is one of `plugin`, `theme`, `language` or `bundle`. Any
+    /// where `kind` is one of `plugin`, `theme`, `language`, `bundle` or `font`. Any
     /// existing install under that name is moved aside, the new package is put
     /// in its place, and only then does the old one go to the system trash, so an
     /// upgrade is recoverable. If the new package cannot be put in place, the old
@@ -9692,9 +9692,6 @@ impl JsEditorApi {
     /// `images`, their sizes in pixels too.
     ///
     /// The fonts are listed on the first call, off the editor's thread.
-    /// Rejects in a build without the typesetter (the `pdf-export`
-    /// feature).
-    ///
     /// @param request - The styles, paragraphs and images to measure
     #[plugin_api(
         async_promise,
@@ -9722,8 +9719,7 @@ impl JsEditorApi {
     /// language; and with `preview`, one page drawn as a PNG to a file on
     /// this computer, from the same items, for a preview.
     ///
-    /// Rejects in a build without the typesetter (the `pdf-export`
-    /// feature), or when a page names no font `typesetMeasure` gave.
+    /// Rejects when a page names no font `typesetMeasure` gave.
     ///
     /// @param request - The pages, and what to make of them
     #[plugin_api(
@@ -9744,6 +9740,22 @@ impl JsEditorApi {
             callback_id: JsCallbackId::new(id),
         });
         Ok(id)
+    }
+
+    /// The font families the typesetter can set text in (async): those
+    /// installed on this computer and those in Fresh's own font folder
+    /// (`dir`, in the config folder), by name, sorted. A font file put
+    /// there, or a `font` package installed (`installScratch(token,
+    /// "font", name, "")`, which lands in `dir/packages/<name>`), is found
+    /// on the next call.
+    #[plugin_api(async_promise, js_name = "typesetFonts", ts_return = "TypesetFontList")]
+    #[qjs(rename = "_typesetFontsStart")]
+    pub fn typeset_fonts_start(&self) -> u64 {
+        let id = self.alloc_request_id();
+        let _ = self.command_sender.send(PluginCommand::TypesetFonts {
+            callback_id: JsCallbackId::new(id),
+        });
+        id
     }
 
     /// Replace the bytes `start..end` of a buffer with `text`, as one edit

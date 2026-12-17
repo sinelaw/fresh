@@ -2898,6 +2898,7 @@ export class EditorPlugins {
       // computer, where `loadImageFile` reads it.
       typesetMeasure: (request) => rpcIn(windowOf(ed), "typeset.measure", { request }),
       typesetRender: (request) => rpcIn(windowOf(ed), "typeset.render", { request }),
+      typesetFonts: () => rpcIn(windowOf(ed), "typeset.fonts", {}),
       // As the editor shows one: blank virtual lines under the line at
       // `position` (one fewer when it covers the line's own row, at least
       // one), first among the line's lines below, and the picture over

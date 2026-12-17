@@ -2284,6 +2284,12 @@ pub struct TypesetRender {
     pub request: Value,
 }
 
+/// The font families the server's typesetter can use, and the folder of
+/// Fresh's own fonts there (a plugin's `typesetFonts`): the reply is a
+/// `TypesetFontList`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct TypesetFonts {}
+
 /// What a program drew: the cells it takes, and the picture of them, a PNG
 /// of `width` × `height` pixels (the cells at the cell size asked).
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -2591,6 +2597,7 @@ requests! {
     ImageLoad = "image.load" -> CapturedPicture;
     TypesetMeasure = "typeset.measure" -> Value;
     TypesetRender = "typeset.render" -> Value;
+    TypesetFonts = "typeset.fonts" -> Value;
     TermAttach = "term.attach" -> Value;
 
     // language servers

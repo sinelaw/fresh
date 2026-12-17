@@ -1,6 +1,7 @@
-//! The typesetter behind "Markdown: Export…"'s built-in PDF: the editor's
-//! half of the `typesetMeasure` and `typesetRender` plugin APIs (see
-//! `fresh_core::typeset` for the split of the work).
+//! The typesetter behind "Markdown: Export…"'s PDF and preview: the
+//! editor's half of the `typesetMeasure`, `typesetRender` and
+//! `typesetFonts` plugin APIs (see `fresh_core::typeset` for the split of
+//! the work).
 //!
 //! Both run off the editor's thread. They share the fonts in use
 //! ([`fonts::shared`]), so a run measured names a face the PDF and the
@@ -14,14 +15,40 @@ mod raster;
 
 use base64::Engine as _;
 use fresh_core::typeset::{
-    TypesetMeasureRequest, TypesetMeasureResult, TypesetRenderRequest, TypesetRenderResult,
+    TypesetFontList, TypesetMeasureRequest, TypesetMeasureResult, TypesetRenderRequest,
+    TypesetRenderResult,
 };
+use std::path::{Path, PathBuf};
 
-/// `typesetMeasure`: the request's paragraphs shaped and cut.
-pub fn measure(req: &TypesetMeasureRequest) -> Result<TypesetMeasureResult, String> {
+/// Fresh's own font folder, in its config folder: the font packages
+/// downloaded for a page are in it (`fonts/packages/<family>`), and fonts
+/// the user puts there are used as installed ones are.
+pub fn own_font_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("fonts")
+}
+
+/// `typesetMeasure`: the request's paragraphs shaped and cut, in the
+/// installed fonts and those in `font_dir` (Fresh's own).
+pub fn measure(
+    req: &TypesetMeasureRequest,
+    font_dir: &Path,
+) -> Result<TypesetMeasureResult, String> {
     crate::services::contained_panic::contain(|| {
         let mut fonts = fonts::shared().lock().unwrap_or_else(|e| e.into_inner());
+        fonts.use_dir(font_dir);
         measure::measure(&mut fonts, req)
+    })
+}
+
+/// `typesetFonts`: the families there are, `font_dir`'s included.
+pub fn font_list(font_dir: &Path) -> Result<TypesetFontList, String> {
+    crate::services::contained_panic::contain(|| {
+        let mut fonts = fonts::shared().lock().unwrap_or_else(|e| e.into_inner());
+        fonts.use_dir(font_dir);
+        TypesetFontList {
+            families: fonts.families(),
+            dir: font_dir.to_string_lossy().into_owned(),
+        }
     })
 }
 

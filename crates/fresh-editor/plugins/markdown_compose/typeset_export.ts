@@ -1,12 +1,8 @@
 /**
- * The export's PDF and preview made by the editor itself: the page laid
- * out by `typeset/` and written by the editor's typesetter
- * (`typesetMeasure`, `typesetRender`), with no browser or other program.
- *
- * A browser still prints the page when the user asks for one: a PDF
- * program of their own (`export_pdf_command`), or a style sheet of their
- * own (`export_css`), which only a browser reads. A build of Fresh without
- * the typesetter prints with a browser too.
+ * The export's PDF and preview, made by the editor: the page laid out by
+ * `typeset/` and written by the editor's typesetter (`typesetMeasure`,
+ * `typesetRender`); and the font families it can set a page in
+ * (`typesetFonts`), for the dialog to offer.
  */
 
 import type { Block, PageOptions } from "./export.ts";
@@ -14,18 +10,8 @@ import { typesetDocument } from "./typeset/index.ts";
 
 const editor = getEditor();
 
-/** Whether this Fresh has the typesetter: until a call says it hasn't. */
-let typesetter = true;
-
-/** Whether the editor's typesetter can make this page. */
-export function typesetterAvailable(): boolean {
-  return typesetter && typeof editor.typesetMeasure === "function";
-}
-
-function noted(e: unknown): string {
-  const why = e instanceof Error ? e.message : String(e);
-  if (/no typesetter/.test(why)) typesetter = false;
-  return why;
+function reason(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
 
 /** `blocks` as a PDF written to `out`: null when it is, else why not. */
@@ -36,7 +22,7 @@ export async function typesetPdf(blocks: Block[], opts: PageOptions, out: string
     if (!res.pdf) return "the typesetter wrote no PDF";
     return (await editor.replaceFileBase64(out, res.pdf)) ? null : `cannot write ${out}`;
   } catch (e) {
-    return noted(e);
+    return reason(e);
   }
 }
 
@@ -48,6 +34,23 @@ export async function typesetPreview(blocks: Block[], opts: PageOptions, png: st
     await editor.typesetRender({ ...req, pdf: false, preview: { page: 0, width, path: png } });
     return null;
   } catch (e) {
-    return noted(e);
+    return reason(e);
   }
+}
+
+/** The families a page can be set in (`mono`: the fixed-width ones), by
+ * name: this computer's and Fresh's own. */
+export async function fontFamilies(mono: boolean): Promise<string[]> {
+  try {
+    const list = await editor.typesetFonts();
+    return list.families.filter((f) => !mono || f.monospace).map((f) => f.name);
+  } catch (_e) {
+    return [];
+  }
+}
+
+/** Whether a family is installed, by name (any case). */
+export async function installedFamilies(): Promise<(family: string) => boolean> {
+  const names = new Set((await fontFamilies(false)).map((f) => f.toLowerCase()));
+  return (family) => names.has(family.trim().toLowerCase());
 }

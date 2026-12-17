@@ -3,14 +3,14 @@
  * page laid out here, in the plugin, with the editor's typesetter
  * measuring the text (`typesetMeasure`: fonts, shaping, bidirectional
  * levels, where lines may break and words hyphenate) and writing the PDF
- * and a picture of a page (`typesetRender`). No browser, nor any other
- * program, is needed.
+ * and a picture of a page (`typesetRender`). No other program is
+ * needed.
  *
  * Laying out goes in three steps: every block says what text it needs
  * measured (`blocks.ts` and the modules beside it), the editor measures
  * it all at once, and the blocks become lines of a column that `flow.ts`
  * pours into columns and pages. The page's design is data (`design.ts`),
- * the designs `page_designs.ts` gives a browser as CSS.
+ * the designs `page_designs.ts` gives the HTML page as CSS.
  */
 
 import type { Block, PageOptions } from "../export.ts";

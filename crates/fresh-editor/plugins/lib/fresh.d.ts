@@ -298,6 +298,25 @@ type TypesetRenderResult = {
 	pages: number;
 };
 /**
+* A font family the typesetter can set text in.
+*/
+type TypesetFamily = {
+	name: string;
+	/**
+	* Its faces are fixed-width.
+	*/
+	monospace: boolean;
+};
+/**
+* `typesetFonts`'s answer: the families installed, by name, and the
+* folder of Fresh's own fonts (fonts put there are found as installed
+* ones are, on the next call).
+*/
+type TypesetFontList = {
+	families: Array<TypesetFamily>;
+	dir: string;
+};
+/**
 * A window's id: the durable identity (`ws-…`) of its workspace — a
 * project-rooted unit of editor state (file tree, language servers,
 * splits, buffers) the user switches between as a whole. It is unique
@@ -7458,7 +7477,7 @@ interface EditorAPI {
 	scratchDiscard(token: string): boolean;
 	/**
 	* Publish a staging directory as the installed package `<kind>/<name>`,
-	* where `kind` is one of `plugin`, `theme`, `language` or `bundle`. Any
+	* where `kind` is one of `plugin`, `theme`, `language`, `bundle` or `font`. Any
 	* existing install under that name is moved aside, the new package is put
 	* in its place, and only then does the old one go to the system trash, so an
 	* upgrade is recoverable. If the new package cannot be put in place, the old
@@ -10006,9 +10025,6 @@ interface EditorAPI {
 	* `images`, their sizes in pixels too.
 	* 
 	* The fonts are listed on the first call, off the editor's thread.
-	* Rejects in a build without the typesetter (the `pdf-export`
-	* feature).
-	* 
 	* @param request - The styles, paragraphs and images to measure
 	*/
 	typesetMeasure(request: TypesetMeasureRequest): Promise<TypesetMeasureResult>;
@@ -10019,12 +10035,20 @@ interface EditorAPI {
 	* language; and with `preview`, one page drawn as a PNG to a file on
 	* this computer, from the same items, for a preview.
 	* 
-	* Rejects in a build without the typesetter (the `pdf-export`
-	* feature), or when a page names no font `typesetMeasure` gave.
+	* Rejects when a page names no font `typesetMeasure` gave.
 	* 
 	* @param request - The pages, and what to make of them
 	*/
 	typesetRender(request: TypesetRenderRequest): Promise<TypesetRenderResult>;
+	/**
+	* The font families the typesetter can set text in (async): those
+	* installed on this computer and those in Fresh's own font folder
+	* (`dir`, in the config folder), by name, sorted. A font file put
+	* there, or a `font` package installed (`installScratch(token,
+	* "font", name, "")`, which lands in `dir/packages/<name>`), is found
+	* on the next call.
+	*/
+	typesetFonts(): Promise<TypesetFontList>;
 	/**
 	* Replace the bytes `start..end` of a buffer with `text`, as one edit
 	* and one undo step (async). Resolves `true` once applied; `false`,

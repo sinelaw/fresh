@@ -63,6 +63,9 @@ fn packages_subdir(kind: &str) -> Option<&'static str> {
         "theme" => Some("themes"),
         "language" => Some("languages"),
         "bundle" => Some("bundles"),
+        // Font families downloaded for "Markdown: Export…": the typesetter
+        // reads every font under `fonts/`.
+        "font" => Some("fonts"),
         _ => None,
     }
 }
@@ -697,6 +700,21 @@ mod tests {
         assert!(!dir.exists());
         // The token is spent: discarding again removes nothing.
         assert!(!s.scratch_discard(&token));
+    }
+
+    #[test]
+    fn a_font_package_lands_where_the_typesetter_reads_fonts() {
+        let (s, guard) = store();
+        let token = s.scratch_create("font").unwrap();
+        let dir = s.scratch_path(&token).unwrap();
+        std::fs::write(dir.join("latin-400-normal.ttf"), b"font").unwrap();
+        assert!(s.install_scratch(&token, "font", "eb-garamond", ""));
+        let fonts = crate::services::typeset::own_font_dir(&guard.path().join("config"));
+        assert!(fonts
+            .join("packages")
+            .join("eb-garamond")
+            .join("latin-400-normal.ttf")
+            .is_file());
     }
 
     #[test]

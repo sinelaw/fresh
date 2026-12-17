@@ -956,25 +956,6 @@ export function pngInfo(base64: string): { width: number; height: number; dpi: n
 // The page
 // =============================================================================
 
-/** What a page a browser opens to print or draw may load: its own styles,
- * pictures already in it (`data:`) or on the web, and nothing else. The
- * document's raw HTML is the document's: a frame, an object or an image of
- * a local file would print that file into a PDF the user then sends away.
- * (Chromium's switch for turning scripts off stops its headless screenshots
- * too.) */
-export const PRINT_POLICY = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; " +
-  "img-src data: http: https:; font-src data: http: https:; frame-src 'none'; object-src 'none'; " +
-  "base-uri 'none'; form-action 'none'";
-
-/** `html` (a page `renderHtml` made) as a browser may open it to print or
- * draw it: under `PRINT_POLICY`, and without a `<meta http-equiv=refresh>`,
- * which would take the browser to another page before it prints. */
-export function printable(html: string): string {
-  return html
-    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh[^>]*>/gi, "")
-    .replace("<head>\n", `<head>\n<meta http-equiv="Content-Security-Policy" content="${PRINT_POLICY}">\n`);
-}
-
 export function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
@@ -1474,8 +1455,8 @@ function fontStack(name: string, fallback: string): string {
 
 /** The page's style, in its colors: ink on paper, or those given (the
  * editor theme's). Code, rules and borders are shades of the text over the
- * background, so they read on either; worked out here, not by the browser,
- * so a printer that knows no CSS variables draws them too. */
+ * background, so they read on either; worked out here (`pagePalette`),
+ * where the editor's own layout reads them too. */
 /** The width a printed page has for its text, in CSS pixels: A4 (the
  * narrower of A4 and Letter) less the margins `@page` sets. */
 const PRINT_WIDTH_PX = (210 - 2 * 16) / 25.4 * 96;
@@ -1542,7 +1523,7 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
   const ours = PAGE_CSS + "\n" + (term ? TERMINAL_CSS : `${BASE_CSS}\n${design.css}`) + `\n${LISTING_CSS}` +
     (opts.joined ? `\n${JOINED_CSS}` : "");
   const sheet = opts.dir === "rtl" ? mirrorCss(ours) : ours;
-  // The user's sheet is theirs: their variables are left to the browser.
+  // The user's sheet is theirs: their variables are left as written.
   const own = opts.extraCss ? `\n/* export_css */\n${opts.extraCss.replace(/<\/style/gi, "<\\/style")}` : "";
   return `:root { color-scheme: ${dark ? "dark" : "light"}; }\n` +
     sheet.replace(/var\(--([a-z0-9]+)\)/g, (m, name: string) => values[name] ?? m) + own;

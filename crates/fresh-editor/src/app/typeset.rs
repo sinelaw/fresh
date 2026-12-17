@@ -1,11 +1,12 @@
-//! The plugin APIs `typesetMeasure` and `typesetRender`: the typesetter
-//! (`services::typeset`) run for a plugin, off the editor's thread.
+//! The plugin APIs `typesetMeasure`, `typesetRender` and `typesetFonts`:
+//! the typesetter (`services::typeset`) run for a plugin, off the editor's
+//! thread.
 
 use super::Editor;
 use fresh_core::api::JsCallbackId;
 
 impl Editor {
-    /// Handle `typesetMeasure` and `typesetRender`: the work (shaping a
+    /// Handle `typesetMeasure`, `typesetRender` and `typesetFonts`: the work (shaping a
     /// document's text, writing its PDF) runs on a blocking worker and comes
     /// back as a `PluginCallbackResult`, so the editor doesn't wait on it.
     pub(super) fn handle_typeset(
@@ -14,28 +15,22 @@ impl Editor {
         request: serde_json::Value,
         callback_id: JsCallbackId,
     ) {
+        use crate::services::typeset;
+        let font_dir = typeset::own_font_dir(&self.dir_context.config_dir);
         let work = move || -> Result<String, String> {
-            #[cfg(feature = "pdf-export")]
-            {
-                use crate::services::typeset;
-                let bad = |e: serde_json::Error| format!("a malformed request: {e}");
-                let json = match call {
-                    TypesetCall::Measure => {
-                        let req = serde_json::from_value(request).map_err(bad)?;
-                        serde_json::to_string(&typeset::measure(&req)?)
-                    }
-                    TypesetCall::Render => {
-                        let req = serde_json::from_value(request).map_err(bad)?;
-                        serde_json::to_string(&typeset::render(&req)?)
-                    }
-                };
-                json.map_err(|e| e.to_string())
-            }
-            #[cfg(not(feature = "pdf-export"))]
-            {
-                let _ = (call, request);
-                Err("this build of Fresh has no typesetter (the pdf-export feature)".to_string())
-            }
+            let bad = |e: serde_json::Error| format!("a malformed request: {e}");
+            let json = match call {
+                TypesetCall::Measure => {
+                    let req = serde_json::from_value(request).map_err(bad)?;
+                    serde_json::to_string(&typeset::measure(&req, &font_dir)?)
+                }
+                TypesetCall::Render => {
+                    let req = serde_json::from_value(request).map_err(bad)?;
+                    serde_json::to_string(&typeset::render(&req)?)
+                }
+                TypesetCall::Fonts => serde_json::to_string(&typeset::font_list(&font_dir)?),
+            };
+            json.map_err(|e| e.to_string())
         };
         match (&self.tokio_runtime, &self.async_bridge) {
             (Some(runtime), Some(bridge)) => {
@@ -69,4 +64,6 @@ pub(crate) enum TypesetCall {
     Measure,
     /// `typesetRender`.
     Render,
+    /// `typesetFonts`.
+    Fonts,
 }

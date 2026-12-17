@@ -1,5 +1,11 @@
-//! The fonts a typeset page is set in: this computer's, found by family
-//! name, with a fallback for every character a style's families lack.
+//! The fonts a typeset page is set in: this computer's and those in Fresh's
+//! own font folder, found by family name, with a fallback for every
+//! character a style's families lack.
+//!
+//! A family can come as several files of one weight and slant, each with
+//! some of its scripts (as fonts downloaded from Fontsource do): a style
+//! asking for it gets them all, and each character is set in the first
+//! that has it.
 //!
 //! The faces a page uses are kept, by index, for as long as Fresh runs: a
 //! measured run names its font by that index, and the PDF and the preview
@@ -7,7 +13,8 @@
 //! first use (tens of milliseconds), off the editor's thread.
 
 use rustybuzz::ttf_parser;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// The font every page can fall back to, whatever is installed: the
@@ -87,6 +94,8 @@ pub struct Fonts {
     fallbacks: Vec<usize>,
     fallback_for: HashMap<(char, u16, bool), Option<usize>>,
     last_resort: Option<fontdb::ID>,
+    /// The font files read from Fresh's own folder.
+    own_files: HashSet<PathBuf>,
 }
 
 /// The fonts, shared by every call (listed on first use).
@@ -126,7 +135,70 @@ impl Fonts {
             fallbacks: Vec::new(),
             fallback_for: HashMap::new(),
             last_resort,
+            own_files: HashSet::new(),
         }
+    }
+
+    /// Reads the font files in `dir` (Fresh's own folder, and the folders
+    /// in it) that aren't read yet. A family found anew can change what a
+    /// style is set in, so what was worked out before is forgotten; the
+    /// faces in use keep their indices.
+    pub fn use_dir(&mut self, dir: &Path) {
+        let mut found = Vec::new();
+        font_files(dir, &mut found, 0);
+        let mut added = false;
+        for path in found {
+            if self.own_files.insert(path.clone()) {
+                added |= self.db.load_font_file(&path).is_ok();
+            }
+        }
+        if added {
+            self.chains.clear();
+            self.fallback_for.clear();
+        }
+    }
+
+    /// The families there are, by name, sorted; each monospace when all its
+    /// faces are.
+    pub fn families(&self) -> Vec<fresh_core::typeset::TypesetFamily> {
+        let mut by_name: BTreeMap<String, (String, bool)> = BTreeMap::new();
+        for face in self.db.faces() {
+            let Some((name, _)) = face.families.first() else {
+                continue;
+            };
+            // A system's hidden faces (macOS names them with a dot).
+            if name.is_empty() || name.starts_with('.') {
+                continue;
+            }
+            by_name
+                .entry(name.to_lowercase())
+                .and_modify(|(_, mono)| *mono &= face.monospaced)
+                .or_insert_with(|| (name.clone(), face.monospaced));
+        }
+        by_name
+            .into_values()
+            .map(|(name, monospace)| fresh_core::typeset::TypesetFamily { name, monospace })
+            .collect()
+    }
+
+    /// The other files of `id`'s family at its weight, slant and width:
+    /// the same face, for other scripts.
+    fn siblings(&self, id: fontdb::ID) -> Vec<fontdb::ID> {
+        let Some(face) = self.db.face(id) else {
+            return Vec::new();
+        };
+        let name = face.families.first().map(|(n, _)| n.as_str());
+        self.db
+            .faces()
+            .filter(|f| {
+                f.id != id
+                    && f.weight == face.weight
+                    && f.style == face.style
+                    && f.stretch == face.stretch
+                    && f.families.first().map(|(n, _)| n.as_str()) == name
+            })
+            .map(|f| f.id)
+            .collect()
     }
 
     /// The face `id` at `weight`, loaded once.
@@ -243,9 +315,11 @@ impl Fonts {
             let Some(id) = self.query(family, want.weight, want.italic) else {
                 continue;
             };
-            if let Some(i) = self.load(id, want.weight) {
-                if !chain.contains(&i) {
-                    chain.push(i);
+            for id in std::iter::once(id).chain(self.siblings(id)) {
+                if let Some(i) = self.load(id, want.weight) {
+                    if !chain.contains(&i) {
+                        chain.push(i);
+                    }
                 }
             }
         }
@@ -355,6 +429,26 @@ impl Fonts {
     }
 }
 
+/// The font files under `dir`, a few folders deep, in a stable order.
+fn font_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            if depth < 3 {
+                font_files(&path, out, depth + 1);
+            }
+        } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            ["ttf", "otf", "ttc", "otc"].contains(&e.to_ascii_lowercase().as_str())
+        }) {
+            out.push(path);
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -392,5 +486,63 @@ pub(super) mod tests {
         assert!(fonts.covers(hebrew, 'ש'));
         // Found once, then remembered.
         assert_eq!(fonts.face_for(&chain, 'ל', 400, false), hebrew);
+    }
+
+    /// The family `HEBREW` is.
+    fn hebrew_family(fonts: &Fonts) -> String {
+        fonts
+            .families()
+            .into_iter()
+            .map(|f| f.name)
+            .find(|n| n.contains("Hebrew"))
+            .expect("the Hebrew face is listed")
+    }
+
+    #[test]
+    fn fonts_put_in_the_folder_are_found_on_the_next_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fonts = Fonts::only(&[]);
+        assert!(fonts.families().iter().all(|f| !f.name.contains("Hebrew")));
+        assert!(fonts
+            .families()
+            .iter()
+            .any(|f| f.name == "JetBrains Mono" && f.monospace));
+        let sub = dir.path().join("noto-sans-hebrew");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("hebrew-400-normal.ttf"), HEBREW).unwrap();
+        std::fs::write(sub.join("LICENSE.txt"), "OFL").unwrap();
+        // What a style was set in before is worked out again.
+        let want = Want {
+            families: vec!["Noto Sans Hebrew".into()],
+            weight: 400,
+            italic: false,
+        };
+        let before = fonts.chain(&want);
+        fonts.use_dir(dir.path());
+        let family = hebrew_family(&fonts);
+        let after = fonts.chain(&Want {
+            families: vec![family],
+            ..want
+        });
+        assert_ne!(before, after);
+        assert!(!fonts.faces[after[0]].info.monospace);
+        // Read once.
+        let faces = fonts.db.len();
+        fonts.use_dir(dir.path());
+        assert_eq!(fonts.db.len(), faces);
+    }
+
+    #[test]
+    fn a_family_in_several_files_is_set_from_all_of_them() {
+        // Two files of one family, weight and slant (as Fontsource's, one
+        // per script): a style gets both.
+        let mut fonts = Fonts::only(&[HEBREW, HEBREW]);
+        let family = hebrew_family(&fonts);
+        let chain = fonts.chain(&Want {
+            families: vec![family],
+            weight: 400,
+            italic: false,
+        });
+        assert_eq!(chain.len(), 2);
     }
 }

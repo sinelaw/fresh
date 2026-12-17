@@ -1,12 +1,12 @@
 /**
  * The typeset page's designs as data: what `page_designs.ts` says in CSS
- * for a browser, said here in points for the editor's own layout — the
+ * for the HTML page, said here in points for the editor's own layout — the
  * page and its margins, the faces, sizes and leading, the headings, the
  * ornaments, where the page number goes.
  *
  * The faces are the designs' own stacks (and the dialog's choice before
- * them), so a page set here and one a browser prints look for the same
- * fonts; the colors are the HTML page's (`pagePalette`).
+ * them), so the PDF and the HTML page look for the same fonts; the colors
+ * are the HTML page's (`pagePalette`).
  */
 
 import { CODE_FONTS, pagePalette, printSize, TEXT_FONTS, type PagePalette, type PageOptions } from "../export.ts";

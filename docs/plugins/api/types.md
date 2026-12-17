@@ -5697,6 +5697,20 @@ type TsSyntaxRegion = {
 };
 ```
 
+### `TypesetFamily`
+
+A font family the typesetter can set text in.
+
+```typescript
+type TypesetFamily = {
+  name: string;
+  /**
+  * Its faces are fixed-width.
+  */
+  monospace: boolean;
+};
+```
+
 ### `TypesetFont`
 
 A font a run is set in, by its index: its name, and its ascent, descent
@@ -5711,6 +5725,19 @@ type TypesetFont = {
   capHeight: number;
   xHeight: number;
   monospace: boolean;
+};
+```
+
+### `TypesetFontList`
+
+`typesetFonts`'s answer: the families installed, by name, and the
+folder of Fresh's own fonts (fonts put there are found as installed
+ones are, on the next call).
+
+```typescript
+type TypesetFontList = {
+  families: Array<TypesetFamily>;
+  dir: string;
 };
 ```
 

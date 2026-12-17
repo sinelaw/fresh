@@ -9,7 +9,8 @@
  * (`export_css`) goes after both, so it too only says what it changes.
  *
  * The variables are filled in before the page is written (`pageStyle` in
- * `export.ts`), not by the browser: wkhtmltopdf knows no CSS variables.
+ * `export.ts`): the editor's own layout (`typeset/`) reads the same
+ * colors from `pagePalette`.
  */
 
 export type DesignId = "book" | "article" | "modern" | "magazine";
@@ -34,10 +35,14 @@ const MONO = `"JetBrains Mono", "IBM Plex Mono", "Source Code Pro", ui-monospace
   `"DejaVu Sans Mono", "Liberation Mono", monospace`;
 
 /** Faces for Hebrew and Arabic, after a design's own (which have none):
- * a book face with the serifs, a grotesque with the sans. */
-const RTL_SERIF = `"Noto Serif Hebrew", "Frank Ruehl CLM", "Taamey Frank CLM", "David CLM", David, ` +
-  `"Noto Naskh Arabic", Amiri, "Scheherazade New", "Times New Roman"`;
-const RTL_SANS = `"Noto Sans Hebrew", Rubik, Assistant, Heebo, "Noto Sans Arabic", Vazirmatn, "Noto Kufi Arabic"`;
+ * a book face with the serifs, a grotesque with the sans. Each script's
+ * first is the one Fresh can download (`font_download.ts`). */
+export const HEBREW_SERIF = `"Noto Serif Hebrew", "Frank Ruehl CLM", "Taamey Frank CLM", "David CLM", David`;
+export const ARABIC_SERIF = `"Noto Naskh Arabic", Amiri, "Scheherazade New", "Times New Roman"`;
+export const HEBREW_SANS = `"Noto Sans Hebrew", Rubik, Assistant, Heebo`;
+export const ARABIC_SANS = `"Noto Sans Arabic", Vazirmatn, "Noto Kufi Arabic"`;
+const RTL_SERIF = `${HEBREW_SERIF}, ${ARABIC_SERIF}`;
+const RTL_SANS = `${HEBREW_SANS}, ${ARABIC_SANS}`;
 
 /** What every typeset page is made of. */
 export const BASE_CSS = `body { font-family: var(--text); line-height: var(--leading); font-kerning: normal;

@@ -1,6 +1,6 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
-  displayWidth, drawKey, drawRequests, frontMatter, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo, printable,
+  displayWidth, drawKey, drawRequests, frontMatter, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
   ansiListing, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, textDirection, type Drawing,
 } from "../markdown_compose/export.ts";
 
@@ -117,18 +117,7 @@ has(termPage("x"), "width: 40ch", "terminal: the compose width");
 has(termPage("x"), `@media print { body { font-size: ${printSize(16, 40)}px; }`, "terminal: the printed size");
 eq(printSize(16, 40), 16, "a narrow page prints at its size");
 eq(printSize(16, 80) < 14, true, "a wide page prints smaller, to fit");
-eq(termPage("x").includes("var(--"), false, "no CSS variables left (wkhtmltopdf has none)");
-{
-  const page = printable(termPage("x"));
-  has(page, `<head>\n<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none';`,
-    "a page to print refuses scripts");
-  has(page, "img-src data: http: https:;", "a page to print shows pictures in it or on the web, not local files");
-  has(page, "frame-src 'none'; object-src 'none'", "a page to print opens no frames or objects");
-  const refresh = renderHtml(parseMarkdown(`<meta http-equiv="refresh" content="0;url=file:///etc/passwd">\n\ntext`), {
-    title: "t", drawings: new Map(), images: new Map(),
-  });
-  eq(printable(refresh).includes("refresh"), false, "a page to print goes nowhere else");
-}
+eq(termPage("x").includes("var(--"), false, "no CSS variables left");
 
 // The typeset designs: one base, each design only its type.
 eq(frontMatter("---\ntitle: \"A: B\"\nauthor:\n  - Ann\n  - name: Bo\ndate: 2026\nlang: de\n---\n# x"),

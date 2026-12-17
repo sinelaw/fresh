@@ -96,8 +96,8 @@ export class Collector {
 }
 
 /** A span in capitals or small capitals, as pieces: a font's own small
- * capitals are rare, so they are made as a browser makes them, the
- * lower-case letters as capitals a size smaller. */
+ * capitals are rare, so they are made as CSS's `font-variant` makes them,
+ * the lower-case letters as capitals a size smaller. */
 function cased(s: Span): Span[] {
   const a = s.attrs;
   if (a.object) return [s];
