@@ -12,7 +12,7 @@
  * `export.ts`), not by the browser: wkhtmltopdf knows no CSS variables.
  */
 
-export type DesignId = "book" | "article" | "modern";
+export type DesignId = "book" | "article" | "modern" | "magazine";
 
 export type Design = {
   /** The text's typefaces, best first; the headings' and the code's. */
@@ -33,6 +33,12 @@ export type Design = {
 const MONO = `"JetBrains Mono", "IBM Plex Mono", "Source Code Pro", ui-monospace, SFMono-Regular, Menlo, Consolas, ` +
   `"DejaVu Sans Mono", "Liberation Mono", monospace`;
 
+/** Faces for Hebrew and Arabic, after a design's own (which have none):
+ * a book face with the serifs, a grotesque with the sans. */
+const RTL_SERIF = `"Noto Serif Hebrew", "Frank Ruehl CLM", "Taamey Frank CLM", "David CLM", David, ` +
+  `"Noto Naskh Arabic", Amiri, "Scheherazade New", "Times New Roman"`;
+const RTL_SANS = `"Noto Sans Hebrew", Rubik, Assistant, Heebo, "Noto Sans Arabic", Vazirmatn, "Noto Kufi Arabic"`;
+
 /** What every typeset page is made of. */
 export const BASE_CSS = `body { font-family: var(--text); line-height: var(--leading); font-kerning: normal;
   font-variant-ligatures: common-ligatures contextual; text-rendering: optimizeLegibility; }
@@ -42,7 +48,7 @@ h1, h2, h3, h4, h5, h6 { font-family: var(--heading); line-height: 1.2; margin: 
 p, ul, ol, blockquote, pre, table, figure, .math.display, p.figure { margin: 0 0 var(--gap); }
 code, pre { font-family: var(--code); }
 code { font-size: 0.85em; }
-pre { font-size: 0.82em; line-height: 1.5; overflow-x: auto; position: relative; text-align: left; hyphens: none; }
+pre { font-size: 0.82em; line-height: 1.5; overflow-x: auto; position: relative; text-align: start; hyphens: none; }
 pre code { font-size: 1em; }
 pre.drawing { background: none; border: 0; padding: 0; line-height: 1.2; }
 figure.drawing, p.figure { text-align: center; }
@@ -69,7 +75,9 @@ header.title-block p { margin: 0.5em 0 0; text-indent: 0; }
   main { max-width: none; padding: 0; }
   a { color: inherit; }
   p { orphans: 3; widows: 3; }
-  h1, h2, h3, h4, h5, h6 { break-after: avoid; break-inside: avoid; }
+  /* Room above a heading's letters for those that rise past the line (Hebrew's lamed, an accented capital):
+     without it, a heading that opens a page prints their tops at the foot of the page before. */
+  h1, h2, h3, h4, h5, h6 { break-after: avoid; break-inside: avoid; padding-top: 0.25em; }
   pre, figure, table, img, .math.display, blockquote, header.title-block { break-inside: avoid; }
   /* A line that introduces a drawing ("A scale in LilyPond:") stays with it. */
   p:has(+ figure, + pre, + .math.display, + table) { break-after: avoid; }
@@ -91,7 +99,7 @@ export const DESIGNS: Record<DesignId, Design> = {
   // title at the head of every page but the first.
   book: {
     text: `"EB Garamond", "Garamond Premier Pro", "Adobe Garamond Pro", "Cormorant Garamond", "Libertinus Serif", ` +
-      `"Linux Libertine O", "Palatino Linotype", Palatino, P052, "URW Palladio L", "Book Antiqua", Georgia, serif`,
+      `"Linux Libertine O", "Palatino Linotype", Palatino, P052, "URW Palladio L", "Book Antiqua", Georgia, ${RTL_SERIF}, serif`,
     heading: "",
     code: MONO,
     measure: "33em",
@@ -130,7 +138,7 @@ hr::before { content: "*\\2003*\\2003*"; color: var(--muted); }
   // formulas are drawn in, so text and mathematics match.
   article: {
     text: `"Latin Modern Roman", "LM Roman 10", "CMU Serif", "Computer Modern Serif", "Computer Modern", ` +
-      `Charter, "Bitstream Charter", "Charis SIL", "Iowan Old Style", Georgia, serif`,
+      `Charter, "Bitstream Charter", "Charis SIL", "Iowan Old Style", Georgia, ${RTL_SERIF}, serif`,
     heading: "",
     code: `"Latin Modern Mono", "LM Mono 10", "CMU Typewriter Text", ${MONO}`,
     measure: "36em",
@@ -155,8 +163,8 @@ hr { border-top: 0.7px solid var(--fg); width: 40%; margin: 2em auto; }`,
   // A modern report: a grotesque at a generous size, ragged right, tight
   // heavy headings each under a short bar of the accent color.
   modern: {
-    text: `Inter, "Source Sans 3", "Source Sans Pro", "IBM Plex Sans", "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif`,
-    heading: `"Inter Display", Inter, "Source Sans 3", "IBM Plex Sans", "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif`,
+    text: `Inter, "Source Sans 3", "Source Sans Pro", "IBM Plex Sans", ${RTL_SANS}, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif`,
+    heading: `"Inter Display", Inter, "Source Sans 3", "IBM Plex Sans", ${RTL_SANS}, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif`,
     code: MONO,
     measure: "40em",
     leading: 1.62,
@@ -168,7 +176,7 @@ h2 { font-size: 1.45em; margin-top: 2.3em; }
 h2::before { content: ""; display: block; width: 2em; height: 3px; border-radius: 2px; background: var(--link); margin-bottom: 0.75em; }
 h3 { font-size: 1.15em; }
 h4, h5, h6 { font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.09em; color: var(--muted); }
-header.title-block { text-align: left; }
+header.title-block { text-align: start; }
 header.title-block .title { font-size: 3em; }
 .subtitle { color: var(--muted); }
 .author { font-weight: 600; }
@@ -178,7 +186,7 @@ pre[data-lang]:not(.drawing)::before { content: attr(data-lang); position: absol
   font-family: var(--text); font-size: 0.72em; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); }
 blockquote { padding: 0.1em 0 0.1em 1.1em; border-left: 3px solid var(--link); color: var(--muted); }
 table { margin-left: 0; font-size: 0.92em; }
-thead th { text-align: left; font-size: 0.8em; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+thead th { text-align: start; font-size: 0.8em; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
   color: var(--muted); border-bottom: 1.5px solid var(--fg); }
 td { border-bottom: 1px solid var(--line); }
 li::marker { color: var(--link); }
@@ -186,6 +194,67 @@ a { text-decoration: underline; text-decoration-thickness: 1px; text-underline-o
 hr { height: 1px; background: var(--line); }
 @page { @bottom-center { content: none; }
   @bottom-right { content: counter(page); font-family: var(--text); font-size: 8.5pt; color: var(--muted); } }`,
+  },
+
+  // A magazine's page: the text in two justified columns under a thin rule,
+  // a heavy grotesque for the headline and each section's head across both
+  // columns, a lead paragraph opened by a drop capital, pull quotes.
+  magazine: {
+    text: `"Source Serif 4", "Source Serif Pro", Charter, "Bitstream Charter", "Iowan Old Style", "Charis SIL", ` +
+      `Georgia, "DejaVu Serif", ${RTL_SERIF}, serif`,
+    heading: `"Inter Display", Inter, "Source Sans 3", "IBM Plex Sans", ${RTL_SANS}, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif`,
+    code: MONO,
+    measure: "64em",
+    leading: 1.45,
+    gap: "0.85em",
+    paper: { fg: "1A1A1A", bg: "FFFFFF", link: "C8102E" },
+    css: `${BOOK_PARAGRAPHS}
+${BOOKTABS}
+main { column-count: 2; column-gap: 2.4em; column-rule: 0.6px solid var(--line); }
+/* What spans the page: the title, and each top-level section's head. */
+header.title-block, h1 { column-span: all; -webkit-column-span: all; }
+/* A column breaks where a page would: not after a heading, not inside a picture or a table. */
+h1, h2, h3, h4, h5, h6 { break-after: avoid; break-inside: avoid; }
+pre, figure, table, img, .math.display, blockquote, p.figure { break-inside: avoid; }
+h1, h2, h3, h4 { font-weight: 800; letter-spacing: -0.015em; text-align: start; hyphens: none; }
+h1 { font-size: 2.3em; line-height: 1.05; letter-spacing: -0.03em; margin: 1.4em 0 0.8em; padding-top: 0.35em;
+  border-top: 3px solid var(--fg); }
+h2 { font-size: 1.05em; text-transform: uppercase; letter-spacing: 0.06em; color: var(--link); margin: 1.5em 0 0.45em; }
+h3 { font-size: 1em; margin: 1.2em 0 0.3em; }
+h4, h5, h6 { font-size: 0.95em; font-weight: 600; font-style: italic; font-family: var(--text); }
+header.title-block { text-align: start; margin-bottom: 2.2em; padding-bottom: 1.1em; border-bottom: 0.7px solid var(--fg); }
+header.title-block .title { font-size: 3.6em; font-weight: 900; line-height: 0.98; letter-spacing: -0.04em;
+  border: 0; padding: 0; margin: 0; }
+.subtitle { font-size: 1.35em; font-style: italic; line-height: 1.3; margin-top: 0.6em; }
+.author { font-family: var(--heading); font-size: 0.8em; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em;
+  color: var(--link); margin-top: 1.1em; }
+.date { font-family: var(--heading); font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.1em; }
+/* The lead: the first paragraph of a section, larger, opened by a drop
+   capital in the headline's face. */
+h1:not(.title) + p { font-size: 1.12em; line-height: 1.4; }
+h1:not(.title) + p::first-letter { float: left; font-family: var(--heading); font-weight: 900; font-size: 3.4em; line-height: 0.82;
+  padding: 0.05em 0.08em 0 0; color: var(--link); }
+blockquote { margin: 1.1em 0; padding: 0.55em 0; border-top: 2px solid var(--link); border-bottom: 2px solid var(--link);
+  font-family: var(--heading); font-size: 1.2em; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em;
+  text-align: start; hyphens: none; }
+blockquote p { text-indent: 0; margin: 0; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.74em; padding: 0.7em 0.9em; background: var(--shade); }
+pre.drawing { white-space: pre; }
+table { width: 100%; font-size: 0.85em; }
+th { text-align: start; font-family: var(--heading); font-size: 0.85em; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.06em; }
+li::marker { color: var(--link); }
+a { color: var(--link); }
+hr { text-align: center; margin: 1.4em 0; }
+hr::before { content: "\\25A0"; color: var(--link); font-size: 0.7em; }
+@media screen and (max-width: 46em) { main { column-count: 1; } }
+@media print { main { font-size: 0.86em; } }
+@page { margin: 18mm 16mm 20mm;
+  @top-left { content: var(--runningtitle); font-family: var(--heading); font-size: 7.5pt; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); }
+  @bottom-center { content: none; }
+  @bottom-right { content: counter(page); font-family: var(--heading); font-size: 8pt; font-weight: 700; color: var(--fg); } }
+@page :first { @top-left { content: none; } }`,
   },
 };
 

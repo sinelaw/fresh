@@ -18,8 +18,8 @@ import { installRows, type Needed, programSite } from "./markdown_compose/instal
 import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import {
-  type Drawing, type DrawRequest, drawRequests, frontMatter, imageSources, parseMarkdown, plainText, pngInfo, renderHtml,
-  withoutScripts,
+  type Drawing, type DrawRequest, drawRequests, frontMatter, imageSources, parseMarkdown, plainText, pngInfo, readingOrder,
+  renderHtml, withoutScripts,
 } from "./markdown_compose/export.ts";
 import {
   type ExportOptions, type PreviewRoom, openExportDialog, registerExportDialog, showExportPreview,
@@ -8058,11 +8058,13 @@ async function buildPage(
   const headings = ["keyword", "function", "type", "type", "constant", "constant"]
     .map((k) => themeColorHex("syntax", k, ink.fg));
   const meta = frontMatter(text);
+  // Which way the page reads (a Hebrew or Arabic document right to left),
+  // and the language a justified page hyphenates by: the document's, or
+  // else the editor's when it is written in the document's script.
+  const order = readingOrder(text, meta, editor.getCurrentLocale());
   const html = renderHtml(blocks, {
     title: meta.title ?? title, drawings, images, meta,
-    // What a justified page hyphenates by: the document's language, or else
-    // the editor's.
-    lang: meta.lang ?? editor.getCurrentLocale(),
+    lang: order.lang, dir: order.dir, joined: order.joined,
     extraCss: await exportCss(bufferId),
     colors: theme ? { fg: ink.fg, bg: ink.bg, link: ink.mark, headings } : undefined,
     style: options.style,

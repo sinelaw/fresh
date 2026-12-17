@@ -1,7 +1,7 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
-  drawKey, drawRequests, frontMatter, imageSources, parseInline, parseMarkdown, pngInfo, printSize, renderHtml, type Drawing,
-  withoutScripts,
+  drawKey, drawRequests, frontMatter, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo, printSize, readingOrder,
+  renderHtml, textDirection, type Drawing, withoutScripts,
 } from "../markdown_compose/export.ts";
 
 let failures = 0;
@@ -127,7 +127,7 @@ eq(frontMatter("---\ntitle: \"A: B\"\nauthor:\n  - Ann\n  - name: Bo\ndate: 2026
 eq(frontMatter("---\nauthors: [Ann, Bo]\n---"), { author: "Ann, Bo" }, "front matter: a list of authors");
 eq(frontMatter("# no front matter"), {}, "no front matter");
 eq(parseMarkdown("---\ntitle: T\n---\nbody").length, 1, "front matter is not the document's text");
-for (const style of ["book", "article", "modern", "document"] as const) {
+for (const style of ["book", "article", "modern", "magazine", "document"] as const) {
   const page = renderHtml(parseMarkdown("# H\n\ntext"), {
     title: "t", drawings: new Map(), images: new Map(), style, lang: "en",
     meta: { title: "My \"Title\"", author: "Ann" }, extraCss: "h1 { color: var(--mine); }",
@@ -139,12 +139,56 @@ for (const style of ["book", "article", "modern", "document"] as const) {
   has(page, "/* export_css */\nh1 { color: var(--mine); }", `${style}: the user's sheet last, as written`);
 }
 has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "book" }), `<body class="book">`, "a book's page");
+{
+  const page = renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "magazine" });
+  has(page, `<body class="magazine">`, "a magazine's page");
+  has(page, "main { column-count: 2;", "a magazine's page: two columns");
+  has(page, "header.title-block, h1 { column-span: all;", "a magazine's page: the title and sections span both");
+}
 has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "book", meta: { title: "A \"B\"" } }),
   `content: "A \\"B\\""`, "the running title, as a CSS string");
 has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "book", fonts: { text: "Georgia", code: "", size: 16 } }),
   `font-family: "Georgia", "EB Garamond"`, "a chosen face before the design's");
 eq(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), lang: "en\"><x" }).includes("<html>"), true,
   "a language that is not one is left out");
+
+// Right-to-left documents.
+eq(textDirection("שלום עולם, hello"), "rtl", "mostly Hebrew reads right to left");
+eq(textDirection("Fresh הוא עורך טקסט"), "rtl", "a Hebrew sentence that opens with an English name");
+eq(textDirection("hello, שלום"), "ltr", "mostly English reads left to right");
+eq(textDirection("123 — !"), null, "no letters, no direction");
+eq(readingOrder("# כותרת\n\nזו פסקה בעברית עם `some_code()` ו-[קישור](https://example.com/long/english/path).\n", {}, "en"),
+  { dir: "rtl", joined: false, lang: "he" }, "a Hebrew document: right to left, in Hebrew");
+eq(readingOrder("# مرحبا\n\nهذه فقرة بالعربية.\n\n```rust\nfn main() { println!(\"a long english line of code\"); }\n```\n", {}, "en"),
+  { dir: "rtl", joined: true, lang: "ar" }, "an Arabic document: right to left, letters joined; code is not counted");
+eq(readingOrder("این یک متن فارسی است.", {}, "fa-IR"), { dir: "rtl", joined: true, lang: "fa-IR" },
+  "the editor's language when it is written in the document's script");
+eq(readingOrder("Plain English text.", {}, "he"), { dir: "ltr", joined: false, lang: undefined },
+  "an English document is not in the editor's Hebrew");
+eq(readingOrder("Plain English text.", { dir: "rtl" }, "en").dir, "rtl", "the front matter's dir");
+eq(readingOrder("Plain English text.", { lang: "yi" }, "en"), { dir: "rtl", joined: false, lang: "yi" },
+  "the front matter's language says the direction");
+eq(mirrorCss("ul { padding-left: 1.5em; } p { float: left; text-align: start; margin: 0 0.5em 0 calc(-1 * 2em); }"),
+  "ul { padding-right: 1.5em; } p { float: right; text-align: start; margin: 0 calc(-1 * 2em) 0 0.5em; }",
+  "a sheet mirrored: sides, values and four-sided margins");
+eq(mirrorCss("@page { @bottom-right { content: counter(page); } } a { border-radius: 1px 2px 3px 4px; padding: 1em 2em; }"),
+  "@page { @bottom-left { content: counter(page); } } a { border-radius: 2px 1px 4px 3px; padding: 1em 2em; }",
+  "page-margin boxes and corners mirrored; two-sided values kept");
+{
+  const opts = { title: "t", drawings: new Map<string, Drawing>(), images: new Map<string, string>(), lang: "he", dir: "rtl" as const };
+  const page = renderHtml(parseMarkdown("# כותרת\n\nפסקה בעברית.\n\nAn English paragraph.\n\n- פריט\n- an item\n\n```\ncode\n```"),
+    { ...opts, style: "book" });
+  has(page, `<html lang="he" dir="rtl">`, "a right-to-left page");
+  has(page, `<p>פסקה בעברית.</p>`, "a block that reads the page's way has no dir of its own");
+  has(page, `<p dir="ltr">An English paragraph.</p>`, "an English paragraph on a Hebrew page reads left to right");
+  has(page, `<li dir="ltr">an item</li>`, "an English item too");
+  has(page, "ul, ol { padding-right: 1.5em; }", "the sheet mirrored: a list's indent on the right");
+  has(page, "code, pre, kbd, samp { direction: ltr;", "code reads left to right");
+  eq(page.includes("letter-spacing: normal !important"), false, "Hebrew's letters do not join: the design is kept");
+  has(renderHtml(parseMarkdown("مرحبا"), { ...opts, lang: "ar", joined: true, style: "book" }),
+    "*::first-letter { float: none !important;", "Arabic: no drop capital");
+  has(renderHtml(parseMarkdown("שלום"), { ...opts, style: "terminal" }), `<html lang="he" dir="rtl">`, "a right-to-left terminal page");
+}
 
 // A PNG's size and resolution.
 // 1×1 PNG with pHYs 9449 px/m (240 dpi).
