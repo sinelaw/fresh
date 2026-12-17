@@ -6,8 +6,8 @@
 //
 // The runtime draws the kinds the orchestrator and workboard plugins use
 // (decided 2026-12-04, docs/internal/workspace-server.md "Plugin
-// panels"); the others (dualList, number, popup, component, windowEmbed)
-// are refused here.
+// panels"); the others (dualList, number, popup, component, windowEmbed,
+// image) are refused here.
 
 import { viewOf } from "#plugin-scope";
 

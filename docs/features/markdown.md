@@ -282,6 +282,34 @@ Any program that prints its drawing as text works, in colour too. The colours a 
 
 A picture's pixels are drawn one for one at your terminal's cell size, so a drawing made for a larger font looks larger. Size a tool's output (a TeX `-r` resolution, Typst `--ppi`, Graphviz `-Gdpi`) to the text around it.
 
+## Exporting
+
+**Markdown: Export…** (command palette) writes the document as an HTML page or a PDF. Its dialog has the options on the left and, on the right, a picture of the page as it will come out. The picture is drawn with kitty graphics, sixel or half blocks, whichever your terminal shows, and is drawn again as you change the options.
+
+| Option | What it does |
+|---|---|
+| Format | **HTML** writes one page, its styles and pictures inside it. **PDF** prints that page (see below). |
+| Save to | The file to write. It starts as the document's own name with the format's extension. |
+| Style | **Document** typesets the page: headings in sizes, text in a proportional font. **Terminal** lays it out as compose mode shows it: one monospace font at one size, at the compose width, with code blocks and tables framed in box-drawing lines. |
+| Text font, Code font (Font) | A font family installed on this computer (suggested as you type), or the browser's own when left empty. The Terminal style uses one font. |
+| Size (px) | The text's size. A Terminal-style page too wide for the printed page is printed smaller, to fit. |
+| Colors | **Light page**: dark ink on white. **Editor theme**: the theme's text and background colours, and its heading colours. |
+| Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too. |
+| Put images in the file | The document's images (`![…](…)`) are put in the page, so the one file is the whole export. Off: the page links to them. |
+| Open the file when done | Opens the export in the program your system opens it with. |
+
+Your choices are kept for the next export.
+
+A block is drawn for the page by its language's first tool that writes a picture or prints text, whatever your terminal can show: a tool that requires `pixels` is used too. A formula is drawn by the `latex` language's picture tools (TeX, by default), and failing those by the `math` language's tools. Pictures are drawn in ink on paper, or in the theme's colours with **Editor theme**.
+
+A PDF is the page printed by the first of these programs found: Chrome, Chromium, Edge or Brave, run headless, then [WeasyPrint](https://weasyprint.org), then [wkhtmltopdf](https://wkhtmltopdf.org). The page's scripts (HTML written in the document) are not run. To use another program, give it as the `export_pdf_command` setting (in Settings under *Plugins → markdown_compose*), its arguments after it, with these placeholders: `{html}` the page's file, `{url}` its `file://` URL, `{pdf}` the PDF to write, and `{dir}` a directory the program may use. For example:
+
+```json
+"export_pdf_command": ["weasyprint", "{html}", "{pdf}"]
+```
+
+The preview of a PDF is its first page, drawn with `pdftocairo` (from [Poppler](https://poppler.freedesktop.org)). The preview of an HTML page is its first screen, drawn by the same browsers; without one, it is the PDF's first page.
+
 ## Typst
 
 Compose mode, dual mode and the contents panel read Typst documents (`.typ`) too, with the same commands and settings as Markdown. Compose lays out what Typst writes as markup:

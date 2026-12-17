@@ -6869,6 +6869,17 @@ type WidgetSpec = {
   rows: number;
   key?: string | null;
 } | {
+  "kind": "image";
+  /**
+  * The picture's handle.
+  */
+  handle: number;
+  /**
+  * Number of rows the widget occupies.
+  */
+  rows: number;
+  key?: string | null;
+} | {
   "kind": "label";
   text: string;
   style?: Partial<OverlayOptions>;

@@ -1,0 +1,443 @@
+/// <reference path="../lib/fresh.d.ts" />
+
+/**
+ * The Export dialog of "Markdown: Export…": what to make (an HTML page or a
+ * PDF), where, and how — the page typeset (headings in sizes) or as the
+ * compose view shows it (one monospace face), its fonts, the document's
+ * drawn blocks drawn by their programs or left as written, the page light or
+ * in the editor's theme, its images put in the file, and the file opened once
+ * it is made.
+ *
+ * One floating dialog: the form on the left, and on the right a picture of
+ * the page as it will come out (drawn by the plugin, `ctx.preview`, and
+ * handed back with `showExportPreview`), drawn again as the choices change.
+ * The choices are kept for the next export; the path is the document's own,
+ * with the format's extension, each time.
+ */
+
+import {
+  FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, divider, flexSpacer, hintBar, image, label,
+  labeledSection, number, radio, row, spacer, text, textInputChar, toggle,
+} from "../lib/widgets.ts";
+
+const editor = getEditor();
+
+export type ExportFormat = "html" | "pdf";
+export type ExportStyle = "document" | "terminal";
+
+/** What an export makes, and how. */
+export type ExportOptions = {
+  format: ExportFormat;
+  /** The file to write. */
+  path: string;
+  /** "document": typeset, headings in sizes; "terminal": the compose view's
+   * page, one monospace face at one size. */
+  style: ExportStyle;
+  /** The text's typeface (the document style's), empty for the browser's. */
+  textFont: string;
+  /** The code's typeface, and the terminal style's every line's. */
+  codeFont: string;
+  /** The text's size, in CSS pixels. */
+  fontSize: number;
+  /** Draw the blocks a program draws (diagrams, formulas, music); false:
+   * every block as written. */
+  draw: boolean;
+  /** The page's colors: ink on paper, or the editor theme's. */
+  colors: "paper" | "theme";
+  /** Put the document's images in the file, so it stands alone. */
+  embedImages: boolean;
+  /** Open the file once it is made. */
+  open: boolean;
+};
+
+/** The choices kept between exports (not the path: each document's own). */
+type Kept = Omit<ExportOptions, "path">;
+
+const KEPT_STATE = "exportOptions";
+const DEFAULTS: Kept = {
+  format: "html", style: "document", textFont: "", codeFont: "", fontSize: 16,
+  draw: true, colors: "paper", embedImages: true, open: false,
+};
+
+function kept(): Kept {
+  const v = editor.getGlobalState(KEPT_STATE) as Partial<Kept> | null;
+  if (!v || typeof v !== "object") return { ...DEFAULTS };
+  const str = (x: unknown) => (typeof x === "string" ? x : "");
+  const bool = (x: unknown, d: boolean) => (typeof x === "boolean" ? x : d);
+  return {
+    format: v.format === "pdf" ? "pdf" : "html",
+    style: v.style === "terminal" ? "terminal" : "document",
+    textFont: str(v.textFont),
+    codeFont: str(v.codeFont),
+    fontSize: typeof v.fontSize === "number" && v.fontSize >= 6 && v.fontSize <= 48 ? v.fontSize : DEFAULTS.fontSize,
+    draw: bool(v.draw, DEFAULTS.draw),
+    colors: v.colors === "theme" ? "theme" : "paper",
+    embedImages: bool(v.embedImages, DEFAULTS.embedImages),
+    open: bool(v.open, DEFAULTS.open),
+  };
+}
+
+/** `path` with the format's extension in place of an export's own. */
+export function withFormatExtension(path: string, format: ExportFormat): string {
+  return /\.(?:html?|pdf)$/i.test(path) ? path.replace(/\.(?:html?|pdf)$/i, `.${format}`) : path;
+}
+
+/** What the dialog is told about the document and the editor. */
+export type ExportDialogContext = {
+  /** The document's name, for the title. */
+  name: string;
+  /** Where the export goes by default, without its extension. */
+  stem: string;
+  /** The folder a relative path is in. */
+  dir: string;
+  /** The folder is trusted, so programs may draw the blocks. */
+  trusted: boolean;
+  /** The document has blocks a program draws. */
+  hasDrawn: boolean;
+  /** The document's files are on this computer (a PDF can be made). */
+  local: boolean;
+  /** The font families this computer has (`mono`: fixed-width ones). */
+  fonts(mono: boolean): Promise<string[]>;
+  /** The choices changed (or the dialog opened): draw the preview, at most
+   * `room` cells, and hand it to `showExportPreview`. */
+  preview(options: ExportOptions, room: PreviewRoom): void;
+  /** Make the export. */
+  run(options: ExportOptions): void;
+  /** The dialog closed (exported or not): put the preview away. */
+  closed(): void;
+};
+
+/** The room the preview has, in cells. */
+export type PreviewRoom = { cols: number; rows: number };
+
+/** What the preview shows: the page's picture, or why there is none. */
+type Preview = { handle: number; cols: number; rows: number; caption: string } | { message: string };
+
+type State = Kept & { path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview };
+
+const MODE = "markdown-export-dialog";
+const LABEL_W = 12;
+const NOTE_STYLE = { fg: "ui.menu_disabled_fg", italic: true } as const;
+/** The dialog's share of the screen, and the preview's of the dialog. */
+const WIDTH_PCT = 94;
+const HEIGHT_PCT = 92;
+const PREVIEW_PCT = 50;
+/** Rows of the dialog that are not the preview's picture: the frame, the
+ * sections' borders, the caption, and the buttons and hints below. */
+const CHROME_ROWS = 10;
+
+let panel: FloatingWidgetPanel | null = null;
+let state: State | null = null;
+
+/** The room the preview's picture has on this screen. */
+function previewRoom(): PreviewRoom {
+  const screen = editor.getScreenSize();
+  const inner = Math.floor(screen.width * WIDTH_PCT / 100) - 4;
+  return {
+    cols: Math.max(10, Math.floor(inner * PREVIEW_PCT / 100) - 4),
+    rows: Math.max(6, Math.floor(screen.height * HEIGHT_PCT / 100) - CHROME_ROWS),
+  };
+}
+
+function releasePreview(p: Preview): void {
+  if ("handle" in p) editor.releaseProgramImage(p.handle);
+}
+
+/** Shows the page's picture (`loadImageFile`'s, which the dialog then owns
+ * and lets go of), or a message in its place. Dropped when the dialog is
+ * closed. */
+export function showExportPreview(p: Preview): void {
+  if (!state) {
+    releasePreview(p);
+    return;
+  }
+  const old = state.preview;
+  state.preview = p;
+  render();
+  releasePreview(old);
+}
+
+function options(s: State): ExportOptions {
+  const path = s.path.trim();
+  return {
+    format: s.format,
+    path: path === "" || editor.pathIsAbsolute(path) ? path : editor.pathJoin(s.ctx.dir, path),
+    style: s.style,
+    textFont: s.textFont.trim(),
+    codeFont: s.codeFont.trim(),
+    fontSize: s.fontSize,
+    draw: s.draw && s.ctx.trusted,
+    colors: s.colors,
+    embedImages: s.embedImages,
+    open: s.open,
+  };
+}
+
+function t(key: string, args?: Record<string, string>): string {
+  return editor.t(key, args);
+}
+
+function previewSpec(s: State): WidgetSpec {
+  const p = s.preview;
+  if ("handle" in p) {
+    return col(label(p.caption, { style: NOTE_STYLE }), image(p.handle, s.room.rows));
+  }
+  // Blank rows under the message keep the dialog's shape while the page is
+  // drawn.
+  return col(label(p.message, { style: NOTE_STYLE, wrap: true }), image(0, s.room.rows));
+}
+
+function spec(s: State): WidgetSpec {
+  return col(
+    row(
+      labeledSection({ label: t("export.options"), child: formSpec(s), widthPct: 100 - PREVIEW_PCT }),
+      labeledSection({ label: t("export.preview"), child: previewSpec(s), widthPct: PREVIEW_PCT }),
+    ),
+    ...footerSpec(s),
+  );
+}
+
+function formSpec(s: State): WidgetSpec {
+  const indent = () => label("", { labelWidth: LABEL_W });
+  const note = (msg: string) => label(msg, { labelWidth: LABEL_W, style: NOTE_STYLE, wrap: true });
+  const children: WidgetSpec[] = [
+    radio(["HTML", "PDF"], {
+      selectedIndex: s.format === "pdf" ? 1 : 0, label: t("export.format"), labelWidth: LABEL_W, key: "export-format",
+    }),
+    text({ value: s.path, label: t("export.path"), labelWidth: LABEL_W, fullWidth: true, key: "export-path" }),
+  ];
+  if (s.format === "pdf") children.push(note(s.ctx.local ? t("export.pdf_note") : t("export.pdf_remote")));
+  children.push(
+    spacer(0),
+    radio([t("export.style_document"), t("export.style_terminal")], {
+      selectedIndex: s.style === "terminal" ? 1 : 0, label: t("export.style"), labelWidth: LABEL_W, key: "export-style",
+    }),
+    note(s.style === "terminal" ? t("export.style_terminal_note") : t("export.style_document_note")),
+  );
+  if (s.style === "document") {
+    children.push(text({
+      value: s.textFont, label: t("export.text_font"), labelWidth: LABEL_W, fullWidth: true, combo: true,
+      placeholder: t("export.font_default"), key: "export-text-font",
+    }));
+  }
+  children.push(
+    text({
+      value: s.codeFont, label: s.style === "terminal" ? t("export.font") : t("export.code_font"), labelWidth: LABEL_W,
+      fullWidth: true, combo: true, placeholder: t("export.font_default"), key: "export-code-font",
+    }),
+    number(s.fontSize, { min: 6, max: 48, step: 1, integer: true, label: t("export.font_size"), labelWidth: LABEL_W, key: "export-size" }),
+    radio([t("export.colors_paper"), t("export.colors_theme")], {
+      selectedIndex: s.colors === "theme" ? 1 : 0, label: t("export.colors"), labelWidth: LABEL_W, key: "export-colors",
+    }),
+    spacer(0),
+    row(indent(), toggle(s.draw && s.ctx.trusted, t("export.draw"), { key: "export-draw", disabled: !s.ctx.trusted })),
+  );
+  if (!s.ctx.trusted && s.ctx.hasDrawn) children.push(note(t("export.draw_untrusted")));
+  children.push(
+    row(indent(), toggle(s.embedImages, t("export.embed_images"), { key: "export-images" })),
+    row(indent(), toggle(s.open, t("export.open"), { key: "export-open" })),
+  );
+  if (s.error) {
+    children.push(label(`✗ ${s.error}`, { labelWidth: LABEL_W, style: { fg: "diagnostic.error_fg", bold: true }, wrap: true }));
+  }
+  return col(...children);
+}
+
+function footerSpec(s: State): WidgetSpec[] {
+  return [
+    row(
+      flexSpacer(),
+      button(t("export.cancel"), { key: "export-cancel", hint: "Esc" }),
+      spacer(3),
+      button(t("export.run"), {
+        intent: "primary", key: "export-run", hint: "Ctrl+Enter", disabled: s.format === "pdf" && !s.ctx.local,
+      }),
+      spacer(1),
+    ),
+    hintBar([
+      { keys: "Tab", label: t("export.hint_next") },
+      { keys: "Ctrl+Enter", label: t("export.run") },
+      { keys: "Esc", label: t("export.cancel") },
+    ]),
+  ];
+}
+
+function render(): void {
+  if (panel && state) panel.update(spec(state));
+}
+
+/** The preview is drawn again a moment after the last change. */
+function changed(): void {
+  if (state) state.ctx.preview(options(state), state.room);
+}
+
+function close(): void {
+  const s = state;
+  panel?.unmount();
+  panel = null;
+  state = null;
+  if (!s) return;
+  releasePreview(s.preview);
+  s.ctx.closed();
+}
+
+function submit(): void {
+  const s = state;
+  if (!s) return;
+  if (s.path.trim() === "") {
+    s.error = editor.t("export.err_path");
+    render();
+    return;
+  }
+  if (s.format === "pdf" && !s.ctx.local) return;
+  const o = options(s);
+  // The folder's trust is not a choice: Draw is kept as the user left it.
+  const keep: Kept = { ...o, draw: s.draw };
+  delete (keep as Partial<ExportOptions>).path;
+  editor.setGlobalState(KEPT_STATE, keep);
+  const run = s.ctx.run;
+  close();
+  run(o);
+}
+
+/** The fonts offered for a font field: this computer's, narrowed by what
+ * is typed. */
+async function suggestFonts(key: string, typed: string): Promise<void> {
+  const s = state;
+  if (!s || !panel) return;
+  const all = await s.ctx.fonts(key === "export-code-font");
+  if (state !== s || !panel) return;
+  const q = typed.trim().toLowerCase();
+  const items = all.filter((f) => f.toLowerCase().includes(q) && f.toLowerCase() !== q).slice(0, 200);
+  panel.setCompletions(key, items);
+}
+
+/** Opens the Export dialog. */
+export function openExportDialog(ctx: ExportDialogContext): void {
+  close();
+  const k = kept();
+  const path = `${ctx.stem}.${k.format}`;
+  state = { ...k, path, error: "", ctx, room: previewRoom(), preview: { message: t("export.preview_wait") } };
+  panel = new FloatingWidgetPanel();
+  panel.mount(spec(state), {
+    widthPct: WIDTH_PCT,
+    heightPct: HEIGHT_PCT,
+    focusMarker: true,
+    title: t("export.title", { name: ctx.name }),
+    closable: true,
+    mode: MODE,
+  });
+  panel.setFocusKey("export-run");
+  changed();
+}
+
+function handle(e: WidgetEvt): void {
+  const s = state!;
+  const payload = (e.payload ?? {}) as Record<string, unknown>;
+  const index = typeof payload.index === "number" ? payload.index : -1;
+  switch (e.event_type) {
+    case "change":
+      switch (e.widget_key) {
+        case "export-path":
+          if (typeof payload.value === "string") s.path = payload.value;
+          if (s.error) {
+            s.error = "";
+            render();
+          }
+          return;
+        case "export-text-font":
+        case "export-code-font":
+          if (typeof payload.value !== "string") return;
+          if (e.widget_key === "export-text-font") s.textFont = payload.value;
+          else s.codeFont = payload.value;
+          void suggestFonts(e.widget_key, payload.value);
+          changed();
+          return;
+        case "export-size":
+          if (typeof payload.value === "number") s.fontSize = payload.value;
+          changed();
+          return;
+        case "export-format": {
+          s.format = index === 1 ? "pdf" : "html";
+          // The path follows the format, when it names one.
+          const path = withFormatExtension(s.path, s.format);
+          if (path !== s.path) {
+            s.path = path;
+            panel?.setValue("export-path", path, editor.utf8ByteLength(path));
+          }
+          render();
+          changed();
+          return;
+        }
+        case "export-style":
+          s.style = index === 1 ? "terminal" : "document";
+          render();
+          changed();
+          return;
+        case "export-colors":
+          s.colors = index === 1 ? "theme" : "paper";
+          changed();
+          return;
+      }
+      return;
+    case "completion_request":
+      if (e.widget_key === "export-text-font" || e.widget_key === "export-code-font") {
+        void suggestFonts(e.widget_key, e.widget_key === "export-text-font" ? s.textFont : s.codeFont);
+      }
+      return;
+    case "completion_accept":
+      if (e.widget_key) panel?.setCompletions(e.widget_key, []);
+      return;
+    case "focus":
+      // Leaving a font field puts its list away.
+      for (const key of ["export-text-font", "export-code-font"]) if (e.widget_key !== key) panel?.setCompletions(key, []);
+      return;
+    case "toggle": {
+      const checked = typeof payload.checked === "boolean" ? payload.checked : null;
+      if (e.widget_key === "export-draw") s.draw = checked ?? !s.draw;
+      else if (e.widget_key === "export-images") s.embedImages = checked ?? !s.embedImages;
+      else if (e.widget_key === "export-open") s.open = checked ?? !s.open;
+      if (e.widget_key === "export-draw" || e.widget_key === "export-images") changed();
+      return;
+    }
+    case "activate":
+      if (e.widget_key === "export-run") submit();
+      else if (e.widget_key === "export-cancel") close();
+      return;
+    case "cancel":
+      close();
+      return;
+  }
+}
+
+/** The dialog's keys and events; call once at startup. */
+export function registerExportDialog(): void {
+  // The focused control answers a key first (a field types, a radio
+  // steps, Tab walks the form); these are the dialog's own.
+  editor.defineMode(MODE, [
+    ["Return", "markdownExportDialogSubmit", "on:export-path"],
+    ["C-Return", "markdownExportDialogSubmit"],
+    ["Escape", "markdownExportDialogClose"],
+  ], true, true);
+  registerHandler("markdownExportDialogSubmit", () => submit());
+  registerHandler("markdownExportDialogClose", () => close());
+  // Typed text goes to the focused field.
+  registerHandler("mode_text_input", (args: { text: string }) => {
+    if (panel && state && args?.text) {
+      panel.command(textInputChar(args.text));
+    }
+  });
+  editor.on("widget_event", (e) => {
+    const evt = e as WidgetEvt;
+    if (panel && state && evt.panel_id === panel.id()) handle(evt);
+  });
+  // The screen changed size: the preview takes the room it has now.
+  editor.on("resize", () => {
+    if (!state) return;
+    const room = previewRoom();
+    if (room.cols === state.room.cols && room.rows === state.room.rows) return;
+    state.room = room;
+    render();
+    changed();
+  });
+}

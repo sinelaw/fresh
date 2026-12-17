@@ -4425,6 +4425,12 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             window_id, rows, ..
         } => fresh_ui::host(super::frame::embed_host_id(window_id))
             .h(Sizing::Cells((*rows).min(u16::MAX as u32) as u16)),
+        // A picture: a leaf as tall as the spec says, which the host painter
+        // draws the picture into — the same leaf shape as an embed.
+        WidgetSpec::Image { handle, rows, .. } => {
+            fresh_ui::host(super::frame::image_host_id(*handle))
+                .h(Sizing::Cells((*rows).min(u16::MAX as u32) as u16))
+        }
         // **Unreachable, and the attribute is the proof**: the arms above are
         // exhaustive over `WidgetSpec`, which is what lets a card list build
         // its items through `node_in` without asking whether they are
@@ -6475,6 +6481,25 @@ pub(crate) mod tests {
                 .iter()
                 .any(|i| matches!(i.draw, fresh_ui::Draw::Host(_))),
             "a window embed describes a host leaf for the fold to hand a rect"
+        );
+
+        // A picture is the same kind of leaf, as tall as it says, naming the
+        // picture its painter draws.
+        let picture = WidgetSpec::Image {
+            handle: 7,
+            rows: 4,
+            key: None,
+        };
+        let mut ui: Ui<UiMsg> = Ui::new();
+        ui.frame(node(&picture, WIDTH, &cx()), Size::new(WIDTH, 24));
+        let host = ui.spec().in_flow().iter().find_map(|i| match i.draw {
+            fresh_ui::Draw::Host(id) => Some((id, i.rect.h)),
+            _ => None,
+        });
+        assert_eq!(
+            host.map(|(id, h)| (super::super::frame::HostTarget::from_host_id(id), h)),
+            Some((Some(super::super::frame::HostTarget::Image(7)), 4)),
+            "a picture describes a host leaf naming its handle, its rows tall"
         );
     }
 

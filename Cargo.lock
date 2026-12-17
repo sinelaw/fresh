@@ -1704,6 +1704,7 @@ name = "fresh-plugin-runtime"
 version = "0.5.11"
 dependencies = [
  "anyhow",
+ "base64",
  "fresh-core",
  "fresh-js",
  "fresh-parser-js",

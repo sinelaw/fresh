@@ -319,6 +319,46 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// Paint the picture `handle` names into `rect`, a panel's `Image`
+    /// widget: from the rectangle's top, centred across it, cropped to it.
+    /// A handle that names no picture leaves the rectangle as it is.
+    pub(crate) fn paint_panel_image(
+        &self,
+        handle: u64,
+        rect: ratatui::layout::Rect,
+        buf: &mut ratatui::buffer::Buffer,
+        to_screen: bool,
+    ) {
+        let Some(image) = self.buffer_images.captured.get(&handle) else {
+            return;
+        };
+        let window = self.active_window();
+        if image.by_program && !window.resources.config.editor.external_image_programs {
+            return;
+        }
+        let left = i32::from(rect.width.saturating_sub(image.cols) / 2);
+        let draws: Vec<_> = image
+            .draws
+            .iter()
+            .map(|d| {
+                let mut d = d.clone();
+                d.at.0 += left;
+                d
+            })
+            .collect();
+        if draws.is_empty() {
+            return;
+        }
+        let host = &window.resources.graphics_host;
+        if to_screen {
+            host.record_held(draws.iter().map(|d| d.image.clone()).collect::<Vec<_>>());
+        }
+        let bg = window.resources.theme.read().unwrap().editor_bg;
+        crate::app::terminal_images::paint_pane_images(buf, rect, draws, host, to_screen, Some(bg));
+    }
+}
+
 impl crate::app::window::Window {
     /// Paint the pictures shown in `buffer_id` over a pane whose text pass
     /// drew `view` into `rect`: each over its blank lines, cropped to the

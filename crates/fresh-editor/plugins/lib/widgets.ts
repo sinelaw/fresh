@@ -1097,6 +1097,19 @@ export function windowEmbed(options: {
   };
 }
 
+/** A picture, by the handle `editor.loadImageFile` (or
+ * `captureProgramImage`) gave for it, drawn by the means the terminal has —
+ * kitty graphics, sixel, or half blocks anywhere — as pictures in buffers
+ * are. It takes `rows` rows; the picture is drawn from their top, centred
+ * across the width the parent gives it, and cropped to them. A handle that
+ * names no picture (released, or `0` while one is made) leaves them blank,
+ * so the space can be laid out before the picture is ready. Load the
+ * picture at most as large as the room it gets.
+ */
+export function image(handle: number, rows: number, options: { key?: string } = {}): WidgetSpec {
+  return { kind: "image", handle, rows, key: options.key };
+}
+
 /** Group a single child widget inside a rounded, thin border
  * with `label` printed as a top-left legend (HTML
  * `<fieldset>` semantics). The host renders three rows:

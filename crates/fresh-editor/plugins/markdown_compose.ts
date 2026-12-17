@@ -17,6 +17,13 @@ import { createTrustNotice } from "./markdown_compose/trust.ts";
 import { installRows, type Needed, programSite } from "./markdown_compose/install.ts";
 import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
+import {
+  type Drawing, type DrawRequest, drawRequests, imageSources, parseMarkdown, plainText, pngInfo, renderHtml,
+  withoutScripts,
+} from "./markdown_compose/export.ts";
+import {
+  type ExportOptions, type PreviewRoom, openExportDialog, registerExportDialog, showExportPreview,
+} from "./markdown_compose/export_dialog.ts";
 import type {
   Dialect, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine, TextRange,
 } from "./markdown_compose/types.ts";
@@ -1126,11 +1133,19 @@ function listedTools(lang: string): NamedTool[] {
  * color that isn't plain RGB (the terminal's own, say) gives the dark
  * theme's. */
 function themeHex(key: "fg" | "bg" | "mark"): string {
+  return key === "mark"
+    ? themeColorHex("syntax", "keyword", "569CD6")
+    : themeColorHex("editor", key, key === "fg" ? "D4D4D4" : "1E1E1E");
+}
+
+/** A color of the theme, `section.key` (`editor.fg`, `syntax.function`), as
+ * six hex digits, or `fallback` where it isn't plain RGB. */
+function themeColorHex(section: "editor" | "syntax", key: string, fallback: string): string {
   const theme = editor.getConfig()?.theme;
   const data = typeof theme === "string" && theme !== ""
     ? (editor.getThemeData(theme) as { editor?: Record<string, unknown>; syntax?: Record<string, unknown> } | null)
     : null;
-  const value = key === "mark" ? data?.syntax?.keyword : data?.editor?.[key];
+  const value = data?.[section]?.[key];
   // A syntax color can come with modifiers: `{ color, modifier }`.
   const rgb = value && typeof value === "object" && !Array.isArray(value)
     ? (value as { color?: unknown }).color
@@ -1140,24 +1155,37 @@ function themeHex(key: "fg" | "bg" | "mark"): string {
       .map((c) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, "0"))
       .join("").toUpperCase();
   }
-  return key === "fg" ? "D4D4D4" : key === "bg" ? "1E1E1E" : "569CD6";
+  return fallback;
 }
 
+
+/** The colors a drawing is made in (`{theme_fg}`, `{theme_bg}`,
+ * `{theme_mark}`), as six hex digits. */
+type InkColors = { fg: string; bg: string; mark: string };
+
+/** The theme's colors: a drawing in the compose view. */
+function themeColors(): InkColors {
+  return { fg: themeHex("fg"), bg: themeHex("bg"), mark: themeHex("mark") };
+}
 
 /** The text `tool` is given for a block whose text is `source`: its
  * template filled in, or the text as it is. `{selection}` is `marks`, where
  * they fall in that text: `line char line char` for each, lines from 1 and
- * characters from 0, as LilyPond counts them. */
-function toolInput(tool: Tool, lang: string, source: string, width: number, marks: TextRange[] = []): string {
+ * characters from 0, as LilyPond counts them. `colors`: the theme's, unless
+ * given (an export draws in ink on paper). */
+function toolInput(
+  tool: Tool, lang: string, source: string, width: number, marks: TextRange[] = [], colors?: InkColors,
+): string {
   if (tool.translate === "abc") {
     const translated = abcTranslation(source);
     marks = abcMarks(translated, marks);
     source = translated.text;
   }
   if (tool.template === undefined) return source;
+  const ink = colors ?? themeColors();
   const values: Record<string, string> = {
     source, lang, width: String(width),
-    theme_fg: themeHex("fg"), theme_bg: themeHex("bg"), theme_mark: themeHex("mark"),
+    theme_fg: ink.fg, theme_bg: ink.bg, theme_mark: ink.mark,
     prelude: currentPrelude, selection: "",
   };
   if (marks.length > 0) {
@@ -2849,16 +2877,39 @@ async function drainPictureQueue(place: string): Promise<void> {
   }
 }
 
+/** Runs png tool `t` on `toolText` (the text it is given, `toolInput`) in a
+ * directory of its own, `{dir}`, given the text in `{file}` and writing
+ * `{out}` there (both named relative to it, so a path with spaces in it never
+ * reaches TeX; an old `renderers` entry gets whole paths and runs where Fresh
+ * does, as it did), and reads the PNG it wrote with `read` before the
+ * directory goes. */
+function drawPng<T>(
+  lang: string, t: NamedTool, toolText: string, width: number, colors: InkColors,
+  read: (out: string) => Promise<T>,
+): Promise<T> {
+  const tool = t.tool;
+  return inToolDir(async (dir, name) => {
+    const input = `${name}.${inputExtension(lang)}`;
+    const file = editor.pathJoin(dir, input);
+    const out = editor.pathJoin(dir, `${name}.png`);
+    const values: Record<string, string> = {
+      source: toolText, lang, width: String(width), dir, name, theme_fg: colors.fg, theme_bg: colors.bg,
+      file: tool.legacy ? file : input, out: tool.legacy ? out : `${name}.png`,
+    };
+    if (!(await editor.replaceFile(editor.localPath(file), toolText))) throw new Error(`cannot write ${file}`);
+    if (tool.server === "lilypond") await lilypondDraw(t, dir, values.file, values.out);
+    else await runToolSteps(tool, values, tool.legacy ? undefined : dir);
+    return await read(out);
+  });
+}
+
 /** The picture png tool `t` draws of a fenced `lang` block's `source`, at
  * most `width` columns wide, or null while there is none: it failed, or it
  * is being drawn (then `bufferId`'s lines are redrawn when it is done). With
  * no `bufferId` only a picture already drawn is used. `place` names the
  * block; its drawings run one at a time, the latest source next. The tool
- * runs in a directory of its own, `{dir}`, given the text in `{file}` and
- * writing `{out}` there (both named relative to it, so a path with spaces in
- * it never reaches TeX; an old `renderers` entry gets whole paths and runs
- * where Fresh does, as it did); the PNG is read into a picture with no
- * program in a terminal. */
+ * runs as `drawPng` runs it; the PNG is read into a picture with no program
+ * in a terminal. */
 function blockPicture(
   lang: string, t: NamedTool, source: string, width: number, bufferId: number | null, place: string,
   marks: TextRange[] = [],
@@ -2873,19 +2924,8 @@ function blockPicture(
   const queue = pictureQueues.get(place) ?? { next: null, running: false };
   pictureQueues.set(place, queue);
   if (queue.next?.key === key) return null;
-  const draw = (): Promise<Picture | null> => inToolDir(async (dir, name) => {
-    const input = `${name}.${inputExtension(lang)}`;
-    const file = editor.pathJoin(dir, input);
-    const out = editor.pathJoin(dir, `${name}.png`);
-    const values: Record<string, string> = {
-      source: toolText, lang, width: String(width), dir, name, theme_fg: themeHex("fg"), theme_bg: themeHex("bg"),
-      file: tool.legacy ? file : input, out: tool.legacy ? out : `${name}.png`,
-    };
-    if (!(await editor.replaceFile(editor.localPath(file), toolText))) throw new Error(`cannot write ${file}`);
-    if (tool.server === "lilypond") await lilypondDraw(t, dir, values.file, values.out);
-    else await runToolSteps(tool, values, tool.legacy ? undefined : dir);
-    return await editor.loadImageFile(out, width, BLOCK_PICTURE_MAX_ROWS);
-  });
+  const draw = (): Promise<Picture | null> =>
+    drawPng(lang, t, toolText, width, themeColors(), (out) => editor.loadImageFile(out, width, BLOCK_PICTURE_MAX_ROWS));
   queue.next = {
     key,
     bufferId,
@@ -3138,10 +3178,11 @@ function rowOverlays(row: ToolRow, prefix: string): VirtualLineTextOverlay[] {
  * `undefined` when it was not allowed to run (not a result to keep).
  * `input` is the text it is given (`toolInput`). */
 async function runExternal(
-  lang: string, t: NamedTool, input: string, width: number,
+  lang: string, t: NamedTool, input: string, width: number, colors?: InkColors,
 ): Promise<ToolRow[] | null | undefined> {
   const tool = t.tool;
-  const values = { file: "", width: String(width), lang, source: input, theme_fg: themeHex("fg"), theme_bg: themeHex("bg") };
+  const ink = colors ?? themeColors();
+  const values = { file: "", width: String(width), lang, source: input, theme_fg: ink.fg, theme_bg: ink.bg };
   try {
     // The text in a file of the run's own, for a tool that reads `{file}`.
     const result = [...tool.args, ...(tool.then?.args ?? [])].some((a) => a.includes("{file}"))
@@ -7697,6 +7738,600 @@ registerHandler("markdownSetComposeWidth", markdownSetComposeWidth);
 // Handle compose width prompt confirmation
 
 
+
+// =============================================================================
+// Export: the document as a page of HTML, or as a PDF
+// =============================================================================
+//
+// The page is the document read as Markdown (`markdown_compose/export.ts`),
+// its drawn blocks drawn by the tools the compose view draws them with: a
+// LaTeX formula, a TikZ picture, Typst, LilyPond and ABC music as the
+// pictures those tools make, put in the page as `data:` URLs, so the one file
+// is the whole export; a Mermaid diagram as the text termaid prints. Display
+// and inline math are drawn by the first picture tool of `latex`, then by the
+// `math` tools. The Export dialog (`markdown_compose/export_dialog.ts`) asks
+// what to make and where: the page is light, its pictures in ink on paper,
+// or in the editor theme's colors. As in
+// the compose view, no tool runs until the folder is trusted: an untrusted
+// document's blocks are exported as written.
+//
+// A PDF is that page printed by a program that can: a Chromium-based browser
+// (Chrome, Chromium, Edge, Brave) run headless, WeasyPrint or wkhtmltopdf,
+// the first found; `export_pdf_command` names another. Scripts in the page
+// (the document's own HTML) are not run.
+
+/** The colors an exported drawing is made in on a light page: ink on paper. */
+const EXPORT_COLORS: InkColors = { fg: "000000", bg: "FFFFFF", mark: "000000" };
+/** The columns a text tool's drawing may take in an export (`{width}`). */
+const EXPORT_WIDTH = 80;
+/** Drawings made at once in an export. */
+const EXPORT_PARALLEL = 3;
+/** A picture's size on the page, in CSS pixels per inch it was drawn at:
+ * TeX's 10pt text as big as the page's 16px. */
+const EXPORT_CSS_PER_INCH = 96 * 1.2;
+/** The resolution a picture that doesn't say is taken to be drawn at. */
+const EXPORT_DEFAULT_DPI = 250;
+/** How long a PDF program may take. */
+const PDF_TIMEOUT_MS = 120_000;
+
+editor.defineConfigStringArray("export_pdf_command", {
+  default: [],
+  description:
+    "The program that prints the exported page to a PDF, and its arguments: {html} is the page's file, " +
+    "{url} its file:// URL, {pdf} the PDF to write, {dir} a directory the program may use. " +
+    "Empty: the first found of Chrome, Chromium, Edge or Brave (headless), WeasyPrint and wkhtmltopdf.",
+});
+
+/** The tools that draw `lang` in an export, in order: as `toolsFor`, but a
+ * page has pixels whatever the terminal draws, and only a picture or text
+ * goes in it. `trusted` false: whether or not the folder is trusted. */
+function exportTools(lang: string, trusted = true): NamedTool[] {
+  if (trusted && !toolsMayRun()) return [];
+  const { tools, languages } = toolTable();
+  const out: NamedTool[] = [];
+  for (const name of languages.get(lang.toLowerCase()) ?? []) {
+    const tool = tools.get(name);
+    if (!tool || (tool.output !== "png" && tool.output !== "text")) continue;
+    if (!tool.requires.every((c) => c === "pixels" || CAPABILITIES[c]?.() === true)) continue;
+    out.push({ name, tool });
+  }
+  return out;
+}
+
+/** The tools that draw a formula in an export, each with the language it
+ * draws it as: the picture tools of `latex`, then the `math` tools. */
+function exportMathTools(trusted = true): Array<{ t: NamedTool; lang: string }> {
+  const seen = new Set<string>();
+  const out: Array<{ t: NamedTool; lang: string }> = [];
+  for (const t of exportTools("latex", trusted)) {
+    if (t.tool.output === "png" && !seen.has(t.name)) out.push({ t, lang: "latex" }), seen.add(t.name);
+  }
+  for (const t of exportTools("math", trusted)) if (!seen.has(t.name)) out.push({ t, lang: "math" }), seen.add(t.name);
+  return out;
+}
+
+/** The resolution a tool draws its pictures at, read from its arguments
+ * (`-r 270`, `--ppi 250`, `-dresolution=230`), or null. */
+function toolDpi(tool: Tool): number | null {
+  const args = [...tool.args, ...(tool.then ? [tool.then.command, ...tool.then.args] : [])];
+  for (let i = 0; i < args.length; i++) {
+    const joined = /^-+(?:d?resolution|ppi|density|r)=(\d+(?:\.\d+)?)$/i.exec(args[i]);
+    if (joined) return Number(joined[1]);
+    if (/^-+(?:resolution|ppi|density|r)$/i.test(args[i]) && /^\d+(?:\.\d+)?$/.test(args[i + 1] ?? "")) {
+      return Number(args[i + 1]);
+    }
+  }
+  return null;
+}
+
+/** A drawing for the page: what the first of the request's tools that
+ * draws it makes, or null when none does. */
+async function exportDrawing(req: DrawRequest, ink: InkColors): Promise<Drawing | null> {
+  const tools = req.lang === "math" ? exportMathTools() : exportTools(req.lang).map((t) => ({ t, lang: req.lang }));
+  for (const { t, lang } of tools) {
+    try {
+      if (t.tool.output === "png") {
+        // A formula in a line of text, in a TeX template that sets it
+        // displayed: set as it would be in the line.
+        const tex = req.inline && (t.tool.template ?? "").includes("\\documentclass");
+        const source = tex ? `\\textstyle ${req.source}` : req.source;
+        const toolText = toolInput(t.tool, lang, source, EXPORT_WIDTH, [], ink);
+        const data = await drawPng(
+          lang, t, toolText, EXPORT_WIDTH, ink,
+          async (out) => await editor.readFileBase64(editor.localPath(out)),
+        );
+        const info = data ? pngInfo(data) : null;
+        if (!data || !info) continue;
+        const scale = EXPORT_CSS_PER_INCH / (info.dpi ?? toolDpi(t.tool) ?? EXPORT_DEFAULT_DPI);
+        return { kind: "picture", src: `data:image/png;base64,${data}`, width: info.width * scale, height: info.height * scale };
+      }
+      const input = toolInput(t.tool, lang, req.source, EXPORT_WIDTH, [], ink);
+      const rows = await runExternal(lang, t, input, EXPORT_WIDTH, ink);
+      if (rows) {
+        return { kind: "text", text: rows.map((r) => r.text.trimEnd()).join("\n"), title: `${req.lang} · ${commandName(t.tool.command)}` };
+      }
+    } catch (e) {
+      if (e instanceof ToolNotRun) noteNotRun(lang, e.command, e.message);
+      editor.debug(`markdown_compose: export: ${t.name} drew no ${req.lang}: ${String(e)}`);
+    }
+  }
+  return null;
+}
+
+const EXPORT_IMAGE_TYPES: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+  bmp: "image/bmp", svg: "image/svg+xml", avif: "image/avif",
+};
+
+/** An image the document shows, as a `data:` URL, or null for one that
+ * isn't a local image file (a web address, a missing file). */
+async function exportImage(bufferId: number, src: string): Promise<string | null> {
+  if (src === "" || /^[a-z][a-z0-9+.-]*:/i.test(src)) return null;
+  let path = src;
+  try {
+    path = decodeURI(src);
+  } catch (_e) {
+    // Not percent-encoded: the path as written.
+  }
+  const type = EXPORT_IMAGE_TYPES[editor.pathExtname(path).toLowerCase().replace(/^\./, "")];
+  if (!type) return null;
+  if (!editor.pathIsAbsolute(path)) {
+    const doc = editor.getBufferPath(bufferId);
+    path = editor.pathJoin(doc ? editor.pathDirname(doc) : editor.getCwd(), path);
+  }
+  const data = await editor.readFileBase64(path);
+  return data ? `data:${type};base64,${data}` : null;
+}
+
+/** A local file's `file://` URL. */
+function fileUrl(path: string): string {
+  const p = path.replace(/\\/g, "/");
+  return "file://" + (p.startsWith("/") ? "" : "/") + encodeURI(p).replace(/\?/g, "%3F").replace(/#/g, "%23");
+}
+
+const CHROME_ARGS = [
+  "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+  "--user-data-dir={dir}",
+  "--no-pdf-header-footer", "--print-to-pdf-no-header", "--print-to-pdf={pdf}", "{url}",
+];
+const CHROME_COMMANDS = [
+  "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "microsoft-edge", "microsoft-edge-stable",
+  "brave-browser", "msedge", "chrome",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+  "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+];
+
+/** The programs that may print the page to a PDF, in the order tried. */
+function pdfPrograms(): Array<{ command: string; args: string[] }> {
+  const cfg = settingMap(editor.getPluginConfig()) as Record<string, unknown>;
+  const custom = Array.isArray(cfg.export_pdf_command)
+    ? cfg.export_pdf_command.filter((a): a is string => typeof a === "string")
+    : [];
+  if (custom.length > 0 && custom[0].trim() !== "") return [{ command: custom[0].trim(), args: custom.slice(1) }];
+  return [
+    ...CHROME_COMMANDS.map((command) => ({ command, args: CHROME_ARGS })),
+    { command: "weasyprint", args: ["--quiet", "{html}", "{pdf}"] },
+    { command: "wkhtmltopdf", args: ["--quiet", "--disable-javascript", "--enable-local-file-access", "{html}", "{pdf}"] },
+  ];
+}
+
+/** Prints `html` to the PDF `out` with the first program that can; null
+ * when it did, else why not. */
+async function printPdf(html: string, out: string): Promise<string | null> {
+  return inToolDir(async (dir, name) => {
+    const page = editor.pathJoin(dir, `${name}.html`);
+    if (!(await editor.replaceFile(editor.localPath(page), withoutScripts(html)))) return `cannot write ${page}`;
+    const values: Record<string, string> = { html: page, url: fileUrl(page), pdf: out, dir: editor.pathJoin(dir, "profile") };
+    for (const program of pdfPrograms()) {
+      const args = program.args.map((a) => a.replace(/\{(html|url|pdf|dir)\}/g, (_m, k: string) => values[k]));
+      let handle: ProcessHandle<SpawnResult>;
+      try {
+        handle = editor.spawnHostProcess(program.command, args, dir);
+      } catch (_e) {
+        continue;
+      }
+      const done = await Promise.race([handle.result, editor.delay(PDF_TIMEOUT_MS).then(() => null)]);
+      if (done === null) {
+        await handle.kill();
+        await Promise.race([handle.result, editor.delay(TOOL_KILL_WAIT_MS)]);
+        return `${commandName(program.command)} took over ${PDF_TIMEOUT_MS / 1000} s; stopped`;
+      }
+      // Not installed: the next one.
+      if (done.exit_code === -1) continue;
+      if (done.exit_code === 0 && (await editor.fileExists(out))) return null;
+      // The last line said, but not a browser's log line (`[pid:tid:…:ERROR:…]`
+      // about the session bus and the like, whatever went wrong).
+      const lines = `${done.stderr}\n${done.stdout}`.split("\n").map((l) => l.trim());
+      const said = lines.filter((l) => l !== "" && !/^\[\d+:\d+:/.test(l)).pop() ?? "";
+      return `${commandName(program.command)}: ${said || `exit code ${done.exit_code}`}`;
+    }
+    return editor.t("status.export_no_pdf_program");
+  });
+}
+
+/** Runs `run` on each of `items`, `width` at a time. */
+async function eachAtOnce<T>(items: T[], width: number, run: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await run(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(width, items.length) }, worker));
+}
+
+/** Whether a program draws `lang` (`"math"`: a formula) in an export;
+ * `trusted` false: would, were the folder trusted. */
+function exportDrawable(lang: string, trusted: boolean): boolean {
+  return lang === "math" ? exportMathTools(trusted).length > 0 : exportTools(lang, trusted).length > 0;
+}
+
+/** The drawings an export of `blocks` would have a program make. */
+function exportWanted(blocks: ReturnType<typeof parseMarkdown>): DrawRequest[] {
+  return drawRequests(blocks, (lang) => exportDrawable(lang, false)).filter((r) => exportDrawable(r.lang, false));
+}
+
+/** Drawings made for exports and their previews, by request and colors:
+ * a preview's are the export's, and choices that don't change a drawing
+ * don't draw it again. */
+const exportDrawings = new Map<string, Promise<Drawing | null>>();
+const EXPORT_DRAWINGS_LIMIT = 300;
+
+function cachedExportDrawing(req: DrawRequest, ink: InkColors): Promise<Drawing | null> {
+  const key = `${req.key}\u0001${ink.fg}${ink.bg}${ink.mark}`;
+  let drawn = exportDrawings.get(key);
+  if (!drawn) {
+    if (exportDrawings.size >= EXPORT_DRAWINGS_LIMIT) exportDrawings.clear();
+    drawn = exportDrawing(req, ink);
+    exportDrawings.set(key, drawn);
+  }
+  return drawn;
+}
+
+/** Forget the drawings that failed, so a program installed since is tried. */
+function forgetFailedExportDrawings(): void {
+  for (const [key, drawn] of [...exportDrawings]) {
+    void drawn.then((d) => {
+      if (d === null && exportDrawings.get(key) === drawn) exportDrawings.delete(key);
+    });
+  }
+}
+
+editor.on("config_changed", () => exportDrawings.clear());
+
+/** The page `options` make of `bufferId`'s document: its HTML, and how
+ * many drawings it wanted and got. `allImages`: put every image in it
+ * (a preview, read from a folder of its own, has no other way to show them).
+ * `progress` hears of each drawing made. */
+async function buildPage(
+  bufferId: number, options: ExportOptions, allImages: boolean,
+  progress?: (done: number, total: number) => void,
+): Promise<{ html: string; wanted: number; drawn: number }> {
+  const text = await editor.getBufferText(bufferId);
+  const blocks = parseMarkdown(text);
+  const theme = options.colors === "theme";
+  const ink: InkColors = theme ? themeColors() : EXPORT_COLORS;
+  const wanted = exportWanted(blocks);
+  const requests = options.draw ? wanted.filter((r) => exportDrawable(r.lang, true)) : [];
+  const drawings = new Map<string, Drawing>();
+  let done = 0;
+  progress?.(0, requests.length);
+  await eachAtOnce(requests, EXPORT_PARALLEL, async (r) => {
+    const d = await cachedExportDrawing(r, ink);
+    if (d) drawings.set(r.key, d);
+    progress?.(++done, requests.length);
+  });
+  const images = new Map<string, string>();
+  if (options.embedImages || allImages) {
+    for (const src of imageSources(blocks)) {
+      const url = await exportImage(bufferId, src);
+      if (url) images.set(src, url);
+    }
+  }
+  const docPath = editor.getBufferPath(bufferId);
+  const h1 = blocks.find((b) => b.t === "heading" && b.level === 1);
+  const title = h1 && h1.t === "heading"
+    ? plainText(h1.c)
+    : docPath ? editor.pathBasename(docPath).replace(/\.[^.]*$/, "") : "document";
+  // The terminal style's headings in the compose view's colors, by level.
+  const headings = ["keyword", "function", "type", "type", "constant", "constant"]
+    .map((k) => themeColorHex("syntax", k, ink.fg));
+  const html = renderHtml(blocks, {
+    title, drawings, images,
+    colors: theme ? { fg: ink.fg, bg: ink.bg, link: ink.mark, headings } : undefined,
+    style: options.style,
+    fonts: { text: options.textFont, code: options.codeFont, size: options.fontSize },
+    columns: activeComposeWidth() ?? FALLBACK_PAGE_WIDTH,
+  });
+  return { html, wanted: wanted.length, drawn: drawings.size };
+}
+
+// -----------------------------------------------------------------------------
+// The fonts offered
+// -----------------------------------------------------------------------------
+
+const TEXT_FONT_FALLBACKS = [
+  "serif", "sans-serif", "system-ui", "Georgia", "Times New Roman", "Palatino", "Charter", "Helvetica", "Arial",
+  "Inter", "Noto Sans", "Noto Serif", "DejaVu Sans", "DejaVu Serif", "Liberation Sans", "Liberation Serif",
+];
+const MONO_FONT_FALLBACKS = [
+  "monospace", "Menlo", "Monaco", "SF Mono", "Consolas", "Cascadia Code", "DejaVu Sans Mono", "Liberation Mono",
+  "Fira Code", "JetBrains Mono", "Source Code Pro", "Noto Sans Mono", "Courier New",
+];
+const fontLists = new Map<boolean, Promise<string[]>>();
+
+/** The font families this computer has, as fontconfig lists them (`mono`:
+ * the fixed-width ones), or a list of common ones where it can't. */
+function fontFamilies(mono: boolean): Promise<string[]> {
+  let list = fontLists.get(mono);
+  if (!list) {
+    const generic = mono ? ["monospace"] : ["serif", "sans-serif", "system-ui"];
+    list = (async () => {
+      try {
+        const r = await editor.spawnHostProcess("fc-list", [mono ? ":spacing=mono" : ":", "family"]).result;
+        if (r.exit_code !== 0) throw new Error(r.stderr);
+        const names = new Set<string>();
+        for (const line of r.stdout.split("\n")) {
+          const name = line.split(",")[0].replace(/\\-/g, "-").trim();
+          if (name !== "" && !name.startsWith(".")) names.add(name);
+        }
+        if (names.size === 0) throw new Error("no fonts");
+        return [...generic, ...[...names].sort((a, b) => a.localeCompare(b))];
+      } catch (_e) {
+        return mono ? MONO_FONT_FALLBACKS : TEXT_FONT_FALLBACKS;
+      }
+    })();
+    fontLists.set(mono, list);
+  }
+  return list;
+}
+
+// -----------------------------------------------------------------------------
+// The preview: the page, drawn in the Export dialog
+// -----------------------------------------------------------------------------
+//
+// The page is drawn to a PNG — a PDF's first page as the PDF program prints
+// it and pdftocairo draws it, an HTML page's first screen as a headless
+// browser shows it — and the PNG is read as the image viewer reads one and
+// shown in the dialog's picture widget: kitty graphics, sixel or colored half
+// blocks, whatever the terminal shows. Each change of the dialog's choices
+// draws it again, once they settle; the drawings of the document's blocks are
+// made once and kept (`exportDrawings`), so only the page is made again.
+
+/** How long the choices must stay put before the preview is drawn again. */
+const PREVIEW_SETTLE_MS = 350;
+/** The preview page's width, in CSS pixels, for an HTML page's screen. */
+const PREVIEW_PAGE_PX = 1000;
+
+type ExportPreview = {
+  /** The document previewed. */
+  docBufferId: number;
+  /** Counts the requests: an answer to an older one is dropped. */
+  gen: number;
+  /** The latest drawing's scratch directory. */
+  token: string | null;
+};
+let exportPreview: ExportPreview | null = null;
+/** The browser that drew a screen last (`chromeScreenshot`). */
+let previewBrowser: string | null = null;
+
+/** Runs `command` in `dir` and says whether it succeeded. */
+async function runQuietly(command: string, args: string[], dir: string): Promise<boolean> {
+  let handle: ProcessHandle<SpawnResult>;
+  try {
+    handle = editor.spawnHostProcess(command, args, dir);
+  } catch (_e) {
+    return false;
+  }
+  const done = await Promise.race([handle.result, editor.delay(PDF_TIMEOUT_MS).then(() => null)]);
+  if (done === null) {
+    await handle.kill();
+    return false;
+  }
+  return done.exit_code === 0;
+}
+
+/** An HTML page's first screen, `height` CSS pixels tall, as a headless
+ * browser draws it, to `png`. */
+async function chromeScreenshot(page: string, png: string, height: number, dir: string): Promise<boolean> {
+  const args = [
+    "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+    `--user-data-dir=${editor.pathJoin(dir, "profile")}`, "--hide-scrollbars",
+    `--window-size=${PREVIEW_PAGE_PX},${height}`, `--screenshot=${png}`, fileUrl(page),
+  ];
+  const browsers = previewBrowser ? [previewBrowser] : [];
+  for (const c of CHROME_COMMANDS) if (!browsers.includes(c)) browsers.push(c);
+  for (const browser of browsers) {
+    if (await runQuietly(browser, args, dir) && (await editor.fileExists(png))) {
+      previewBrowser = browser;
+      return true;
+    }
+  }
+  return false;
+}
+
+/** A PDF's first page, as pdftocairo draws it, to `<dir>/page.png`; null,
+ * or why not. */
+async function pdfFirstPage(html: string, dir: string): Promise<string | null> {
+  const pdf = editor.pathJoin(dir, "page.pdf");
+  const failed = await printPdf(html, pdf);
+  if (failed !== null) return failed;
+  const ok = await runQuietly("pdftocairo", ["-png", "-singlefile", "-f", "1", "-l", "1", "-r", "110", "page.pdf", "page"], dir);
+  return ok ? null : editor.t("export.preview_no_pdftocairo");
+}
+
+/** Draws `options`' page of the document and shows it in the dialog. */
+async function drawPreview(pv: ExportPreview, options: ExportOptions, room: PreviewRoom, gen: number): Promise<void> {
+  const current = () => exportPreview === pv && pv.gen === gen;
+  const page = await buildPage(pv.docBufferId, options, true, (done, total) => {
+    if (current() && total > 0 && done < total) {
+      showExportPreview({ message: editor.t("status.export_drawing", { done: String(done), total: String(total) }) });
+    }
+  });
+  if (!current()) return;
+  const token = await editor.scratchCreate("markdown-export-preview");
+  const dir = token ? await editor.scratchPath(token) : null;
+  if (!token || !dir) return;
+  const html = editor.pathJoin(dir, "page.html");
+  const png = editor.pathJoin(dir, "page.png");
+  await editor.replaceFile(editor.localPath(html), withoutScripts(page.html));
+  // The room's shape, in CSS pixels: a cell is about twice as tall as wide.
+  const height = Math.round(PREVIEW_PAGE_PX * (room.rows * 2.1) / room.cols);
+  let reason: string | null = null;
+  let drawn = false;
+  if (options.format === "html") {
+    drawn = await chromeScreenshot(html, png, height, dir);
+    if (!drawn) reason = await pdfFirstPage(page.html, dir);
+  } else {
+    reason = await pdfFirstPage(page.html, dir);
+    if (reason !== null) drawn = await chromeScreenshot(html, png, height, dir);
+  }
+  if (!current()) {
+    void editor.scratchDiscard(token);
+    return;
+  }
+  if (!drawn && (reason !== null || !(await editor.fileExists(png)))) {
+    void editor.scratchDiscard(token);
+    showExportPreview({ message: editor.t("export.preview_failed", { reason: reason ?? editor.t("status.export_no_pdf_program") }) });
+    return;
+  }
+  let picture: Picture;
+  try {
+    picture = await editor.loadImageFile(png, room.cols, room.rows);
+  } catch (e) {
+    void editor.scratchDiscard(token);
+    if (current()) showExportPreview({ message: editor.t("export.preview_failed", { reason: String(e) }) });
+    return;
+  }
+  if (!current()) {
+    editor.releaseProgramImage(picture.handle);
+    void editor.scratchDiscard(token);
+    return;
+  }
+  if (pv.token) void editor.scratchDiscard(pv.token);
+  pv.token = token;
+  showExportPreview({
+    handle: picture.handle, cols: picture.cols, rows: picture.rows,
+    // A browser's screen, or else the PDF's page.
+    caption: editor.t(drawn ? "export.preview_html" : "export.preview_pdf"),
+  });
+}
+
+/** The dialog's choices changed: the preview drawn again once they settle. */
+function schedulePreview(options: ExportOptions, room: PreviewRoom): void {
+  const pv = exportPreview;
+  if (!pv) return;
+  const gen = ++pv.gen;
+  void (async () => {
+    await editor.delay(PREVIEW_SETTLE_MS);
+    if (exportPreview !== pv || pv.gen !== gen) return;
+    try {
+      await drawPreview(pv, options, room, gen);
+    } catch (e) {
+      if (exportPreview === pv && pv.gen === gen) {
+        showExportPreview({ message: editor.t("export.preview_failed", { reason: String(e) }) });
+      }
+    }
+  })();
+}
+
+function endPreview(): void {
+  const pv = exportPreview;
+  exportPreview = null;
+  if (pv?.token) void editor.scratchDiscard(pv.token);
+}
+
+// -----------------------------------------------------------------------------
+// The command
+// -----------------------------------------------------------------------------
+
+let exporting = false;
+
+/** "Markdown: Export…": the Export dialog for the active Markdown document,
+ * its preview beside it. */
+async function markdownExport(): Promise<void> {
+  const bufferId = editor.getActiveBufferId();
+  const docPath = editor.getBufferPath(bufferId);
+  const language = (editor.getBufferInfo(bufferId) as { language?: string } | null)?.language;
+  if (!(docPath && MARKDOWN.matches(docPath.toLowerCase())) && language !== "markdown") {
+    editor.setStatus(editor.t("status.not_markdown_file"));
+    return;
+  }
+  if (exporting) {
+    editor.setStatus(editor.t("status.export_busy"));
+    return;
+  }
+  const dir = docPath ? editor.pathDirname(docPath) : editor.getCwd();
+  const name = docPath ? editor.pathBasename(docPath) : "document.md";
+  const text = await editor.getBufferText(bufferId);
+  forgetFailedExportDrawings();
+  endPreview();
+  exportPreview = { docBufferId: bufferId, gen: 0, token: null };
+  openExportDialog({
+    name,
+    stem: editor.pathJoin(dir, name.replace(/\.[^.]*$/, "")),
+    dir,
+    trusted: toolsMayRun(),
+    hasDrawn: exportWanted(parseMarkdown(text)).length > 0,
+    local: filesAreLocal(),
+    fonts: (mono) => fontFamilies(mono),
+    preview: (options, room) => schedulePreview(options, room),
+    run: (options) => void exportDocument(bufferId, options),
+    closed: () => endPreview(),
+  });
+}
+registerHandler("markdownExport", markdownExport);
+
+/** Exports `bufferId`'s document as `options` say. */
+async function exportDocument(bufferId: number, options: ExportOptions): Promise<void> {
+  if (exporting) {
+    editor.setStatus(editor.t("status.export_busy"));
+    return;
+  }
+  const out = options.path;
+  exporting = true;
+  try {
+    const page = await buildPage(bufferId, options, false, (done, total) => {
+      if (total > 0) editor.setStatus(editor.t("status.export_drawing", { done: String(done), total: String(total) }));
+    });
+    if (options.format === "html") {
+      if (!(await editor.replaceFile(out, page.html))) {
+        editor.setStatus(editor.t("status.export_failed", { reason: `cannot write ${out}` }));
+        return;
+      }
+    } else {
+      editor.setStatus(editor.t("status.export_printing"));
+      const failed = await printPdf(page.html, out);
+      if (failed !== null) {
+        editor.setStatus(editor.t("status.export_failed", { reason: failed }));
+        return;
+      }
+    }
+    const asWritten = page.wanted - page.drawn;
+    editor.setStatus(
+      asWritten > 0 && options.draw && !toolsMayRun()
+        ? editor.t("status.exported_untrusted", { path: out })
+        : asWritten > 0 && options.draw
+        ? editor.t("status.exported_as_written", { path: out, count: String(asWritten) })
+        : editor.t("status.exported", { path: out }),
+    );
+    if (options.open) {
+      const opened = await editor.openInSystemApp(editor.windowPath(editor.activeWindow(), out));
+      if (opened.kind === "failed") editor.setStatus(editor.t("status.export_open_failed", { path: out, reason: opened.error }));
+    }
+  } catch (e) {
+    editor.setStatus(editor.t("status.export_failed", { reason: String(e) }));
+  } finally {
+    exporting = false;
+  }
+}
+
+registerExportDialog();
+
 // Register commands
 editor.registerCommand(
   "%cmd.toggle_compose",
@@ -7765,6 +8400,13 @@ editor.registerCommand(
   "%cmd.install_help",
   "%cmd.install_help_desc",
   "markdownInstallHelp",
+  null
+);
+
+editor.registerCommand(
+  "%cmd.export",
+  "%cmd.export_desc",
+  "markdownExport",
   null
 );
 

@@ -99,6 +99,7 @@ pub fn predicts_block(spec: &WidgetSpec) -> bool {
         WidgetSpec::List { .. } => true,
         WidgetSpec::Text { rows, .. } => *rows > 1,
         WidgetSpec::WindowEmbed { rows, .. } => *rows > 1,
+        WidgetSpec::Image { rows, .. } => *rows > 1,
         WidgetSpec::Raw { entries, .. } => entries.len() > 1,
         WidgetSpec::Row { children, .. } => children.iter().any(predicts_block),
         _ => false,

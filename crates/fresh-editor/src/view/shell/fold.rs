@@ -699,6 +699,9 @@ mod tests {
                 HostTarget::Card(_) => {
                     fill(buf, rect, '%', Style::default(), rect);
                 }
+                HostTarget::Image(_) => {
+                    fill(buf, rect, '&', Style::default(), rect);
+                }
             }
         }
     }

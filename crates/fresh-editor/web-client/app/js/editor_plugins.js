@@ -2530,6 +2530,10 @@ export class EditorPlugins {
       readFile: (path) => inOrderIn(this, plugin, "readFile", async (win) => {
         try { return (await rpcIn(win, "fs.read", { path })).text; } catch (_e) { return null; }
       }),
+      // A file's bytes, as base64 (`fs.read_bytes` answers them so).
+      readFileBase64: (path) => inOrderIn(this, plugin, "readFileBase64", async (win) => {
+        try { return (await rpcIn(win, "fs.read_bytes", { path })).data64; } catch (_e) { return null; }
+      }),
       fileExists: (path) => inOrderIn(this, plugin, "fileExists", async (win) => {
         try { return (await rpcIn(win, "fs.stat", { path })).exists === true; } catch (_e) { return false; }
       }),

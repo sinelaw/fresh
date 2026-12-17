@@ -1219,3 +1219,30 @@ fn a_named_class_replaces_the_inherited_one() {
         );
     }
 }
+
+/// A host leaf described again in the same place with another id paints
+/// as the new one: the id is what the application's painter is asked to
+/// draw (a panel's picture, an embedded window), so a retained leaf that
+/// kept its first id would go on painting what the description no longer
+/// names.
+#[test]
+fn a_host_described_with_another_id_paints_as_that_id() {
+    let mut ui: Ui<()> = Ui::new();
+    let frame = |id: u64| {
+        col().children([
+            text("caption").h(Sizing::Cells(1)),
+            fresh_ui::host(id).h(Sizing::Cells(3)),
+        ])
+    };
+    let hosts = |spec: &fresh_ui::LayoutSpec| {
+        spec.items
+            .iter()
+            .filter_map(|i| match i.draw {
+                Draw::Host(h) => Some(h.0),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hosts(ui.frame(frame(7), FRAME)), vec![7]);
+    assert_eq!(hosts(ui.frame(frame(8), FRAME)), vec![8]);
+}

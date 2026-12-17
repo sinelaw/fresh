@@ -3916,6 +3916,25 @@ pub enum WidgetSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
+    /// A picture, by the handle `loadImageFile` or `captureProgramImage`
+    /// gave for it, drawn by the means the terminal has (kitty graphics,
+    /// sixel, or half blocks in any terminal and in the GUI and web
+    /// frontends), as pictures in buffers are.
+    ///
+    /// `rows` is the height the widget takes; the picture is drawn from
+    /// its top, centred across the width the parent gives it, and cropped
+    /// to the rectangle. A handle that names no picture (released, or not
+    /// loaded yet) leaves the rectangle blank, so a plugin can lay out the
+    /// space before its picture is ready. Not focusable, never a hit.
+    Image {
+        /// The picture's handle.
+        #[ts(type = "number")]
+        handle: u64,
+        /// Number of rows the widget occupies.
+        rows: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
     /// One row of static text — the hint under a field, a status line,
     /// a read-only summary. Not focusable, never a hit. `style` colours
     /// the text (a dim `fg`, italic); `label_width` indents it into a
@@ -4088,7 +4107,8 @@ impl WidgetSpec {
             | WidgetSpec::Toggle { key, .. }
             | WidgetSpec::Tree { key, .. }
             | WidgetSpec::Board { key, .. }
-            | WidgetSpec::WindowEmbed { key, .. } => key,
+            | WidgetSpec::WindowEmbed { key, .. }
+            | WidgetSpec::Image { key, .. } => key,
             #[allow(unreachable_patterns)]
             _ => &None,
         };
