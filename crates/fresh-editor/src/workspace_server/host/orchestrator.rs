@@ -1933,6 +1933,25 @@ impl Orchestrator {
                 let config = self.config_for(&viewed.ws.root);
                 json!(crate::workspace_server::host::images::load(&config, r)?)
             }
+            // A page a plugin lays out: its text shaped, and its PDF or
+            // picture made, in the server's fonts (`typesetMeasure`,
+            // `typesetRender`).
+            msg::TypesetMeasure::OP => {
+                self.known(client)?;
+                let r: msg::TypesetMeasure = args(op, m)?;
+                crate::workspace_server::host::typeset::call(
+                    crate::workspace_server::host::typeset::Op::Measure,
+                    r.request,
+                )?
+            }
+            msg::TypesetRender::OP => {
+                self.known(client)?;
+                let r: msg::TypesetRender = args(op, m)?;
+                crate::workspace_server::host::typeset::call(
+                    crate::workspace_server::host::typeset::Op::Render,
+                    r.request,
+                )?
+            }
             // The plugins' window state, kept with the client's workspace
             // in its file, where the editor's windows keep theirs.
             msg::WindowStateGet::OP => {

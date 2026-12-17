@@ -41,5 +41,6 @@ pub mod settings_ui;
 pub mod skins;
 pub mod terminal;
 pub mod themes;
+pub mod typeset;
 pub mod view_state;
 pub mod workspace;

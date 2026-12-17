@@ -1003,13 +1003,13 @@ export function imageSourcePath(src: string): string | null {
 /** A link target as an attribute: `javascript:` and the like are dropped,
  * however written: a browser reads a scheme with tabs and line breaks
  * taken out of it (`java\tscript:`). */
-function safeHref(href: string): string {
+export function safeHref(href: string): string {
   const scheme = href.replace(/[\t\n\r]/g, "").trimStart();
   return /^(?:javascript|vbscript|data(?!:image\/)):/i.test(scheme) ? "#" : href;
 }
 
 /** A heading's anchor, as GitHub makes one. */
-function slug(text: string, used: Map<string, number>): string {
+export function slug(text: string, used: Map<string, number>): string {
   const base = text.toLowerCase().trim().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-") || "section";
   const n = used.get(base) ?? 0;
   used.set(base, n + 1);
@@ -1447,8 +1447,8 @@ ${body}
 `;
 }
 
-const TEXT_FONTS = `-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif`;
-const CODE_FONTS = `ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace`;
+export const TEXT_FONTS = `-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif`;
+export const CODE_FONTS = `ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace`;
 
 /** The design a page is set in, by its style's name. */
 function designName(style: PageOptions["style"]): string {
@@ -1489,7 +1489,15 @@ export function printSize(size: number, columns: number): number {
   return Math.min(size, Math.floor(PRINT_WIDTH_PX / (columns * MONO_ADVANCE) * 10) / 10);
 }
 
-function pageStyle(opts: PageOptions, size: number, columns: number): string {
+/** A page's colors, as six hex digits each: its ink, paper and links
+ * (`colors`, else the style's own), and what is mixed of ink and paper —
+ * muted text, rules, code's shades — and the terminal style's headings by
+ * level. The HTML page and the typeset one share them. */
+export type PagePalette = {
+  fg: string; bg: string; link: string; muted: string; line: string; shade: string; shade2: string; headings: string[];
+};
+
+export function pagePalette(opts: PageOptions): PagePalette {
   const c: NonNullable<PageOptions["colors"]> = opts.colors ??
     (opts.style === "terminal" ? { fg: "1F2328", bg: "FFFFFF", link: "0969DA" } : designFor(opts.style ?? "article").paper);
   const rgb = (v: string, d: number) => {
@@ -1498,11 +1506,22 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
   };
   const fg = rgb(c.fg, 0x1f2328);
   const bg = rgb(c.bg, 0xffffff);
-  const css = (v: number[]) => "#" + v.map((x) => Math.round(x).toString(16).padStart(2, "0")).join("");
-  const mix = (p: number) => css(fg.map((x, k) => x * p + bg[k] * (1 - p)));
+  const hex = (v: number[]) => v.map((x) => Math.round(x).toString(16).padStart(2, "0")).join("").toUpperCase();
+  const mix = (p: number) => hex(fg.map((x, k) => x * p + bg[k] * (1 - p)));
   // Headings by level, as the compose view tells them apart: by color.
   const headings = (c.headings && c.headings.length >= 6 ? c.headings : ["CF222E", "8250DF", "953800", "953800", "0550AE", "0550AE"])
-    .map((h) => css(rgb(h, 0x1f2328)));
+    .map((h) => hex(rgb(h, 0x1f2328)));
+  return {
+    fg: hex(fg), bg: hex(bg), link: hex(rgb(c.link, 0x0969da)),
+    muted: mix(0.62), line: mix(0.22), shade: mix(0.045), shade2: mix(0.09), headings,
+  };
+}
+
+function pageStyle(opts: PageOptions, size: number, columns: number): string {
+  const ink = pagePalette(opts);
+  const css = (hex: string) => `#${hex.toLowerCase()}`;
+  const headings = ink.headings.map(css);
+  const bg = [0, 2, 4].map((i) => parseInt(ink.bg.slice(i, i + 2), 16));
   const fonts = opts.fonts ?? { text: "", code: "", size };
   const term = opts.style === "terminal";
   const design = designFor(opts.style ?? "article");
@@ -1511,8 +1530,8 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
   const text = term ? fontStack(fonts.text, TEXT_FONTS) : fontStack(fonts.text, design.text);
   const heading = fonts.text.trim() !== "" || design.heading === "" ? text : design.heading;
   const values: Record<string, string> = {
-    fg: css(fg), bg: css(bg), link: css(rgb(c.link, 0x0969da)),
-    muted: mix(0.62), line: mix(0.22), shade: mix(0.045), shade2: mix(0.09),
+    fg: css(ink.fg), bg: css(ink.bg), link: css(ink.link),
+    muted: css(ink.muted), line: css(ink.line), shade: css(ink.shade), shade2: css(ink.shade2),
     text, heading, code: fontStack(fonts.code, term ? CODE_FONTS : design.code),
     measure: design.measure, leading: String(design.leading), gap: design.gap,
     runningtitle: cssString(opts.meta?.title ?? opts.title),

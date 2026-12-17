@@ -5697,6 +5697,266 @@ type TsSyntaxRegion = {
 };
 ```
 
+### `TypesetFont`
+
+A font a run is set in, by its index: its name, and its ascent, descent
+(negative), capital and lower-case heights, in ems; and whether its
+glyphs are all as wide.
+
+```typescript
+type TypesetFont = {
+  name: string;
+  ascent: number;
+  descent: number;
+  capHeight: number;
+  xHeight: number;
+  monospace: boolean;
+};
+```
+
+### `TypesetImageSize`
+
+An image's size in pixels.
+
+```typescript
+type TypesetImageSize = {
+  width: number;
+  height: number;
+};
+```
+
+### `TypesetItem`
+
+Something drawn on a page.
+
+```typescript
+type TypesetItem = {
+  "t": "glyphs";
+  font: number;
+  size: number;
+  x: number;
+  y: number;
+  color: string;
+  text: string;
+  end?: number;
+  glyphs: Array<[number, number, number, number, number]>;
+} | {
+  "t": "rect";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color: string;
+} | {
+  "t": "image";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  image: number;
+} | {
+  "t": "link";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  href: string;
+} | {
+  "t": "anchor";
+  name: string;
+  y: number;
+};
+```
+
+### `TypesetMeasuredParagraph`
+
+A measured paragraph: whether it reads right to left, and its segments.
+
+```typescript
+type TypesetMeasuredParagraph = {
+  rtl: boolean;
+  segments: Array<TypesetSegment>;
+};
+```
+
+### `TypesetMeasureRequest`
+
+`typesetMeasure`'s request: the styles its paragraphs name, the
+paragraphs, and images whose size in pixels is wanted (`data:` URLs or
+files on this computer).
+
+```typescript
+type TypesetMeasureRequest = {
+  styles: Record<string, TypesetStyle>;
+  paragraphs: Array<TypesetParagraph>;
+  images?: Array<string>;
+};
+```
+
+### `TypesetMeasureResult`
+
+`typesetMeasure`'s answer: the paragraphs measured, every font a run
+names so far, and each image's size (`null`: it could not be read).
+
+```typescript
+type TypesetMeasureResult = {
+  paragraphs: Array<TypesetMeasuredParagraph>;
+  fonts: Array<TypesetFont>;
+  images: Array<TypesetImageSize | null>;
+};
+```
+
+### `TypesetOutlineEntry`
+
+An entry of the PDF's outline (its bookmarks): a heading's text, its
+level (1 the top), and where it is (a page, counted from 0, and `y`
+down it).
+
+```typescript
+type TypesetOutlineEntry = {
+  title: string;
+  level: number;
+  page: number;
+  y: number;
+};
+```
+
+### `TypesetPage`
+
+A page: its size, and what is drawn on it, in order.
+
+```typescript
+type TypesetPage = {
+  width: number;
+  height: number;
+  items: Array<TypesetItem>;
+};
+```
+
+### `TypesetParagraph`
+
+A paragraph to measure: its spans, its language (a two-letter code:
+which words hyphenate, and where), its direction (`"ltr"`, `"rtl"`, or
+`""` for its first strong letter's), and whether its words are
+hyphenated at all.
+
+```typescript
+type TypesetParagraph = {
+  spans: Array<TypesetSpan>;
+  lang?: string;
+  dir?: string;
+  hyphenate?: boolean;
+};
+```
+
+### `TypesetPreview`
+
+A picture of one page for the preview: page `page` (from 0), `width`
+pixels wide, written as a PNG to `path` on this computer.
+
+```typescript
+type TypesetPreview = {
+  page: number;
+  width: number;
+  path: string;
+};
+```
+
+### `TypesetRenderRequest`
+
+`typesetRender`'s request: the pages; whether to write them as a PDF;
+a picture of one; the PDF's title, author and language, and outline;
+and the images `image` items name, by index (`data:` URLs or files on
+this computer).
+
+```typescript
+type TypesetRenderRequest = {
+  pages: Array<TypesetPage>;
+  pdf?: boolean;
+  preview?: TypesetPreview;
+  title?: string;
+  author?: string;
+  lang?: string;
+  outline?: Array<TypesetOutlineEntry>;
+  images?: Array<string>;
+};
+```
+
+### `TypesetRenderResult`
+
+`typesetRender`'s answer: the PDF, base64 (with `pdf`), and the number
+of pages.
+
+```typescript
+type TypesetRenderResult = {
+  pdf?: string;
+  pages: number;
+};
+```
+
+### `TypesetRun`
+
+A shaped piece of a paragraph: one font, one direction level, one span
+(`span`, its index in the paragraph). `glyphs` are in the order they are
+drawn, left to right. `hyphen` is the hyphen's glyph in this font and its
+advance (ems).
+
+```typescript
+type TypesetRun = {
+  font: number;
+  span: number;
+  level: number;
+  text: string;
+  glyphs: Array<[number, number, number, number, number]>;
+  hyphen: [number, number];
+};
+```
+
+### `TypesetSegment`
+
+What lies between two places a line may break: its runs, the white space
+after it (its advance in ems of the last run's font, 0 for none, and its
+direction level), where it may be hyphenated (a run's index and a byte in
+that run's text), and whether a line must break after it.
+
+```typescript
+type TypesetSegment = {
+  runs: Array<TypesetRun>;
+  space: number;
+  spaceLevel: number;
+  hyphens: Array<[number, number]>;
+  hard: boolean;
+};
+```
+
+### `TypesetSpan`
+
+Text in one of the request's styles.
+
+```typescript
+type TypesetSpan = {
+  text: string;
+  style: string;
+};
+```
+
+### `TypesetStyle`
+
+A face a paragraph's text is set in: the first of `families` that is
+installed, at `weight` (400 regular, 700 bold) and slant; characters it
+has no glyph for in the next family that has, then in any installed
+font that has. `features` are OpenType features on for it, by tag
+(`"smcp"` for small capitals).
+
+```typescript
+type TypesetStyle = {
+  families: Array<string>;
+  weight?: number;
+  italic?: boolean;
+  features?: Array<string>;
+};
+```
+
 ### `ViewportInfo`
 
 Information about the viewport

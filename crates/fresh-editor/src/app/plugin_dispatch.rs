@@ -2361,6 +2361,20 @@ impl Editor {
                 self.handle_compare_buffers(left_id, right_id, callback_id);
             }
 
+            PluginCommand::TypesetMeasure {
+                request,
+                callback_id,
+            } => {
+                self.handle_typeset(super::typeset::TypesetCall::Measure, request, callback_id);
+            }
+
+            PluginCommand::TypesetRender {
+                request,
+                callback_id,
+            } => {
+                self.handle_typeset(super::typeset::TypesetCall::Render, request, callback_id);
+            }
+
             PluginCommand::ReplaceRange {
                 buffer_id,
                 start,

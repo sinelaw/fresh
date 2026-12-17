@@ -20,8 +20,9 @@ import { createTypstDialect } from "./markdown_compose/typst.ts";
 import {
   type Block, type Drawing, type DrawRequest, drawRequests, type FrontMatter, frontMatter, type Listing,
   type ListingSpan, ansiListing, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
-  printable, readingOrder, renderHtml,
+  type PageOptions, printable, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
+import { typesetPdf, typesetPreview, typesetterAvailable } from "./markdown_compose/typeset_export.ts";
 import {
   type ExportOptions, type PreviewRoom, openExportDialog, registerExportDialog, showExportPreview, showExportProgress,
 } from "./markdown_compose/export_dialog.ts";
@@ -7756,10 +7757,16 @@ registerHandler("markdownSetComposeWidth", markdownSetComposeWidth);
 // the compose view, no tool runs until the folder is trusted: an untrusted
 // document's blocks are exported as written.
 //
-// A PDF is that page printed by a program that can: a Chromium-based browser
+// A PDF is the editor's own typesetting (`markdown_compose/typeset/`): the
+// same blocks laid out here, in the same five designs, and measured, shaped
+// and written to a PDF by the editor (`typesetMeasure`, `typesetRender`), so
+// no program is needed. It is printed from the HTML page instead when the
+// user asks for that: a program in `export_pdf_command`, or a sheet of their
+// own in `export_css` (only a browser reads one); and when the editor was
+// built without its typesetter. The program is then a Chromium-based browser
 // (Chrome, Chromium, Edge, Brave) run headless, WeasyPrint or wkhtmltopdf,
-// the first found; `export_pdf_command` names another. Scripts in the page
-// (the document's own HTML) are not run.
+// the first found, or the one `export_pdf_command` names. Scripts in the
+// page (the document's own HTML) are not run.
 
 /** The colors an exported drawing is made in on a light page: ink on paper. */
 const EXPORT_COLORS: InkColors = { fg: "000000", bg: "FFFFFF", mark: "000000" };
@@ -7780,20 +7787,33 @@ editor.defineConfigStringArray("export_pdf_command", {
   description:
     "The program that prints the exported page to a PDF, and its arguments: {html} is the page's file, " +
     "{url} its file:// URL, {pdf} the PDF to write, {dir} a directory the program may use. " +
-    "Empty: the first found of Chrome, Chromium, Edge or Brave (headless), WeasyPrint and wkhtmltopdf.",
+    "Empty: the editor typesets the PDF itself; with export_css set, the first found of Chrome, Chromium, " +
+    "Edge or Brave (headless), WeasyPrint and wkhtmltopdf prints it.",
 });
 
 editor.defineConfigString("export_css", {
   default: "",
   description:
     "A CSS file of your own, added after the exported page's style: only what you change, " +
-    "e.g. a typeface or the headings' color. A relative path is from the document's folder.",
+    "e.g. a typeface or the headings' color. A relative path is from the document's folder. " +
+    "A PDF is then printed by a browser, which reads the sheet.",
 });
+
+/** The name the setting `export_css` gives, or "". */
+function exportCssName(): string {
+  const cfg = settingMap(editor.getPluginConfig()) as Record<string, unknown>;
+  return typeof cfg.export_css === "string" ? cfg.export_css.trim() : "";
+}
+
+/** Whether the user names a style sheet of their own (only a browser reads
+ * it, so a PDF is printed). */
+function exportCssSet(): boolean {
+  return exportCssName() !== "";
+}
 
 /** The user's own sheet (`export_css`), or undefined. */
 async function exportCss(bufferId: number): Promise<string | undefined> {
-  const cfg = settingMap(editor.getPluginConfig()) as Record<string, unknown>;
-  const name = typeof cfg.export_css === "string" ? cfg.export_css.trim() : "";
+  const name = exportCssName();
   if (name === "") return undefined;
   const doc = editor.getBufferPath(bufferId);
   const path = editor.pathIsAbsolute(name) ? name : editor.pathJoin(doc ? editor.pathDirname(doc) : editor.getCwd(), name);
@@ -8075,14 +8095,15 @@ function forgetFailedExportDrawings(): void {
 
 editor.on("config_changed", () => exportDrawings.clear());
 
-/** The page `options` make of `bufferId`'s document: its HTML, and how
+/** The page `options` make of `bufferId`'s document: its blocks and how
+ * to set them (as HTML, `renderHtml`, or typeset, `typesetPdf`), and how
  * many drawings it wanted and got. `allImages`: put every image in it
  * (a preview, read from a folder of its own, has no other way to show them).
  * `progress` hears of each drawing made. */
 async function buildPage(
   bufferId: number, options: ExportOptions, allImages: boolean,
   progress?: (done: number, total: number) => void,
-): Promise<{ html: string; wanted: number; drawn: number }> {
+): Promise<{ blocks: Block[]; page: PageOptions; wanted: number; drawn: number }> {
   const theme = options.colors === "theme";
   const ink: InkColors = theme ? themeColors() : EXPORT_COLORS;
   // A file that isn't Markdown is exported as a listing: its text as
@@ -8123,7 +8144,7 @@ async function buildPage(
   const order = listing
     ? { dir: "ltr" as const, joined: false, lang: undefined }
     : readingOrder(text, meta, editor.getCurrentLocale());
-  const html = renderHtml(blocks, {
+  const page: PageOptions = {
     title: meta.title ?? title, drawings, images, meta,
     lang: order.lang, dir: order.dir, joined: order.joined,
     extraCss: await exportCss(bufferId),
@@ -8131,8 +8152,31 @@ async function buildPage(
     style: options.style,
     fonts: { text: options.textFont, code: options.codeFont, size: options.fontSize },
     columns: activeComposeWidth() ?? FALLBACK_PAGE_WIDTH,
-  });
-  return { html, wanted: wanted.length, drawn: drawings.size };
+  };
+  return { blocks, page, wanted: wanted.length, drawn: drawings.size };
+}
+
+/** Whether a PDF is the editor's own typesetting: unless the user asked
+ * for a program of their own to print it, or a sheet of their own only a
+ * browser reads. */
+function typesetsPdf(page: PageOptions): boolean {
+  return typesetterAvailable() && pdfCommand() === null && !page.extraCss;
+}
+
+/** The PDF of `built` written to `out`: typeset, else printed by a
+ * browser; null when it is, else why not. */
+async function writePdf(built: { blocks: Block[]; page: PageOptions }, out: string, stopper?: Stopper): Promise<string | null> {
+  if (typesetsPdf(built.page)) {
+    const failed = await typesetPdf(built.blocks, built.page, out);
+    if (failed === null || typesetterAvailable()) return failed;
+  }
+  const failed = await printPdf(renderHtml(built.blocks, built.page), out, stopper);
+  // No browser to print with: the editor's own typesetting, without the
+  // user's sheet.
+  if (failed !== null && failed !== "stopped" && typesetterAvailable() && !(stopper?.stopped)) {
+    return (await typesetPdf(built.blocks, built.page, out)) === null ? null : failed;
+  }
+  return failed;
 }
 
 /** Past this many bytes a listing is exported without its syntax's colors
@@ -8256,6 +8300,8 @@ function fontFamilies(mono: boolean): Promise<string[]> {
 const PREVIEW_SETTLE_MS = 350;
 /** The preview page's width, in CSS pixels, for an HTML page's screen. */
 const PREVIEW_PAGE_PX = 1000;
+/** A PDF page's width in the preview, in pixels. */
+const PREVIEW_PDF_PX = 900;
 
 type ExportPreview = {
   /** The document previewed. */
@@ -8301,11 +8347,15 @@ async function chromeScreenshot(page: string, png: string, height: number, dir: 
   return false;
 }
 
-/** A PDF's first page, as pdftocairo draws it, to `<dir>/page.png`; null,
- * or why not. */
-async function pdfFirstPage(html: string, dir: string, stopper?: Stopper): Promise<string | null> {
+/** A PDF's first page, as the typesetter draws it, or as pdftocairo draws
+ * the PDF a browser prints, to `<dir>/page.png`; null, or why not. */
+async function pdfFirstPage(built: { blocks: Block[]; page: PageOptions }, dir: string, stopper?: Stopper): Promise<string | null> {
+  if (typesetsPdf(built.page)) {
+    const failed = await typesetPreview(built.blocks, built.page, editor.pathJoin(dir, "page.png"), PREVIEW_PDF_PX);
+    if (failed === null || typesetterAvailable()) return failed;
+  }
   const pdf = editor.pathJoin(dir, "page.pdf");
-  const failed = await printPdf(html, pdf, stopper);
+  const failed = await writePdf(built, pdf, stopper);
   if (failed !== null) return failed;
   const args = ["-png", "-singlefile", "-f", "1", "-l", "1", "-r", "110", "page.pdf", "page"];
   const ok = await runQuietly("pdftocairo", args, dir, stopper);
@@ -8333,16 +8383,16 @@ async function drawPreview(pv: ExportPreview, options: ExportOptions, room: Prev
   }
   const html = editor.pathJoin(dir, "page.html");
   const png = editor.pathJoin(dir, "page.png");
-  await editor.replaceFile(editor.localPath(html), printable(page.html));
+  await editor.replaceFile(editor.localPath(html), printable(renderHtml(page.blocks, page.page)));
   // The room's shape, in CSS pixels: a cell is about twice as tall as wide.
   const height = Math.round(PREVIEW_PAGE_PX * (room.rows * 2.1) / room.cols);
   let reason: string | null = null;
   let drawn = false;
   if (options.format === "html") {
     drawn = await chromeScreenshot(html, png, height, dir, stopper);
-    if (!drawn) reason = await pdfFirstPage(page.html, dir, stopper);
+    if (!drawn) reason = await pdfFirstPage(page, dir, stopper);
   } else {
-    reason = await pdfFirstPage(page.html, dir, stopper);
+    reason = await pdfFirstPage(page, dir, stopper);
     if (reason !== null) drawn = await chromeScreenshot(html, png, height, dir, stopper);
   }
   if (!current()) {
@@ -8443,6 +8493,7 @@ async function markdownExport(): Promise<void> {
     hasDrawn: markdown && exportWanted(parseMarkdown(text)).length > 0,
     listing: !markdown,
     local: filesAreLocal(),
+    printed: !typesetterAvailable() || pdfCommand() !== null || exportCssSet(),
     fonts: (mono) => fontFamilies(mono),
     preview: (options, room) => schedulePreview(options, room),
     run: (options) => void exportDocument(bufferId, options),
@@ -8466,13 +8517,13 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
       if (total > 0) editor.setStatus(editor.t("status.export_drawing", { done: String(done), total: String(total) }));
     });
     if (options.format === "html") {
-      if (!(await editor.replaceFile(out, page.html))) {
+      if (!(await editor.replaceFile(out, renderHtml(page.blocks, page.page)))) {
         editor.setStatus(editor.t("status.export_failed", { reason: `cannot write ${out}` }));
         return;
       }
     } else {
       editor.setStatus(editor.t("status.export_printing"));
-      const failed = await printPdf(page.html, out);
+      const failed = await writePdf(page, out);
       if (failed !== null) {
         editor.setStatus(editor.t("status.export_failed", { reason: failed }));
         return;
@@ -8480,7 +8531,7 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
     }
     const asWritten = page.wanted - page.drawn;
     editor.setStatus(
-      options.format === "pdf" && pdfCommandHeld()
+      options.format === "pdf" && pdfCommandHeld() && !typesetsPdf(page.page)
         ? editor.t("status.exported_pdf_command_untrusted", { path: out })
         : asWritten > 0 && options.draw && !toolsMayRun()
         ? editor.t("status.exported_untrusted", { path: out })

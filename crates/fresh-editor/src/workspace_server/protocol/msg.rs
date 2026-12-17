@@ -2266,6 +2266,24 @@ pub struct ImageLoad {
     pub cell: [u16; 2],
 }
 
+/// Text for a page a plugin lays out, shaped in the server's fonts (a
+/// plugin's `typesetMeasure`): `request` is a `TypesetMeasureRequest`, the
+/// reply a `TypesetMeasureResult`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TypesetMeasure {
+    #[ts(type = "unknown")]
+    pub request: Value,
+}
+
+/// Laid-out pages written as a PDF, or one drawn as a PNG on the server's
+/// computer (a plugin's `typesetRender`): `request` is a
+/// `TypesetRenderRequest`, the reply a `TypesetRenderResult`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TypesetRender {
+    #[ts(type = "unknown")]
+    pub request: Value,
+}
+
 /// What a program drew: the cells it takes, and the picture of them, a PNG
 /// of `width` × `height` pixels (the cells at the cell size asked).
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -2571,6 +2589,8 @@ requests! {
     ProcRun = "proc.run" -> PipeOpened, runs;
     ImageCapture = "image.capture" -> CapturedPicture;
     ImageLoad = "image.load" -> CapturedPicture;
+    TypesetMeasure = "typeset.measure" -> Value;
+    TypesetRender = "typeset.render" -> Value;
     TermAttach = "term.attach" -> Value;
 
     // language servers

@@ -714,6 +714,48 @@ Rejects when either buffer is binary or in large-file mode.
 compareBuffers(leftId: number, rightId: number): Promise<CompareResult>;
 ```
 
+### `typesetMeasure`
+
+Shape paragraphs of styled text in this computer's fonts, for a page
+the plugin lays out itself (async): each paragraph cut where its
+lines may break, each piece shaped into glyphs (in the first of its
+style's families that has them, else another installed font that
+has), with the white space after it, its direction level, and where
+its words may be hyphenated. The paragraph's runs name their fonts
+by index into `fonts`, which `typesetRender` draws with; with
+`images`, their sizes in pixels too.
+
+The fonts are listed on the first call, off the editor's thread.
+Rejects in a build without the typesetter (the `pdf-export`
+feature).
+
+```typescript
+typesetMeasure(request: TypesetMeasureRequest): Promise<TypesetMeasureResult>;
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `request` | The styles, paragraphs and images to measure |
+
+### `typesetRender`
+
+Write pages laid out with `typesetMeasure`'s runs (async): as a PDF,
+returned base64 (with `pdf`), its fonts embedded with only the glyphs
+used, its text copying out as it reads, its links, outline, title and
+language; and with `preview`, one page drawn as a PNG to a file on
+this computer, from the same items, for a preview.
+
+Rejects in a build without the typesetter (the `pdf-export`
+feature), or when a page names no font `typesetMeasure` gave.
+
+```typescript
+typesetRender(request: TypesetRenderRequest): Promise<TypesetRenderResult>;
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `request` | The pages, and what to make of them |
+
 ### `replaceRange`
 
 Replace the bytes `start..end` of a buffer with `text`, as one edit

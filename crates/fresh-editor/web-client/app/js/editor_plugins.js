@@ -2892,6 +2892,12 @@ export class EditorPlugins {
             return { handle, cols: r.cols, rows: r.rows };
           });
       },
+      // A page a plugin lays out, measured and written in the server's
+      // fonts, as the editor does it in its own (`typeset.measure`,
+      // `typeset.render`); a preview's picture is written on the server's
+      // computer, where `loadImageFile` reads it.
+      typesetMeasure: (request) => rpcIn(windowOf(ed), "typeset.measure", { request }),
+      typesetRender: (request) => rpcIn(windowOf(ed), "typeset.render", { request }),
       // As the editor shows one: blank virtual lines under the line at
       // `position` (one fewer when it covers the line's own row, at least
       // one), first among the line's lines below, and the picture over

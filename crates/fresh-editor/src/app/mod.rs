@@ -108,6 +108,7 @@ mod shell_command;
 pub(crate) mod shell_host;
 pub(crate) mod shell_style;
 pub(crate) mod sidebar;
+mod typeset;
 use fresh_core::smart_home;
 mod split_actions;
 mod stdin_stream;

@@ -1,0 +1,114 @@
+/**
+ * A Markdown paragraph's inline content as spans to measure: emphasis as
+ * the face's italic and bold, code in the code face, links in the link's
+ * color, and pictures (images, formulas a program drew) as objects in the
+ * line.
+ */
+
+import { drawKey, plainText, safeHref, type Drawing, type Inline } from "../export.ts";
+import type { Spec } from "./design.ts";
+import { OBJECT, type Attrs, type Collector, type Look, type Span } from "./text.ts";
+
+/** What inline content is turned into spans with. */
+export type InlineContext = {
+  spec: Spec;
+  c: Collector;
+  drawings: Map<string, Drawing>;
+  images: Map<string, string>;
+  /** How large a drawing's CSS pixel is, in points. */
+  drawingScale: number;
+};
+
+/** A link's target as the PDF has it: a heading of the page (`#name`), or
+ * a URL with a scheme; anything else (a path beside the document) none. */
+export function linkTarget(href: string): string | undefined {
+  const h = safeHref(href.trim());
+  if (h.startsWith("#")) return h.length > 1 ? h : undefined;
+  return /^(?:https?|mailto|ftp|file|tel):/i.test(h) ? h : undefined;
+}
+
+/** `nodes` as spans, starting from `look`. */
+export function inlineSpans(nodes: Inline[], look: Look, ctx: InlineContext): Span[] {
+  const out: Span[] = [];
+  const s = ctx.spec;
+  // One `Attrs` a look, so pieces of one span are drawn as one.
+  const memo = new Map<string, Attrs>();
+  const attrsOf = (l: Attrs): Attrs => {
+    if (l.object) return l;
+    const key = JSON.stringify(l);
+    let a = memo.get(key);
+    if (!a) memo.set(key, (a = l));
+    return a;
+  };
+  const text = (v: string, l: Look) => out.push({ text: v, attrs: attrsOf(l) });
+  const code = (v: string, l: Look) => {
+    const cl: Look = { ...l, face: "code", weight: s.terminal ? l.weight : 400, italic: s.terminal ? l.italic : false,
+      size: l.size * s.inlineCode.size, smcp: false, upper: false, track: 0 };
+    if (s.inlineCode.back) cl.back = s.inlineCode.back;
+    text(v, cl);
+  };
+  const walk = (ns: Inline[], l: Look) => {
+    for (const n of ns) {
+      switch (n.t) {
+        case "text": text(n.v, l); break;
+        case "soft": text(" ", l); break;
+        case "br": text("\n", l); break;
+        case "html": {
+          // Raw HTML: its `<br>`s, and its text without the tags.
+          const v = n.v.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]*>/g, "");
+          if (v !== "") text(decodeEntities(v), l);
+          break;
+        }
+        case "code": code(n.v, l); break;
+        case "em": walk(n.c, { ...l, italic: !l.italic }); break;
+        case "strong": walk(n.c, { ...l, weight: Math.max(700, (l.weight ?? 400) + 300) }); break;
+        case "del": walk(n.c, { ...l, strike: true }); break;
+        case "link": {
+          const href = linkTarget(n.href);
+          walk(n.c, href ? { ...l, href, color: s.link.color, underline: s.link.underline ?? undefined } : l);
+          break;
+        }
+        case "img": {
+          const src = ctx.images.get(n.src);
+          if (src) {
+            out.push({ text: OBJECT, attrs: { ...l, object: { image: ctx.c.image(src), align: "bottom" } } });
+          } else if (n.alt !== "") {
+            text(`[${n.alt}]`, { ...l, color: s.ink.muted });
+          }
+          break;
+        }
+        case "math": {
+          const d = ctx.drawings.get(drawKey("math", n.v, !n.display));
+          if (d?.kind === "picture") {
+            const k = ctx.drawingScale;
+            out.push({ text: OBJECT, attrs: { ...l, object: { image: ctx.c.image(d.src), align: "middle",
+              w: d.width > 0 ? d.width * k : undefined, h: d.height > 0 ? d.height * k : undefined } } });
+          } else if (d?.kind === "text" && !d.text.includes("\n")) {
+            text(d.text, l);
+          } else {
+            code(n.v, l);
+          }
+          break;
+        }
+      }
+    }
+  };
+  walk(nodes, look);
+  return out;
+}
+
+/** `nodes` as one plain string (a heading's outline entry). */
+export function inlineText(nodes: Inline[]): string {
+  return plainText(nodes).replace(/\s+/g, " ").trim();
+}
+
+function decodeEntities(s: string): string {
+  const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: "\u00A0", mdash: "—", ndash: "–", hellip: "…" };
+  return s.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (m, e: string) => {
+    if (e[0] === "#") {
+      const n = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
+    }
+    return named[e.toLowerCase()] ?? m;
+  });
+}

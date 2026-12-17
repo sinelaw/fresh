@@ -88,6 +88,22 @@ fn get_type_decl(type_name: &str) -> Option<String> {
 
         // Process types
         "SpawnResult" => Some(decl_with_docs::<SpawnResult>(&cfg)),
+        "TypesetStyle" => Some(decl_with_docs::<fresh_core::typeset::TypesetStyle>(&cfg)),
+        "TypesetSpan" => Some(decl_with_docs::<fresh_core::typeset::TypesetSpan>(&cfg)),
+        "TypesetParagraph" => Some(decl_with_docs::<fresh_core::typeset::TypesetParagraph>(&cfg)),
+        "TypesetMeasureRequest" => Some(decl_with_docs::<fresh_core::typeset::TypesetMeasureRequest>(&cfg)),
+        "TypesetRun" => Some(decl_with_docs::<fresh_core::typeset::TypesetRun>(&cfg)),
+        "TypesetSegment" => Some(decl_with_docs::<fresh_core::typeset::TypesetSegment>(&cfg)),
+        "TypesetMeasuredParagraph" => Some(decl_with_docs::<fresh_core::typeset::TypesetMeasuredParagraph>(&cfg)),
+        "TypesetFont" => Some(decl_with_docs::<fresh_core::typeset::TypesetFont>(&cfg)),
+        "TypesetImageSize" => Some(decl_with_docs::<fresh_core::typeset::TypesetImageSize>(&cfg)),
+        "TypesetMeasureResult" => Some(decl_with_docs::<fresh_core::typeset::TypesetMeasureResult>(&cfg)),
+        "TypesetItem" => Some(decl_with_docs::<fresh_core::typeset::TypesetItem>(&cfg)),
+        "TypesetPage" => Some(decl_with_docs::<fresh_core::typeset::TypesetPage>(&cfg)),
+        "TypesetOutlineEntry" => Some(decl_with_docs::<fresh_core::typeset::TypesetOutlineEntry>(&cfg)),
+        "TypesetPreview" => Some(decl_with_docs::<fresh_core::typeset::TypesetPreview>(&cfg)),
+        "TypesetRenderRequest" => Some(decl_with_docs::<fresh_core::typeset::TypesetRenderRequest>(&cfg)),
+        "TypesetRenderResult" => Some(decl_with_docs::<fresh_core::typeset::TypesetRenderResult>(&cfg)),
         "BackgroundProcessResult" => Some(decl_with_docs::<BackgroundProcessResult>(&cfg)),
 
         // Grep/Replace types
@@ -405,6 +421,22 @@ const REMOTE_INDICATOR_STATE_DECL: &str = r#"type RemoteIndicatorStatePayload =
 /// These are types referenced inside option structs or other complex types
 /// that aren't directly in method signatures.
 const DEPENDENCY_TYPES: &[&str] = &[
+    "TypesetStyle",                    // typesetMeasure / typesetRender
+    "TypesetSpan",                     // typesetMeasure / typesetRender
+    "TypesetParagraph",                // typesetMeasure / typesetRender
+    "TypesetMeasureRequest",           // typesetMeasure / typesetRender
+    "TypesetRun",                      // typesetMeasure / typesetRender
+    "TypesetSegment",                  // typesetMeasure / typesetRender
+    "TypesetMeasuredParagraph",        // typesetMeasure / typesetRender
+    "TypesetFont",                     // typesetMeasure / typesetRender
+    "TypesetImageSize",                // typesetMeasure / typesetRender
+    "TypesetMeasureResult",            // typesetMeasure / typesetRender
+    "TypesetItem",                     // typesetMeasure / typesetRender
+    "TypesetPage",                     // typesetMeasure / typesetRender
+    "TypesetOutlineEntry",             // typesetMeasure / typesetRender
+    "TypesetPreview",                  // typesetMeasure / typesetRender
+    "TypesetRenderRequest",            // typesetMeasure / typesetRender
+    "TypesetRenderResult",             // typesetMeasure / typesetRender
     "WindowId",                        // A window's (and its workspace's) id, everywhere
     "TextPropertyEntry",               // Used in CreateVirtualBuffer*Options.entries
     "TsCompositeLayoutConfig",         // Used in createCompositeBuffer opts
@@ -1467,6 +1499,22 @@ mod tests {
             "CompareResult",
             "LayoutHints",
             "SpawnResult",
+            "TypesetStyle",
+            "TypesetSpan",
+            "TypesetParagraph",
+            "TypesetMeasureRequest",
+            "TypesetRun",
+            "TypesetSegment",
+            "TypesetMeasuredParagraph",
+            "TypesetFont",
+            "TypesetImageSize",
+            "TypesetMeasureResult",
+            "TypesetItem",
+            "TypesetPage",
+            "TypesetOutlineEntry",
+            "TypesetPreview",
+            "TypesetRenderRequest",
+            "TypesetRenderResult",
             "BackgroundProcessResult",
             "TerminalResult",
             "TerminalScreen",

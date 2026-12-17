@@ -1,0 +1,24 @@
+/**
+ * What preparing a document's blocks shares, and where each block is.
+ */
+
+import type { Block } from "../export.ts";
+import type { Prep } from "./env.ts";
+import type { InlineContext } from "./inline.ts";
+import type { Look } from "./text.ts";
+
+/** What preparing the document shares: the inline context, the page's
+ * language, the anchors made so far, and how blocks inside a block are
+ * prepared (`blocks.ts`'s `prepareBlocks`). */
+export type Doc = InlineContext & {
+  lang?: string;
+  anchors: Map<string, number>;
+  prepare: (blocks: Block[], ctx: Ctx) => Prep;
+};
+
+/** Where a block is: the look of the text around it, the block before it,
+ * whether it is in a tight list, the characters' width it has (the
+ * terminal style), whether it is at the top level, whether its
+ * paragraphs are set plain (ragged, not indented: a pull quote), and
+ * whether it is the document's first. */
+export type Ctx = { look: Look; prev: Block | null; tight: boolean; cols: number; top: boolean; plain?: boolean; first?: boolean };

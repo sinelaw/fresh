@@ -102,6 +102,202 @@ interface MouseClickHookArgs {
 */
 interface FreshPluginRegistry {}
 /**
+* A face a paragraph's text is set in: the first of `families` that is
+* installed, at `weight` (400 regular, 700 bold) and slant; characters it
+* has no glyph for in the next family that has, then in any installed
+* font that has. `features` are OpenType features on for it, by tag
+* (`"smcp"` for small capitals).
+*/
+type TypesetStyle = {
+	families: Array<string>;
+	weight?: number;
+	italic?: boolean;
+	features?: Array<string>;
+};
+/**
+* Text in one of the request's styles.
+*/
+type TypesetSpan = {
+	text: string;
+	style: string;
+};
+/**
+* A paragraph to measure: its spans, its language (a two-letter code:
+* which words hyphenate, and where), its direction (`"ltr"`, `"rtl"`, or
+* `""` for its first strong letter's), and whether its words are
+* hyphenated at all.
+*/
+type TypesetParagraph = {
+	spans: Array<TypesetSpan>;
+	lang?: string;
+	dir?: string;
+	hyphenate?: boolean;
+};
+/**
+* `typesetMeasure`'s request: the styles its paragraphs name, the
+* paragraphs, and images whose size in pixels is wanted (`data:` URLs or
+* files on this computer).
+*/
+type TypesetMeasureRequest = {
+	styles: Record<string, TypesetStyle>;
+	paragraphs: Array<TypesetParagraph>;
+	images?: Array<string>;
+};
+/**
+* A shaped piece of a paragraph: one font, one direction level, one span
+* (`span`, its index in the paragraph). `glyphs` are in the order they are
+* drawn, left to right. `hyphen` is the hyphen's glyph in this font and its
+* advance (ems).
+*/
+type TypesetRun = {
+	font: number;
+	span: number;
+	level: number;
+	text: string;
+	glyphs: Array<[number, number, number, number, number]>;
+	hyphen: [number, number];
+};
+/**
+* What lies between two places a line may break: its runs, the white space
+* after it (its advance in ems of the last run's font, 0 for none, and its
+* direction level), where it may be hyphenated (a run's index and a byte in
+* that run's text), and whether a line must break after it.
+*/
+type TypesetSegment = {
+	runs: Array<TypesetRun>;
+	space: number;
+	spaceLevel: number;
+	hyphens: Array<[number, number]>;
+	hard: boolean;
+};
+/**
+* A measured paragraph: whether it reads right to left, and its segments.
+*/
+type TypesetMeasuredParagraph = {
+	rtl: boolean;
+	segments: Array<TypesetSegment>;
+};
+/**
+* A font a run is set in, by its index: its name, and its ascent, descent
+* (negative), capital and lower-case heights, in ems; and whether its
+* glyphs are all as wide.
+*/
+type TypesetFont = {
+	name: string;
+	ascent: number;
+	descent: number;
+	capHeight: number;
+	xHeight: number;
+	monospace: boolean;
+};
+/**
+* An image's size in pixels.
+*/
+type TypesetImageSize = {
+	width: number;
+	height: number;
+};
+/**
+* `typesetMeasure`'s answer: the paragraphs measured, every font a run
+* names so far, and each image's size (`null`: it could not be read).
+*/
+type TypesetMeasureResult = {
+	paragraphs: Array<TypesetMeasuredParagraph>;
+	fonts: Array<TypesetFont>;
+	images: Array<TypesetImageSize | null>;
+};
+/**
+* Something drawn on a page.
+*/
+type TypesetItem = {
+	"t": "glyphs";
+	font: number;
+	size: number;
+	x: number;
+	y: number;
+	color: string;
+	text: string;
+	end?: number;
+	glyphs: Array<[number, number, number, number, number]>;
+} | {
+	"t": "rect";
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	color: string;
+} | {
+	"t": "image";
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	image: number;
+} | {
+	"t": "link";
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	href: string;
+} | {
+	"t": "anchor";
+	name: string;
+	y: number;
+};
+/**
+* A page: its size, and what is drawn on it, in order.
+*/
+type TypesetPage = {
+	width: number;
+	height: number;
+	items: Array<TypesetItem>;
+};
+/**
+* An entry of the PDF's outline (its bookmarks): a heading's text, its
+* level (1 the top), and where it is (a page, counted from 0, and `y`
+* down it).
+*/
+type TypesetOutlineEntry = {
+	title: string;
+	level: number;
+	page: number;
+	y: number;
+};
+/**
+* A picture of one page for the preview: page `page` (from 0), `width`
+* pixels wide, written as a PNG to `path` on this computer.
+*/
+type TypesetPreview = {
+	page: number;
+	width: number;
+	path: string;
+};
+/**
+* `typesetRender`'s request: the pages; whether to write them as a PDF;
+* a picture of one; the PDF's title, author and language, and outline;
+* and the images `image` items name, by index (`data:` URLs or files on
+* this computer).
+*/
+type TypesetRenderRequest = {
+	pages: Array<TypesetPage>;
+	pdf?: boolean;
+	preview?: TypesetPreview;
+	title?: string;
+	author?: string;
+	lang?: string;
+	outline?: Array<TypesetOutlineEntry>;
+	images?: Array<string>;
+};
+/**
+* `typesetRender`'s answer: the PDF, base64 (with `pdf`), and the number
+* of pages.
+*/
+type TypesetRenderResult = {
+	pdf?: string;
+	pages: number;
+};
+/**
 * A window's id: the durable identity (`ws-…`) of its workspace — a
 * project-rooted unit of editor state (file tree, language servers,
 * splits, buffers) the user switches between as a whole. It is unique
@@ -9799,6 +9995,36 @@ interface EditorAPI {
 	* Rejects when either buffer is binary or in large-file mode.
 	*/
 	compareBuffers(leftId: number, rightId: number): Promise<CompareResult>;
+	/**
+	* Shape paragraphs of styled text in this computer's fonts, for a page
+	* the plugin lays out itself (async): each paragraph cut where its
+	* lines may break, each piece shaped into glyphs (in the first of its
+	* style's families that has them, else another installed font that
+	* has), with the white space after it, its direction level, and where
+	* its words may be hyphenated. The paragraph's runs name their fonts
+	* by index into `fonts`, which `typesetRender` draws with; with
+	* `images`, their sizes in pixels too.
+	* 
+	* The fonts are listed on the first call, off the editor's thread.
+	* Rejects in a build without the typesetter (the `pdf-export`
+	* feature).
+	* 
+	* @param request - The styles, paragraphs and images to measure
+	*/
+	typesetMeasure(request: TypesetMeasureRequest): Promise<TypesetMeasureResult>;
+	/**
+	* Write pages laid out with `typesetMeasure`'s runs (async): as a PDF,
+	* returned base64 (with `pdf`), its fonts embedded with only the glyphs
+	* used, its text copying out as it reads, its links, outline, title and
+	* language; and with `preview`, one page drawn as a PNG to a file on
+	* this computer, from the same items, for a preview.
+	* 
+	* Rejects in a build without the typesetter (the `pdf-export`
+	* feature), or when a page names no font `typesetMeasure` gave.
+	* 
+	* @param request - The pages, and what to make of them
+	*/
+	typesetRender(request: TypesetRenderRequest): Promise<TypesetRenderResult>;
 	/**
 	* Replace the bytes `start..end` of a buffer with `text`, as one edit
 	* and one undo step (async). Resolves `true` once applied; `false`,

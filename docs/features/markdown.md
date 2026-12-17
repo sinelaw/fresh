@@ -288,7 +288,7 @@ A picture's pixels are drawn one for one at your terminal's cell size, so a draw
 
 | Option | What it does |
 |---|---|
-| Format | **HTML** writes one page, its styles and pictures inside it. **PDF** prints that page (see below). |
+| Format | **HTML** writes one page, its styles and pictures inside it. **PDF** writes the document typeset for printed pages (see below). |
 | Save to | The file to write. It starts as the document's own name with the format's extension. |
 | Style | Four typeset designs, or the terminal's layout (see [Export styles](#export-styles)). |
 | Text font, Code font (Font) | A font family installed on this computer (suggested as you type), or the style's own when left empty. The Terminal style uses one font. |
@@ -355,7 +355,14 @@ main { max-width: 30em; }
 
 A block is drawn for the page by its language's first tool that writes a picture or prints text, whatever your terminal can show: a tool that requires `pixels` is used too. A formula is drawn by the `latex` language's picture tools (TeX, by default), and failing those by the `math` language's tools. Display math (`$$ … $$`, `\[ … \]`) must close on its first line, or on a later line before a blank line. An opener that never closes is text, such as `\[TODO\]` at the start of a line or `$$100 a month`. Pictures are drawn in ink on paper, or in the theme's colours with **Editor theme**.
 
-A PDF is the page printed by the first of these programs found: Chrome, Chromium, Edge or Brave, run headless, then [WeasyPrint](https://weasyprint.org), then [wkhtmltopdf](https://wkhtmltopdf.org). While it is printed or previewed, the page loads nothing but its own pictures and pictures on the web. The document's own HTML can't run scripts, open frames or objects, redirect the page, or show local files.
+A PDF is typeset by the editor itself, with no other program: the same five styles, laid out for the printed page. Paragraphs are broken into lines the way TeX breaks them, justified and hyphenated in the styles that are, and a page never starts with a paragraph's last line or ends with its first. Headings stay with what follows them, Magazine's columns are balanced, and right-to-left pages are mirrored. Fonts come from the ones installed on this computer, as for the HTML page, with a fallback for any letter the font lacks. They are embedded in the PDF, which has the headings as bookmarks, its links, and the title and author from the front matter.
+
+A browser prints the PDF from the HTML page instead in these cases:
+- **`export_css`** is set: only a browser reads your style sheet.
+- **`export_pdf_command`** is set: it names the program.
+- **Fresh was built without its typesetter** (the `pdf-export` feature).
+
+The browser is then the first of these found: Chrome, Chromium, Edge or Brave, run headless, then [WeasyPrint](https://weasyprint.org), then [wkhtmltopdf](https://wkhtmltopdf.org). It is also used when the typesetter fails. While it prints or previews, the page loads nothing but its own pictures and pictures on the web. The document's own HTML can't run scripts, open frames or objects, redirect the page, or show local files.
 
 To use another program, give it as the `export_pdf_command` setting (in Settings under *Plugins → markdown_compose*), its arguments after it, with these placeholders: `{html}` the page's file, `{url}` its `file://` URL, `{pdf}` the PDF to write, and `{dir}` a directory the program may use. For example:
 
@@ -365,7 +372,7 @@ To use another program, give it as the `export_pdf_command` setting (in Settings
 
 `export_pdf_command` runs only in a folder you have [trusted](#trusted-folders-only). A folder's own settings (`.fresh/config.json`) can set it, and it can name any program. Until then, the PDF is printed by the programs listed above.
 
-The preview of a PDF is its first page, drawn with `pdftocairo` (from [Poppler](https://poppler.freedesktop.org)). The preview of an HTML page is its first screen, drawn by the same browsers; without one, it is the PDF's first page.
+The preview of a PDF is its first page. A typeset one is drawn by the editor. A printed one is drawn with `pdftocairo` (from [Poppler](https://poppler.freedesktop.org)). The preview of an HTML page is its first screen, drawn by the same browsers. Without one, it is the PDF's first page.
 
 ## Typst
 

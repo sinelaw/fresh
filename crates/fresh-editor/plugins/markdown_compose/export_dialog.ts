@@ -104,6 +104,9 @@ export type ExportDialogContext = {
   listing: boolean;
   /** The document's files are on this computer (a PDF can be made). */
   local: boolean;
+  /** A program prints the PDF (not the editor's own typesetting), so the
+   * dialog says which. */
+  printed: boolean;
   /** The font families this computer has (`mono`: fixed-width ones). */
   fonts(mono: boolean): Promise<string[]>;
   /** The choices changed (or the dialog opened): draw the preview, at most
@@ -327,8 +330,8 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   add(text({ value: s.path, label: t("export.path"), labelWidth: lw, fullWidth: true, elide: "head", key: "export-path" }));
   if (s.format === "pdf") {
     // Why there is no PDF stays; which program makes it can go.
-    if (s.ctx.local) note(t("export.pdf_note"), 2);
-    else note(t("export.pdf_remote"));
+    if (!s.ctx.local) note(t("export.pdf_remote"));
+    else if (s.ctx.printed) note(t("export.pdf_note"), 2);
   }
   gap();
   heading("export.section_page");

@@ -6908,6 +6908,24 @@ pub enum PluginCommand {
         callback_id: JsCallbackId,
     },
 
+    /// Shape paragraphs and tell where their lines may break, for a page the
+    /// plugin lays out (`typesetMeasure`). `request` is a
+    /// `TypesetMeasureRequest`; resolves with a `TypesetMeasureResult`.
+    TypesetMeasure {
+        #[ts(type = "unknown")]
+        request: JsonValue,
+        callback_id: JsCallbackId,
+    },
+
+    /// Write laid-out pages as a PDF, or draw one as a picture
+    /// (`typesetRender`). `request` is a `TypesetRenderRequest`; resolves
+    /// with a `TypesetRenderResult`.
+    TypesetRender {
+        #[ts(type = "unknown")]
+        request: JsonValue,
+        callback_id: JsCallbackId,
+    },
+
     /// Close a machine opened by `openMachine`. Idempotent. `callback_id` is
     /// `None` when the runtime closes handles an unloaded plugin left behind.
     CloseMachine {
