@@ -136,7 +136,7 @@ eq(frontMatter("---\ntitle: \"A: B\"\nauthor:\n  - Ann\n  - name: Bo\ndate: 2026
 eq(frontMatter("---\nauthors: [Ann, Bo]\n---"), { author: "Ann, Bo" }, "front matter: a list of authors");
 eq(frontMatter("# no front matter"), {}, "no front matter");
 eq(parseMarkdown("---\ntitle: T\n---\nbody").length, 1, "front matter is not the document's text");
-for (const style of ["book", "article", "modern", "magazine", "document"] as const) {
+for (const style of ["book", "article", "modern", "magazine", "document", "terminal"] as const) {
   const page = renderHtml(parseMarkdown("# H\n\ntext"), {
     title: "t", drawings: new Map(), images: new Map(), style, lang: "en",
     meta: { title: "My \"Title\"", author: "Ann" }, extraCss: "h1 { color: var(--mine); }",
@@ -147,6 +147,8 @@ for (const style of ["book", "article", "modern", "magazine", "document"] as con
   has(page, `<p class="author">Ann</p>`, `${style}: the author`);
   has(page, "/* export_css */\nh1 { color: var(--mine); }", `${style}: the user's sheet last, as written`);
 }
+has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "terminal", columns: 20, meta: { title: "T" } }),
+  `<h1 class="title">T</h1>\n<div class="rule">${"─".repeat(18)}</div>\n</header>`, "the terminal style's title block, ruled off");
 has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "book" }), `<body class="book">`, "a book's page");
 {
   const page = renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "magazine" });

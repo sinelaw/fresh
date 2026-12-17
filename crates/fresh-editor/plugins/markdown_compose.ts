@@ -23,7 +23,7 @@ import {
   printable, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
 import {
-  type ExportOptions, type PreviewRoom, openExportDialog, registerExportDialog, showExportPreview,
+  type ExportOptions, type PreviewRoom, openExportDialog, registerExportDialog, showExportPreview, showExportProgress,
 } from "./markdown_compose/export_dialog.ts";
 import type {
   Dialect, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine, TextRange,
@@ -8317,7 +8317,7 @@ async function drawPreview(pv: ExportPreview, options: ExportOptions, room: Prev
   const current = () => exportPreview === pv && pv.gen === gen;
   const page = await buildPage(pv.docBufferId, options, true, (done, total) => {
     if (current() && total > 0 && done < total) {
-      showExportPreview({ message: editor.t("status.export_drawing", { done: String(done), total: String(total) }) });
+      showExportProgress(editor.t("status.export_drawing", { done: String(done), total: String(total) }));
     }
   });
   if (!current()) return;

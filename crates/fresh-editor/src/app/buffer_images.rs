@@ -321,8 +321,11 @@ impl Editor {
 
 impl Editor {
     /// Paint the picture `handle` names into `rect`, a panel's `Image`
-    /// widget: from the rectangle's top, centred across it, cropped to it.
-    /// A handle that names no picture leaves the rectangle as it is.
+    /// widget: from the rectangle's top-left. A picture of one placement
+    /// wider than the rectangle is drawn narrower, so all of it shows (it
+    /// was laid out for room the panel may not quite give it); one a
+    /// program drew is cropped. A handle that names no picture leaves the
+    /// rectangle as it is.
     pub(crate) fn paint_panel_image(
         &self,
         handle: u64,
@@ -340,7 +343,10 @@ impl Editor {
         // At the leaf's left edge, which is where the panel's text starts
         // (the leaf keeps the focus-marker gutter): a picture centred in
         // its leaf started right of the heading above it, or left of it.
-        let draws: Vec<_> = image.draws.to_vec();
+        let draws: Vec<_> = match &image.draws[..] {
+            [one] if !image.by_program => vec![one.narrowed(rect.width)],
+            all => all.to_vec(),
+        };
         if draws.is_empty() {
             return;
         }

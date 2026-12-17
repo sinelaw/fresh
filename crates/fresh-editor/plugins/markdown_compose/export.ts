@@ -1416,11 +1416,14 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
   };
 
   const meta = opts.meta ?? {};
-  const titleBlock = !term && meta.title
+  // The front matter's title, subtitle, author and date; in the terminal
+  // style as lines of its one size, ruled off from the text.
+  const titleBlock = meta.title
     ? `<header class="title-block">\n<h1 class="title"${dirOf(meta.title)}>${escapeHtml(meta.title)}</h1>\n` +
       (meta.subtitle ? `<p class="subtitle"${dirOf(meta.subtitle)}>${escapeHtml(meta.subtitle)}</p>\n` : "") +
       (meta.author ? `<p class="author"${dirOf(meta.author)}>${escapeHtml(meta.author)}</p>\n` : "") +
-      (meta.date ? `<p class="date">${escapeHtml(meta.date)}</p>\n` : "") + "</header>\n"
+      (meta.date ? `<p class="date">${escapeHtml(meta.date)}</p>\n` : "") +
+      (term ? `<div class="rule">${"─".repeat(Math.max(1, columns - 2))}</div>\n` : "") + "</header>\n"
     : "";
   const body = titleBlock + blocks.map((b) => block(b, false, columns)).join("\n");
   const lang = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/.test(opts.lang ?? "") ? opts.lang!.replace(/_/g, "-") : "";
@@ -1740,4 +1743,9 @@ ul > li.task::before { content: ""; } ul > li.task { padding-left: 0; }
 li > p, li > ul, li > ol, li > pre { margin: 0; } li > ul, li > ol { margin-top: 0; }
 figure.drawing { text-align: left; } .math.display { text-align: left; }
 table { border-collapse: collapse; }
+header.title-block { margin: 0 0 1.3em; }
+header.title-block h1, header.title-block p { margin: 0; }
+header.title-block .rule { margin: 0.65em 0 0; }
+header.title-block .subtitle { font-style: italic; }
+header.title-block .author, header.title-block .date { color: var(--muted); }
 @media print { body { font-size: var(--printsize); } main { width: var(--columns); } }`;

@@ -137,7 +137,7 @@ const GAP = 3;
 const GUTTER = 2;
 /** The least room, inside the frame, the form and the preview side by side
  * take; on a smaller screen the form has the dialog to itself. */
-const TWO_COLUMNS_MIN = { cols: 70, rows: 16 };
+const TWO_COLUMNS_MIN = { cols: 68, rows: 16 };
 /** Below this many rows inside the frame the buttons go without the blank
  * rows around them. */
 const ROOMY_ROWS = 26;
@@ -172,7 +172,9 @@ type Frame = {
 
 function frame(): Frame {
   const screen = editor.getScreenSize();
-  const cols = Math.floor(screen.width * WIDTH_PCT / 100) - 2;
+  // Inside the ring, less the two columns a dialog keeps on its right to
+  // mirror the focus-marker gutter on its left.
+  const cols = Math.floor(screen.width * WIDTH_PCT / 100) - 2 - GUTTER;
   const rows = Math.floor(screen.height * HEIGHT_PCT / 100) - 2;
   const twoColumns = cols >= TWO_COLUMNS_MIN.cols && rows >= TWO_COLUMNS_MIN.rows;
   const compactFooter = rows < ROOMY_ROWS;
@@ -223,6 +225,15 @@ export function showExportPreview(p: Preview): void {
   state.preview = p;
   render();
   releasePreview(old);
+}
+
+/** How far the drawing of the preview has got: shown only while there is no
+ * picture yet. A picture stays until the next one replaces it, so the
+ * preview never goes blank while it is drawn again. */
+export function showExportProgress(message: string): void {
+  if (!state || "handle" in state.preview) return;
+  state.preview = { message };
+  render();
 }
 
 function options(s: State): ExportOptions {
