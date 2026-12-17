@@ -321,7 +321,6 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   gap();
   heading("export.section_page");
   choice(STYLES.map((st) => t(`export.style_${st}`)), STYLES.indexOf(s.style), t("export.style"), "export-style");
-  note(t(`export.style_${s.style}_note`), 1);
   if (s.style !== "terminal") {
     add(text({
       value: s.textFont, label: t("export.text_font"), labelWidth: lw, fullWidth: true, combo: true,
