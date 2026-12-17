@@ -8369,11 +8369,7 @@ async function drawPreview(pv: ExportPreview, options: ExportOptions, room: Prev
   }
   if (pv.token) void editor.scratchDiscard(pv.token);
   pv.token = token;
-  showExportPreview({
-    handle: picture.handle, cols: picture.cols, rows: picture.rows,
-    // A browser's screen, or else the PDF's page.
-    caption: editor.t(drawn ? "export.preview_html" : "export.preview_pdf"),
-  });
+  showExportPreview({ handle: picture.handle, cols: picture.cols, rows: picture.rows });
 }
 
 /** The dialog's choices changed: the preview drawn again once they settle. */

@@ -119,7 +119,7 @@ export type ExportDialogContext = {
 export type PreviewRoom = { cols: number; rows: number };
 
 /** What the preview shows: the page's picture, or why there is none. */
-type Preview = { handle: number; cols: number; rows: number; caption: string } | { message: string };
+type Preview = { handle: number; cols: number; rows: number } | { message: string };
 
 type State = Kept & { path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview };
 
@@ -181,12 +181,12 @@ function frame(): Frame {
   const share = twoColumns ? Math.floor((cols - GAP - 2 * PAD) / 2) : cols - 2 * PAD;
   const formCols = share - 1;
   // The picture starts under its heading, past the gutter; above it the
-  // blank top row, its heading and caption; below it the footer and a row
-  // to spare.
+  // blank top row and its heading; below it the footer and a row to
+  // spare.
   const room = twoColumns
     ? {
       cols: Math.max(10, share - GUTTER),
-      rows: Math.max(4, rows - 1 - 2 - footerRows(compactFooter) - 1),
+      rows: Math.max(4, rows - 1 - 1 - footerRows(compactFooter) - 1),
     }
     : { cols: 0, rows: 0 };
   return { twoColumns, formCols, rows, compactFooter, room };
@@ -252,12 +252,13 @@ function section(title: string): WidgetSpec {
 
 function previewSpec(s: State): WidgetSpec {
   const p = s.preview;
-  // Blank rows under a message keep the dialog's shape while the page is
-  // drawn.
+  if ("handle" in p) return col(section(t("export.preview")), image(p.handle, s.room.rows));
+  // While there is no picture, why; and blank rows under it, so the dialog
+  // keeps its shape while the page is drawn.
   return col(
     section(t("export.preview")),
-    label("handle" in p ? p.caption : p.message, { style: NOTE_STYLE }),
-    image("handle" in p ? p.handle : 0, s.room.rows),
+    label(p.message, { style: NOTE_STYLE, wrap: true }),
+    image(0, Math.max(1, s.room.rows - 1)),
   );
 }
 
