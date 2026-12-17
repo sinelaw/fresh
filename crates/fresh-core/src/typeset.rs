@@ -84,29 +84,6 @@ pub struct TypesetMeasureRequest {
     #[serde(default)]
     #[ts(optional)]
     pub images: Option<Vec<String>>,
-    /// Also say which file each font is (the answer's `files`):
-    /// for a page that carries the fonts its text was set in.
-    #[serde(default)]
-    #[ts(optional)]
-    pub files: Option<bool>,
-}
-
-/// The file a font a run is set in comes from, for a page that embeds it:
-/// its path, its family, weight and slant, whether it is a variable font
-/// (one file for every weight), whether the file holds other faces too (a
-/// collection, which a page can't take), and whether its licence lets it be
-/// embedded whole (its `OS/2` embedding bits).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export, rename_all = "camelCase")]
-pub struct TypesetFontFile {
-    pub path: String,
-    pub family: String,
-    pub weight: u16,
-    pub italic: bool,
-    pub variable: bool,
-    pub collection: bool,
-    pub embeddable: bool,
 }
 
 /// A shaped piece of a paragraph: one font, one direction level, one span
@@ -153,13 +130,20 @@ pub struct TypesetMeasuredParagraph {
 }
 
 /// A font a run is set in, by its index: its name, and its ascent, descent
-/// (negative), capital and lower-case heights, in ems; and whether its
-/// glyphs are all as wide.
+/// (negative), capital and lower-case heights, in ems; whether its glyphs
+/// are all as wide; and the face it is (its family, the weight it is set
+/// at and whether it is italic), which an HTML page can ask for by name.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
 pub struct TypesetFont {
     pub name: String,
+    #[serde(default)]
+    pub family: String,
+    #[serde(default)]
+    pub weight: u16,
+    #[serde(default)]
+    pub italic: bool,
     pub ascent: f32,
     pub descent: f32,
     pub cap_height: f32,
@@ -185,11 +169,6 @@ pub struct TypesetMeasureResult {
     pub paragraphs: Vec<TypesetMeasuredParagraph>,
     pub fonts: Vec<TypesetFont>,
     pub images: Vec<Option<TypesetImageSize>>,
-    /// Each font's file, by the same index as `fonts`, when the request
-    /// asked (`files`); null for one not read from a file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub files: Option<Vec<Option<TypesetFontFile>>>,
 }
 
 /// Something drawn on a page.

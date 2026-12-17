@@ -3,11 +3,13 @@
  * `typeset/` and written by the editor's typesetter (`typesetMeasure`,
  * `typesetRender`); and the font families it can set a page in
  * (`typesetFonts`), for the dialog to offer; and the fonts an HTML page
- * carries, the ones the PDF would be set in.
+ * links to, the ones the PDF would be set in.
  */
 
 import type { Block, PageOptions } from "./export.ts";
-import { embedFonts, type EmbeddedFonts, fontsUsed } from "./font_embed.ts";
+import { fontsourceFamily } from "./font_download.ts";
+import { type FontLinks, fontsUsed, linkFonts } from "./font_links.ts";
+import { fontsourceId } from "./font_offer.ts";
 import { typesetDocument } from "./typeset/index.ts";
 
 const editor = getEditor();
@@ -28,20 +30,19 @@ export async function typesetPdf(blocks: Block[], opts: PageOptions, out: string
   }
 }
 
-/** The fonts the page of `blocks` is set in, as an HTML page carries them;
- * null when they can't be worked out. */
-export async function pageFonts(blocks: Block[], opts: PageOptions): Promise<EmbeddedFonts | null> {
+/** The fonts the page of `blocks` is set in, as an HTML page links to
+ * them on Fontsource's CDN; null when they can't be worked out. */
+export async function pageFontLinks(blocks: Block[], opts: PageOptions): Promise<FontLinks | null> {
   try {
     let used: ReturnType<typeof fontsUsed> = new Map();
     await typesetDocument(blocks, opts, async (r) => {
-      const res = await editor.typesetMeasure({ ...r, files: true });
+      const res = await editor.typesetMeasure(r);
       used = fontsUsed(r, res);
       return res;
     });
-    // The fonts are on this computer, wherever the document is.
-    return await embedFonts(used, async (path) => await editor.readFileBase64(editor.localPath(path)));
+    return await linkFonts(used, async (family) => (await fontsourceFamily(fontsourceId(family))).meta);
   } catch (e) {
-    editor.debug(`markdown_compose: export: no fonts for the page: ${reason(e)}`);
+    editor.debug(`markdown_compose: export: no font links for the page: ${reason(e)}`);
     return null;
   }
 }

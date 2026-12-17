@@ -79,7 +79,7 @@ async function fakeMeasure(req: TypesetMeasureRequest): Promise<TypesetMeasureRe
   });
   return {
     paragraphs,
-    fonts: [{ name: "Fake", ascent: 0.8, descent: -0.2, capHeight: 0.7, xHeight: 0.5, monospace: true }],
+    fonts: [{ name: "Fake", family: "Fake", weight: 400, italic: false, ascent: 0.8, descent: -0.2, capHeight: 0.7, xHeight: 0.5, monospace: true }],
     images: (req.images ?? []).map(() => ({ width: 200, height: 100 })),
   };
 }

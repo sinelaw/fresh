@@ -142,11 +142,6 @@ type TypesetMeasureRequest = {
 	styles: Record<string, TypesetStyle>;
 	paragraphs: Array<TypesetParagraph>;
 	images?: Array<string>;
-	/**
-	* Also say which file each font is (the answer's `files`):
-	* for a page that carries the fonts its text was set in.
-	*/
-	files?: boolean;
 };
 /**
 * A shaped piece of a paragraph: one font, one direction level, one span
@@ -184,11 +179,15 @@ type TypesetMeasuredParagraph = {
 };
 /**
 * A font a run is set in, by its index: its name, and its ascent, descent
-* (negative), capital and lower-case heights, in ems; and whether its
-* glyphs are all as wide.
+* (negative), capital and lower-case heights, in ems; whether its glyphs
+* are all as wide; and the face it is (its family, the weight it is set
+* at and whether it is italic), which an HTML page can ask for by name.
 */
 type TypesetFont = {
 	name: string;
+	family: string;
+	weight: number;
+	italic: boolean;
 	ascent: number;
 	descent: number;
 	capHeight: number;
@@ -203,22 +202,6 @@ type TypesetImageSize = {
 	height: number;
 };
 /**
-* The file a font a run is set in comes from, for a page that embeds it:
-* its path, its family, weight and slant, whether it is a variable font
-* (one file for every weight), whether the file holds other faces too (a
-* collection, which a page can't take), and whether its licence lets it be
-* embedded whole (its `OS/2` embedding bits).
-*/
-type TypesetFontFile = {
-	path: string;
-	family: string;
-	weight: number;
-	italic: boolean;
-	variable: boolean;
-	collection: boolean;
-	embeddable: boolean;
-};
-/**
 * `typesetMeasure`'s answer: the paragraphs measured, every font a run
 * names so far, and each image's size (`null`: it could not be read).
 */
@@ -226,11 +209,6 @@ type TypesetMeasureResult = {
 	paragraphs: Array<TypesetMeasuredParagraph>;
 	fonts: Array<TypesetFont>;
 	images: Array<TypesetImageSize | null>;
-	/**
-	* Each font's file, by the same index as `fonts`, when the request
-	* asked (`files`); null for one not read from a file.
-	*/
-	files?: Array<TypesetFontFile | null>;
 };
 /**
 * Something drawn on a page.

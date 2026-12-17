@@ -22,7 +22,7 @@ import {
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
-import { fontFamilies, installedFamilies, pageFonts, typesetPdf, typesetPreview } from "./markdown_compose/typeset_export.ts";
+import { fontFamilies, installedFamilies, pageFontLinks, typesetPdf, typesetPreview } from "./markdown_compose/typeset_export.ts";
 import { canDownloadFonts, downloadFont, fontOnFontsource } from "./markdown_compose/font_download.ts";
 import { FONTSOURCE_IDS, fontsToOffer, scriptsOf } from "./markdown_compose/font_offer.ts";
 import {
@@ -8274,9 +8274,9 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
       if (total > 0) editor.setStatus(editor.t("status.export_drawing", { done: String(done), total: String(total) }));
     });
     if (options.format === "html") {
-      // A page that carries its pictures carries its fonts too.
-      const fonts = options.embedImages ? await pageFonts(page.blocks, page.page) : null;
-      const html = renderHtml(page.blocks, fonts ? { ...page.page, embeddedFonts: fonts } : page.page);
+      // The page links to the fonts the PDF would be set in, on Fontsource's CDN.
+      const fonts = await pageFontLinks(page.blocks, page.page);
+      const html = renderHtml(page.blocks, fonts ? { ...page.page, fontLinks: fonts } : page.page);
       if (!(await editor.replaceFile(out, html))) {
         editor.setStatus(editor.t("status.export_failed", { reason: `cannot write ${out}` }));
         return;

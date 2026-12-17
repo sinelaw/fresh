@@ -98,7 +98,6 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         "TypesetFont" => Some(decl_with_docs::<fresh_core::typeset::TypesetFont>(&cfg)),
         "TypesetImageSize" => Some(decl_with_docs::<fresh_core::typeset::TypesetImageSize>(&cfg)),
         "TypesetMeasureResult" => Some(decl_with_docs::<fresh_core::typeset::TypesetMeasureResult>(&cfg)),
-        "TypesetFontFile" => Some(decl_with_docs::<fresh_core::typeset::TypesetFontFile>(&cfg)),
         "TypesetItem" => Some(decl_with_docs::<fresh_core::typeset::TypesetItem>(&cfg)),
         "TypesetPage" => Some(decl_with_docs::<fresh_core::typeset::TypesetPage>(&cfg)),
         "TypesetOutlineEntry" => Some(decl_with_docs::<fresh_core::typeset::TypesetOutlineEntry>(&cfg)),
@@ -433,7 +432,6 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "TypesetMeasuredParagraph",        // typesetMeasure / typesetRender
     "TypesetFont",                     // typesetMeasure / typesetRender
     "TypesetImageSize",                // typesetMeasure / typesetRender
-    "TypesetFontFile",                 // typesetMeasure / typesetRender
     "TypesetMeasureResult",            // typesetMeasure / typesetRender
     "TypesetItem",                     // typesetMeasure / typesetRender
     "TypesetPage",                     // typesetMeasure / typesetRender
@@ -1514,7 +1512,6 @@ mod tests {
             "TypesetMeasuredParagraph",
             "TypesetFont",
             "TypesetImageSize",
-            "TypesetFontFile",
             "TypesetMeasureResult",
             "TypesetItem",
             "TypesetPage",

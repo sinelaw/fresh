@@ -106,7 +106,9 @@ export type FontsourceFamily = {
   weights: number[];
   styles: string[];
   subsets: string[];
-  variants: Record<string, Record<string, Record<string, { url?: { ttf?: string } }>>>;
+  variants: Record<string, Record<string, Record<string, { url?: { ttf?: string; woff2?: string } }>>>;
+  /** Each script's characters, as a CSS `unicode-range`. */
+  unicodeRange?: Record<string, string>;
 };
 
 /** `json` as Fontsource's answer for a family, or null when it isn't one:

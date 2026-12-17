@@ -16,7 +16,7 @@
  * next call (`typesetFonts`).
  */
 
-import { familyOf, filesOf, type WantedFont } from "./font_offer.ts";
+import { familyOf, filesOf, type FontsourceFamily, type WantedFont } from "./font_offer.ts";
 
 const editor = getEditor();
 
@@ -48,31 +48,41 @@ async function fetchTo(url: string, path: string): Promise<string | null> {
  * (`unknown`: offline, say; the download itself will say why). */
 export type Availability = "open" | "closed" | "absent" | "unknown";
 
-/** What Fontsource said of each family asked about, by its id: asked once
- * a session, as the user types a font's name. */
-const asked = new Map<string, Promise<Availability>>();
+/** Fontsource's answer for a family: what it said (`meta`), or that it has
+ * no such family (`absent`), or no answer (`unknown`: offline, say). */
+export type FontsourceAnswer = { meta: FontsourceFamily } | { meta: null; why: "absent" | "unknown" };
 
-/** Whether Fontsource has `font`, from its answer for the family (a few
- * kilobytes; no font file is fetched). */
-export function fontOnFontsource(font: WantedFont): Promise<Availability> {
-  let answer = asked.get(font.id);
+/** What Fontsource said of each family asked about, by its id: asked once
+ * a session (as the user types a font's name, and for an HTML page's
+ * links). */
+const asked = new Map<string, Promise<FontsourceAnswer>>();
+
+/** Fontsource's answer for the family `id` (a few kilobytes; no font file
+ * is fetched). */
+export function fontsourceFamily(id: string): Promise<FontsourceAnswer> {
+  let answer = asked.get(id);
   if (!answer) {
-    answer = lookUp(font);
-    asked.set(font.id, answer);
+    answer = lookUp(id);
+    asked.set(id, answer);
+    // No answer isn't kept: the next ask tries again.
+    void answer.then((a) => {
+      if (a.meta === null && a.why === "unknown" && asked.get(id) === answer) asked.delete(id);
+    });
   }
   return answer;
 }
 
-async function lookUp(font: WantedFont): Promise<Availability> {
-  const token = await editor.scratchCreate(`font-${font.id}`);
-  if (!token) return "unknown";
+async function lookUp(id: string): Promise<FontsourceAnswer> {
+  if (typeof (editor as unknown as Record<string, unknown>).httpFetch !== "function") return { meta: null, why: "unknown" };
+  const token = await editor.scratchCreate(`font-${id}`);
+  if (!token) return { meta: null, why: "unknown" };
   try {
     const dir = await editor.scratchPath(token);
-    if (!dir) return "unknown";
+    if (!dir) return { meta: null, why: "unknown" };
     const metaPath = editor.pathJoin(dir, "fontsource.json");
-    const failed = await fetchTo(API + encodeURIComponent(font.id), metaPath);
-    if (failed === "HTTP 404") return "absent";
-    if (failed !== null) return "unknown";
+    const failed = await fetchTo(API + encodeURIComponent(id), metaPath);
+    if (failed === "HTTP 404") return { meta: null, why: "absent" };
+    if (failed !== null) return { meta: null, why: "unknown" };
     let json: unknown = null;
     try {
       json = JSON.parse((await editor.readFile(metaPath)) ?? "");
@@ -80,11 +90,17 @@ async function lookUp(font: WantedFont): Promise<Availability> {
       // Not JSON: no answer.
     }
     const meta = familyOf(json);
-    if (meta === null) return "unknown";
-    return LICENSES.includes(meta.license) && filesOf(meta).length > 0 ? "open" : "closed";
+    return meta ? { meta } : { meta: null, why: "unknown" };
   } finally {
     await editor.scratchDiscard(token);
   }
+}
+
+/** Whether Fontsource has `font` to download. */
+export async function fontOnFontsource(font: WantedFont): Promise<Availability> {
+  const a = await fontsourceFamily(font.id);
+  if (a.meta === null) return a.why;
+  return LICENSES.includes(a.meta.license) && filesOf(a.meta).length > 0 ? "open" : "closed";
 }
 
 /** Downloads `font` into Fresh's fonts: null when it is installed, else

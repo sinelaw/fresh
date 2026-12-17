@@ -16,7 +16,7 @@
  */
 
 import { BASE_CSS, designFor } from "./page_designs.ts";
-import { type EmbeddedFonts, stackWith } from "./font_embed.ts";
+import { type FontLinks, stackWith } from "./font_links.ts";
 
 /** What a program drew of a block: a picture (`src` a `data:` URL, its size
  * in CSS pixels), or text (a diagram drawn in characters). */
@@ -1038,9 +1038,9 @@ export type PageOptions = {
   meta?: FrontMatter;
   /** A sheet of the user's own, after the page's. */
   extraCss?: string;
-  /** The fonts an HTML page carries (`font_embed.ts`): their rules, and
+  /** The fonts an HTML page links to (`font_links.ts`): their rules, and
    * the families each part of the page names first. */
-  embeddedFonts?: EmbeddedFonts;
+  fontLinks?: FontLinks;
 };
 
 /** What a document's front matter says of it, as a title block shows it. */
@@ -1533,8 +1533,8 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
   // the one face asked for.
   const text = term ? fontStack(fonts.text, TEXT_FONTS) : fontStack(fonts.text, design.text);
   const heading = fonts.text.trim() !== "" || design.heading === "" ? text : design.heading;
-  // The faces it carries first, each for the characters it set.
-  const carried = opts.embeddedFonts?.families ?? {};
+  // The faces it links to first, each for the characters it set.
+  const carried = opts.fontLinks?.families ?? {};
   const values: Record<string, string> = {
     fg: css(ink.fg), bg: css(ink.bg), link: css(ink.link),
     muted: css(ink.muted), line: css(ink.line), shade: css(ink.shade), shade2: css(ink.shade2),
@@ -1551,7 +1551,7 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
   const sheet = opts.dir === "rtl" ? mirrorCss(ours) : ours;
   // The user's sheet is theirs: their variables are left as written.
   const own = opts.extraCss ? `\n/* export_css */\n${opts.extraCss.replace(/<\/style/gi, "<\\/style")}` : "";
-  const faces = opts.embeddedFonts?.css ? `${opts.embeddedFonts.css.replace(/<\/style/gi, "<\\/style")}\n` : "";
+  const faces = opts.fontLinks?.css ? `${opts.fontLinks.css.replace(/<\/style/gi, "<\\/style")}\n` : "";
   return `:root { color-scheme: ${dark ? "dark" : "light"}; }\n` + faces +
     sheet.replace(/var\(--([a-z0-9]+)\)/g, (m, name: string) => values[name] ?? m) + own;
 }

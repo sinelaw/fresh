@@ -295,7 +295,7 @@ A picture's pixels are drawn one for one at your terminal's cell size, so a draw
 | Size (px) | The text's size. |
 | Colors | **Light page**: dark ink on white. **Editor theme**: the theme's text and background colours, and its heading colours. |
 | Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too. |
-| Put images and fonts in the file | The document's images (`![…](…)`) are put in the page, and so are the fonts it is set in (those the PDF would be: each for the characters it sets), so the one file is the whole export and reads the same on any computer. A font whose licence doesn't allow embedding, a font collection (`.ttc`), and one over 4 MB stay out (16 MB in all). Off: an HTML page links to its images and names its fonts. A PDF always has its images and fonts in it. |
+| Put images in the file | The document's images (`![…](…)`) are put in the page, so the one file is the whole export. Off: an HTML page links to them. A PDF always has its images in it. |
 | Open the file when done | Opens the export in the program your system opens it with. |
 
 Your choices are kept for the next export. Ctrl+Enter or Alt+Enter exports from any field (some terminals, tmux among them, send Ctrl+Enter as a plain Enter; Alt+Enter gets through).
@@ -375,6 +375,8 @@ Each style names its fonts best first, and the page is set in the first one inst
 A Hebrew or Arabic document is also offered the style's font for its script: Noto Serif Hebrew or Noto Naskh Arabic with the serif styles, and Noto Sans Hebrew or Noto Sans Arabic with the sans. A text or code font you typed that isn't installed is looked up on Fontsource first, and offered when it is there under an open license; one that isn't is named as not installed, with no button to press.
 
 The fonts come from [Fontsource](https://fontsource.org), which serves the Google Fonts and other open-licensed families through the jsDelivr CDN. Nothing is downloaded until you press the button. Only a family under the SIL Open Font License or the Apache License is taken, because both allow a font to be embedded in a PDF and shared with it. Each family is downloaded with its license and kept in Fresh's config folder, in `fonts/packages/<family>/` (`~/.config/fresh` on Linux). The preview is drawn again in the new font straight away. Fonts you copy into the `fonts/` folder yourself are used too.
+
+An HTML page links to its fonts rather than carrying them: each face the PDF would be set in that [Fontsource](https://fontsource.org) has is linked from its CDN (jsDelivr), one `@font-face` for each script's file, for the characters the page sets in it. So the page stays small, and reads in the same fonts on any computer that is online. A font Fontsource doesn't have (one of your computer's own) is named in the page's style, and a reader without it sees their own. Exporting an HTML page asks Fontsource's API about the page's fonts (a few kilobytes each, once a session), and a reader's browser fetches the font files from jsDelivr.
 
 ## Typst
 
