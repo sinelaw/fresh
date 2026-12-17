@@ -340,6 +340,67 @@ krilla is what `typst-pdf` uses underneath. Doing our own layout means
 re-implementing line breaking, hyphenation, bidi, tables, columns and math,
 which is all of Typst's layout. That is months of work for a worse result.
 
+### D′. Our own layout in the plugin, with a thin host backend (alternative to Typst)
+
+The idea: the plugin does the layout itself, the host draws the result, and
+the HTML stays as today.
+- **The plugin (TS)** lays out pages: line breaking, hyphenation,
+  pagination, columns, headers. It produces a display list: glyph runs, rules
+  and boxes, images, and vector paths.
+- **The host (Rust)** writes that list as a PDF, and draws it as pixels for
+  the preview.
+- **The HTML** stays the current CSS page. The five designs become data
+  (fonts, sizes, margins, columns, rules) that both the CSS and the layout are
+  generated from.
+
+**What the host provides:**
+
+| Host piece | Crate | Already in `Cargo.lock`? |
+|---|---|---|
+| Find fonts by family, with fallback per script | `fontdb` | yes (GUI) |
+| Shape a run → glyph ids, advances, clusters (kerning, ligatures, Arabic) | `rustybuzz` | yes (GUI) |
+| Bidi levels; line-break opportunities (CJK rules) | `unicode-bidi`, `unicode-linebreak` | yes |
+| Hyphenation points | `hypher` (per-language features) | new |
+| Write the PDF: text with subset fonts and ToUnicode, images, links, outline | `pdf-writer`, `subsetter` | new (+ fontations' read/write-fonts, kurbo) |
+| Preview pixels: the same display list → `tiny-skia`, glyph outlines from `ttf-parser` | `tiny-skia`, `ttf-parser` | yes (GUI) |
+
+**Measured cost:**
+- 10 new crates, all MIT/Apache, no build scripts beyond `syn`;
+- 1.5 MB of binary for everything in the table (1.77 MB against a 0.29 MB
+  empty binary, same profile);
+- nothing that conflicts with `deny.toml`.
+
+hayro is not needed for our own PDFs, because the preview draws the same
+display list. It would only be for the preview of a browser-made PDF. Drawing
+the PDF itself with hayro would show exactly what was written, at about
+5 MB more.
+
+**What the plugin implements (TS, roughly 3–5k lines):**
+- block layout for paragraphs, headings, lists, quotes, code, tables and
+  figures;
+- Knuth–Plass justification with hyphenation;
+- bidi reordering per line, and font fallback by glyph coverage;
+- pagination with widows, orphans and keep-with-next;
+- columns, with balancing, which Typst lacks;
+- running headers and page numbers, and drop capitals;
+- math as RaTeX vector paths, or as the existing pictures.
+
+The host side is about 1.5–2.5k lines.
+
+**Quality against Chrome:**
+- Equal or better on our own five designs: justification, column balancing,
+  and our own control of page breaks.
+- Worse on anything general: raw HTML, `export_css`, complex tables, and
+  Arabic justification. The browser engine stays for those.
+
+**Effort:** about 6–10 weeks to reach Chrome's quality on the five designs,
+then a typesetter to maintain. The long tail is mixed-script lines (bidi with
+line breaking and font fallback) and tables.
+
+**Risk:** the work is in our own code, not in dependencies. QuickJS speed
+for long documents is not measured; shaping calls must be batched per
+paragraph.
+
 ### E. pdfium-render — no
 
 It needs the pdfium shared library per platform. That is still an external
