@@ -18,7 +18,8 @@ import { installRows, type Needed, programSite } from "./markdown_compose/instal
 import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import {
-  type Block, type Drawing, type DrawRequest, drawRequests, type FrontMatter, frontMatter, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
+  type Block, type Drawing, type DrawRequest, drawRequests, type FrontMatter, frontMatter, type Listing,
+  type ListingSpan, ansiListing, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   printable, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
 import {
@@ -8082,13 +8083,13 @@ async function buildPage(
   bufferId: number, options: ExportOptions, allImages: boolean,
   progress?: (done: number, total: number) => void,
 ): Promise<{ html: string; wanted: number; drawn: number }> {
-  const text = await editor.getBufferText(bufferId);
-  // A file that isn't Markdown is printed as a listing: its text as
-  // written, under its name.
-  const listing = !isMarkdownBuffer(bufferId);
-  const blocks: Block[] = listing ? [{ t: "code", lang: "", source: text.replace(/\n$/, "") }] : parseMarkdown(text);
   const theme = options.colors === "theme";
   const ink: InkColors = theme ? themeColors() : EXPORT_COLORS;
+  // A file that isn't Markdown is exported as a listing: its text as
+  // written, under its name.
+  const listing = isMarkdownBuffer(bufferId) ? null : await listingOf(bufferId, ink.bg, !theme);
+  const text = listing ? "" : await editor.getBufferText(bufferId);
+  const blocks: Block[] = listing ? [listing.block] : parseMarkdown(text);
   const wanted = exportWanted(blocks);
   const requests = options.draw ? wanted.filter((r) => exportDrawable(r.lang, true)) : [];
   const drawings = new Map<string, Drawing>();
@@ -8114,7 +8115,7 @@ async function buildPage(
   // The terminal style's headings in the compose view's colors, by level.
   const headings = ["keyword", "function", "type", "type", "constant", "constant"]
     .map((k) => themeColorHex("syntax", k, ink.fg));
-  const meta: FrontMatter = listing ? { title: docPath ? editor.pathBasename(docPath) : title } : frontMatter(text);
+  const meta: FrontMatter = listing ? { title: listing.title, subtitle: listing.subtitle } : frontMatter(text);
   // Which way the page reads (a Hebrew or Arabic document right to left),
   // and the language a justified page hyphenates by: the document's, or
   // else the editor's when it is written in the document's script. A
@@ -8132,6 +8133,62 @@ async function buildPage(
     columns: activeComposeWidth() ?? FALLBACK_PAGE_WIDTH,
   });
   return { html, wanted: wanted.length, drawn: drawings.size };
+}
+
+/** Past this many bytes a listing is exported without its syntax's colors
+ * (working them out for the whole file would hold the editor up). */
+const LISTING_COLOR_LIMIT = 2 * 1024 * 1024;
+
+/** A buffer that isn't Markdown as a listing, with its title and subtitle:
+ * a program's source in its syntax's colors under line numbers, plain text
+ * as written, or a terminal's scrollback and screen in its colors. Colors
+ * are made to read on the page's background `bg`: a dark theme's on a
+ * `light` page, and a terminal's on any. */
+async function listingOf(bufferId: number, bg: string, light: boolean): Promise<{ block: Listing; title: string; subtitle?: string }> {
+  const info = editor.getBufferInfo(bufferId);
+  const path = editor.getBufferPath(bufferId);
+  const paper = light ? bg : null;
+  if (info?.is_terminal) {
+    const { source, spans } = ansiListing(await terminalText(bufferId));
+    const read = spans.map((x) => (x.color ? { ...x, color: readableOn(x.color, bg) } : x));
+    return { block: { t: "listing", source, spans: read, numbered: false }, title: info.name };
+  }
+  const source = await editor.getBufferText(bufferId);
+  const name = path ? editor.pathBasename(path) : info?.name || "document";
+  const where = path ? editor.pathDirname(path) : undefined;
+  const lang = info?.language ?? "";
+  // Plain text and logs are read as written; a program's lines are counted.
+  const code = !/^(?:|text|plaintext|plain_text|log)$/i.test(lang);
+  let spans: ListingSpan[] = [];
+  if (code && utf8Length(source) <= LISTING_COLOR_LIMIT) {
+    const hex = (c: [number, number, number]) => c.map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
+    const found = await editor.getHighlights(bufferId, 0, utf8Length(source));
+    spans = spansFromBytes(source, found.map((h) => ({
+      start: h.start, end: h.end, bold: h.bold, italic: h.italic,
+      color: paper ? readableOn(hex(h.color), paper) : hex(h.color),
+    })));
+  }
+  return { block: { t: "listing", source, spans, numbered: code }, title: name, subtitle: where };
+}
+
+/** A terminal's text: the lines that scrolled off it (its backing file,
+ * in their colors), then its screen, its blank rows at the foot left out. */
+async function terminalText(bufferId: number): Promise<string> {
+  const screen = (await editor.getTerminalScreens()).find((t) => t.bufferId === bufferId);
+  const rows = screen?.lines ?? [];
+  while (rows.length > 0 && rows[rows.length - 1].trim() === "") rows.pop();
+  const lines = ((screen?.file ? editor.readFile(screen.file) : null) ?? "").split("\n");
+  const blank = (l: string) => ansiListing(l).source.trim() === "";
+  while (lines.length > 0 && blank(lines[lines.length - 1])) lines.pop();
+  // The file can end with the screen already, in its colors (scroll-back
+  // shows it from there, and a checkpoint leaves it there), its rows broken
+  // where the terminal wrapped them: then the file is the whole of it.
+  const flat = (ls: string[]) => ls.map((l) => ansiListing(l).source).join("").replace(/\s+/g, "");
+  const shown = flat(rows);
+  for (let k = Math.max(0, lines.length - 4 * rows.length - 60); shown !== "" && k < lines.length; k++) {
+    if (flat(lines.slice(k)) === shown) return lines.join("\n");
+  }
+  return [...lines, ...rows].join("\n");
 }
 
 /** Whether `bufferId` holds a Markdown document (else it is exported as a
@@ -8369,18 +8426,27 @@ async function markdownExport(): Promise<void> {
     editor.setStatus(editor.t("status.export_busy"));
     return;
   }
-  const dir = docPath ? editor.pathDirname(docPath) : editor.getCwd();
-  const name = docPath ? editor.pathBasename(docPath) : "document.md";
-  const text = await editor.getBufferText(bufferId);
+  // A terminal's file is its scrollback, kept with Fresh's own data: its
+  // export goes to the working folder, by that file's name.
+  const terminal = editor.getBufferInfo(bufferId)?.is_terminal === true;
+  const dir = docPath && !terminal ? editor.pathDirname(docPath) : editor.getCwd();
+  // A buffer with no file (a scratch buffer) by its tab's name.
+  const tab = (editor.getBufferInfo(bufferId)?.name ?? "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim();
+  const name = docPath
+    ? editor.pathBasename(docPath).replace(terminal ? /\.txt$/ : /$^/, "")
+    : terminal ? "terminal" : tab !== "" ? tab : "document.md";
+  const markdown = isMarkdownBuffer(bufferId);
+  const text = markdown ? await editor.getBufferText(bufferId) : "";
   forgetFailedExportDrawings();
   endPreview();
   exportPreview = { docBufferId: bufferId, gen: 0, token: null, stopper: null };
   openExportDialog({
     name,
-    stem: editor.pathJoin(dir, name.replace(/\.[^.]*$/, "")),
+    stem: editor.pathJoin(dir, markdown ? name.replace(/\.[^.]*$/, "") : name),
     dir,
     trusted: toolsMayRun(),
-    hasDrawn: isMarkdownBuffer(bufferId) && exportWanted(parseMarkdown(text)).length > 0,
+    hasDrawn: markdown && exportWanted(parseMarkdown(text)).length > 0,
+    listing: !markdown,
     local: filesAreLocal(),
     fonts: (mono) => fontFamilies(mono),
     preview: (options, room) => schedulePreview(options, room),
@@ -8529,21 +8595,21 @@ editor.registerCommand(
 );
 
 // File ▸ Export… and Print…, under Revert and Reload, both the export
-// dialog: rows any text file has (one that isn't Markdown goes out as a
-// listing). The anchor is the neighbouring row's action, so the placement
+// dialog: rows any buffer has (one that isn't Markdown goes out as a
+// listing: a program's source, text, a terminal). The anchor is the neighbouring row's action, so the placement
 // holds in every locale.
 editor.addMenuItem({
   menu: "File",
   label: editor.t("menu.export"),
   action: "markdownExport",
-  when: "has_text_buffer",
+  when: "has_buffer",
   after: "reload_with_encoding",
 });
 editor.addMenuItem({
   menu: "File",
   label: editor.t("menu.print"),
   action: "markdownExport",
-  when: "has_text_buffer",
+  when: "has_buffer",
   after: "markdownExport",
 });
 
