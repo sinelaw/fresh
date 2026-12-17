@@ -1928,6 +1928,7 @@ mod tests {
             "releaseDiffBaseline",
             "fileExists",
             "readFile",
+            "readFileBase64",
             "writeFile",
             "replaceFile",
             "readDir",

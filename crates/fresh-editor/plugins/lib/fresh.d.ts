@@ -3282,6 +3282,17 @@ type WidgetSpec = {
 	rows: number;
 	key?: string | null;
 } | {
+	"kind": "image";
+	/**
+	* The picture's handle.
+	*/
+	handle: number;
+	/**
+	* Number of rows the widget occupies.
+	*/
+	rows: number;
+	key?: string | null;
+} | {
 	"kind": "label";
 	text: string;
 	style?: Partial<OverlayOptions>;
@@ -7123,6 +7134,13 @@ interface EditorAPI {
 	* awaiting the editor's answer costs nothing.
 	*/
 	readFile(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
+	/**
+	* Read a file's bytes from the path's filesystem, as base64 (standard
+	* alphabet, padded): how a plugin takes a binary file, a picture a
+	* program drew, into a document it writes (a `data:` URL in an HTML
+	* export). Returns `null` if the file does not exist or cannot be read.
+	*/
+	readFileBase64(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
 	/**
 	* Write file contents to a NEW file on the path's filesystem. Parent
 	* directories are created as needed. Returns false if the path already

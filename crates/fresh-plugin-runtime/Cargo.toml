@@ -38,6 +38,8 @@ fresh-core = { workspace = true, features = ["plugins"] }
 fresh-parser-js.workspace = true
 fresh-plugin-api-macros.workspace = true
 lsp-types.workspace = true
+# readFileBase64: a binary file, as a plugin can hold it.
+base64 = "0.22"
 # Only for generating fresh.d.ts and the plugin API docs (ts_export, api_docs).
 ts-rs = { workspace = true, optional = true }
 oxc_allocator = { workspace = true, optional = true }

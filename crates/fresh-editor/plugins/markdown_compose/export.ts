@@ -1,0 +1,1318 @@
+/**
+ * A Markdown document as a page of HTML, for "Markdown: Export to HTML" and
+ * "Markdown: Export to PDF".
+ *
+ * The document is read in two passes, as CommonMark reads it: its blocks
+ * (headings, paragraphs, lists, block quotes, fenced code, tables, display
+ * math), then the inline markup of each (emphasis, code, links, images,
+ * inline math). What a program draws — a fenced block in a language that has
+ * renderer tools (LaTeX, TikZ, Typst, LilyPond, ABC, Mermaid, …), display
+ * and inline math — is asked for by `drawRequests`, drawn by the plugin with
+ * the same tools the compose view uses, and given back to `renderHtml`,
+ * which puts each drawing in its block's place: a picture as an `<img>`, a
+ * text drawing as preformatted text. A block nothing drew stays code.
+ *
+ * Nothing here runs a program or reads a file: the module is the document's
+ * reading and the page's writing, and is tested on its own.
+ */
+
+/** What a program drew of a block: a picture (`src` a `data:` URL, its size
+ * in CSS pixels), or text (a diagram drawn in characters). */
+export type Drawing =
+  | { kind: "picture"; src: string; width: number; height: number }
+  | { kind: "text"; text: string; title?: string };
+
+/** A drawing the page needs: a fenced block's text in its language, or a
+ * formula (`lang` "math"), shown in a line of text (`inline`) or on its own. */
+export type DrawRequest = { key: string; lang: string; source: string; inline: boolean };
+
+export type Inline =
+  | { t: "text"; v: string }
+  | { t: "code"; v: string }
+  | { t: "html"; v: string }
+  | { t: "br" }
+  | { t: "soft" }
+  | { t: "em" | "strong" | "del"; c: Inline[] }
+  | { t: "link"; href: string; title: string; c: Inline[] }
+  | { t: "img"; src: string; alt: string; title: string }
+  | { t: "math"; v: string; display: boolean };
+
+export type ListItem = { task: boolean | null; c: Block[] };
+export type Align = "" | "left" | "center" | "right";
+
+export type Block =
+  | { t: "heading"; level: number; c: Inline[] }
+  | { t: "para"; c: Inline[] }
+  | { t: "code"; lang: string; source: string }
+  | { t: "math"; source: string }
+  | { t: "hr" }
+  | { t: "quote"; c: Block[] }
+  | { t: "list"; ordered: boolean; start: number; tight: boolean; items: ListItem[] }
+  | { t: "table"; align: Align[]; head: Inline[][]; rows: Inline[][][] }
+  | { t: "html"; v: string };
+
+type LinkRef = { href: string; title: string };
+
+// =============================================================================
+// Blocks
+// =============================================================================
+
+/** Raw blocks: the inline text of paragraphs, headings and cells kept as
+ * written until every link reference definition is known. */
+type RawBlock =
+  | { t: "heading"; level: number; raw: string }
+  | { t: "para"; raw: string }
+  | { t: "code"; lang: string; source: string }
+  | { t: "math"; source: string }
+  | { t: "hr" }
+  | { t: "quote"; c: RawBlock[] }
+  | { t: "list"; ordered: boolean; start: number; tight: boolean; items: { task: boolean | null; c: RawBlock[] }[] }
+  | { t: "table"; align: Align[]; head: string[]; rows: string[][] }
+  | { t: "html"; v: string };
+
+const isBlank = (line: string) => /^[ \t]*$/.test(line);
+
+/** Leading tabs as spaces, to the next multiple of four, as Markdown counts
+ * indentation. */
+function expandTabs(line: string): string {
+  if (!line.includes("\t")) return line;
+  let out = "";
+  let i = 0;
+  for (; i < line.length && (line[i] === " " || line[i] === "\t"); i++) {
+    out += line[i] === "\t" ? " ".repeat(4 - (out.length % 4)) : " ";
+  }
+  return out + line.slice(i);
+}
+
+function indentOf(line: string): number {
+  return line.length - line.trimStart().length;
+}
+
+/** `line` with up to `n` columns of its indentation taken off. */
+function dedent(line: string, n: number): string {
+  let i = 0;
+  while (i < n && line[i] === " ") i++;
+  return line.slice(i);
+}
+
+const FENCE = /^(`{3,}|~{3,})(.*)$/;
+const ATX = /^(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+const HR = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const LIST = /^( {0,3})([-*+]|(\d{1,9})([.)]))(?:([ \t]+)(.*)|$)/;
+const LINK_DEF = /^ {0,3}\[([^\]]+)\]:[ \t]*<?([^\s>]*)>?(?:[ \t]+(?:"([^"]*)"|'([^']*)'|\(([^)]*)\)))?[ \t]*$/;
+const TABLE_DELIM = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+const HTML_BLOCK_TAGS = new Set([
+  "address", "article", "aside", "blockquote", "body", "center", "details", "dialog", "dd", "div", "dl", "dt",
+  "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header",
+  "hr", "html", "iframe", "legend", "li", "main", "nav", "ol", "p", "pre", "section", "summary", "table",
+  "tbody", "td", "tfoot", "th", "thead", "tr", "ul", "video", "audio", "picture", "source", "style", "script",
+  "img", "br", "svg", "math", "canvas",
+]);
+
+type Marker = { ordered: boolean; delim: string; start: number; width: number; content: string };
+
+/** A list item's marker on `line`, its content and where that starts. */
+function listMarker(line: string): Marker | null {
+  const m = LIST.exec(line);
+  if (!m) return null;
+  const indent = m[1].length;
+  const marker = m[2];
+  const spaces = m[5] ?? "";
+  const rest = m[6] ?? "";
+  // A marker with only blanks after it, or more than four: the content
+  // starts a column past it (the rest is indented code in the item).
+  const gap = spaces.length === 0 || rest === "" ? 1 : spaces.length > 4 ? 1 : spaces.length;
+  const content = spaces.length > 4 && rest !== "" ? " ".repeat(spaces.length - 1) + rest : rest;
+  return {
+    ordered: m[3] !== undefined,
+    delim: m[4] ?? marker,
+    start: m[3] !== undefined ? Number(m[3]) : 1,
+    width: indent + marker.length + gap,
+    content,
+  };
+}
+
+function htmlBlockStart(s: string): boolean {
+  if (s.startsWith("<!--")) return true;
+  const m = /^<\/?([A-Za-z][A-Za-z0-9-]*)(?:[\s/>]|$)/.exec(s);
+  return m !== null && HTML_BLOCK_TAGS.has(m[1].toLowerCase());
+}
+
+function displayMathOpener(s: string): "$$" | "\\]" | null {
+  if (s.startsWith("$$")) return "$$";
+  if (s.startsWith("\\[")) return "\\]";
+  return null;
+}
+
+/** Whether `line` starts a block that ends a paragraph above it. */
+function interrupts(line: string): boolean {
+  if (isBlank(line) || indentOf(line) >= 4) return false;
+  const s = line.trimStart();
+  if (FENCE.test(s) || ATX.test(s) || HR.test(s) || s.startsWith(">")) return true;
+  if (displayMathOpener(s) !== null || htmlBlockStart(s)) return true;
+  const mk = listMarker(line);
+  // An empty item, or a numbered one not starting at 1, can't interrupt one.
+  return mk !== null && mk.content.trim() !== "" && (!mk.ordered || mk.start === 1);
+}
+
+function splitCells(row: string): string[] {
+  let s = row.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const cells: string[] = [];
+  let cell = "";
+  let code = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && s[i + 1] === "|") {
+      cell += "|";
+      i++;
+    } else if (ch === "`") {
+      let n = 0;
+      while (s[i + n] === "`") n++;
+      code = code === 0 ? n : code === n ? 0 : code;
+      cell += "`".repeat(n);
+      i += n - 1;
+    } else if (ch === "|" && code === 0) {
+      cells.push(cell.trim());
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+
+function parseRawBlocks(input: string[], refs: Map<string, LinkRef>): RawBlock[] {
+  const lines = input.map(expandTabs);
+  const out: RawBlock[] = [];
+  let i = 0;
+  const n = lines.length;
+  while (i < n) {
+    const line = lines[i];
+    if (isBlank(line)) {
+      i++;
+      continue;
+    }
+    const ind = indentOf(line);
+    // Indented code.
+    if (ind >= 4) {
+      const body: string[] = [];
+      while (i < n && (isBlank(lines[i]) || indentOf(lines[i]) >= 4)) body.push(dedent(lines[i++], 4));
+      while (body.length > 0 && isBlank(body[body.length - 1])) body.pop();
+      out.push({ t: "code", lang: "", source: body.join("\n") });
+      continue;
+    }
+    const s = line.slice(ind);
+
+    // Fenced code.
+    const fence = FENCE.exec(s);
+    if (fence && !(fence[1][0] === "`" && fence[2].includes("`"))) {
+      const mark = fence[1];
+      const lang = (/^[ \t]*\{?\.?([A-Za-z0-9_+#.-]+)/.exec(fence[2])?.[1] ?? "").toLowerCase();
+      const body: string[] = [];
+      i++;
+      while (i < n) {
+        const l = lines[i];
+        const c = l.trim();
+        if (indentOf(l) < 4 && c.length >= mark.length && c === mark[0].repeat(c.length)) {
+          i++;
+          break;
+        }
+        body.push(dedent(l, ind));
+        i++;
+      }
+      out.push({ t: "code", lang, source: body.join("\n") });
+      continue;
+    }
+
+    // Display math: `$$ … $$` or `\[ … \]`, on one line or several.
+    const opener = displayMathOpener(s);
+    if (opener !== null) {
+      const closer = opener;
+      const t = s.trimEnd();
+      if (t.length > 2 + closer.length - 1 && t.endsWith(closer) && t.length >= 4 && t.slice(2).includes(closer)) {
+        const inner = t.slice(2, t.length - closer.length);
+        if (!inner.includes(closer)) {
+          out.push({ t: "math", source: inner.trim() });
+          i++;
+          continue;
+        }
+      }
+      const body: string[] = [];
+      const first = t.slice(2).trim();
+      if (first !== "") body.push(first);
+      i++;
+      let closed = false;
+      while (i < n) {
+        const l = lines[i++].trimEnd();
+        if (l.trimStart().endsWith(closer)) {
+          const before = l.slice(0, l.length - closer.length).trim();
+          if (before !== "") body.push(before);
+          closed = true;
+          break;
+        }
+        body.push(l);
+      }
+      if (closed || body.length > 0) {
+        out.push({ t: "math", source: body.join("\n").trim() });
+        continue;
+      }
+    }
+
+    // ATX heading.
+    const atx = ATX.exec(s);
+    if (atx) {
+      out.push({ t: "heading", level: atx[1].length, raw: (atx[2] ?? "").trim() });
+      i++;
+      continue;
+    }
+
+    // Thematic break (before lists: `* * *` is a rule).
+    if (HR.test(s)) {
+      out.push({ t: "hr" });
+      i++;
+      continue;
+    }
+
+    // Block quote: its lines with their markers taken off, and the
+    // paragraph lines that carry on lazily under them.
+    if (s.startsWith(">")) {
+      const inner: string[] = [];
+      while (i < n) {
+        const l = lines[i];
+        const ls = l.trimStart();
+        if (indentOf(l) < 4 && ls.startsWith(">")) {
+          inner.push(ls.slice(1).startsWith(" ") ? ls.slice(2) : ls.slice(1));
+          i++;
+        } else if (!isBlank(l) && inner.length > 0 && !isBlank(inner[inner.length - 1]) && !interrupts(l)) {
+          inner.push(l);
+          i++;
+        } else {
+          break;
+        }
+      }
+      out.push({ t: "quote", c: parseRawBlocks(inner, refs) });
+      continue;
+    }
+
+    // A list: its items, each the lines indented under its marker.
+    const first = listMarker(line);
+    if (first) {
+      const items: { task: boolean | null; c: RawBlock[] }[] = [];
+      let tight = true;
+      while (i < n) {
+        const mk = listMarker(lines[i]);
+        if (!mk || mk.ordered !== first.ordered || mk.delim !== first.delim || HR.test(lines[i].trimStart())) break;
+        const body = [mk.content];
+        i++;
+        while (i < n) {
+          const l = lines[i];
+          if (isBlank(l)) {
+            body.push("");
+            i++;
+          } else if (indentOf(l) >= mk.width) {
+            body.push(dedent(l, mk.width));
+            i++;
+          } else if (!isBlank(body[body.length - 1]) && !interrupts(l) && !listMarker(l)) {
+            body.push(l.trimStart());
+            i++;
+          } else {
+            break;
+          }
+        }
+        let trailing = 0;
+        while (body.length > 1 && isBlank(body[body.length - 1])) {
+          body.pop();
+          trailing++;
+        }
+        // A blank line between items, or between two blocks of one, makes
+        // the list loose: its items' paragraphs are paragraphs.
+        if (trailing > 0 && i < n && listMarker(lines[i])?.ordered === first.ordered) tight = false;
+        let task: boolean | null = null;
+        const box = /^\[([ xX])\](?:[ \t]+|$)/.exec(body[0]);
+        if (box) {
+          task = box[1] !== " ";
+          body[0] = body[0].slice(box[0].length);
+        }
+        const c = parseRawBlocks(body, refs);
+        if (c.length > 1 && body.some((l, k) => k > 0 && isBlank(l) && !insideFence(body, k))) tight = false;
+        items.push({ task, c });
+      }
+      out.push({ t: "list", ordered: first.ordered, start: first.start, tight, items });
+      continue;
+    }
+
+    // A table: a header row, its delimiter row, then rows up to a blank line.
+    if (s.includes("|") && i + 1 < n && TABLE_DELIM.test(lines[i + 1]) && lines[i + 1].includes("-")) {
+      const head = splitCells(s);
+      const delims = splitCells(lines[i + 1]);
+      if (delims.length === head.length || lines[i + 1].includes("|")) {
+        const align: Align[] = delims.map((d) => {
+          const l = d.startsWith(":");
+          const r = d.endsWith(":");
+          return l && r ? "center" : r ? "right" : l ? "left" : "";
+        });
+        const rows: string[][] = [];
+        i += 2;
+        while (i < n && !isBlank(lines[i]) && lines[i].includes("|") && !interrupts(lines[i])) {
+          rows.push(splitCells(lines[i++]));
+        }
+        out.push({ t: "table", align: head.map((_, k) => align[k] ?? ""), head, rows });
+        continue;
+      }
+    }
+
+    // HTML, as written, up to a blank line.
+    if (htmlBlockStart(s)) {
+      const body: string[] = [];
+      while (i < n && !isBlank(lines[i])) body.push(lines[i++]);
+      out.push({ t: "html", v: body.join("\n") });
+      continue;
+    }
+
+    // A link reference definition: kept for the links, not shown.
+    const def = LINK_DEF.exec(line);
+    if (def) {
+      const label = normalizeLabel(def[1]);
+      if (!refs.has(label)) refs.set(label, { href: def[2], title: def[3] ?? def[4] ?? def[5] ?? "" });
+      i++;
+      continue;
+    }
+
+    // A paragraph, up to a blank line or a block that ends it; underlined
+    // (`===`, `---`), a heading.
+    // Blanks at a line's end are kept: two make a hard break.
+    const para: string[] = [line.trimStart()];
+    i++;
+    let heading = 0;
+    while (i < n) {
+      const l = lines[i];
+      if (isBlank(l)) break;
+      if (indentOf(l) < 4 && /^=+[ \t]*$/.test(l.trim())) {
+        heading = 1;
+        i++;
+        break;
+      }
+      if (indentOf(l) < 4 && /^-+[ \t]*$/.test(l.trim())) {
+        heading = 2;
+        i++;
+        break;
+      }
+      if (interrupts(l)) break;
+      // A table under a line of text starts there, not in the paragraph.
+      if (l.includes("|") && i + 1 < n && TABLE_DELIM.test(lines[i + 1]) && lines[i + 1].includes("-")) break;
+      para.push(l.trimStart());
+      i++;
+    }
+    const raw = para.join("\n").trimEnd();
+    out.push(heading > 0 ? { t: "heading", level: heading, raw: raw.trim() } : { t: "para", raw });
+  }
+  return out;
+}
+
+/** Whether line `k` of `lines` is inside a fenced block. */
+function insideFence(lines: string[], k: number): boolean {
+  let open: string | null = null;
+  for (let j = 0; j < k; j++) {
+    const s = lines[j].trim();
+    const f = FENCE.exec(s);
+    if (!f) continue;
+    if (open === null) open = f[1][0];
+    else if (s[0] === open && f[2].trim() === "") open = null;
+  }
+  return open !== null;
+}
+
+function normalizeLabel(label: string): string {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/** The document's blocks, front matter (`---` … `---` at the top) left out. */
+export function parseMarkdown(text: string): Block[] {
+  let lines = text.replace(/\r\n?/g, "\n").split("\n");
+  if (lines[0] === "---") {
+    const end = lines.findIndex((l, k) => k > 0 && (l === "---" || l === "..."));
+    if (end > 0) lines = lines.slice(end + 1);
+  }
+  const refs = new Map<string, LinkRef>();
+  const raw = parseRawBlocks(lines, refs);
+  const cook = (b: RawBlock): Block => {
+    switch (b.t) {
+      case "heading": return { t: "heading", level: b.level, c: parseInline(b.raw, refs) };
+      case "para": return { t: "para", c: parseInline(b.raw, refs) };
+      case "quote": return { t: "quote", c: b.c.map(cook) };
+      case "list": return { ...b, items: b.items.map((it) => ({ task: it.task, c: it.c.map(cook) })) };
+      case "table": return {
+        t: "table", align: b.align,
+        head: b.head.map((c) => parseInline(c, refs)),
+        rows: b.rows.map((r) => b.head.map((_, k) => parseInline(r[k] ?? "", refs))),
+      };
+      default: return b;
+    }
+  };
+  return raw.map(cook);
+}
+
+// =============================================================================
+// Inline markup
+// =============================================================================
+
+type Delim = { d: true; char: string; count: number; orig: number; canOpen: boolean; canClose: boolean };
+type Item = Inline | Delim;
+
+const isDelim = (x: Item): x is Delim => (x as Delim).d === true;
+const isWhite = (ch: string) => /\s/.test(ch);
+const isPunct = (ch: string) => /[!-/:-@[-`{-~\p{P}\p{S}]/u.test(ch);
+const ENTITY = /^&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/;
+const AUTOLINK = /^<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>/;
+const EMAIL = /^<([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/;
+const HTML_TAG =
+  /^(?:<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>|<!--[\s\S]*?-->)/;
+const BARE_URL = /^https?:\/\/[^\s<]+/;
+
+/** Where the `]` closing the bracket at `open` is, or -1. */
+function closingBracket(s: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\") {
+      i++;
+    } else if (ch === "`") {
+      let n = 0;
+      while (s[i + n] === "`") n++;
+      const close = s.indexOf("`".repeat(n), i + n);
+      if (close > 0) i = close + n - 1;
+      else i += n - 1;
+    } else if (ch === "[") {
+      depth++;
+    } else if (ch === "]") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** A link's `(destination "title")` at `at`: its parts and where it ends. */
+function linkTail(s: string, at: number): { href: string; title: string; end: number } | null {
+  if (s[at] !== "(") return null;
+  let i = at + 1;
+  while (i < s.length && isWhite(s[i])) i++;
+  let href = "";
+  if (s[i] === "<") {
+    const close = s.indexOf(">", i);
+    if (close < 0) return null;
+    href = s.slice(i + 1, close);
+    i = close + 1;
+  } else {
+    let depth = 0;
+    while (i < s.length && !isWhite(s[i])) {
+      if (s[i] === "\\" && i + 1 < s.length) {
+        href += s[i + 1];
+        i += 2;
+        continue;
+      }
+      if (s[i] === "(") depth++;
+      if (s[i] === ")") {
+        if (depth === 0) break;
+        depth--;
+      }
+      href += s[i++];
+    }
+  }
+  while (i < s.length && isWhite(s[i])) i++;
+  let title = "";
+  const q = s[i];
+  if (q === '"' || q === "'" || q === "(") {
+    const end = q === "(" ? ")" : q;
+    const close = s.indexOf(end, i + 1);
+    if (close < 0) return null;
+    title = s.slice(i + 1, close);
+    i = close + 1;
+    while (i < s.length && isWhite(s[i])) i++;
+  }
+  if (s[i] !== ")") return null;
+  return { href, title, end: i + 1 };
+}
+
+/** The inline markup of `src`. */
+export function parseInline(src: string, refs: Map<string, LinkRef> = new Map()): Inline[] {
+  const items: Item[] = [];
+  let text = "";
+  const flush = () => {
+    if (text !== "") items.push({ t: "text", v: text });
+    text = "";
+  };
+  const push = (node: Inline | Delim) => {
+    flush();
+    items.push(node);
+  };
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    const rest = src.slice(i);
+    if (ch === "\\") {
+      const next = src[i + 1];
+      if (next === "\n") {
+        push({ t: "br" });
+        i += 2;
+      } else if (next === "(") {
+        const close = src.indexOf("\\)", i + 2);
+        if (close > 0) {
+          push({ t: "math", v: src.slice(i + 2, close).trim(), display: false });
+          i = close + 2;
+        } else {
+          text += "(";
+          i += 2;
+        }
+      } else if (next !== undefined && isPunct(next) && next.charCodeAt(0) < 128) {
+        text += next;
+        i += 2;
+      } else {
+        text += "\\";
+        i++;
+      }
+      continue;
+    }
+    if (ch === "`") {
+      let n = 0;
+      while (src[i + n] === "`") n++;
+      let close = src.indexOf("`".repeat(n), i + n);
+      while (close >= 0 && (src[close + n] === "`" || src[close - 1] === "`")) {
+        let k = close;
+        while (src[k] === "`") k++;
+        close = src.indexOf("`".repeat(n), k);
+      }
+      if (close >= 0) {
+        let code = src.slice(i + n, close).replace(/\n/g, " ");
+        if (code.length > 2 && code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "") code = code.slice(1, -1);
+        push({ t: "code", v: code });
+        i = close + n;
+      } else {
+        text += "`".repeat(n);
+        i += n;
+      }
+      continue;
+    }
+    if (ch === "$") {
+      const display = src[i + 1] === "$";
+      const mark = display ? "$$" : "$";
+      const from = i + mark.length;
+      let close = -1;
+      if (display) {
+        close = src.indexOf("$$", from);
+      } else if (src[from] !== undefined && !isWhite(src[from]) && src[from] !== "$") {
+        for (let k = from; k < src.length; k++) {
+          if (src[k] === "\\") {
+            k++;
+            continue;
+          }
+          if (src[k] === "$" && !isWhite(src[k - 1]) && !/[0-9]/.test(src[k + 1] ?? "")) {
+            close = k;
+            break;
+          }
+        }
+      }
+      if (close > from) {
+        push({ t: "math", v: src.slice(from, close).trim(), display });
+        i = close + mark.length;
+      } else {
+        text += mark;
+        i += mark.length;
+      }
+      continue;
+    }
+    if (ch === "!" && src[i + 1] === "[") {
+      const close = closingBracket(src, i + 1);
+      const link = close > 0 ? resolveLink(src, close, src.slice(i + 2, close), refs) : null;
+      if (link) {
+        push({ t: "img", src: link.href, alt: plainText(parseInline(src.slice(i + 2, close), refs)), title: link.title });
+        i = link.end;
+      } else {
+        text += "!";
+        i++;
+      }
+      continue;
+    }
+    if (ch === "[") {
+      const close = closingBracket(src, i);
+      const link = close > 0 ? resolveLink(src, close, src.slice(i + 1, close), refs) : null;
+      if (link) {
+        push({ t: "link", href: link.href, title: link.title, c: parseInline(src.slice(i + 1, close), refs) });
+        i = link.end;
+      } else {
+        text += "[";
+        i++;
+      }
+      continue;
+    }
+    if (ch === "<") {
+      const auto = AUTOLINK.exec(rest);
+      const email = auto ? null : EMAIL.exec(rest);
+      const tag = auto || email ? null : HTML_TAG.exec(rest);
+      if (auto) {
+        push({ t: "link", href: auto[1], title: "", c: [{ t: "text", v: auto[1] }] });
+        i += auto[0].length;
+      } else if (email) {
+        push({ t: "link", href: `mailto:${email[1]}`, title: "", c: [{ t: "text", v: email[1] }] });
+        i += email[0].length;
+      } else if (tag) {
+        push({ t: "html", v: tag[0] });
+        i += tag[0].length;
+      } else {
+        text += "<";
+        i++;
+      }
+      continue;
+    }
+    if (ch === "&") {
+      const ent = ENTITY.exec(rest);
+      if (ent) {
+        push({ t: "html", v: ent[0] });
+        i += ent[0].length;
+      } else {
+        text += "&";
+        i++;
+      }
+      continue;
+    }
+    if (ch === "h" && (i === 0 || /[\s(]/.test(src[i - 1]))) {
+      const url = BARE_URL.exec(rest);
+      if (url) {
+        const href = url[0].replace(/[.,:;!?'")\]]+$/, "");
+        push({ t: "link", href, title: "", c: [{ t: "text", v: href }] });
+        i += href.length;
+        continue;
+      }
+    }
+    if (ch === "*" || ch === "_" || ch === "~") {
+      let n = 0;
+      while (src[i + n] === ch) n++;
+      const before = i === 0 ? " " : src[i - 1];
+      const after = src[i + n] ?? " ";
+      const left = !isWhite(after) && (!isPunct(after) || isWhite(before) || isPunct(before));
+      const right = !isWhite(before) && (!isPunct(before) || isWhite(after) || isPunct(after));
+      if (ch === "~" && n !== 2) {
+        text += ch.repeat(n);
+      } else {
+        const canOpen = ch === "_" ? left && (!right || isPunct(before)) : left;
+        const canClose = ch === "_" ? right && (!left || isPunct(after)) : right;
+        push({ d: true, char: ch, count: n, orig: n, canOpen, canClose });
+      }
+      i += n;
+      continue;
+    }
+    if (ch === "\n") {
+      // Two blanks at a line's end: a hard break.
+      if (/ {2,}$/.test(text)) {
+        text = text.replace(/ +$/, "");
+        push({ t: "br" });
+      } else {
+        text = text.replace(/ +$/, "");
+        push({ t: "soft" });
+      }
+      i++;
+      while (src[i] === " ") i++;
+      continue;
+    }
+    text += ch;
+    i++;
+  }
+  flush();
+  return emphasis(items);
+}
+
+/** A link's target from what follows its text's `]` at `close`: inline
+ * `(…)`, a reference `[label]`, or its text as the label. */
+function resolveLink(
+  src: string, close: number, label: string, refs: Map<string, LinkRef>,
+): { href: string; title: string; end: number } | null {
+  const tail = linkTail(src, close + 1);
+  if (tail) return tail;
+  if (src[close + 1] === "[") {
+    const end = src.indexOf("]", close + 2);
+    if (end > 0) {
+      const name = src.slice(close + 2, end);
+      const ref = refs.get(normalizeLabel(name === "" ? label : name));
+      if (ref) return { ...ref, end: end + 1 };
+    }
+  }
+  const ref = refs.get(normalizeLabel(label));
+  return ref ? { ...ref, end: close + 1 } : null;
+}
+
+/** Emphasis, strong emphasis and strikethrough, matched from their
+ * delimiter runs as CommonMark matches them. */
+function emphasis(items: Item[]): Inline[] {
+  let ci = 0;
+  while (ci < items.length) {
+    const c = items[ci];
+    if (!isDelim(c) || !c.canClose || c.count === 0) {
+      ci++;
+      continue;
+    }
+    let found = -1;
+    for (let oi = ci - 1; oi >= 0; oi--) {
+      const o = items[oi];
+      if (!isDelim(o) || o.char !== c.char || !o.canOpen || o.count === 0) continue;
+      // The rule of three: `*foo**bar*` is not `<em>foo</em><em>bar`.
+      if ((o.canClose || c.canOpen) && (o.orig + c.orig) % 3 === 0 && !(o.orig % 3 === 0 && c.orig % 3 === 0)) continue;
+      found = oi;
+      break;
+    }
+    if (found < 0) {
+      ci++;
+      continue;
+    }
+    const o = items[found] as Delim;
+    const use = c.char === "~" ? 2 : o.count >= 2 && c.count >= 2 ? 2 : 1;
+    o.count -= use;
+    c.count -= use;
+    const inner = items.splice(found + 1, ci - found - 1);
+    const node: Inline = { t: c.char === "~" ? "del" : use === 2 ? "strong" : "em", c: literal(inner) };
+    items.splice(found + 1, 0, node);
+    ci = found + 2;
+    if (o.count === 0) {
+      items.splice(found, 1);
+      ci--;
+    }
+    if (c.count === 0) items.splice(ci, 1);
+  }
+  return literal(items);
+}
+
+/** Delimiters left unmatched, as the text they are; neighbouring text joined. */
+function literal(items: Item[]): Inline[] {
+  const out: Inline[] = [];
+  for (const it of items) {
+    const node: Inline = isDelim(it) ? { t: "text", v: it.char.repeat(it.count) } : it;
+    if (node.t === "text" && node.v === "") continue;
+    const last = out[out.length - 1];
+    if (node.t === "text" && last?.t === "text") last.v += node.v;
+    else out.push(node);
+  }
+  return out;
+}
+
+/** The text of inline markup, markup taken off (an image's alt text, a
+ * heading's anchor). */
+export function plainText(nodes: Inline[]): string {
+  return nodes.map((n) => {
+    switch (n.t) {
+      case "text": case "code": return n.v;
+      case "math": return n.v;
+      case "soft": return " ";
+      case "br": return " ";
+      case "html": return "";
+      case "img": return n.alt;
+      default: return plainText(n.c);
+    }
+  }).join("");
+}
+
+// =============================================================================
+// Drawings
+// =============================================================================
+
+/** What a drawing is known by: its language, where it shows, and its text. */
+export function drawKey(lang: string, source: string, inline: boolean): string {
+  return `${lang}\u0000${inline ? "inline" : "block"}\u0000${source}`;
+}
+
+/** Every drawing the page could show, each once, in document order: fenced
+ * blocks in a language `drawn` says a program draws, and the formulas. */
+export function drawRequests(blocks: Block[], drawn: (lang: string) => boolean): DrawRequest[] {
+  const out = new Map<string, DrawRequest>();
+  const ask = (lang: string, source: string, inline: boolean) => {
+    const key = drawKey(lang, source, inline);
+    if (!out.has(key)) out.set(key, { key, lang, source, inline });
+  };
+  const inlines = (nodes: Inline[]) => {
+    for (const n of nodes) {
+      if (n.t === "math") ask("math", n.v, !n.display);
+      else if (n.t === "em" || n.t === "strong" || n.t === "del" || n.t === "link") inlines(n.c);
+    }
+  };
+  const walk = (bs: Block[]) => {
+    for (const b of bs) {
+      switch (b.t) {
+        case "code": if (b.lang !== "" && drawn(b.lang)) ask(b.lang, b.source, false); break;
+        case "math": ask("math", b.source, false); break;
+        case "heading": case "para": inlines(b.c); break;
+        case "quote": walk(b.c); break;
+        case "list": for (const it of b.items) walk(it.c); break;
+        case "table": for (const row of [b.head, ...b.rows]) for (const cell of row) inlines(cell); break;
+      }
+    }
+  };
+  walk(blocks);
+  return [...out.values()];
+}
+
+/** The images the page shows (`![alt](src)`), each once. */
+export function imageSources(blocks: Block[]): string[] {
+  const out = new Set<string>();
+  const inlines = (nodes: Inline[]) => {
+    for (const n of nodes) {
+      if (n.t === "img") out.add(n.src);
+      else if (n.t === "em" || n.t === "strong" || n.t === "del" || n.t === "link") inlines(n.c);
+    }
+  };
+  const walk = (bs: Block[]) => {
+    for (const b of bs) {
+      if (b.t === "heading" || b.t === "para") inlines(b.c);
+      else if (b.t === "quote") walk(b.c);
+      else if (b.t === "list") for (const it of b.items) walk(it.c);
+      else if (b.t === "table") for (const row of [b.head, ...b.rows]) for (const cell of row) inlines(cell);
+    }
+  };
+  walk(blocks);
+  return [...out];
+}
+
+// =============================================================================
+// PNG pictures
+// =============================================================================
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/** The first `max` bytes of base64 `data`. */
+function base64Bytes(data: string, max: number): number[] {
+  const out: number[] = [];
+  let bits = 0;
+  let value = 0;
+  for (let i = 0; i < data.length && out.length < max; i++) {
+    const v = B64.indexOf(data[i]);
+    if (v < 0) continue;
+    value = (value << 6) | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((value >> bits) & 0xff);
+    }
+  }
+  return out;
+}
+
+/** A PNG's size in pixels and the resolution it says it was drawn at (dots
+ * per inch, null when it doesn't say), from its base64 bytes; null for what
+ * isn't a PNG. */
+export function pngInfo(base64: string): { width: number; height: number; dpi: number | null } | null {
+  // The header, then chunks: the resolution (pHYs) comes before the pixels.
+  const bytes = base64Bytes(base64, 4096);
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (bytes.length < 24 || sig.some((b, k) => bytes[k] !== b)) return null;
+  const u32 = (at: number) => ((bytes[at] << 24) >>> 0) + (bytes[at + 1] << 16) + (bytes[at + 2] << 8) + bytes[at + 3];
+  const width = u32(16);
+  const height = u32(20);
+  let dpi: number | null = null;
+  for (let at = 8; at + 8 <= bytes.length;) {
+    const len = u32(at);
+    const type = String.fromCharCode(...bytes.slice(at + 4, at + 8));
+    if (type === "pHYs" && at + 17 <= bytes.length) {
+      const ppm = u32(at + 8);
+      if (bytes[at + 16] === 1 && ppm > 0 && ppm === u32(at + 12)) dpi = ppm * 0.0254;
+      break;
+    }
+    if (type === "IDAT" || type === "IEND") break;
+    at += 12 + len;
+  }
+  return { width, height, dpi };
+}
+
+// =============================================================================
+// The page
+// =============================================================================
+
+/** `html` (a page `renderHtml` made) with its scripts refused, by a
+ * Content-Security-Policy every browser honors: for a page a browser opens
+ * to print or draw it, where a script the document's raw HTML carries has
+ * no business running. (Chromium's switch for turning scripts off stops its
+ * headless screenshots too.) */
+export function withoutScripts(html: string): string {
+  return html.replace("<head>\n", `<head>\n<meta http-equiv="Content-Security-Policy" content="script-src 'none'">\n`);
+}
+
+export function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** A link target as an attribute: `javascript:` and the like are dropped. */
+function safeHref(href: string): string {
+  return /^\s*(?:javascript|vbscript|data(?!:image\/)):/i.test(href) ? "#" : href;
+}
+
+/** A heading's anchor, as GitHub makes one. */
+function slug(text: string, used: Map<string, number>): string {
+  const base = text.toLowerCase().trim().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-") || "section";
+  const n = used.get(base) ?? 0;
+  used.set(base, n + 1);
+  return n === 0 ? base : `${base}-${n}`;
+}
+
+/** The page's typefaces: its text's, its code's (and in the terminal style,
+ * every line's), and its text's size in CSS pixels. A name the browser
+ * doesn't have falls back to its kind's own. */
+export type PageFonts = { text: string; code: string; size: number };
+
+export type PageOptions = {
+  title: string;
+  /** The drawings `drawRequests` asked for, by `key`; one not here was not
+   * drawn, and its block stays code. A picture's size is as it shows beside
+   * 16px text, and is scaled with `fonts.size`. */
+  drawings: Map<string, Drawing>;
+  /** Images by the `src` the document gives them: the `data:` URL they are
+   * put in the page as. One not here keeps its `src`. */
+  images: Map<string, string>;
+  /** The page's colors, as six hex digits each: its text, its background
+   * and its links, and in the terminal style its headings' by level.
+   * Omitted: ink on paper. */
+  colors?: { fg: string; bg: string; link: string; headings?: string[] };
+  /** "document": a typeset page, headings in sizes, text in a proportional
+   * face. "terminal": the compose view's page — one monospace face at one
+   * size, `columns` wide, code and tables framed in box-drawing lines,
+   * headings told apart by color. */
+  style?: "document" | "terminal";
+  fonts?: PageFonts;
+  /** The terminal style's width in columns (the compose width). */
+  columns?: number;
+};
+
+/** The columns `s` takes in a terminal: two for a wide character. */
+export function displayWidth(s: string): number {
+  let w = 0;
+  for (const ch of s) {
+    const c = ch.codePointAt(0)!;
+    if (c < 32 || (c >= 0x300 && c < 0x370) || c === 0x200d || (c >= 0xfe00 && c <= 0xfe0f)) continue;
+    const wide = (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) ||
+      (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60) ||
+      (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd);
+    w += wide ? 2 : 1;
+  }
+  return w;
+}
+
+/** `line` cut into pieces at most `width` columns wide. */
+function cutToWidth(line: string, width: number): string[] {
+  if (displayWidth(line) <= width) return [line];
+  const out: string[] = [];
+  let cur = "";
+  let w = 0;
+  for (const ch of line) {
+    const cw = displayWidth(ch);
+    if (w + cw > width && cur !== "") {
+      out.push(cur);
+      cur = "";
+      w = 0;
+    }
+    cur += ch;
+    w += cw;
+  }
+  out.push(cur);
+  return out;
+}
+
+const pad = (s: string, width: number) => s + " ".repeat(Math.max(0, width - displayWidth(s)));
+
+/** A frame's top line, `label` in it when it fits, as the compose view
+ * draws a drawn block's. */
+function frameTop(width: number, label = ""): string {
+  const inner = Math.max(1, width - 2);
+  const lbl = label ? ` ${label} ` : "";
+  if (lbl && inner >= displayWidth(lbl) + 3) return "┌──" + lbl + "─".repeat(inner - 2 - displayWidth(lbl)) + "┐";
+  return "┌" + "─".repeat(inner) + "┐";
+}
+
+/** `rows` in a box-drawing frame `width` columns wide, as the compose view
+ * frames a code block: escaped, cut to fit. */
+function framedRows(rows: string[], width: number, label = ""): string {
+  const w = Math.max(6, width);
+  const inner = w - 4;
+  const lines = [`<span class="rail">${frameTop(w, label)}</span>`];
+  for (const row of rows) {
+    for (const piece of cutToWidth(row, inner)) {
+      lines.push(`<span class="rail">│</span> ${escapeHtml(pad(piece, inner))} <span class="rail">│</span>`);
+    }
+  }
+  lines.push(`<span class="rail">└${"─".repeat(w - 2)}┘</span>`);
+  return lines.join("\n");
+}
+
+/** A picture's `<img>`, at its size for text `size` pixels high. */
+function pictureTag(d: Extract<Drawing, { kind: "picture" }>, alt: string, cls: string, size: number): string {
+  const k = size / 16;
+  const dims = d.width > 0 ? ` width="${Math.round(d.width * k)}"` + (d.height > 0 ? ` height="${Math.round(d.height * k)}"` : "") : "";
+  return `<img class="${cls}" src="${d.src}" alt="${escapeHtml(alt)}"${dims}>`;
+}
+
+/** The page: a whole HTML document, its styles in it and its pictures
+ * inside it, so the one file is the whole export. */
+export function renderHtml(blocks: Block[], opts: PageOptions): string {
+  const used = new Map<string, number>();
+  const term = opts.style === "terminal";
+  const fonts: PageFonts = opts.fonts ?? { text: "", code: "", size: 16 };
+  const size = fonts.size > 0 ? fonts.size : 16;
+  const columns = Math.max(20, opts.columns ?? 80);
+  const pic = (d: Extract<Drawing, { kind: "picture" }>, alt: string, cls: string) => pictureTag(d, alt, cls, size);
+
+  const inl = (nodes: Inline[]): string => nodes.map((n) => {
+    switch (n.t) {
+      case "text": return escapeHtml(n.v);
+      case "code": return `<code>${escapeHtml(n.v)}</code>`;
+      case "html": return n.v;
+      case "br": return "<br>\n";
+      case "soft": return "\n";
+      case "em": return `<em>${inl(n.c)}</em>`;
+      case "strong": return `<strong>${inl(n.c)}</strong>`;
+      case "del": return `<del>${inl(n.c)}</del>`;
+      case "link": {
+        const title = n.title ? ` title="${escapeHtml(n.title)}"` : "";
+        return `<a href="${escapeHtml(safeHref(n.href))}"${title}>${inl(n.c)}</a>`;
+      }
+      case "img": {
+        const src = opts.images.get(n.src) ?? n.src;
+        const title = n.title ? ` title="${escapeHtml(n.title)}"` : "";
+        return `<img src="${escapeHtml(safeHref(src))}" alt="${escapeHtml(n.alt)}"${title}>`;
+      }
+      case "math": {
+        const d = opts.drawings.get(drawKey("math", n.v, !n.display));
+        if (d?.kind === "picture") return pic(d, n.v, n.display ? "math display" : "math");
+        if (d?.kind === "text" && !d.text.includes("\n")) return `<span class="math">${escapeHtml(d.text)}</span>`;
+        // A drawing of several rows can't sit in a line of text.
+        if (d?.kind === "text" && n.display) return `<pre class="drawing math">${escapeHtml(d.text)}</pre>`;
+        return `<code class="math">${escapeHtml(n.v)}</code>`;
+      }
+    }
+  }).join("");
+
+  /** A table as the compose view draws one: box-drawing lines around cells
+   * padded to their column's widest. */
+  const boxTable = (b: Extract<Block, { t: "table" }>): string => {
+    const rows = [b.head, ...b.rows];
+    const widths = b.head.map((_, k) => Math.max(1, ...rows.map((r) => displayWidth(plainText(r[k] ?? [])))) + 2);
+    const line = (l: string, m: string, r: string) => `<span class="rail">${l}${widths.map((w) => "─".repeat(w)).join(m)}${r}</span>`;
+    const cells = (r: Inline[][], head: boolean) => {
+      const out = r.map((c, k) => {
+        const room = widths[k] - 2 - displayWidth(plainText(c));
+        const left = b.align[k] === "right" ? room : b.align[k] === "center" ? Math.floor(room / 2) : 0;
+        const html = head ? `<strong>${inl(c)}</strong>` : inl(c);
+        return " " + " ".repeat(left) + html + " ".repeat(room - left) + " ";
+      });
+      return `<span class="rail">│</span>${out.join(`<span class="rail">│</span>`)}<span class="rail">│</span>`;
+    };
+    const lines = [line("┌", "┬", "┐"), cells(b.head, true), line("├", "┼", "┤"), ...b.rows.map((r) => cells(r, false)), line("└", "┴", "┘")];
+    return `<pre class="table">${lines.join("\n").replace(/\n/g, "\n")}</pre>`;
+  };
+
+  /** A block; `cols` is the width it has in the terminal style. */
+  const block = (b: Block, tight: boolean, cols: number): string => {
+    switch (b.t) {
+      case "heading": {
+        const id = slug(plainText(b.c), used);
+        return `<h${b.level} id="${escapeHtml(id)}">${inl(b.c)}</h${b.level}>`;
+      }
+      case "para": {
+        // An image on its own: a figure.
+        if (b.c.length === 1 && b.c[0].t === "img") return `<p class="figure">${inl(b.c)}</p>`;
+        return tight ? inl(b.c) : `<p>${inl(b.c)}</p>`;
+      }
+      case "code": {
+        const d = b.lang !== "" ? opts.drawings.get(drawKey(b.lang, b.source, false)) : undefined;
+        if (d?.kind === "picture") return `<figure class="drawing" data-lang="${escapeHtml(b.lang)}">${pic(d, b.source, "drawing")}</figure>`;
+        if (d?.kind === "text") {
+          if (term) return `<pre class="frame">${framedRows(d.text.split("\n"), cols - 4, d.title ?? b.lang)}</pre>`;
+          return `<pre class="drawing" data-lang="${escapeHtml(b.lang)}">${escapeHtml(d.text)}</pre>`;
+        }
+        if (term) return `<pre class="frame">${framedRows(b.source.split("\n"), cols - 4)}</pre>`;
+        const cls = b.lang !== "" ? ` class="language-${escapeHtml(b.lang)}"` : "";
+        const label = b.lang !== "" ? ` data-lang="${escapeHtml(b.lang)}"` : "";
+        return `<pre${label}><code${cls}>${escapeHtml(b.source)}</code></pre>`;
+      }
+      case "math": {
+        const d = opts.drawings.get(drawKey("math", b.source, false));
+        if (d?.kind === "picture") return `<div class="math display">${pic(d, b.source, "math")}</div>`;
+        if (d?.kind === "text") {
+          if (term) return `<pre class="frame">${framedRows(d.text.split("\n"), cols - 4, d.title ?? "math")}</pre>`;
+          return `<pre class="drawing math">${escapeHtml(d.text)}</pre>`;
+        }
+        if (term) return `<pre class="frame">${framedRows(b.source.split("\n"), cols - 4)}</pre>`;
+        return `<pre class="math"><code>${escapeHtml(b.source)}</code></pre>`;
+      }
+      case "hr":
+        return term ? `<div class="rule">${"─".repeat(Math.max(1, cols - 2))}</div>` : "<hr>";
+      case "quote": return `<blockquote>\n${b.c.map((x) => block(x, false, cols - 2)).join("\n")}\n</blockquote>`;
+      case "list": {
+        const tag = b.ordered ? "ol" : "ul";
+        const start = b.ordered && b.start !== 1 ? ` start="${b.start}"` : "";
+        const counter = term && b.ordered ? ` style="counter-reset: item ${b.start - 1}"` : "";
+        const loose = b.tight ? "" : ` class="loose"`;
+        const indent = b.ordered ? String(b.start + b.items.length - 1).length + 2 : 2;
+        const items = b.items.map((it) => {
+          const box = it.task === null ? "" : term
+            ? `<span class="box">${it.task ? "[x]" : "[ ]"}</span> `
+            : `<input type="checkbox" disabled${it.task ? " checked" : ""}> `;
+          const body = it.c.map((x) => block(x, b.tight, cols - indent)).join("\n");
+          return `<li${it.task !== null ? ` class="task"` : ""}>${box}${body}</li>`;
+        });
+        return `<${tag}${start}${counter}${loose}>\n${items.join("\n")}\n</${tag}>`;
+      }
+      case "table": {
+        if (term) return boxTable(b);
+        const cell = (tag: string, c: Inline[], k: number) =>
+          `<${tag}${b.align[k] ? ` style="text-align:${b.align[k]}"` : ""}>${inl(c)}</${tag}>`;
+        const head = `<tr>${b.head.map((c, k) => cell("th", c, k)).join("")}</tr>`;
+        const rows = b.rows.map((r) => `<tr>${r.map((c, k) => cell("td", c, k)).join("")}</tr>`).join("\n");
+        return `<table>\n<thead>\n${head}\n</thead>\n<tbody>\n${rows}\n</tbody>\n</table>`;
+      }
+      case "html": return b.v;
+    }
+  };
+
+  const body = blocks.map((b) => block(b, false, columns)).join("\n");
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="Fresh">
+<title>${escapeHtml(opts.title)}</title>
+<style>
+${pageStyle(opts, size, columns)}
+</style>
+</head>
+<body class="${term ? "terminal" : "document"}">
+<main>
+${body}
+</main>
+</body>
+</html>
+`;
+}
+
+const TEXT_FONTS = `-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif`;
+const CODE_FONTS = `ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace`;
+
+/** A font family's name as CSS reads it, before `fallback`. */
+function fontStack(name: string, fallback: string): string {
+  const n = name.replace(/["'\\;{}<>]/g, "").trim();
+  if (n === "") return fallback;
+  // A generic family is a keyword, not a name.
+  if (/^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-serif|ui-sans-serif|ui-monospace)$/i.test(n)) {
+    return `${n.toLowerCase()}, ${fallback}`;
+  }
+  return `"${n}", ${fallback}`;
+}
+
+/** The page's style, in its colors: ink on paper, or those given (the
+ * editor theme's). Code, rules and borders are shades of the text over the
+ * background, so they read on either; worked out here, not by the browser,
+ * so a printer that knows no CSS variables draws them too. */
+/** The width a printed page has for its text, in CSS pixels: A4 (the
+ * narrower of A4 and Letter) less the margins `@page` sets. */
+const PRINT_WIDTH_PX = (210 - 2 * 16) / 25.4 * 96;
+/** How wide a monospace font's character is, for its size: most are 0.6 of
+ * it, and a little over that keeps the line inside the page. */
+const MONO_ADVANCE = 0.61;
+
+/** The terminal style's size on a printed page: its own, or smaller when
+ * `columns` of it would not fit across the page. */
+export function printSize(size: number, columns: number): number {
+  return Math.min(size, Math.floor(PRINT_WIDTH_PX / (columns * MONO_ADVANCE) * 10) / 10);
+}
+
+function pageStyle(opts: PageOptions, size: number, columns: number): string {
+  const c = opts.colors ?? { fg: "1F2328", bg: "FFFFFF", link: "0969DA" };
+  const rgb = (v: string, d: number) => {
+    const n = /^[0-9a-fA-F]{6}$/.test(v) ? parseInt(v, 16) : d;
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const fg = rgb(c.fg, 0x1f2328);
+  const bg = rgb(c.bg, 0xffffff);
+  const css = (v: number[]) => "#" + v.map((x) => Math.round(x).toString(16).padStart(2, "0")).join("");
+  const mix = (p: number) => css(fg.map((x, k) => x * p + bg[k] * (1 - p)));
+  // Headings by level, as the compose view tells them apart: by color.
+  const headings = (c.headings && c.headings.length >= 6 ? c.headings : ["CF222E", "8250DF", "953800", "953800", "0550AE", "0550AE"])
+    .map((h) => css(rgb(h, 0x1f2328)));
+  const fonts = opts.fonts ?? { text: "", code: "", size };
+  const values: Record<string, string> = {
+    fg: css(fg), bg: css(bg), link: css(rgb(c.link, 0x0969da)),
+    muted: mix(0.68), line: mix(0.2), shade: mix(0.05), shade2: mix(0.1),
+    text: fontStack(fonts.text, TEXT_FONTS), code: fontStack(fonts.code, CODE_FONTS),
+    size: `${size}px`, columns: `${columns}ch`, printsize: `${printSize(size, columns)}px`,
+    h1: headings[0], h2: headings[1], h3: headings[2], h4: headings[3], h5: headings[4], h6: headings[5],
+  };
+  const dark = (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) / 255 < 0.5;
+  const sheet = PAGE_CSS + "\n" + (opts.style === "terminal" ? TERMINAL_CSS : DOCUMENT_CSS);
+  return `:root { color-scheme: ${dark ? "dark" : "light"}; }\n` +
+    sheet.replace(/var\(--([a-z0-9]+)\)/g, (m, name: string) => values[name] ?? m);
+}
+
+/** What both styles share. */
+const PAGE_CSS = `html { background: var(--bg); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-size: var(--size); }
+a { color: var(--link); text-decoration: none; } a:hover { text-decoration: underline; }
+img { max-width: 100%; height: auto; }
+img.math { vertical-align: middle; }
+@page { margin: 18mm 16mm; }
+@media print {
+  main { max-width: none; padding: 0; }
+  pre, figure, table, img, .math.display, blockquote { break-inside: avoid; }
+  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+}`;
+
+/** A typeset page: headings in sizes, a proportional face. */
+const DOCUMENT_CSS = `body { font-family: var(--text); line-height: 1.6; }
+main { max-width: 48em; margin: 0 auto; padding: 2em 1.5em 4em; }
+h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.6em 0 0.6em; font-weight: 600; }
+h1 { font-size: 2em; padding-bottom: 0.3em; border-bottom: 1px solid var(--line); }
+h2 { font-size: 1.5em; padding-bottom: 0.3em; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.25em; } h4 { font-size: 1em; } h5 { font-size: 0.875em; } h6 { font-size: 0.85em; color: var(--muted); }
+main > :first-child { margin-top: 0; }
+p, ul, ol, blockquote, pre, table, figure, .math.display { margin: 0 0 1em; }
+code, pre { font-family: var(--code); font-size: 0.875em; }
+:not(pre) > code { background: var(--shade2); padding: 0.15em 0.35em; border-radius: 4px; }
+pre { background: var(--shade); padding: 0.9em 1em; border-radius: 6px; overflow-x: auto; line-height: 1.45; position: relative; }
+pre[data-lang]:not(.drawing)::before { content: attr(data-lang); position: absolute; top: 0.3em; right: 0.6em; font-size: 0.75em; color: var(--muted); }
+pre.drawing { background: none; padding: 0; line-height: 1.2; }
+figure.drawing { text-align: center; } .math.display { text-align: center; overflow-x: auto; }
+p.figure { text-align: center; }
+blockquote { margin-left: 0; padding: 0 1em; color: var(--muted); border-left: 0.25em solid var(--line); }
+ul, ol { padding-left: 2em; } li + li { margin-top: 0.25em; } li > p { margin: 0.5em 0; }
+li.task { list-style: none; } li.task > input { margin: 0 0.4em 0 -1.4em; vertical-align: middle; }
+hr { height: 0.25em; padding: 0; margin: 1.5em 0; background: var(--line); border: 0; }
+table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; }
+th, td { border: 1px solid var(--line); padding: 0.4em 0.8em; } th { font-weight: 600; background: var(--shade); }
+tr:nth-child(2n) td { background: var(--shade); }
+@media print { a { color: inherit; } }`;
+
+/** The compose view's page: one monospace face at one size, a row a line,
+ * a blank row between blocks, and the compose width. */
+const TERMINAL_CSS = `body { font-family: var(--code); line-height: 1.3; }
+main { width: var(--columns); max-width: 100%; margin: 0 auto; padding: 1.3em 2ch 2.6em; }
+h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, table, figure, .math.display, .rule, p.figure { font-size: 1em; margin: 0 0 1.3em; }
+h1, h2, h3, h4, h5, h6 { font-weight: bold; }
+h1 { color: var(--h1); } h2 { color: var(--h2); } h3 { color: var(--h3); } h4 { color: var(--h4); font-style: italic; }
+h5 { color: var(--h5); font-style: italic; } h6 { color: var(--h6); font-style: italic; font-weight: normal; }
+main > :first-child { margin-top: 0; }
+code, pre { font-family: inherit; font-size: 1em; }
+:not(pre) > code { background: var(--shade2); }
+pre { margin: 0 0 1.3em; padding: 0; line-height: 1.15; white-space: pre; overflow-x: auto; }
+.rail { color: var(--fg); }
+pre.drawing { padding: 0; }
+.rule { color: var(--line); white-space: pre; overflow: hidden; }
+a { text-decoration: underline; }
+blockquote { margin-left: 0; padding-left: 2ch; position: relative; }
+blockquote::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 0.5ch solid var(--muted); }
+ul, ol { list-style: none; padding-left: 0; }
+li { position: relative; padding-left: 2ch; }
+ul.loose > li, ol.loose > li { margin-bottom: 1.3em; }
+ul > li::before { content: "•"; position: absolute; left: 0; }
+ol { counter-reset: item; } ol > li { counter-increment: item; padding-left: 3ch; }
+ol > li::before { content: counter(item) "."; position: absolute; left: 0; }
+ul > li.task::before { content: ""; } ul > li.task { padding-left: 0; }
+li > p, li > ul, li > ol, li > pre { margin: 0; } li > ul, li > ol { margin-top: 0; }
+figure.drawing { text-align: left; } .math.display { text-align: left; }
+table { border-collapse: collapse; }
+@media print { body { font-size: var(--printsize); } main { width: var(--columns); } }`;

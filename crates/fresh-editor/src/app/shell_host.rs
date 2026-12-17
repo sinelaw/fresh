@@ -923,6 +923,11 @@ impl crate::view::shell::fold::HostPainter for BodyPainter<'_> {
                 self.editor.paint_card_preview(buf, rect)
             }
             HostTarget::Card(_) => {}
+            // A picture in a plugin panel.
+            HostTarget::Image(handle) => {
+                self.editor
+                    .paint_panel_image(handle, rect, buf, !self.embed)
+            }
         }
     }
 }

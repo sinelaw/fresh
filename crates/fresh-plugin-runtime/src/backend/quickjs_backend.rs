@@ -3252,6 +3252,21 @@ impl JsEditorApi {
             .and_then(|bytes| String::from_utf8(bytes).ok())
     }
 
+    /// Read a file's bytes from the path's filesystem, as base64 (standard
+    /// alphabet, padded): how a plugin takes a binary file, a picture a
+    /// program drew, into a document it writes (a `data:` URL in an HTML
+    /// export). Returns `null` if the file does not exist or cannot be read.
+    pub fn read_file_base64(
+        &self,
+        #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
+        path: fresh_core::api::PluginPath,
+    ) -> Option<String> {
+        use base64::Engine as _;
+        self.fs_for(&path)
+            .read_file(Path::new(path.as_str()))
+            .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
     /// Write file contents to a NEW file on the path's filesystem. Parent
     /// directories are created as needed. Returns false if the path already
     /// exists — use `replaceFile` to replace a file deliberately.
