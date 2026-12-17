@@ -1,7 +1,7 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
   displayWidth, drawKey, drawRequests, frontMatter, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo, printable,
-  printSize, readingOrder, renderHtml, textDirection, type Drawing,
+  ansiListing, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, textDirection, type Drawing,
 } from "../markdown_compose/export.ts";
 
 let failures = 0;
@@ -252,6 +252,43 @@ const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAACTpAAAk6QF
 const info = pngInfo(png);
 eq(info && [info.width, info.height, Math.round(info.dpi ?? 0)], [1, 1, 240], "a PNG's size and resolution");
 eq(pngInfo("R0lGODlh"), null, "not a PNG");
+
+// A file that isn't Markdown: a listing.
+{
+  const listing = (source: string, spans: { start: number; end: number; color: string; bold?: boolean }[], numbered: boolean, style?: "book" | "magazine" | "terminal") =>
+    renderHtml([{ t: "listing", source, spans, numbered }], { title: "x.py", drawings: new Map(), images: new Map(), style });
+  const src = "def f(x):\n    return x < 1\n\nprint(f(2))\n";
+  const page = listing(src, [{ start: 0, end: 3, color: "AF00DB", bold: true }, { start: 14, end: 20, color: "098658" }], true);
+  has(page, `<pre class="listing numbered"><code><span class="line"><span class="ln" data-n="1"></span><span style="color:#AF00DB;font-weight:bold">def</span> f(x):</span>`,
+    "a listing: line 1 numbered, its keyword in its color");
+  has(page, `<span class="line"><span class="ln" data-n="2"></span>    <span style="color:#098658">return</span> x &lt; 1</span>`, "a line escaped, its indent kept");
+  has(page, `<span class="line"><span class="ln" data-n="3"></span> </span>`, "an empty line keeps its height");
+  eq((page.match(/class="line"/g) ?? []).length, 4, "the last newline opens no line");
+  has(page, `<body class="article listing">`, "the page knows it is a listing");
+  has(listing(src, [], true, "magazine"), "body.listing main { column-count: 1;", "a listing is one column in the magazine");
+  const span = listing("ab\ncd", [{ start: 1, end: 4, color: "112233" }], false);
+  has(span, `<span class="line">a<span style="color:#112233">b</span></span><span class="line"><span style="color:#112233">c</span>d</span>`,
+    "a span across lines is closed and opened again");
+  eq(listing("x", [{ start: 0, end: 1, color: "red;}" }], false).includes("red;"), false, "a color that isn't six hex digits is dropped");
+  has(listing("plain text", [], false), `<pre class="listing"><code><span class="line">plain text</span></code></pre>`, "plain text: no numbers");
+  has(listing("ls", [], false, "terminal"), `<pre class="listing">`, "the terminal style lists too");
+  eq(spansFromBytes("aé€😀z", [{ start: 1, end: 3 }, { start: 3, end: 6 }, { start: 6, end: 10 }, { start: 10, end: 11 }]),
+    [{ start: 1, end: 2 }, { start: 2, end: 3 }, { start: 3, end: 5 }, { start: 5, end: 6 }], "byte offsets as string indices");
+  eq(spansFromBytes("ab", [{ start: 1, end: 99 }]), [{ start: 1, end: 2 }], "past the end: the end");
+  eq(ansiListing("a\x1b[1;32mok\x1b[0m b"), { source: "aok b", spans: [{ start: 1, end: 3, color: "0DBC79", bold: true }] },
+    "a terminal's green bold word");
+  eq(ansiListing("\x1b[38;5;196mR\x1b[38;2;1;2;3mG\x1b[39mx\x1b[38;5;244mg").spans.map((x) => x.color), ["FF0000", "010203", "808080"],
+    "256 colors and 24-bit colors");
+  eq(ansiListing("\x1b]0;title\x07$ ls\x1b[K\r\n\x1b[2Jdone\x07").source, "$ ls\ndone", "titles, cursor moves and controls dropped");
+  eq(ansiListing("\x1b[1mB\x1b[22mn").spans, [{ start: 0, end: 1, color: "", bold: true }], "bold alone keeps the page's color");
+  has(renderHtml([{ t: "listing", ...ansiListing("\x1b[1mB"), numbered: false }], { title: "t", drawings: new Map(), images: new Map() }),
+    `<span style="font-weight:bold">B</span>`, "a bold run without a color");
+  eq(readableOn("000080", "FFFFFF"), "000080", "a color that reads is kept");
+  const pale = readableOn("DCDCAA", "FFFFFF");
+  eq(pale !== "DCDCAA" && parseInt(pale.slice(0, 2), 16) < 0x90, true, "a dark theme's pale yellow is darkened for paper");
+  const dim = readableOn("101060", "1E1E1E");
+  eq(parseInt(dim.slice(4, 6), 16) > 0x60, true, "a dark color is lightened for a dark page");
+}
 
 if (failures > 0) {
   console.log(`${failures} failed`);

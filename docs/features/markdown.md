@@ -292,7 +292,15 @@ A picture's pixels are drawn one for one at your terminal's cell size, so a draw
 
 Your choices are kept for the next export.
 
-A file that isn't Markdown (a program's source, a log, a text file) is exported too: as a listing, its text as written under the file's name.
+Any other buffer is exported too, as a listing under its name, in the chosen style and with the same preview:
+
+| Buffer | Listing |
+|---|---|
+| A program's source | Line numbers, and the syntax colours the editor shows. On a light page a dark theme's colours are darkened until they read. |
+| Plain text, a log | The text as written, in one monospace font. |
+| A terminal | Its scrollback and screen in the colours the programs printed, made to read on the page. Saved in the working folder. |
+
+In every listing, indentation is kept and a line too long for the page wraps under its own start. The export is named after the whole file name (`main.py.pdf`), so exporting `index.html` as HTML never writes over it.
 
 ### Export styles
 

@@ -51,7 +51,17 @@ export type Block =
   | { t: "quote"; c: Block[] }
   | { t: "list"; ordered: boolean; start: number; tight: boolean; items: ListItem[] }
   | { t: "table"; align: Align[]; head: Inline[][]; rows: Inline[][][] }
-  | { t: "html"; v: string };
+  | { t: "html"; v: string }
+  | Listing;
+
+/** A file that isn't Markdown, its text as written: a program's source in
+ * its syntax's colors under line numbers, or plain text, or a terminal's
+ * lines. */
+export type Listing = { t: "listing"; source: string; spans: ListingSpan[]; numbered: boolean };
+
+/** A run of a listing's text (from `start` to `end`, as string indices) in
+ * a color, as six hex digits. */
+export type ListingSpan = { start: number; end: number; color: string; bold?: boolean; italic?: boolean };
 
 type LinkRef = { href: string; title: string };
 
@@ -1401,6 +1411,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
         return `<table>\n<thead>\n${head}\n</thead>\n<tbody>\n${rows}\n</tbody>\n</table>`;
       }
       case "html": return b.v;
+      case "listing": return listingHtml(b);
     }
   };
 
@@ -1424,7 +1435,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
 ${pageStyle(opts, size, columns)}
 </style>
 </head>
-<body class="${term ? "terminal" : designName(opts.style)}">
+<body class="${term ? "terminal" : designName(opts.style)}${blocks.some((b) => b.t === "listing") ? " listing" : ""}">
 <main>
 ${body}
 </main>
@@ -1506,12 +1517,176 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
     h1: headings[0], h2: headings[1], h3: headings[2], h4: headings[3], h5: headings[4], h6: headings[5],
   };
   const dark = (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) / 255 < 0.5;
-  const ours = PAGE_CSS + "\n" + (term ? TERMINAL_CSS : `${BASE_CSS}\n${design.css}`) + (opts.joined ? `\n${JOINED_CSS}` : "");
+  const ours = PAGE_CSS + "\n" + (term ? TERMINAL_CSS : `${BASE_CSS}\n${design.css}`) + `\n${LISTING_CSS}` +
+    (opts.joined ? `\n${JOINED_CSS}` : "");
   const sheet = opts.dir === "rtl" ? mirrorCss(ours) : ours;
   // The user's sheet is theirs: their variables are left to the browser.
   const own = opts.extraCss ? `\n/* export_css */\n${opts.extraCss.replace(/<\/style/gi, "<\\/style")}` : "";
   return `:root { color-scheme: ${dark ? "dark" : "light"}; }\n` +
     sheet.replace(/var\(--([a-z0-9]+)\)/g, (m, name: string) => values[name] ?? m) + own;
+}
+
+/** A listing, in every style: the page's whole width (one column in the
+ * magazine), long lines wrapped under the line's start, line numbers in a
+ * gutter of their own, and the page breaking between lines. */
+const LISTING_CSS = `body.listing main { column-count: 1; column-rule: none; max-width: 62em; }
+pre.listing { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; background: none; border: 0;
+  border-radius: 0; padding: 0; margin: 0; font-size: 0.75em; line-height: 1.45; break-inside: auto; overflow: visible;
+  font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+pre.listing .line { display: block; break-inside: avoid; }
+pre.listing.numbered .line { padding-left: 6ch; }
+pre.listing .ln { display: inline-block; width: 6ch; margin-left: -6ch; padding-right: 2ch; box-sizing: border-box;
+  text-align: right; color: var(--muted); -webkit-user-select: none; user-select: none; }
+pre.listing .ln::before { content: attr(data-n); }`;
+
+/** A listing's lines, each in its spans' colors, numbered when asked. */
+function listingHtml(b: Listing): string {
+  const lines: string[][] = [[]];
+  const put = (text: string, span: ListingSpan | null) => {
+    text.split("\n").forEach((part, k) => {
+      if (k > 0) lines.push([]);
+      if (part === "") return;
+      const esc = escapeHtml(part);
+      if (!span) {
+        lines[lines.length - 1].push(esc);
+        return;
+      }
+      const style = [span.color ? `color:#${span.color}` : "", span.bold ? "font-weight:bold" : "", span.italic ? "font-style:italic" : ""]
+        .filter((x) => x !== "").join(";");
+      lines[lines.length - 1].push(`<span style="${style}">${esc}</span>`);
+    });
+  };
+  const spans = b.spans.filter((x) => /^(?:[0-9a-fA-F]{6})?$/.test(x.color)).sort((x, y) => x.start - y.start);
+  let at = 0;
+  for (const x of spans) {
+    const start = Math.max(at, x.start);
+    const end = Math.min(b.source.length, x.end);
+    if (end <= start) continue;
+    put(b.source.slice(at, start), null);
+    put(b.source.slice(start, end), x);
+    at = end;
+  }
+  put(b.source.slice(at), null);
+  // The file's last newline ends its last line; it opens none.
+  if (lines.length > 1 && lines[lines.length - 1].length === 0 && b.source.endsWith("\n")) lines.pop();
+  // A line is a block of its own: an empty one holds a space, to keep its
+  // height. Line numbers are drawn by CSS, so copied text has none.
+  const rows = lines.map((l, k) => {
+    const n = b.numbered ? `<span class="ln" data-n="${k + 1}"></span>` : "";
+    return `<span class="line">${n}${l.length ? l.join("") : " "}</span>`;
+  });
+  return `<pre class="listing${b.numbered ? " numbered" : ""}"><code>${rows.join("")}</code></pre>`;
+}
+
+/** `spans` given in UTF-8 byte offsets into `text` (as the editor counts),
+ * in string indices. */
+export function spansFromBytes<T extends { start: number; end: number }>(text: string, spans: T[]): T[] {
+  const marks = [...new Set(spans.flatMap((x) => [x.start, x.end]))].sort((a, b) => a - b);
+  const index = new Map<number, number>();
+  let byte = 0;
+  let k = 0;
+  let m = 0;
+  while (m < marks.length) {
+    if (marks[m] <= byte) {
+      index.set(marks[m++], k);
+      continue;
+    }
+    if (k >= text.length) break;
+    const c = text.codePointAt(k)!;
+    byte += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    k += c >= 0x10000 ? 2 : 1;
+  }
+  return spans.map((x) => ({ ...x, start: index.get(x.start) ?? text.length, end: index.get(x.end) ?? text.length }));
+}
+
+/** The 16 colors a terminal names, as most draw them. */
+const ANSI_16 = [
+  "000000", "CD3131", "0DBC79", "E5E510", "2472C8", "BC3FBC", "11A8CD", "E5E5E5",
+  "666666", "F14C4C", "23D18B", "F5F543", "3B8EEA", "D670D6", "29B8DB", "FFFFFF",
+];
+
+/** Color `n` of a terminal's 256, as six hex digits. */
+function ansi256(n: number): string {
+  if (n < 16) return ANSI_16[n];
+  const hex = (v: number) => v.toString(16).padStart(2, "0");
+  if (n >= 232) return hex(8 + 10 * (n - 232)).repeat(3).toUpperCase();
+  const steps = [0, 95, 135, 175, 215, 255];
+  const k = n - 16;
+  return [Math.floor(k / 36), Math.floor(k / 6) % 6, k % 6].map((i) => hex(steps[i])).join("").toUpperCase();
+}
+
+/** A terminal's text, its escape sequences read: the text as it shows, and
+ * the runs its SGR codes color (the foreground, bold, italic). Other
+ * sequences (cursor moves, titles) and control characters are dropped. */
+export function ansiListing(text: string): { source: string; spans: ListingSpan[] } {
+  let source = "";
+  const spans: ListingSpan[] = [];
+  let color: string | null = null;
+  let bold = false;
+  let italic = false;
+  let from = 0;
+  const close = () => {
+    if ((color || bold || italic) && source.length > from) {
+      spans.push({ start: from, end: source.length, color: color ?? "", ...(bold ? { bold } : {}), ...(italic ? { italic } : {}) });
+    }
+    from = source.length;
+  };
+  // CSI … final byte, OSC … BEL or ST, or another two-byte escape.
+  const re = /\x1b(?:\[([0-9;:?]*)([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])|[\x00-\x08\x0b-\x1f\x7f]/g;
+  let at = 0;
+  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+    source += text.slice(at, m.index);
+    at = re.lastIndex;
+    if (m[2] !== "m") continue;
+    close();
+    const codes = (m[1] === "" ? "0" : m[1]).split(/[;:]/).map((c) => parseInt(c, 10) || 0);
+    for (let i = 0; i < codes.length; i++) {
+      const c = codes[i];
+      if (c === 0) [color, bold, italic] = [null, false, false];
+      else if (c === 1) bold = true;
+      else if (c === 3) italic = true;
+      else if (c === 22) bold = false;
+      else if (c === 23) italic = false;
+      else if (c >= 30 && c <= 37) color = ANSI_16[c - 30];
+      else if (c >= 90 && c <= 97) color = ANSI_16[c - 90 + 8];
+      else if (c === 39) color = null;
+      else if ((c === 38 || c === 48) && codes[i + 1] === 5) {
+        if (c === 38) color = ansi256(Math.min(255, codes[i + 2] ?? 0));
+        i += 2;
+      } else if ((c === 38 || c === 48) && codes[i + 1] === 2) {
+        const rgb = codes.slice(i + 2, i + 5).map((v) => Math.min(255, v).toString(16).padStart(2, "0")).join("");
+        if (c === 38) color = rgb.toUpperCase();
+        i += 4;
+      }
+    }
+  }
+  source += text.slice(at);
+  close();
+  // A run that is only bold or italic keeps the page's color.
+  return { source, spans };
+}
+
+/** `fg` (six hex digits) darkened or lightened, its hue kept, until it reads
+ * on `bg` (contrast at least `min`): a dark theme's pale syntax colors on
+ * white paper. */
+export function readableOn(fg: string, bg: string, min = 4.5): string {
+  const rgb = (h: string) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const lum = (c: number[]) => {
+    const [r, g, b] = c.map((v) => {
+      const x = v / 255;
+      return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: number[], b: number[]) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  const back = rgb(bg);
+  const toward = lum(back) > 0.5 ? 0 : 255;
+  let c = rgb(fg);
+  for (let i = 0; i < 40 && contrast(c, back) < min; i++) c = c.map((v) => Math.round(v + (toward - v) * 0.08));
+  return c.map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
 }
 
 /** What both styles share. */

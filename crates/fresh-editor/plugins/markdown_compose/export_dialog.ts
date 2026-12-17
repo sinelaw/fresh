@@ -99,6 +99,9 @@ export type ExportDialogContext = {
   trusted: boolean;
   /** The document has blocks a program draws. */
   hasDrawn: boolean;
+  /** The buffer isn't Markdown: it is exported as a listing, which has
+   * nothing to draw and no images. */
+  listing: boolean;
   /** The document's files are on this computer (a PDF can be made). */
   local: boolean;
   /** The font families this computer has (`mono`: fixed-width ones). */
@@ -234,13 +237,13 @@ function formSpec(s: State): WidgetSpec {
       selectedIndex: s.colors === "theme" ? 1 : 0, label: t("export.colors"), labelWidth: LABEL_W, key: "export-colors",
     }),
     spacer(0),
-    row(indent(), toggle(s.draw && s.ctx.trusted, t("export.draw"), { key: "export-draw", disabled: !s.ctx.trusted })),
   );
-  if (!s.ctx.trusted && s.ctx.hasDrawn) children.push(note(t("export.draw_untrusted")));
-  children.push(
-    row(indent(), toggle(s.embedImages, t("export.embed_images"), { key: "export-images" })),
-    row(indent(), toggle(s.open, t("export.open"), { key: "export-open" })),
-  );
+  if (!s.ctx.listing) {
+    children.push(row(indent(), toggle(s.draw && s.ctx.trusted, t("export.draw"), { key: "export-draw", disabled: !s.ctx.trusted })));
+    if (!s.ctx.trusted && s.ctx.hasDrawn) children.push(note(t("export.draw_untrusted")));
+    children.push(row(indent(), toggle(s.embedImages, t("export.embed_images"), { key: "export-images" })));
+  }
+  children.push(row(indent(), toggle(s.open, t("export.open"), { key: "export-open" })));
   if (s.error) {
     children.push(label(`✗ ${s.error}`, { labelWidth: LABEL_W, style: { fg: "diagnostic.error_fg", bold: true }, wrap: true }));
   }
