@@ -485,7 +485,7 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "DocumentAlign",                   // Used by DocumentLine.align
     "DocumentRange",                   // Used by DocumentLine.cells
     "DocumentMarkup",                  // Used by DocumentLine.markup
-    "DocumentDrawing",                 // Used by DocumentLine.drawing
+    "DocumentDrawing",                 // Used by DocumentLine.drawing and .report
     "DocumentDrawingRow",              // Used by DocumentDrawing.rows
     "AnimationRect",                   // Used by animateArea
     "PluginAnimationEdge",             // Used by PluginAnimationKind

@@ -4078,6 +4078,13 @@ type DocumentLine = {
 	* shown then, to edit).
 	*/
 	drawing?: DocumentDrawing;
+	/**
+	* On a code block's opening line: what a program that checks the
+	* block (a compiler, a proof checker) reported, shown under the block,
+	* which stays code. Its title names the program (`"lean"`); its rows
+	* are what the program printed and its verdict.
+	*/
+	report?: DocumentDrawing;
 };
 /**
 * A plugin's edit rules for some languages; see `registerEditRules`.

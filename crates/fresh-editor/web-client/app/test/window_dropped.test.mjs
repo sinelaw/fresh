@@ -35,14 +35,18 @@ function pluginsOnly() {
   plugins.viewState = new Map([[7, new Map()], [3, new Map()]]);
   plugins.seen = new Map([[7, []]]);
   plugins.offering = new Map([[7, []]]);
-  return { plugins, fired, sections };
+  // A background process started in each window; the ones killed, kept.
+  const killed = [];
+  const process = (pid, window) => [pid, { window, started: Promise.resolve({ kill: async () => { killed.push(pid); return true; } }), writes: Promise.resolve(undefined) }];
+  plugins.processes = new Map([process(1, "ws-b"), process(2, "ws-a")]);
+  return { plugins, fired, sections, killed };
 }
 
 const file = (id, path) => ({ id, origin: { kind: "file", path } });
 const scratch = (id) => ({ id, origin: { kind: "virtual", name: "*x*" } });
 
-test("a window let go of: each of its buffers closed for the plugins, then the window", () => {
-  const { plugins, fired, sections } = pluginsOnly();
+test("a window let go of: each of its buffers closed for the plugins, then the window", async () => {
+  const { plugins, fired, sections, killed } = pluginsOnly();
   // Nothing is asked of the server: the workspace is gone.
   globalThis.fetch = async () => { throw new Error("no request expected"); };
   plugins.windowDropped("ws-b", [file(7, "/b/c.txt"), scratch(8)]);
@@ -61,6 +65,10 @@ test("a window let go of: each of its buffers closed for the plugins, then the w
   assert.deepEqual([...plugins.viewState.keys()], [3]);
   assert.equal(plugins.seen.has(7), false);
   assert.equal(plugins.offering.has(7), false);
+  // Its background processes stopped; another window's left running.
+  await new Promise((ok) => { setTimeout(ok, 0); });
+  assert.deepEqual(killed, [1]);
+  assert.deepEqual([...plugins.processes.keys()], [2]);
 });
 
 test("a workspace the page never showed: only its window is closed", () => {

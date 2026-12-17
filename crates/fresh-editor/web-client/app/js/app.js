@@ -15,7 +15,7 @@ import { plural, interpolate } from "./words.js";
 import { fileBuffer, virtualBuffer, terminalOf, ENSURE_AFTER, synced, whenSynced, opsSince, filePath, untitledNumber } from "./buffer.js";
 import { Pane, View, copyTab, selecting, sel, showsLineNumbers } from "./view.js";
 import { drawsDocument } from "./doc.js";
-import { picturesOf, forgetPictures } from "./pictures.js";
+import { picturesOf, forgetPictures, bytesOf, base64Of } from "./pictures.js";
 import { Editing, put, KEEP, heldTexts, lineAt, addCursorVertical, shrinkSelection, unfoldAll, selectLine, foldAll, blockSelect, toggleFold } from "./editing.js";
 import { THEME } from "./highlight.js";
 import { sashView, clamp } from "./sash.js";
@@ -207,6 +207,9 @@ function indentationKey(b) { return JSON.stringify([filePath(b.origin).at(0) ?? 
 /** function noPopup() => PopupShown[] */
 function noPopup() { return []; }
 
+/** function noNotices() => Notice[] */
+function noNotices() { return []; }
+
 // The application: built by main.js from its parts (each made before it,
 // holding a getter for it), with the window of the workspace the page
 // shows first. The editor's own state is here, once; each workspace's is
@@ -265,6 +268,8 @@ export class App {
     this.statusSig = "";
     // The popup shown (a list of at most one).
     this.popupShown = noPopup();
+    // The plugins' notices, the latest last.
+    this.notices = noNotices();
     // What the top bar says of the keys: its hint, and the tooltips of the
     // workspace's name and the skin button.
     this.keysSaid = { hint: "", workspace: "", skin: "Select Skin…" };
@@ -2157,6 +2162,14 @@ export class App {
     if (ev.ev === "term.exit") { w.terminals.onEvent(ev); return; }
     if (ev.ev === "term.size") { w.terminals.onEvent(ev); return; }
     if (ev.ev === "term.colors") { w.terminals.onEvent(ev); return; }
+    if (ev.ev === "proc.data") {
+      // A piped process's output (`startPipe`), to who hears it; one
+      // still being started keeps it until it is.
+      const to = w.piped.get(ev.proc);
+      if (to !== undefined) to(ev.stream, ev.data);
+      else if (w.pipesStarting > 0) w.earlyData.set(ev.proc, [...(w.earlyData.get(ev.proc) ?? []), { stream: ev.stream, data: ev.data }]);
+      return;
+    }
     if (ev.ev === "proc.exit") {
       const r = procResult(ev.code, ev.stdout, ev.stderr);
       const done = w.waiting.get(ev.proc);
@@ -2201,6 +2214,9 @@ export class App {
       w.trustChosen = true;
       w.lspLanguages = new Set(ev.lsp);
       if (shown) this.host.emit("workspace.trusted");
+      // The plugins hear it as the editor tells them (`trust_changed`),
+      // the window's trust already what it now is.
+      if (shown) this.editorPlugins.trustChanged(w.trustLevel);
       return;
     }
     if (ev.ev === "fs.changed") {
@@ -2250,6 +2266,62 @@ export class App {
     const workspace = w.id;
     const { proc } = await rpcIn(workspace, "proc.run", { program, args, cwd: cwd.at(0) ?? null, host: true });
     return { id: proc, result: this.exitOf(w, proc), kill: async () => (await rpcIn(workspace, "proc.kill", { proc })).killed };
+  }
+  // A process on window `w`'s host with its standard streams piped
+  // (`proc.pipe`, a plugin's `spawnBackgroundProcess`), in `cwd` (none: the
+  // workspace's root): its handle, with `write` for its standard input.
+  // Without `stdin` its input is closed at once, so it reads nothing, as
+  // the editor starts one. `hear(stream, text)` hears its output as it
+  // comes ("out" or "err"), the last of it when it exits.
+  /** method startPipe(
+   *   w: EditorWindow,
+   *   program: String,
+   *   args: String[],
+   *   cwd: String[],
+   *   stdin: Boolean,
+   *   hear: (String, String) => Undefined,
+   * ) => Promise<PipeHandle> */
+  async startPipe(w, program, args, cwd, stdin, hear) {
+    const workspace = w.id;
+    w.pipesStarting++;
+    const proc = await this.openPipe(workspace, program, args, cwd).catch((e) => {
+      w.pipesStarting--;
+      if (w.pipesStarting === 0) w.earlyData.clear();
+      throw e;
+    });
+    w.pipesStarting--;
+    const decoders = { out: new TextDecoder(), err: new TextDecoder() };
+    const to = (stream, data) => { hear(stream, (stream === "err" ? decoders.err : decoders.out).decode(bytesOf(data), { stream: true })); };
+    w.piped.set(proc, to);
+    for (const x of w.earlyData.get(proc) ?? []) to(x.stream, x.data);
+    w.earlyData.delete(proc);
+    if (w.pipesStarting === 0) w.earlyData.clear();
+    if (!stdin) await rpcIn(workspace, "proc.close_stdin", { proc }).catch(() => undefined);
+    const result = this.exitOf(w, proc).then((r) => {
+      w.piped.delete(proc);
+      // A character split across its last output.
+      hear("out", decoders.out.decode());
+      hear("err", decoders.err.decode());
+      return r;
+    });
+    return {
+      id: proc,
+      result,
+      kill: async () => (await rpcIn(workspace, "proc.kill", { proc })).killed,
+      write: async (text) => { await rpcIn(workspace, "proc.write", { proc, data: base64Of(text) }); },
+    };
+  }
+  // A pipe opened on workspace `workspace`'s host: its process.
+  /** method openPipe(
+   *   workspace: String,
+   *   program: String,
+   *   args: String[],
+   *   cwd: String[],
+   * ) => Promise<Number> */
+  async openPipe(workspace, program, args, cwd) {
+    /** const opened: {proc: Number} */
+    const opened = await rpcIn(workspace, "proc.pipe", { program, args, cwd: cwd.at(0) ?? null });
+    return opened.proc;
   }
   // Window `w`'s process `proc`'s result: the one that came before its
   // start was answered, else the one to come.
@@ -2574,6 +2646,18 @@ export class App {
       if (w.trusted && w.trustChosen) { this.setStatus("The workspace is trusted"); return; }
       await rpcIn(w.id, "workspace.trust", {});
     });
+    // The editor's trust question (`workspace_trust_prompt`, what a
+    // Markdown document's trust notice opens): trust the folder, or keep
+    // it as it is.
+    cmd("workspace.trustPrompt", "Workspace Trust…", async () => {
+      const choices = [
+        { label: "Trust folder & Allow Tooling", detail: "runs language servers, tasks and Markdown code-block tools", value: "trust" },
+        { label: "Keep as it is", detail: "", value: "keep" },
+      ];
+      for (const answer of await pickAmong(this.prompt, `Trust ${this.win.root}?`, choices, null)) {
+        if (answer === "trust") await this.run("workspace.trust", undefined);
+      }
+    });
     // The editor's manual (its Help, `show_help`), as the server lays it
     // out (its escape codes read as the editor reads them, as styles), in
     // the read-only buffer the editor shows it in, of the editor's help
@@ -2667,7 +2751,7 @@ export class App {
     mv("edit.deleteWordForward", "Delete Word Forward", mutate(() => ed().del(P(), true)));
     mv("edit.indent", "Indent", mutate(() => ed().indent(P(), 1)));
     mv("edit.dedent", "Dedent", mutate(() => ed().indent(P(), -1)));
-    mv("edit.escape", "Escape", () => { for (const v of listOf(this.view())) { v.cursors = [v.primary]; v.primary.anchor = none(); } this.hidePopup(); this.host.emit("escape"); P().scheduleRender(); });
+    mv("edit.escape", "Escape", () => { if (this.popupShown.length === 0 && this.dismissNotice()) return; for (const v of listOf(this.view())) { v.cursors = [v.primary]; v.primary.anchor = none(); } this.hidePopup(); this.host.emit("escape"); P().scheduleRender(); });
     cmd("edit.deleteLine", "Delete Line", mutate(() => ed().deleteLine(P())));
     cmd("edit.duplicateLine", "Duplicate Line", mutate(() => ed().duplicateLine(P())));
     cmd("edit.moveLineUp", "Move Line Up", mutate(() => ed().moveLines(P(), -1)));
@@ -2851,6 +2935,70 @@ export class App {
       b.style("left", `${p.left}px`);
       b.style("top", `${p.top}px`);
       proseView(b, p.md);
+    }
+    b.close();
+  }
+
+  // Put up notice `n`, in place of one under its key.
+  /** method showNotice(n: Notice) => Undefined */
+  showNotice(n) {
+    this.notices = [...this.notices.filter((x) => x.key !== n.key), n];
+    this.chrome.mark();
+  }
+  // Take the notice under `key` down, unanswered.
+  /** method closeNotice(key: String) => Undefined */
+  closeNotice(key) {
+    const kept = this.notices.filter((x) => x.key !== key);
+    if (kept.length === this.notices.length) return;
+    this.notices = kept;
+    this.chrome.mark();
+  }
+  // The notices shown now: those of no buffer and the active buffer's; a
+  // notice whose buffer has closed (in every window) goes.
+  /** method shownNotices() => Notice[] */
+  shownNotices() {
+    const windows = [...this.windows.values()];
+    const open = this.notices.filter((n) => n.buffer.every((id) => windows.some((w) => w.buffers.has(id))));
+    if (open.length !== this.notices.length) this.notices = open;
+    const active = listOf(this.view()).map((v) => v.buf.id);
+    return open.filter((n) => n.buffer.every((id) => active.includes(id)));
+  }
+  // Notice `n` answered with `actionId`: it goes, and its plugin hears.
+  /** method answerNotice(n: Notice, actionId: String) => Undefined */
+  answerNotice(n, actionId) {
+    this.notices = this.notices.filter((x) => x !== n);
+    this.chrome.mark();
+    n.answer(actionId);
+  }
+  // Esc with a notice shown: the latest goes, dismissed. Whether one did.
+  /** method dismissNotice() => Boolean */
+  dismissNotice() {
+    for (const n of this.shownNotices().slice(-1)) { this.answerNotice(n, "dismissed"); return true; }
+    return false;
+  }
+  // The notices shown, in the page's bottom right, the latest lowest. A
+  // press on one keeps the keyboard where it was.
+  /** method noticeView(b: Builder) => Undefined */
+  noticeView(b) {
+    const shown = this.shownNotices();
+    b.open("div", "notices", shown.length > 0 ? "notices" : "notices hidden");
+    b.attr("id", "notices");
+    for (const n of shown) {
+      b.open("div", `notice:${n.key}`, "notice");
+      b.attr("role", "status");
+      b.on("mousedown", (e) => { e.preventDefault(); });
+      b.leaf("div", "title", "notice-title", n.title);
+      b.leaf("div", "message", "notice-message", n.message);
+      b.open("div", "actions", "notice-actions");
+      for (const a of n.actions) {
+        b.open("button", `action:${a.id}`, "notice-action");
+        b.attr("type", "button");
+        b.on("click", (_e) => { this.answerNotice(n, a.id); });
+        b.text(a.label);
+        b.close();
+      }
+      b.close();
+      b.close();
     }
     b.close();
   }

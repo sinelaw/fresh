@@ -36,6 +36,22 @@ function popupId(bufferId: number): string {
 
 /** The popup's width in columns: narrow, in the corner, its text wrapped. */
 const NOTICE_WIDTH = 44;
+/** Columns of the notice's top row its title may take: the rest is its
+ * frame's, with the popup-focus key's hint and the close button. */
+const NOTICE_TITLE_WIDTH = NOTICE_WIDTH - 24;
+
+/** `names` joined with ", ", as many as fit `width` columns, the rest said
+ * by "…" (the install help lists them all). */
+export function fitList(names: string[], width: number): string {
+  let out = "";
+  for (let i = 0; i < names.length; i++) {
+    const next = out === "" ? names[i] : `${out}, ${names[i]}`;
+    const more = i < names.length - 1 ? ", …" : "";
+    if (next.length + more.length > width) return out === "" ? `${names[i].slice(0, Math.max(1, width - 1))}…` : `${out}, …`;
+    out = next;
+  }
+  return out;
+}
 
 /** How long typing settles before the document is read again. */
 const TRUST_READ_SETTLE_MS = 400;
@@ -181,7 +197,7 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
     open.set(bufferId, said);
     editor.showActionPopup({
       id: popupId(bufferId),
-      title: said.commands.join(", "),
+      title: fitList(said.commands, NOTICE_TITLE_WIDTH),
       message: said.trust ? editor.t("trust.notice") : editor.t("install.notice", { langs: said.langs.join(", ") }),
       actions,
       buffer_id: bufferId,

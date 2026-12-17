@@ -4250,6 +4250,11 @@ impl Editor {
             },
             transient: p.transient,
             keys: None,
+            notice: !p.focused
+                && matches!(
+                    p.resolver,
+                    crate::view::popup::PopupResolver::PluginAction { .. }
+                ),
         };
         let mut out: Vec<Placed> = Vec::new();
         let state = self.active_state();

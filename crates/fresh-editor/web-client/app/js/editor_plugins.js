@@ -305,6 +305,9 @@ function noArgs() { return {}; }
 /** function noProps() => Dict<Json> */
 function noProps() { return {}; }
 
+// `showActionPopup`'s options (`ActionPopupOptions`).
+const ACTION_POPUP_FIELDS = ["id", "title", "message", "actions", "buffer_id", "focus", "width"];
+
 // A plugin's handler threw or its promise rejected: said in the console,
 // where the terminal editor's log has it, with the plugin's name.
 // A document line as a plugin declares it (`addDocumentLine`), checked as
@@ -312,7 +315,7 @@ function noProps() { return {}; }
 // another type, throws. A field not given (or null) is at its default
 // (false, 0, "", []); a markup's `text` none is "". A drawing is a list
 // of at most one, its rows' overlays as a virtual line's parts.
-const DOC_FIELDS = ["kind", "continues", "level", "depth", "indent", "underlines", "marker", "lang", "row", "align", "cells", "markup", "src", "alt", "drawing"];
+const DOC_FIELDS = ["kind", "continues", "level", "depth", "indent", "underlines", "marker", "lang", "row", "align", "cells", "markup", "src", "alt", "drawing", "report"];
 const DOC_KINDS = ["paragraph", "heading", "item", "quote", "code", "table", "rule", "image"];
 const DOC_ROWS = ["header", "delimiter", "body"];
 const DOC_ALIGNS = ["left", "center", "right"];
@@ -392,13 +395,14 @@ export function docLineOf(line) {
     });
     return { text: text(ro, "text", "a drawing's row"), parts: partsOf(overlays) };
   };
-  /** const drawingOf: (PluginValueView) => DocDrawing[] */
-  const drawingOf = (w) => {
+  // A drawing, or a check's report (`what`: which, as said in an error).
+  /** const drawingOf: (PluginValueView, String) => DocDrawing[] */
+  const drawingOf = (w, what) => {
     if (w.kind === "none") return [];
-    const d = w.kind === "object" ? w.fields : bad("the line's drawing is not a DocumentDrawing");
-    only(d, ["title", "rows"], "the line's drawing");
-    for (const k of ["title", "rows"]) if (field(d, k).kind === "none") bad(`the line's drawing has no ${k}`);
-    return [{ title: text(d, "title", "the line's drawing"), rows: list(d, "rows").map(drawnRow) }];
+    const d = w.kind === "object" ? w.fields : bad(`${what} is not a DocumentDrawing`);
+    only(d, ["title", "rows"], what);
+    for (const k of ["title", "rows"]) if (field(d, k).kind === "none") bad(`${what} has no ${k}`);
+    return [{ title: text(d, "title", what), rows: list(d, "rows").map(drawnRow) }];
   };
   const o = fieldsOf(line, "the line", "a DocumentLine");
   only(o, DOC_FIELDS, "the line");
@@ -421,7 +425,8 @@ export function docLineOf(line) {
     markup: list(o, "markup").map((m) => ({ ...range(m, ["start", "end", "text"], "a markup range"), text: text(fieldsOf(m, "a markup range", "a range"), "text", "a markup range") })),
     src: text(o, "src", "the line"),
     alt: text(o, "alt", "the line"),
-    drawing: drawingOf(field(o, "drawing")),
+    drawing: drawingOf(field(o, "drawing"), "the line's drawing"),
+    report: drawingOf(field(o, "report"), "the line's report"),
   };
 }
 
@@ -649,6 +654,8 @@ function commandHandle(started, as) {
  *   renderAll: () => Undefined,
  *   updateStatus: () => Undefined,
  *   setStatus: (String) => Undefined,
+ *   showNotice: (Notice) => Undefined,
+ *   closeNotice: (String) => Undefined,
  *   explorerSlotsChanged: () => Undefined,
  *   report: (String) => Undefined,
  *   statusItem: (String) => StatusItem,
@@ -681,6 +688,7 @@ function commandHandle(started, as) {
  *   setReadOnly: (String, Boolean) => Undefined,
  *   startProcess: (WindowId, String, String[], {cwd: String}, String[]) => Promise<ProcessHandle>,
  *   startHostProcess: (WindowId, String, String[], String[]) => Promise<ProcessHandle>,
+ *   startPipe: (WindowId, String, String[], String[], Boolean, (String, String) => Undefined) => Promise<PipeHandle>,
  *   watch: (WindowId, String, (String) => Undefined) => Promise<() => Undefined>,
  * } */
 
@@ -797,6 +805,14 @@ export class EditorPlugins {
     /** this.programImages: Map<Number, ProgramImage> */
     this.programImages = new Map();
     this.nextImage = 0;
+    // The plugins' background processes (`spawnBackgroundProcess`), by the
+    // id this client gave each (the plugin has it at once, before the
+    // server answers): the window it was started in (it is stopped with
+    // that window), its pipe once started, and the writes to its input, in
+    // order.
+    /** this.processes: Map<Number, {window: WindowId, started: Promise<PipeHandle>, writes: Promise<Undefined>}> */
+    this.processes = new Map();
+    this.nextProcess = 1;
     // The buffers whose cursor's line carries a plugin's overlay
     // (`setCursorLineOverlay`): buffer id -> its style.
     /** this.cursorLines: Map<Number, Style> */
@@ -932,6 +948,21 @@ export class EditorPlugins {
     this.fire({ hook: "window_interaction", args: { window_id: windowOf(this.editor) } });
   }
 
+  // Background process `pid` (`spawnBackgroundProcess`) stopped: whether
+  // it was still running.
+  /** method killProcess(pid: Number) => Promise<Boolean> */
+  async killProcess(pid) {
+    const p = this.processes.get(pid);
+    if (p === undefined) return false;
+    this.processes.delete(pid);
+    try { return await (await p.started).kill(); } catch { return false; }
+  }
+
+  // The shown window's trust changed: the plugins hear its level
+  // (`trust_changed`).
+  /** method trustChanged(level: String) => Undefined */
+  trustChanged(level) { this.fire({ hook: "trust_changed", args: { level } }); }
+
   // A server event the plugins hear: as the editor's windows come
   // (`window_created`), then the event itself. (One goes with its
   // buffers, `windowDropped`, once the page lets it go.)
@@ -950,6 +981,8 @@ export class EditorPlugins {
   // here, not released.
   /** method windowDropped(id: WindowId, buffers: Buffer[]) => Undefined */
   windowDropped(id, buffers) {
+    // Its background processes stop with it.
+    for (const [pid, p] of [...this.processes]) if (p.window === id) void this.killProcess(pid);
     for (const [key, held] of [...this.baselines]) if (held.workspace === id) this.baselines.delete(key);
     for (const b of buffers) {
       this.fire(bufferClosed(b.id, filePath(b.origin).at(0) ?? "", id));
@@ -2260,21 +2293,42 @@ export class EditorPlugins {
     /** const getPluginConfig: () => PluginValue */
     const getPluginConfig = () => parsed(JSON.stringify(ed.editorConfig().plugins[plugin]?.settings ?? null));
     // ---------------------------------------------------------- splits and virtual buffers
+    // Cursor `c` of view `v` as the editor gives a cursor to a plugin: its
+    // position, its selection (none when its anchor is unset or on it) and
+    // its line (none when the line isn't known here).
+    /** const cursorInfo: (View, Cursor) => {
+     *   position: Number,
+     *   selection: {start: Number, end: Number} | Null,
+     *   line: Number | Null,
+     * } */
+    const cursorInfo = (v, c) => {
+      const pos = c.pos;
+      const a = c.anchor;
+      const L = v.buf.held;
+      const i = L.indexOf(pos);
+      return {
+        position: pos,
+        selection: a === null || a === pos ? null : { start: Math.min(a, pos), end: Math.max(a, pos) },
+        line: i < 0 ? null : listOf(L.firstLine).map((f) => f + i).at(0) ?? null,
+      };
+    };
     /** const getPrimaryCursor: () => {
      *   position: Number,
      *   selection: {start: Number, end: Number} | Null,
      *   line: Number | Null,
      * } | Null */
     const getPrimaryCursor = () => {
-      for (const v of listOf(ed.view())) {
-        const pos = v.primary.pos;
-        const sel = v.selection();
-        const L = v.buf.held;
-        const i = L.indexOf(pos);
-        return { position: pos, selection: sel === null ? null : { start: sel.start, end: sel.end }, line: i < 0 ? null : listOf(L.firstLine).map((f) => f + i).at(0) ?? null };
-      }
+      for (const v of listOf(ed.view())) return cursorInfo(v, v.primary);
       return null;
     };
+    // Every cursor of the active view, the primary first, as
+    // `getPrimaryCursor` gives one (none: no view).
+    /** const getAllCursors: () => {
+     *   position: Number,
+     *   selection: {start: Number, end: Number} | Null,
+     *   line: Number | Null,
+     * }[] */
+    const getAllCursors = () => listOf(ed.view()).flatMap((v) => v.cursors.map((c) => cursorInfo(v, c)));
     // The active split's viewport, in cells as the editor counts them.
     /** const getViewport: () => {
      *   height: Number,
@@ -2570,6 +2624,42 @@ export class EditorPlugins {
         }).catch((e) => { logged(plugin, "showConfirm", e); });
         return true;
       },
+      // A popup of actions, its options checked as the editor checks them
+      // (an unknown field, or two actions under one id, throw). One that
+      // comes up by itself (`focus: false`, a notice) is put up in the
+      // page's bottom right without the keyboard, shown while its buffer
+      // is active (`buffer_id`; none: over every buffer), and answered by
+      // its buttons or Esc. One that takes the keyboard asks in the
+      // prompt, as `showConfirm` does. The action chosen, or "dismissed",
+      // heard as `action_popup_result`.
+      showActionPopup: (opts) => {
+        const o = fieldsOf(opts, "showActionPopup: its options");
+        for (const k of Object.keys(o)) if (!ACTION_POPUP_FIELDS.includes(k)) throw new TypeError(`showActionPopup: unknown field \`${k}\``);
+        const id = fieldOf(o, "id"), title = fieldOf(o, "title"), message = fieldOf(o, "message"), list = fieldOf(o, "actions");
+        const buffer = fieldOf(o, "buffer_id"), focus = fieldOf(o, "focus");
+        if (id.kind !== "string" || title.kind !== "string" || message.kind !== "string" || list.kind !== "list") throw new TypeError("showActionPopup: `id`, `title` and `message` are strings and `actions` a list");
+        if (buffer.kind !== "none" && buffer.kind !== "number") throw new TypeError("showActionPopup: `buffer_id` is a number");
+        if (focus.kind !== "none" && focus.kind !== "boolean") throw new TypeError("showActionPopup: `focus` is a boolean");
+        const actions = list.items.map((a) => {
+          const f = fieldsOf(a, "showActionPopup: an action");
+          const aid = fieldOf(f, "id"), label = fieldOf(f, "label");
+          if (aid.kind !== "string" || label.kind !== "string") throw new TypeError("showActionPopup: an action's `id` and `label` are strings");
+          return { id: aid.value, label: label.value };
+        });
+        if (new Set(actions.map((a) => a.id)).size !== actions.length) throw new Error("showActionPopup: action ids must be unique");
+        const answer = (actionId) => { this.fire({ hook: "action_popup_result", args: { popup_id: id.value, action_id: actionId } }); };
+        if (focus.kind === "boolean" && !focus.value) {
+          ed.showNotice({ key: id.value, title: title.value, message: message.value, actions, buffer: buffer.kind === "number" ? [buffer.value] : [], answer });
+          return true;
+        }
+        const said = message.value === "" ? title.value : `${title.value} — ${message.value}`;
+        pickAmong(ed.prompt, said, actions.map((a) => ({ label: a.label, detail: "", value: a.id })), null).then((picked) => {
+          answer(picked.at(0) ?? "dismissed");
+        }).catch((e) => { logged(plugin, "showActionPopup", e); });
+        return true;
+      },
+      // The notice put up under `id` goes, unanswered.
+      closeActionPopup: (id) => { ed.closeNotice(id); return true; },
       // A machine to run commands on and read files from (the editor's
       // remote agent, its own window's authority): this client reaches
       // only its workspace's files, through the server, and has no
@@ -2707,6 +2797,47 @@ export class EditorPlugins {
         const started = this.tail.then(() => ed.startHostProcess(win, command, args ?? [], cwd === undefined || cwd === null ? [] : [cwd]));
         return commandHandle(started, (r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code }));
       },
+      // A program kept running beside the editor (a language server, a
+      // LilyPond session), on the workspace's host, its standard streams
+      // piped: what it prints is heard as `onProcessStdout` and
+      // `onProcessStderr` (as it comes), `writeProcessStdin` writes to it,
+      // and its result is its exit (-1: it never started, or was killed).
+      spawnBackgroundProcess: (command, args, cwd, stdin) => {
+        const pid = this.nextProcess++;
+        const hear = (stream, text) => {
+          if (text === "") return;
+          if (stream === "err") this.fire({ hook: "onProcessStderr", args: { process_id: pid, data: text } });
+          else this.fire({ hook: "onProcessStdout", args: { process_id: pid, data: text } });
+        };
+        const started = this.tail.then(() => ed.startPipe(windowOf(ed), command, args ?? [], cwd ? [cwd] : [], stdin === true, hear));
+        this.processes.set(pid, { window: windowOf(ed), started, writes: Promise.resolve(undefined) });
+        const result = (async () => {
+          let code = -1;
+          try { code = (await (await started).result).code ?? -1; } catch (e) { logged(plugin, `spawnBackgroundProcess("${command}")`, e); }
+          this.processes.delete(pid);
+          return { process_id: pid, exit_code: code };
+        })();
+        return {
+          processId: pid,
+          result,
+          kill: async () => this.killProcess(pid),
+          // (`result` never rejects: a process that could not start ends
+          // with -1. So a rejection handler is taken and never called.)
+          then: (ok, _failed) => result.then(ok),
+          catch: (failed) => result.catch(failed),
+        };
+      },
+      writeProcessStdin: (pid, text) => {
+        const p = this.processes.get(pid);
+        if (p === undefined) return false;
+        p.writes = p.writes.then(async () => { await (await p.started).write(text); }).catch((e) => { logged(plugin, "writeProcessStdin", e); });
+        return true;
+      },
+      isProcessRunning: (pid) => this.processes.has(pid),
+      // (Whether the kill was sent: the process is not running from then on,
+      // as the editor forgets one it kills.)
+      killProcess: (pid) => { const had = this.processes.has(pid); void this.killProcess(pid); return had; },
+      killBackgroundProcess: (pid) => { const had = this.processes.has(pid); void this.killProcess(pid); return had; },
       // Pictures programs draw with the kitty graphics protocol, run on
       // this computer (the server's) in a terminal no pane shows, as the
       // editor runs them (`image.capture`), at this client's cell size in
@@ -2944,6 +3075,8 @@ export class EditorPlugins {
       getViewState: (bufferId, key) => found(this.viewState.get(bufferId)).flatMap((m) => found(m.get(key))).at(0),
 
       getPrimaryCursor,
+      getAllCursors,
+      getAllCursorPositions: () => getAllCursors().map((c) => c.position),
       getCursorLine: () => {
         for (const v of listOf(ed.view())) {
           const L = v.buf.held;
@@ -3329,6 +3462,8 @@ export class EditorPlugins {
       // waited for; the rest are applied as the calls are made.
       flush: async () => { while (this.busy > 0) await this.tail; },
       copyToClipboard: (text) => { navigator.clipboard.writeText(text).catch((e) => { logged(plugin, "copyToClipboard", e); }); },
+      // (The page has one clipboard: the system's.)
+      setClipboard: (text) => { navigator.clipboard.writeText(text).catch((e) => { logged(plugin, "setClipboard", e); }); },
 
       // ---------------------------------------------------------- overlays
       // A namespace's styled ranges (`reversed` swapping the colours, a

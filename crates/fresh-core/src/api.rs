@@ -1328,6 +1328,13 @@ pub struct DocumentLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub drawing: Option<DocumentDrawing>,
+    /// On a code block's opening line: what a program that checks the
+    /// block (a compiler, a proof checker) reported, shown under the block,
+    /// which stays code. Its title names the program (`"lean"`); its rows
+    /// are what the program printed and its verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub report: Option<DocumentDrawing>,
 }
 
 /// Styling for a byte range within a piece of injected text: a virtual

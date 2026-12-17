@@ -7090,9 +7090,9 @@ editor.on("lines_changed", (data) => {
   // A block its program drew is a code block whose drawing takes its place
   // (the source shows while a cursor is in it), as the cells draw it.
   for (const sb of [...specialBlocks, ...oneLineMath]) {
-    // A picture is placed in the cells only; the document model has no way to
-    // carry it, so a client drawing from that model (the web client) shows
-    // the block as the code block it is rather than an empty frame.
+    // A picture is not rows of a drawing: it is placed (`placeProgramImage`,
+    // below), where a client drawing from the document model (the web
+    // client) finds it under the block and draws it in the block's place.
     if (sb.picture) continue;
     const lines = sb.openLine === sb.closeLine ? [sb.openLine] : [sb.openLine, ...sb.bodyLines, sb.closeLine];
     const label = sb.kind === "fence" ? sb.lang : "math";
@@ -7301,6 +7301,21 @@ editor.on("lines_changed", (data) => {
   // Under a checked block, inside its frame: the check's report.
   rangesForBuf.push(...belowBlocks);
   for (const { sb, label, rows } of notes) {
+    // A client drawing from the document model (the web client) shows the
+    // report under the block's code: its opening line, declared again with
+    // the report, as a drawn block's is with its drawing.
+    {
+      const open = sb.openLine;
+      const s = open.byte_start;
+      const e = lineContentEndByte(open.content, s);
+      editor.clearDocumentLinesInRange(data.buffer_id, DOC_NS, s, Math.max(open.byte_end, s + 1));
+      editor.addDocumentLine(data.buffer_id, DOC_NS, s, {
+        kind: "code",
+        lang: sb.lang,
+        markup: e > s ? [{ start: s, end: e }] : [],
+        report: { title: label, rows: rows.map((row) => ({ text: row.text, overlays: rowOverlays(row, "") })) },
+      });
+    }
     const blockMeasure = Math.max(4, measure - sb.blockIndent);
     // A divider naming the tool sets what it said apart from the code.
     editor.addVirtualLine(

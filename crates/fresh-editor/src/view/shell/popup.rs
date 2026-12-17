@@ -178,6 +178,10 @@ pub struct Placed {
     /// screen does — `popups_capture_keys`'s rule, stated where the popup is
     /// described rather than re-derived by a walk.
     pub keys: Option<Keys>,
+    /// A notice: a plugin's action popup that came up by itself, without the
+    /// keyboard (`showActionPopup` with `focus: false`), such as the Markdown
+    /// renderers' trust and install notices. See [`is_notice`].
+    pub notice: bool,
 }
 
 /// The keyboard one popup owns.
@@ -303,16 +307,20 @@ pub fn keys_key(kind: crate::view::popup::PopupKind) -> Key {
     )
 }
 
-/// Each popup as a layer holding its body.
+/// The popups as layers, each holding its body.
 ///
 /// The doc here used to say the layer "occupies its rectangle and paints
 /// nothing", which was true for one commit: a layer is in the overlay band, so
 /// while the painter still owned the surface anything the layer drew landed on
 /// top of it and erased it. The painter is gone and the body is the layer's
 /// child, so the layer paints the popup outright.
-pub fn placed_layers(ps: &[Placed]) -> Vec<Node<UiMsg>> {
+///
+/// Only the popups `which` picks, each keyed by its place among all of them,
+/// so a frame can declare some of them under the prompt and the rest over it.
+pub fn placed_layers_where(ps: &[Placed], which: impl Fn(&Placed) -> bool) -> Vec<Node<UiMsg>> {
     ps.iter()
         .enumerate()
+        .filter(|(_, p)| which(p))
         .map(|(i, p)| {
             let mut l = placed(&p.position, p.at).key(popup_key(i));
             if p.transient {
@@ -334,6 +342,13 @@ pub fn placed_layers(ps: &[Placed]) -> Vec<Node<UiMsg>> {
             }
         })
         .collect()
+}
+
+/// Whether `p` is a notice (a plugin's action popup that came up without
+/// the keyboard and has not been given it). A notice waits under the prompt:
+/// a palette opened over it is not covered by it.
+pub fn is_notice(p: &Placed) -> bool {
+    p.notice && p.keys.is_none()
 }
 
 /// The open popup's keyboard, declared on its layer.
@@ -1449,6 +1464,7 @@ mod tests {
                     },
                     transient: false,
                     keys: Some(Keys { kind, bound }),
+                    notice: false,
                 }],
                 ..Frame::default()
             }),
@@ -1490,6 +1506,7 @@ mod tests {
                     },
                     transient: false,
                     keys: None,
+                    notice: false,
                 }],
                 ..Frame::default()
             }),

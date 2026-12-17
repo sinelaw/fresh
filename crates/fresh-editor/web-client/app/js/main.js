@@ -480,6 +480,8 @@ async function main() {
     renderAll: () => { app.renderAll(); },
     updateStatus: () => { app.updateStatus(); },
     setStatus: (text) => { app.setStatus(text); },
+    showNotice: (n) => { app.showNotice(n); },
+    closeNotice: (key) => { app.closeNotice(key); },
     explorerSlotsChanged: () => { app.host.emit("explorer.slots"); },
     report: (text) => { app.report(text); },
     statusItem: (id) => app.statusItem(id),
@@ -514,6 +516,7 @@ async function main() {
     setReadOnly: (mode, on) => { if (on) app.readOnlyModes.add(mode); else app.readOnlyModes.delete(mode); },
     startProcess: (win, program, args, opts, stdoutTo) => app.startProcess(app.windowById(win), program, args, opts, stdoutTo),
     startHostProcess: (win, program, args, cwd) => app.startHostProcess(app.windowById(win), program, args, cwd),
+    startPipe: (win, program, args, cwd, stdin, hear) => app.startPipe(app.windowById(win), program, args, cwd, stdin, hear),
     watch: (win, path, f) => app.watch(app.windowById(win), path, f),
   };
   const editorPlugins = new EditorPlugins(pluginsEditor);
@@ -712,6 +715,7 @@ async function main() {
       floats.view(b);
       gallery.view(b);
       prompt.view(b);
+      app.noticeView(b);
       app.popupView(b);
       app.ui.dialogs(b);
       layer.view(b);

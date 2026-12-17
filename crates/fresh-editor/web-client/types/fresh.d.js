@@ -364,6 +364,10 @@
  *   | {hook: "resize", args: {width: Number, height: Number}}
  *   | {hook: "mouse_click", args: MouseClickArgs}
  *   | {hook: "confirm_result", args: {id: String, button_id: String}}
+ *   | {hook: "action_popup_result", args: {popup_id: String, action_id: String}}
+ *   | {hook: "onProcessStdout", args: {process_id: Number, data: String}}
+ *   | {hook: "onProcessStderr", args: {process_id: Number, data: String}}
+ *   | {hook: "trust_changed", args: {level: String}}
  *   | {hook: "focus_gained", args: {}}
  *   | {hook: "config_changed", args: {}}
  *   | {hook: "plugins_loaded", args: {}}
@@ -688,6 +692,19 @@
 // `payload`: whatever value the plugin gave, handed back to it as given.
 /** nominal type PluginValue = {} */
 /** type PluginMarker = {key: String, start: Number, end: Number, payload: PluginValue | Null} */
+// A notice a plugin put up without the keyboard (`showActionPopup` with
+// `focus: false`), in the page's bottom right: its key (the popup's
+// id), its title, message and actions, the buffer it is about (none:
+// every buffer; shown while that one is active, gone when it closes), and
+// who hears the action chosen ("dismissed" for Esc).
+/** type Notice = {
+ *   key: String,
+ *   title: String,
+ *   message: String,
+ *   actions: {id: String, label: String}[],
+ *   buffer: Number[],
+ *   answer: (String) => Undefined,
+ * } */
 // A plugin's value as what it is (js/boundary/plugin_scope.js `viewOf`):
 // what a plugin gives where the editor's API takes any value (a buffer
 // group's layout, a document line), read here as the editor reads it.
@@ -770,6 +787,7 @@
  *   src: String,
  *   alt: String,
  *   drawing: DocDrawing[],
+ *   report: DocDrawing[],
  * } */
 // As decor.js holds it: in a namespace, its cells and markup as markers.
 /** type HeldDocLine = {
@@ -789,6 +807,7 @@
  *   src: String,
  *   alt: String,
  *   drawing: DocDrawing[],
+ *   report: DocDrawing[],
  * } */
 // As a lookup gives it: at its line's start, placed where it is now.
 /** type DocLine = {
@@ -808,6 +827,7 @@
  *   src: String,
  *   alt: String,
  *   drawing: DocDrawing[],
+ *   report: DocDrawing[],
  * } */
 /** type GutterMark = {
  *   ns: String,
@@ -1247,6 +1267,14 @@
 // there: whether it was still running (its result then comes, without a
 // code).
 /** type ProcessHandle = {id: Number, result: Promise<ProcResult>, kill: () => Promise<Boolean>} */
+// A process with its standard streams piped (`startPipe`): as a
+// `ProcessHandle`, and `write`, which writes text to its standard input.
+/** type PipeHandle = {
+ *   id: Number,
+ *   result: Promise<ProcResult>,
+ *   kill: () => Promise<Boolean>,
+ *   write: (String) => Promise<Undefined>,
+ * } */
 
 // ---------------------------------------------------------------- protocol
 
@@ -1720,6 +1748,7 @@
  *   | LspDiagnostics
  *   | TermEvent
  *   | {ev: "proc.exit", proc: Number, code: Number | Null, stdout: String, stderr: String}
+ *   | {ev: "proc.data", proc: Number, stream: String, data: String}
  *   | {ev: "fs.changed", watch: Number, path: String}
  *   | {ev: "workspace.trusted", lsp: String[]}
  *   | {ev: "settings.changed"}
