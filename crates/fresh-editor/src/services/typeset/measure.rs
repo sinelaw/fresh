@@ -187,6 +187,7 @@ pub fn measure(fonts: &mut Fonts, req: &TypesetMeasureRequest) -> TypesetMeasure
         paragraphs,
         fonts: fonts.infos(),
         images,
+        files: (req.files == Some(true)).then(|| fonts.files()),
     }
 }
 
@@ -399,6 +400,7 @@ mod tests {
                 hyphenate: Some(true),
             }],
             images: None,
+            files: None,
         }
     }
 

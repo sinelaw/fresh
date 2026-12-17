@@ -84,6 +84,29 @@ pub struct TypesetMeasureRequest {
     #[serde(default)]
     #[ts(optional)]
     pub images: Option<Vec<String>>,
+    /// Also say which file each font is (the answer's `files`):
+    /// for a page that carries the fonts its text was set in.
+    #[serde(default)]
+    #[ts(optional)]
+    pub files: Option<bool>,
+}
+
+/// The file a font a run is set in comes from, for a page that embeds it:
+/// its path, its family, weight and slant, whether it is a variable font
+/// (one file for every weight), whether the file holds other faces too (a
+/// collection, which a page can't take), and whether its licence lets it be
+/// embedded whole (its `OS/2` embedding bits).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, rename_all = "camelCase")]
+pub struct TypesetFontFile {
+    pub path: String,
+    pub family: String,
+    pub weight: u16,
+    pub italic: bool,
+    pub variable: bool,
+    pub collection: bool,
+    pub embeddable: bool,
 }
 
 /// A shaped piece of a paragraph: one font, one direction level, one span
@@ -162,6 +185,11 @@ pub struct TypesetMeasureResult {
     pub paragraphs: Vec<TypesetMeasuredParagraph>,
     pub fonts: Vec<TypesetFont>,
     pub images: Vec<Option<TypesetImageSize>>,
+    /// Each font's file, by the same index as `fonts`, when the request
+    /// asked (`files`); null for one not read from a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub files: Option<Vec<Option<TypesetFontFile>>>,
 }
 
 /// Something drawn on a page.

@@ -1,5 +1,5 @@
 /**
- * Which fonts "Markdown: Export…" offers to download, and which files make
+ * Which fonts "Export…" offers to download, and which files make
  * one: worked out from the designs and Fontsource's answer, with nothing
  * fetched (`font_download.ts` fetches).
  *

@@ -117,7 +117,7 @@ runtime = [
     "dep:lsp-types",
     "dep:tokio",
     "dep:async-trait",
-    # The typesetter "Markdown: Export…" makes PDFs with (`typesetMeasure`,
+    # The typesetter "Export…" makes PDFs with (`typesetMeasure`,
     # `typesetRender`, `typesetFonts`): fonts found (fontdb), text shaped
     # (rustybuzz), its directions (unicode-bidi), break opportunities
     # (unicode-linebreak) and hyphenation points (hypher) told, and pages

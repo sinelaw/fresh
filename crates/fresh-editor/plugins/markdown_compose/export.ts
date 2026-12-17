@@ -1,6 +1,5 @@
 /**
- * A Markdown document as a page of HTML, for "Markdown: Export to HTML" and
- * "Markdown: Export to PDF".
+ * A Markdown document as a page of HTML, for "Export…".
  *
  * The document is read in two passes, as CommonMark reads it: its blocks
  * (headings, paragraphs, lists, block quotes, fenced code, tables, display
@@ -17,6 +16,7 @@
  */
 
 import { BASE_CSS, designFor } from "./page_designs.ts";
+import { type EmbeddedFonts, stackWith } from "./font_embed.ts";
 
 /** What a program drew of a block: a picture (`src` a `data:` URL, its size
  * in CSS pixels), or text (a diagram drawn in characters). */
@@ -1038,6 +1038,9 @@ export type PageOptions = {
   meta?: FrontMatter;
   /** A sheet of the user's own, after the page's. */
   extraCss?: string;
+  /** The fonts an HTML page carries (`font_embed.ts`): their rules, and
+   * the families each part of the page names first. */
+  embeddedFonts?: EmbeddedFonts;
 };
 
 /** What a document's front matter says of it, as a title block shows it. */
@@ -1094,6 +1097,21 @@ const LETTER = /\p{L}/gu;
 /** The languages written right to left, by their primary subtag. */
 const RTL_LANGS = new Set(["ar", "arc", "ckb", "dv", "fa", "he", "iw", "ks", "ku", "ps", "sd", "syr", "ug", "ur", "yi"]);
 const JOINED_LANGS = new Set(["ar", "arc", "ckb", "dv", "fa", "ks", "ku", "ps", "sd", "syr", "ug", "ur"]);
+
+/** A terminal's tab label (`bash — user@host: ~/src`, `claude`) as an
+ * export's name and its title and subtitle: the program before the dash,
+ * made fit for a file name, and what follows it. */
+export function terminalExportName(label: string): { name: string; title: string; subtitle?: string } {
+  const at = label.indexOf(" \u2014 ");
+  const head = (at < 0 ? label : label.slice(0, at)).trim();
+  const rest = at < 0 ? "" : label.slice(at + 3).trim();
+  const name = head.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/^\.+/, "").trim();
+  return {
+    name: name !== "" ? name : "terminal",
+    title: head !== "" ? head : "terminal",
+    ...(rest !== "" ? { subtitle: rest } : {}),
+  };
+}
 
 /** How many of `s`'s letters are Hebrew, how many join (Arabic), and how
  * many are written left to right. */
@@ -1515,10 +1533,13 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
   // the one face asked for.
   const text = term ? fontStack(fonts.text, TEXT_FONTS) : fontStack(fonts.text, design.text);
   const heading = fonts.text.trim() !== "" || design.heading === "" ? text : design.heading;
+  // The faces it carries first, each for the characters it set.
+  const carried = opts.embeddedFonts?.families ?? {};
   const values: Record<string, string> = {
     fg: css(ink.fg), bg: css(ink.bg), link: css(ink.link),
     muted: css(ink.muted), line: css(ink.line), shade: css(ink.shade), shade2: css(ink.shade2),
-    text, heading, code: fontStack(fonts.code, term ? CODE_FONTS : design.code),
+    text: stackWith(carried.text, text), heading: stackWith(carried.heading, heading),
+    code: stackWith(carried.code, fontStack(fonts.code, term ? CODE_FONTS : design.code)),
     measure: design.measure, leading: String(design.leading), gap: design.gap,
     runningtitle: cssString(opts.meta?.title ?? opts.title),
     size: `${size}px`, columns: `${columns}ch`, printsize: `${printSize(size, columns)}px`,
@@ -1530,7 +1551,8 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
   const sheet = opts.dir === "rtl" ? mirrorCss(ours) : ours;
   // The user's sheet is theirs: their variables are left as written.
   const own = opts.extraCss ? `\n/* export_css */\n${opts.extraCss.replace(/<\/style/gi, "<\\/style")}` : "";
-  return `:root { color-scheme: ${dark ? "dark" : "light"}; }\n` +
+  const faces = opts.embeddedFonts?.css ? `${opts.embeddedFonts.css.replace(/<\/style/gi, "<\\/style")}\n` : "";
+  return `:root { color-scheme: ${dark ? "dark" : "light"}; }\n` + faces +
     sheet.replace(/var\(--([a-z0-9]+)\)/g, (m, name: string) => values[name] ?? m) + own;
 }
 

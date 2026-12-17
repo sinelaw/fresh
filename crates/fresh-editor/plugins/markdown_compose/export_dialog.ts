@@ -1,7 +1,7 @@
 /// <reference path="../lib/fresh.d.ts" />
 
 /**
- * The Export dialog of "Markdown: Export…": what to make (an HTML page or a
+ * The Export dialog of "Export…": what to make (an HTML page or a
  * PDF), where, and how — the page typeset (headings in sizes) or as the
  * compose view shows it (one monospace face), its fonts, the document's
  * drawn blocks drawn by their programs or left as written, the page light or
@@ -123,15 +123,17 @@ export type PreviewRoom = { cols: number; rows: number };
 /** What the preview shows: the page's picture, or why there is none. */
 type Preview = { handle: number; cols: number; rows: number } | { message: string };
 
-/** Fonts the page wants that aren't installed and can be downloaded
- * (`showExportFonts`). */
+/** Fonts the page wants that aren't installed (`showExportFonts`). */
 export type FontOffer = {
-  /** Their names, for the note. */
+  /** Those that can be downloaded, for the note. */
   families: string[];
   /** Downloads them: null once they are installed, else why not;
    * `progress` says how far it has got. Null where the editor can't
    * download them (the note names them all the same). */
   download: ((progress: (message: string) => void) => Promise<string | null>) | null;
+  /** Those Fontsource doesn't have under an open license: named, with no
+   * offer. */
+  unavailable: string[];
 };
 
 /** The fonts the dialog offers, and their download under way or failed. */
@@ -260,9 +262,10 @@ export function showExportProgress(message: string): void {
  * downloads them. Kept while a download is under way. */
 export function showExportFonts(offer: FontOffer | null): void {
   if (!state || state.fonts.busy) return;
-  const was = state.fonts.offer?.families.join("\n") ?? "";
-  state.fonts.offer = offer && offer.families.length > 0 ? offer : null;
-  if ((state.fonts.offer?.families.join("\n") ?? "") !== was) render();
+  const key = (o: FontOffer | null) => o ? `${o.families.join("\n")}|${o.unavailable.join("\n")}|${o.download !== null}` : "";
+  const was = key(state.fonts.offer);
+  state.fonts.offer = offer && (offer.families.length > 0 || offer.unavailable.length > 0) ? offer : null;
+  if (key(state.fonts.offer) !== was) render();
 }
 
 /** Downloads the fonts offered, then draws the preview again in them. */
@@ -288,7 +291,9 @@ async function downloadFonts(): Promise<void> {
   if (failed !== null) s.fonts.error = failed;
   else {
     // The button goes with the offer: the focus goes back to the font.
-    s.fonts.offer = null;
+    s.fonts.offer = s.fonts.offer && s.fonts.offer.unavailable.length > 0
+      ? { ...s.fonts.offer, families: [], download: null }
+      : null;
     if (s.focus === "export-fonts") panel?.setFocusKey("export-text-font");
   }
   render();
@@ -409,10 +414,14 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   // The design's fonts, when they aren't installed: a button downloads
   // them, under the note that names them. The button stays while they
   // download, so the focus Enter left on it stays there too.
-  if (s.fonts.offer) {
-    note(t("export.fonts_missing", { names: s.fonts.offer.families.join(", ") }));
-    if (s.fonts.offer.download) add(row(spacer(lw + 2), button(t("export.fonts_download"), { key: "export-fonts" })));
+  const offer = s.fonts.offer;
+  if (offer && offer.families.length > 0) {
+    const names = offer.families.join(", ");
+    // Offered only where it can be downloaded; elsewhere just named.
+    note(offer.download ? t("export.fonts_missing", { names }) : t("export.fonts_absent", { names }));
+    if (offer.download) add(row(spacer(lw + 2), button(t("export.fonts_download"), { key: "export-fonts" })));
   }
+  if (offer && offer.unavailable.length > 0) note(t("export.fonts_unavailable", { names: offer.unavailable.join(", ") }));
   if (s.fonts.busy) note(s.fonts.busy);
   if (s.fonts.error) note(`✗ ${s.fonts.error}`);
   gap();

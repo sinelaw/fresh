@@ -63,7 +63,7 @@ fn packages_subdir(kind: &str) -> Option<&'static str> {
         "theme" => Some("themes"),
         "language" => Some("languages"),
         "bundle" => Some("bundles"),
-        // Font families downloaded for "Markdown: Export…": the typesetter
+        // Font families downloaded for "Export…": the typesetter
         // reads every font under `fonts/`.
         "font" => Some("fonts"),
         _ => None,

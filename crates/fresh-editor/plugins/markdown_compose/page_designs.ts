@@ -1,5 +1,5 @@
 /**
- * The typeset page's designs, for "Markdown: Export…".
+ * The typeset page's designs, for "Export…".
  *
  * Every design is the one base sheet (`BASE_CSS`: what a page is made of —
  * lists, tables, code, pictures, the title block, where pages break, page

@@ -2,10 +2,12 @@
  * The export's PDF and preview, made by the editor: the page laid out by
  * `typeset/` and written by the editor's typesetter (`typesetMeasure`,
  * `typesetRender`); and the font families it can set a page in
- * (`typesetFonts`), for the dialog to offer.
+ * (`typesetFonts`), for the dialog to offer; and the fonts an HTML page
+ * carries, the ones the PDF would be set in.
  */
 
 import type { Block, PageOptions } from "./export.ts";
+import { embedFonts, type EmbeddedFonts, fontsUsed } from "./font_embed.ts";
 import { typesetDocument } from "./typeset/index.ts";
 
 const editor = getEditor();
@@ -23,6 +25,24 @@ export async function typesetPdf(blocks: Block[], opts: PageOptions, out: string
     return (await editor.replaceFileBase64(out, res.pdf)) ? null : `cannot write ${out}`;
   } catch (e) {
     return reason(e);
+  }
+}
+
+/** The fonts the page of `blocks` is set in, as an HTML page carries them;
+ * null when they can't be worked out. */
+export async function pageFonts(blocks: Block[], opts: PageOptions): Promise<EmbeddedFonts | null> {
+  try {
+    let used: ReturnType<typeof fontsUsed> = new Map();
+    await typesetDocument(blocks, opts, async (r) => {
+      const res = await editor.typesetMeasure({ ...r, files: true });
+      used = fontsUsed(r, res);
+      return res;
+    });
+    // The fonts are on this computer, wherever the document is.
+    return await embedFonts(used, (path) => editor.readFileBase64(editor.localPath(path)));
+  } catch (e) {
+    editor.debug(`markdown_compose: export: no fonts for the page: ${reason(e)}`);
+    return null;
   }
 }
 

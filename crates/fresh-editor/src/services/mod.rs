@@ -26,7 +26,7 @@ pub mod http;
 /// GIF, JPEG, WebP and BMP to pixels: the only place `image` is used.
 #[cfg(feature = "image-formats")]
 pub mod image_decode;
-/// The typesetter "Markdown: Export…" makes PDFs and previews with.
+/// The typesetter "Export…" makes PDFs and previews with.
 pub mod typeset;
 pub use fresh_editor_core::log_dirs;
 pub mod lsp;

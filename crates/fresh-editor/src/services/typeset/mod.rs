@@ -1,4 +1,4 @@
-//! The typesetter behind "Markdown: Export…"'s PDF and preview: the
+//! The typesetter behind "Export…"'s PDF and preview: the
 //! editor's half of the `typesetMeasure`, `typesetRender` and
 //! `typesetFonts` plugin APIs (see `fresh_core::typeset` for the split of
 //! the work).
@@ -115,6 +115,7 @@ mod tests {
                 ..Default::default()
             }],
             images: None,
+            files: None,
         };
         let m = measure::measure(fonts, &req);
         let mut items = vec![TypesetItem::Rect {

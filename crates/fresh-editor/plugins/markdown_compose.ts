@@ -19,12 +19,12 @@ import { type HostPlatform, hostPlatform, installCommand } from "./markdown_comp
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import {
   type Block, type Drawing, type DrawRequest, drawRequests, type FrontMatter, frontMatter, type Listing,
-  type ListingSpan, ansiListing, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
+  type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
-import { fontFamilies, installedFamilies, typesetPdf, typesetPreview } from "./markdown_compose/typeset_export.ts";
-import { canDownloadFonts, downloadFont } from "./markdown_compose/font_download.ts";
-import { fontsToOffer, scriptsOf } from "./markdown_compose/font_offer.ts";
+import { fontFamilies, installedFamilies, pageFonts, typesetPdf, typesetPreview } from "./markdown_compose/typeset_export.ts";
+import { canDownloadFonts, downloadFont, fontOnFontsource } from "./markdown_compose/font_download.ts";
+import { FONTSOURCE_IDS, fontsToOffer, scriptsOf } from "./markdown_compose/font_offer.ts";
 import {
   type ExportOptions, type PreviewRoom, openExportDialog, registerExportDialog, showExportFonts, showExportPreview,
   showExportProgress,
@@ -8022,7 +8022,8 @@ async function listingOf(bufferId: number, bg: string, light: boolean): Promise<
   if (info?.is_terminal) {
     const { source, spans } = ansiListing(await terminalText(bufferId));
     const read = spans.map((x) => (x.color ? { ...x, color: readableOn(x.color, bg) } : x));
-    return { block: { t: "listing", source, spans: read, numbered: false }, title: info.name };
+    const named = terminalExportName(info.name);
+    return { block: { t: "listing", source, spans: read, numbered: false }, title: named.title, subtitle: named.subtitle };
   }
   const source = await editor.getBufferText(bufferId);
   const name = path ? editor.pathBasename(path) : info?.name || "document";
@@ -8112,11 +8113,18 @@ let exportPreview: ExportPreview | null = null;
 async function offerFonts(pv: ExportPreview, page: PageOptions, current: () => boolean): Promise<void> {
   const installed = await installedFamilies();
   const text = await editor.getBufferText(pv.docBufferId);
-  const wanted = fontsToOffer(page, scriptsOf(text), installed);
+  const all = fontsToOffer(page, scriptsOf(text), installed);
+  // A design's own faces are known to be there; a font the user named is
+  // asked about first, so no download is offered that can't be had.
+  const can = canDownloadFonts();
+  const found = await Promise.all(all.map((w) => (!can || FONTSOURCE_IDS[w.family] ? "open" : fontOnFontsource(w))));
   if (!current()) return;
-  showExportFonts(wanted.length === 0 ? null : {
+  const wanted = all.filter((_, k) => found[k] === "open" || found[k] === "unknown");
+  const unavailable = all.filter((_, k) => found[k] === "absent" || found[k] === "closed").map((w) => w.family);
+  showExportFonts(all.length === 0 ? null : {
     families: wanted.map((w) => w.family),
-    download: !canDownloadFonts() ? null : async (progress) => {
+    unavailable,
+    download: !can || wanted.length === 0 ? null : async (progress) => {
       for (const w of wanted) {
         const failed = await downloadFont(w, (done, total) => {
           progress(editor.t("export.fonts_downloading", { family: w.family, done: String(done), total: String(total) }));
@@ -8212,7 +8220,7 @@ function endPreview(): void {
 
 let exporting = false;
 
-/** "Markdown: Export…": opens the export dialog on the active buffer, its
+/** "Export…": opens the export dialog on the active buffer, its
  * preview beside it: a Markdown document, or any other text as a
  * listing. */
 async function markdownExport(): Promise<void> {
@@ -8223,14 +8231,14 @@ async function markdownExport(): Promise<void> {
     return;
   }
   // A terminal's file is its scrollback, kept with Fresh's own data: its
-  // export goes to the working folder, by that file's name.
+  // export goes to the working folder, named for the program in its tab.
   const terminal = editor.getBufferInfo(bufferId)?.is_terminal === true;
   const dir = docPath && !terminal ? editor.pathDirname(docPath) : editor.getCwd();
   // A buffer with no file (a scratch buffer) by its tab's name.
   const tab = (editor.getBufferInfo(bufferId)?.name ?? "").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim();
-  const name = docPath
-    ? editor.pathBasename(docPath).replace(terminal ? /\.txt$/ : /$^/, "")
-    : terminal ? "terminal" : tab !== "" ? tab : "document.md";
+  const name = terminal
+    ? terminalExportName(editor.getBufferInfo(bufferId)?.name ?? "").name
+    : docPath ? editor.pathBasename(docPath) : tab !== "" ? tab : "document.md";
   const markdown = isMarkdownBuffer(bufferId);
   const text = markdown ? await editor.getBufferText(bufferId) : "";
   forgetFailedExportDrawings();
@@ -8266,7 +8274,10 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
       if (total > 0) editor.setStatus(editor.t("status.export_drawing", { done: String(done), total: String(total) }));
     });
     if (options.format === "html") {
-      if (!(await editor.replaceFile(out, renderHtml(page.blocks, page.page)))) {
+      // A page that carries its pictures carries its fonts too.
+      const fonts = options.embedImages ? await pageFonts(page.blocks, page.page) : null;
+      const html = renderHtml(page.blocks, fonts ? { ...page.page, embeddedFonts: fonts } : page.page);
+      if (!(await editor.replaceFile(out, html))) {
         editor.setStatus(editor.t("status.export_failed", { reason: `cannot write ${out}` }));
         return;
       }

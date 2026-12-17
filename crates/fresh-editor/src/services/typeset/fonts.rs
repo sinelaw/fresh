@@ -46,6 +46,8 @@ pub struct Face {
     pub coords: Vec<(ttf_parser::Tag, f32)>,
     pub info: fresh_core::typeset::TypesetFont,
     pub upem: f32,
+    /// Where it was read from, and as what.
+    pub file: Option<fresh_core::typeset::TypesetFontFile>,
 }
 
 impl Face {
@@ -274,12 +276,28 @@ impl Fonts {
         let coords = coord
             .map(|c| vec![(ttf_parser::Tag::from_bytes(b"wght"), c)])
             .unwrap_or_default();
+        let file = self.db.face(id).and_then(|f| {
+            Some(fresh_core::typeset::TypesetFontFile {
+                path: source_path(&f.source)?.to_string_lossy().into_owned(),
+                family: f
+                    .families
+                    .first()
+                    .map(|(n, _)| n.clone())
+                    .unwrap_or_default(),
+                weight: coord.map_or(f.weight.0, |c| c as u16),
+                italic: f.style != fontdb::Style::Normal,
+                variable: coord.is_some(),
+                collection: ttf_parser::fonts_in_collection(&data).is_some(),
+                embeddable: embeddable(&data, index),
+            })
+        });
         let mut face = Face {
             data,
             index,
             coords,
             info: Default::default(),
             upem: 1000.0,
+            file,
         };
         let parsed = face.parse()?;
         // Outlines are needed, to draw and to embed: a face of bitmaps
@@ -502,6 +520,23 @@ impl Fonts {
     pub fn infos(&self) -> Vec<fresh_core::typeset::TypesetFont> {
         self.faces.iter().map(|f| f.info.clone()).collect()
     }
+
+    /// The file each font in use comes from, by index.
+    pub fn files(&self) -> Vec<Option<fresh_core::typeset::TypesetFontFile>> {
+        self.faces.iter().map(|f| f.file.clone()).collect()
+    }
+}
+
+/// Whether a face's licence lets it go whole into a document: its `OS/2`
+/// table's embedding bits allow more than "restricted", and its outlines
+/// (not only its bitmaps). A face with no `OS/2` table says nothing
+/// against it.
+fn embeddable(data: &[u8], index: u32) -> bool {
+    let Ok(face) = ttf_parser::Face::parse(data, index) else {
+        return false;
+    };
+    face.permissions() != Some(ttf_parser::Permissions::Restricted)
+        && face.is_outline_embedding_allowed()
 }
 
 /// `cps` as sorted, merged ranges.
@@ -672,6 +707,49 @@ pub(super) mod tests {
             &fonts.faces[a].data,
             fonts.file_data.values().next().unwrap()
         ));
+    }
+
+    #[test]
+    fn a_face_read_from_a_file_says_which_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.ttf"), HEBREW).unwrap();
+        let mut fonts = Fonts::only(&[]);
+        fonts.use_dir(dir.path());
+        let id = fonts
+            .db
+            .faces()
+            .find(|f| source_path(&f.source).is_some())
+            .unwrap()
+            .id;
+        let a = fonts.load(id, 400).unwrap();
+        let file = fonts.files()[a].clone().unwrap();
+        assert!(file.path.ends_with("a.ttf"));
+        assert_eq!(file.family, hebrew_family(&fonts));
+        assert_eq!(file.weight, 400);
+        assert!(!file.italic && !file.variable && !file.collection);
+        assert!(file.embeddable);
+        // One built in (not from a file) has none.
+        let builtin = fonts
+            .db
+            .faces()
+            .find(|f| source_path(&f.source).is_none())
+            .unwrap()
+            .id;
+        let b = fonts.load(builtin, 400).unwrap();
+        assert!(fonts.files()[b].is_none());
+    }
+
+    #[test]
+    fn a_restricted_face_may_not_be_embedded() {
+        assert!(embeddable(HEBREW, 0));
+        // fsType (OS/2 offset 8) set to "restricted licence embedding".
+        let mut data = HEBREW.to_vec();
+        let face = ttf_parser::RawFace::parse(&data, 0).unwrap();
+        let os2 = face.table(ttf_parser::Tag::from_bytes(b"OS/2")).unwrap();
+        let at = os2.as_ptr() as usize - face.data.as_ptr() as usize + 8;
+        data[at..at + 2].copy_from_slice(&2u16.to_be_bytes());
+        assert!(!embeddable(&data, 0));
+        assert!(!embeddable(b"not a font", 0));
     }
 
     #[test]

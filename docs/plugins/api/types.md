@@ -5733,6 +5733,26 @@ type TypesetFont = {
 };
 ```
 
+### `TypesetFontFile`
+
+The file a font a run is set in comes from, for a page that embeds it:
+its path, its family, weight and slant, whether it is a variable font
+(one file for every weight), whether the file holds other faces too (a
+collection, which a page can't take), and whether its licence lets it be
+embedded whole (its `OS/2` embedding bits).
+
+```typescript
+type TypesetFontFile = {
+  path: string;
+  family: string;
+  weight: number;
+  italic: boolean;
+  variable: boolean;
+  collection: boolean;
+  embeddable: boolean;
+};
+```
+
 ### `TypesetFontList`
 
 `typesetFonts`'s answer: the families installed, by name, and the
@@ -5822,6 +5842,11 @@ type TypesetMeasureRequest = {
   styles: Record<string, TypesetStyle>;
   paragraphs: Array<TypesetParagraph>;
   images?: Array<string>;
+  /**
+  * Also say which file each font is (the answer's `files`):
+  * for a page that carries the fonts its text was set in.
+  */
+  files?: boolean;
 };
 ```
 
@@ -5835,6 +5860,11 @@ type TypesetMeasureResult = {
   paragraphs: Array<TypesetMeasuredParagraph>;
   fonts: Array<TypesetFont>;
   images: Array<TypesetImageSize | null>;
+  /**
+  * Each font's file, by the same index as `fonts`, when the request
+  * asked (`files`); null for one not read from a file.
+  */
+  files?: Array<TypesetFontFile | null>;
 };
 ```
 

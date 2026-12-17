@@ -1,7 +1,7 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
   displayWidth, drawKey, drawRequests, frontMatter, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
-  ansiListing, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, textDirection, type Drawing,
+  ansiListing, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, terminalExportName, textDirection, type Drawing,
 } from "../markdown_compose/export.ts";
 
 let failures = 0;
@@ -282,6 +282,13 @@ eq(pngInfo("R0lGODlh"), null, "not a PNG");
   const dim = readableOn("101060", "1E1E1E");
   eq(parseInt(dim.slice(4, 6), 16) > 0x60, true, "a dark color is lightened for a dark page");
 }
+
+// A terminal's export: named for its program, titled with its tab's label.
+eq(terminalExportName("bash \u2014 root@vm: /tmp/demo"), { name: "bash", title: "bash", subtitle: "root@vm: /tmp/demo" },
+  "a terminal's program names its export, the rest is its subtitle");
+eq(terminalExportName("claude"), { name: "claude", title: "claude" }, "a label with no dash is the whole name");
+eq(terminalExportName("a/b: c"), { name: "a_b_ c", title: "a/b: c" }, "what a file name can't hold is replaced");
+eq(terminalExportName(""), { name: "terminal", title: "terminal" }, "an unnamed terminal is \"terminal\"");
 
 if (failures > 0) {
   console.log(`${failures} failed`);

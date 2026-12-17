@@ -1,7 +1,7 @@
 /// <reference path="../lib/fresh.d.ts" />
 
 /**
- * Fonts for "Markdown: Export…", downloaded when the user asks: the
+ * Fonts for "Export…", downloaded when the user asks: the
  * families `font_offer.ts` names, from Fontsource (fontsource.org), whose
  * files are the Google Fonts and other open-licensed releases, served by
  * the jsDelivr CDN. Nothing is fetched until the user asks.
@@ -41,6 +41,50 @@ async function fetchTo(url: string, path: string): Promise<string | null> {
   const r = await editor.httpFetch(url, path);
   if (r.exit_code === 0) return null;
   return r.exit_code > 0 ? `HTTP ${r.exit_code}` : r.stderr.trim() || "no connection";
+}
+
+/** Whether Fontsource has a family to download: under an open license
+ * (`open`), under another (`closed`), not at all (`absent`), or no answer
+ * (`unknown`: offline, say; the download itself will say why). */
+export type Availability = "open" | "closed" | "absent" | "unknown";
+
+/** What Fontsource said of each family asked about, by its id: asked once
+ * a session, as the user types a font's name. */
+const asked = new Map<string, Promise<Availability>>();
+
+/** Whether Fontsource has `font`, from its answer for the family (a few
+ * kilobytes; no font file is fetched). */
+export function fontOnFontsource(font: WantedFont): Promise<Availability> {
+  let answer = asked.get(font.id);
+  if (!answer) {
+    answer = lookUp(font);
+    asked.set(font.id, answer);
+  }
+  return answer;
+}
+
+async function lookUp(font: WantedFont): Promise<Availability> {
+  const token = await editor.scratchCreate(`font-${font.id}`);
+  if (!token) return "unknown";
+  try {
+    const dir = await editor.scratchPath(token);
+    if (!dir) return "unknown";
+    const metaPath = editor.pathJoin(dir, "fontsource.json");
+    const failed = await fetchTo(API + encodeURIComponent(font.id), metaPath);
+    if (failed === "HTTP 404") return "absent";
+    if (failed !== null) return "unknown";
+    let json: unknown = null;
+    try {
+      json = JSON.parse((await editor.readFile(metaPath)) ?? "");
+    } catch (_e) {
+      // Not JSON: no answer.
+    }
+    const meta = familyOf(json);
+    if (meta === null) return "unknown";
+    return LICENSES.includes(meta.license) && filesOf(meta).length > 0 ? "open" : "closed";
+  } finally {
+    await editor.scratchDiscard(token);
+  }
 }
 
 /** Downloads `font` into Fresh's fonts: null when it is installed, else

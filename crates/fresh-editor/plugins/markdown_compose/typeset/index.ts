@@ -1,5 +1,5 @@
 /**
- * A document typeset by the editor itself, for "Markdown: Export…": the
+ * A document typeset by the editor itself, for "Export…": the
  * page laid out here, in the plugin, with the editor's typesetter
  * measuring the text (`typesetMeasure`: fonts, shaping, bidirectional
  * levels, where lines may break and words hyphenate) and writing the PDF
