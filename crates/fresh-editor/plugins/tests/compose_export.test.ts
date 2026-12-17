@@ -1,6 +1,6 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
-  drawKey, drawRequests, imageSources, parseInline, parseMarkdown, pngInfo, printSize, renderHtml, type Drawing,
+  drawKey, drawRequests, frontMatter, imageSources, parseInline, parseMarkdown, pngInfo, printSize, renderHtml, type Drawing,
   withoutScripts,
 } from "../markdown_compose/export.ts";
 
@@ -120,6 +120,31 @@ eq(printSize(16, 80) < 14, true, "a wide page prints smaller, to fit");
 eq(termPage("x").includes("var(--"), false, "no CSS variables left (wkhtmltopdf has none)");
 has(withoutScripts(termPage("x")), `<head>\n<meta http-equiv="Content-Security-Policy" content="script-src 'none'">`,
   "a page to print refuses scripts");
+
+// The typeset designs: one base, each design only its type.
+eq(frontMatter("---\ntitle: \"A: B\"\nauthor:\n  - Ann\n  - name: Bo\ndate: 2026\nlang: de\n---\n# x"),
+  { title: "A: B", author: "Ann, Bo", date: "2026", lang: "de" }, "front matter: title, authors, date, language");
+eq(frontMatter("---\nauthors: [Ann, Bo]\n---"), { author: "Ann, Bo" }, "front matter: a list of authors");
+eq(frontMatter("# no front matter"), {}, "no front matter");
+eq(parseMarkdown("---\ntitle: T\n---\nbody").length, 1, "front matter is not the document's text");
+for (const style of ["book", "article", "modern", "document"] as const) {
+  const page = renderHtml(parseMarkdown("# H\n\ntext"), {
+    title: "t", drawings: new Map(), images: new Map(), style, lang: "en",
+    meta: { title: "My \"Title\"", author: "Ann" }, extraCss: "h1 { color: var(--mine); }",
+  });
+  eq(/var\(--(?!mine)/.test(page), false, `${style}: every variable filled in`);
+  has(page, `<html lang="en">`, `${style}: the page's language`);
+  has(page, `<header class="title-block">\n<h1 class="title">My &quot;Title&quot;</h1>`, `${style}: the title block`);
+  has(page, `<p class="author">Ann</p>`, `${style}: the author`);
+  has(page, "/* export_css */\nh1 { color: var(--mine); }", `${style}: the user's sheet last, as written`);
+}
+has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "book" }), `<body class="book">`, "a book's page");
+has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "book", meta: { title: "A \"B\"" } }),
+  `content: "A \\"B\\""`, "the running title, as a CSS string");
+has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "book", fonts: { text: "Georgia", code: "", size: 16 } }),
+  `font-family: "Georgia", "EB Garamond"`, "a chosen face before the design's");
+eq(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), lang: "en\"><x" }).includes("<html>"), true,
+  "a language that is not one is left out");
 
 // A PNG's size and resolution.
 // 1×1 PNG with pHYs 9449 px/m (240 dpi).

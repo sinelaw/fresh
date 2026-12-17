@@ -16,6 +16,8 @@
  * reading and the page's writing, and is tested on its own.
  */
 
+import { BASE_CSS, designFor } from "./page_designs.ts";
+
 /** What a program drew of a block: a picture (`src` a `data:` URL, its size
  * in CSS pixels), or text (a diagram drawn in characters). */
 export type Drawing =
@@ -970,15 +972,58 @@ export type PageOptions = {
    * and its links, and in the terminal style its headings' by level.
    * Omitted: ink on paper. */
   colors?: { fg: string; bg: string; link: string; headings?: string[] };
-  /** "document": a typeset page, headings in sizes, text in a proportional
-   * face. "terminal": the compose view's page — one monospace face at one
-   * size, `columns` wide, code and tables framed in box-drawing lines,
-   * headings told apart by color. */
-  style?: "document" | "terminal";
+  /** A typeset page in one of the designs (`page_designs.ts`: "book",
+   * "article", "modern"; "document" is the article), or "terminal": the
+   * compose view's page — one monospace face at one size, `columns` wide,
+   * code and tables framed in box-drawing lines, headings told apart by
+   * color. */
+  style?: "document" | "book" | "article" | "modern" | "terminal";
   fonts?: PageFonts;
   /** The terminal style's width in columns (the compose width). */
   columns?: number;
+  /** The document's language (`en`, `de-CH`): what a justified page
+   * hyphenates by. */
+  lang?: string;
+  /** What the front matter says of the document: a title block. */
+  meta?: FrontMatter;
+  /** A sheet of the user's own, after the page's. */
+  extraCss?: string;
 };
+
+/** What a document's front matter says of it, as a title block shows it. */
+export type FrontMatter = { title?: string; subtitle?: string; author?: string; date?: string; lang?: string };
+
+/** The document's front matter (`---` … `---` at the top), read for its
+ * title, subtitle, author (a name or a list of them), date and language.
+ * YAML's plain `key: value` lines and `- item` lists only. */
+export function frontMatter(text: string): FrontMatter {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  if (lines[0] !== "---") return {};
+  const end = lines.findIndex((l, k) => k > 0 && (l === "---" || l === "..."));
+  if (end < 0) return {};
+  const out: Record<string, string[]> = {};
+  let key: string | null = null;
+  const unquote = (v: string) => v.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
+  for (const line of lines.slice(1, end)) {
+    const kv = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line);
+    if (kv) {
+      key = kv[1].toLowerCase();
+      const v = kv[2].trim();
+      const list = /^\[(.*)\]$/.exec(v);
+      out[key] = list ? list[1].split(",").map(unquote).filter((x) => x !== "") : v === "" ? [] : [unquote(v)];
+      continue;
+    }
+    const item = /^\s+-\s+(.*)$/.exec(line);
+    if (item && key) out[key].push(unquote(item[1].replace(/^name:\s*/, "")));
+  }
+  const one = (k: string) => (out[k] && out[k].length > 0 ? out[k].join(", ") : undefined);
+  const meta: FrontMatter = {};
+  for (const k of ["title", "subtitle", "author", "date", "lang"] as const) {
+    const v = one(k === "author" && !out.author ? "authors" : k);
+    if (v) meta[k] = v;
+  }
+  return meta;
+}
 
 /** The columns `s` takes in a terminal: two for a wide character. */
 export function displayWidth(s: string): number {
@@ -1170,9 +1215,17 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
     }
   };
 
-  const body = blocks.map((b) => block(b, false, columns)).join("\n");
+  const meta = opts.meta ?? {};
+  const titleBlock = !term && meta.title
+    ? `<header class="title-block">\n<h1 class="title">${escapeHtml(meta.title)}</h1>\n` +
+      (meta.subtitle ? `<p class="subtitle">${escapeHtml(meta.subtitle)}</p>\n` : "") +
+      (meta.author ? `<p class="author">${escapeHtml(meta.author)}</p>\n` : "") +
+      (meta.date ? `<p class="date">${escapeHtml(meta.date)}</p>\n` : "") + "</header>\n"
+    : "";
+  const body = titleBlock + blocks.map((b) => block(b, false, columns)).join("\n");
+  const lang = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/.test(opts.lang ?? "") ? opts.lang!.replace(/_/g, "-") : "";
   return `<!DOCTYPE html>
-<html>
+<html${lang ? ` lang="${lang}"` : ""}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1182,7 +1235,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
 ${pageStyle(opts, size, columns)}
 </style>
 </head>
-<body class="${term ? "terminal" : "document"}">
+<body class="${term ? "terminal" : designName(opts.style)}">
 <main>
 ${body}
 </main>
@@ -1193,6 +1246,16 @@ ${body}
 
 const TEXT_FONTS = `-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif`;
 const CODE_FONTS = `ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace`;
+
+/** The design a page is set in, by its style's name. */
+function designName(style: PageOptions["style"]): string {
+  return style === "book" || style === "modern" ? style : "article";
+}
+
+/** `s` as a CSS string. */
+function cssString(s: string): string {
+  return `"${s.replace(/[\\"]/g, (ch) => `\\${ch}`).replace(/[\n\r]/g, " ")}"`;
+}
 
 /** A font family's name as CSS reads it, before `fallback`. */
 function fontStack(name: string, fallback: string): string {
@@ -1223,7 +1286,8 @@ export function printSize(size: number, columns: number): number {
 }
 
 function pageStyle(opts: PageOptions, size: number, columns: number): string {
-  const c = opts.colors ?? { fg: "1F2328", bg: "FFFFFF", link: "0969DA" };
+  const c: NonNullable<PageOptions["colors"]> = opts.colors ??
+    (opts.style === "terminal" ? { fg: "1F2328", bg: "FFFFFF", link: "0969DA" } : designFor(opts.style ?? "article").paper);
   const rgb = (v: string, d: number) => {
     const n = /^[0-9a-fA-F]{6}$/.test(v) ? parseInt(v, 16) : d;
     return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
@@ -1236,17 +1300,27 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
   const headings = (c.headings && c.headings.length >= 6 ? c.headings : ["CF222E", "8250DF", "953800", "953800", "0550AE", "0550AE"])
     .map((h) => css(rgb(h, 0x1f2328)));
   const fonts = opts.fonts ?? { text: "", code: "", size };
+  const term = opts.style === "terminal";
+  const design = designFor(opts.style ?? "article");
+  // The face chosen in the dialog sets the headings too, so a page is in
+  // the one face asked for.
+  const text = term ? fontStack(fonts.text, TEXT_FONTS) : fontStack(fonts.text, design.text);
+  const heading = fonts.text.trim() !== "" || design.heading === "" ? text : design.heading;
   const values: Record<string, string> = {
     fg: css(fg), bg: css(bg), link: css(rgb(c.link, 0x0969da)),
-    muted: mix(0.68), line: mix(0.2), shade: mix(0.05), shade2: mix(0.1),
-    text: fontStack(fonts.text, TEXT_FONTS), code: fontStack(fonts.code, CODE_FONTS),
+    muted: mix(0.62), line: mix(0.22), shade: mix(0.045), shade2: mix(0.09),
+    text, heading, code: fontStack(fonts.code, term ? CODE_FONTS : design.code),
+    measure: design.measure, leading: String(design.leading), gap: design.gap,
+    runningtitle: cssString(opts.meta?.title ?? opts.title),
     size: `${size}px`, columns: `${columns}ch`, printsize: `${printSize(size, columns)}px`,
     h1: headings[0], h2: headings[1], h3: headings[2], h4: headings[3], h5: headings[4], h6: headings[5],
   };
   const dark = (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) / 255 < 0.5;
-  const sheet = PAGE_CSS + "\n" + (opts.style === "terminal" ? TERMINAL_CSS : DOCUMENT_CSS);
+  const sheet = PAGE_CSS + "\n" + (term ? TERMINAL_CSS : `${BASE_CSS}\n${design.css}`);
+  // The user's sheet is theirs: their variables are left to the browser.
+  const own = opts.extraCss ? `\n/* export_css */\n${opts.extraCss.replace(/<\/style/gi, "<\\/style")}` : "";
   return `:root { color-scheme: ${dark ? "dark" : "light"}; }\n` +
-    sheet.replace(/var\(--([a-z0-9]+)\)/g, (m, name: string) => values[name] ?? m);
+    sheet.replace(/var\(--([a-z0-9]+)\)/g, (m, name: string) => values[name] ?? m) + own;
 }
 
 /** What both styles share. */
@@ -1261,31 +1335,6 @@ img.math { vertical-align: middle; }
   pre, figure, table, img, .math.display, blockquote { break-inside: avoid; }
   h1, h2, h3, h4, h5, h6 { break-after: avoid; }
 }`;
-
-/** A typeset page: headings in sizes, a proportional face. */
-const DOCUMENT_CSS = `body { font-family: var(--text); line-height: 1.6; }
-main { max-width: 48em; margin: 0 auto; padding: 2em 1.5em 4em; }
-h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 1.6em 0 0.6em; font-weight: 600; }
-h1 { font-size: 2em; padding-bottom: 0.3em; border-bottom: 1px solid var(--line); }
-h2 { font-size: 1.5em; padding-bottom: 0.3em; border-bottom: 1px solid var(--line); }
-h3 { font-size: 1.25em; } h4 { font-size: 1em; } h5 { font-size: 0.875em; } h6 { font-size: 0.85em; color: var(--muted); }
-main > :first-child { margin-top: 0; }
-p, ul, ol, blockquote, pre, table, figure, .math.display { margin: 0 0 1em; }
-code, pre { font-family: var(--code); font-size: 0.875em; }
-:not(pre) > code { background: var(--shade2); padding: 0.15em 0.35em; border-radius: 4px; }
-pre { background: var(--shade); padding: 0.9em 1em; border-radius: 6px; overflow-x: auto; line-height: 1.45; position: relative; }
-pre[data-lang]:not(.drawing)::before { content: attr(data-lang); position: absolute; top: 0.3em; right: 0.6em; font-size: 0.75em; color: var(--muted); }
-pre.drawing { background: none; padding: 0; line-height: 1.2; }
-figure.drawing { text-align: center; } .math.display { text-align: center; overflow-x: auto; }
-p.figure { text-align: center; }
-blockquote { margin-left: 0; padding: 0 1em; color: var(--muted); border-left: 0.25em solid var(--line); }
-ul, ol { padding-left: 2em; } li + li { margin-top: 0.25em; } li > p { margin: 0.5em 0; }
-li.task { list-style: none; } li.task > input { margin: 0 0.4em 0 -1.4em; vertical-align: middle; }
-hr { height: 0.25em; padding: 0; margin: 1.5em 0; background: var(--line); border: 0; }
-table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; }
-th, td { border: 1px solid var(--line); padding: 0.4em 0.8em; } th { font-weight: 600; background: var(--shade); }
-tr:nth-child(2n) td { background: var(--shade); }
-@media print { a { color: inherit; } }`;
 
 /** The compose view's page: one monospace face at one size, a row a line,
  * a blank row between blocks, and the compose width. */

@@ -282,15 +282,48 @@ A picture's pixels are drawn one for one at your terminal's cell size, so a draw
 |---|---|
 | Format | **HTML** writes one page, its styles and pictures inside it. **PDF** prints that page (see below). |
 | Save to | The file to write. It starts as the document's own name with the format's extension. |
-| Style | **Document** typesets the page: headings in sizes, text in a proportional font. **Terminal** lays it out as compose mode shows it: one monospace font at one size, at the compose width, with code blocks and tables framed in box-drawing lines. |
-| Text font, Code font (Font) | A font family installed on this computer (suggested as you type), or the browser's own when left empty. The Terminal style uses one font. |
-| Size (px) | The text's size. A Terminal-style page too wide for the printed page is printed smaller, to fit. |
+| Style | Three typeset designs, or the terminal's layout (see [Export styles](#export-styles)). |
+| Text font, Code font (Font) | A font family installed on this computer (suggested as you type), or the style's own when left empty. The Terminal style uses one font. |
+| Size (px) | The text's size. |
 | Colors | **Light page**: dark ink on white. **Editor theme**: the theme's text and background colours, and its heading colours. |
 | Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too. |
 | Put images in the file | The document's images (`![…](…)`) are put in the page, so the one file is the whole export. Off: the page links to them. |
 | Open the file when done | Opens the export in the program your system opens it with. |
 
 Your choices are kept for the next export.
+
+### Export styles
+
+| Style | The page |
+|---|---|
+| **Book** | An old-style serif (EB Garamond, else Palatino or a font like it), justified and hyphenated, with paragraphs indented rather than spaced. Headings are in small capitals, a drop capital follows each chapter heading, quotations are in italic, and the title is at the top of each printed page after the first. |
+| **Article** | The look of a LaTeX article: Latin Modern (Computer Modern), justified, with bold headings and tables ruled at the top and bottom only. |
+| **Modern** | A sans serif (Inter, else the system's), ragged right, with bold, tight headings marked by an accent bar, and shaded code blocks labelled with their language. |
+| **Terminal** | The page as compose mode shows it: one monospace font at one size, at the compose width, with code blocks and tables framed in box-drawing lines. A page too wide for the printed page is printed smaller, to fit. |
+
+The typeset styles share one stylesheet for the page's structure: spacing, lists, tables, pictures, page breaks and page numbers. Each adds only its type. A style uses the first of its fonts that is installed. A text font you choose replaces the style's font, headings included.
+
+A document that starts with YAML front matter gets a title block from it:
+
+```yaml
+---
+title: Field Notes
+subtitle: On drawing music and mathematics in plain text
+author: A. Writer        # or a list: [A. Writer, B. Writer]
+date: December 2026
+lang: en
+---
+```
+
+`title` names the page; without it, the document's file name does. `lang` is the language the browser hyphenates by, and it is the editor's language when not given.
+
+To change a style, give a CSS file as the `export_css` setting (in Settings under *Plugins → markdown_compose*). A path that isn't absolute is read from the document's folder. The file is added after the style's own rules, so it needs to hold only what it changes:
+
+```css
+body.book h1 { color: #5a1a1a; }   /* or body.article, body.modern, body.terminal */
+main { max-width: 30em; }
+@page { size: letter; }
+```
 
 A block is drawn for the page by its language's first tool that writes a picture or prints text, whatever your terminal can show: a tool that requires `pixels` is used too. A formula is drawn by the `latex` language's picture tools (TeX, by default), and failing those by the `math` language's tools. Pictures are drawn in ink on paper, or in the theme's colours with **Editor theme**.
 

@@ -18,7 +18,7 @@ import { installRows, type Needed, programSite } from "./markdown_compose/instal
 import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import {
-  type Drawing, type DrawRequest, drawRequests, imageSources, parseMarkdown, plainText, pngInfo, renderHtml,
+  type Drawing, type DrawRequest, drawRequests, frontMatter, imageSources, parseMarkdown, plainText, pngInfo, renderHtml,
   withoutScripts,
 } from "./markdown_compose/export.ts";
 import {
@@ -7693,6 +7693,23 @@ editor.defineConfigStringArray("export_pdf_command", {
     "Empty: the first found of Chrome, Chromium, Edge or Brave (headless), WeasyPrint and wkhtmltopdf.",
 });
 
+editor.defineConfigString("export_css", {
+  default: "",
+  description:
+    "A CSS file of your own, added after the exported page's style: only what you change, " +
+    "e.g. a typeface or the headings' color. A relative path is from the document's folder.",
+});
+
+/** The user's own sheet (`export_css`), or undefined. */
+async function exportCss(bufferId: number): Promise<string | undefined> {
+  const cfg = settingMap(editor.getPluginConfig()) as Record<string, unknown>;
+  const name = typeof cfg.export_css === "string" ? cfg.export_css.trim() : "";
+  if (name === "") return undefined;
+  const doc = editor.getBufferPath(bufferId);
+  const path = editor.pathIsAbsolute(name) ? name : editor.pathJoin(doc ? editor.pathDirname(doc) : editor.getCwd(), name);
+  return (await editor.readFile(path)) ?? undefined;
+}
+
 /** The tools that draw `lang` in an export, in order: as `toolsFor`, but a
  * page has pixels whatever the terminal draws, and only a picture or text
  * goes in it. `trusted` false: whether or not the folder is trusted. */
@@ -7951,8 +7968,13 @@ async function buildPage(
   // The terminal style's headings in the compose view's colors, by level.
   const headings = ["keyword", "function", "type", "type", "constant", "constant"]
     .map((k) => themeColorHex("syntax", k, ink.fg));
+  const meta = frontMatter(text);
   const html = renderHtml(blocks, {
-    title, drawings, images,
+    title: meta.title ?? title, drawings, images, meta,
+    // What a justified page hyphenates by: the document's language, or else
+    // the editor's.
+    lang: meta.lang ?? editor.getCurrentLocale(),
+    extraCss: await exportCss(bufferId),
     colors: theme ? { fg: ink.fg, bg: ink.bg, link: ink.mark, headings } : undefined,
     style: options.style,
     fonts: { text: options.textFont, code: options.codeFont, size: options.fontSize },
