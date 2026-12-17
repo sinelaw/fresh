@@ -337,16 +337,10 @@ impl Editor {
         if image.by_program && !window.resources.config.editor.external_image_programs {
             return;
         }
-        let left = i32::from(rect.width.saturating_sub(image.cols) / 2);
-        let draws: Vec<_> = image
-            .draws
-            .iter()
-            .map(|d| {
-                let mut d = d.clone();
-                d.at.0 += left;
-                d
-            })
-            .collect();
+        // At the leaf's left edge, which is where the panel's text starts
+        // (the leaf keeps the focus-marker gutter): a picture centred in
+        // its leaf started right of the heading above it, or left of it.
+        let draws: Vec<_> = image.draws.to_vec();
         if draws.is_empty() {
             return;
         }

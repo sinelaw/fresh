@@ -13,7 +13,7 @@ use crate::widgets::render::{
     completion_scrollbar_glyph, ensure_trailing_newline, fit_label, focus_gutter_prefix,
     form_label_width, ratatui_style_to_overlay, render_completion_bottom_border,
     render_completion_dim_separator_overlay, render_completion_item,
-    render_completion_item_overlay, render_text_input,
+    render_completion_item_overlay,
 };
 
 pub struct Text;
@@ -948,6 +948,7 @@ pub fn single_line(
     key: Option<&str>,
     marker_gutter: bool,
     panel_width: u32,
+    keep_end: bool,
 ) -> SingleLine {
     let value = editor.value();
     let cursor = if is_focused {
@@ -979,7 +980,7 @@ pub fn single_line(
     } else {
         label
     };
-    let rendered = render_text_input(
+    let rendered = crate::widgets::render::render_text_input_elided(
         &value,
         cursor,
         selection_of(editor, is_focused, spec_sel),
@@ -996,6 +997,7 @@ pub fn single_line(
             marker_gutter,
         ),
         prev_scroll,
+        keep_end,
     );
     let mut entry = rendered.entry;
     // Lead the single-line input with the focus-marker gutter
@@ -1485,6 +1487,7 @@ mod key_contract_tests {
 
     fn field(rows: u32, read_only: bool, markdown: bool) -> WidgetSpec {
         WidgetSpec::Text {
+            elide: Default::default(),
             sel_start: -1,
             sel_end: -1,
             block_caret: false,

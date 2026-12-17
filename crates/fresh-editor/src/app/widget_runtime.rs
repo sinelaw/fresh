@@ -1606,6 +1606,7 @@ mod tests {
         let panel_key = crate::widgets::PanelKey::new("test-plugin", 1);
         let buffer = crate::app::PanelSlot::Dock.buffer_id();
         let spec = WidgetSpec::Text {
+            elide: Default::default(),
             value: "he".into(),
             cursor_byte: 2,
             focused: true,
@@ -2024,6 +2025,7 @@ mod tests {
     /// to wrap into several rows at the dock's width.
     fn prose_spec(key: Option<&str>) -> WidgetSpec {
         WidgetSpec::Text {
+            elide: Default::default(),
             value: "The quick brown fox jumps over the lazy dog while the five boxing \
                     wizards jump quickly and vexed nymphs blow jugs of fun at dusk."
                 .into(),
@@ -2171,6 +2173,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let spec = WidgetSpec::Text {
+            elide: Default::default(),
             value,
             cursor_byte: 0,
             focused: true,

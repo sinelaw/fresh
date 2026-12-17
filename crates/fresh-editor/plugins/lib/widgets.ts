@@ -90,6 +90,20 @@ export function col(...children: WidgetSpec[]): WidgetSpec {
   return { kind: "col", children };
 }
 
+/** A column that scrolls: its children stacked top-to-bottom in a window
+ * that takes the rows its container leaves, with a scrollbar when they are
+ * taller. The wheel scrolls it, and a control in it that Tab focuses is
+ * brought into view.
+ *
+ * It needs rows to take: a floating panel as tall as its `heightPct`
+ * (`editor.floatingPanelControl(panel.id(), "fill", 1)`). In a panel
+ * as tall as its rows it is as tall as its children and never scrolls.
+ * Give it a `key` when a panel has more than one, so each keeps its own
+ * place. */
+export function scroll(children: WidgetSpec[], options?: { key?: string }): WidgetSpec {
+  return { kind: "scroll", children, ...(options?.key ? { key: options.key } : {}) };
+}
+
 /** Keyboard-hint footer. Renders `<keys> <label>` per entry, with the
  * keys portion styled by the `ui.help_key_fg` theme key.
  *
@@ -979,6 +993,10 @@ export function text(
      * on the arrow fires `completion_request`: answer it with
      * `setCompletions`. Don't open the list on focus. */
     combo?: boolean;
+    /** Which end of a value too long for its field an unfocused field
+     * shows: `"head"` keeps the end and marks the cut at the start
+     * (`…/doc/notes.html`), for a path. Default: the value's start. */
+    elide?: "none" | "tail" | "head";
     key?: string;
   } = {},
 ): WidgetSpec {
@@ -1004,6 +1022,7 @@ export function text(
     readOnly: options.readOnly ?? false,
     markdown: options.markdown ?? false,
     combo: options.combo ?? false,
+    elide: options.elide ?? "none",
     key: options.key,
   };
 }

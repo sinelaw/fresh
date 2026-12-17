@@ -480,6 +480,7 @@ pub fn behavior(spec: &WidgetSpec) -> &'static dyn WidgetImpl {
         WidgetSpec::Text { .. } => &text::Text,
         WidgetSpec::Row { .. } => &containers::Row,
         WidgetSpec::Col { .. } => &containers::Col,
+        WidgetSpec::Scroll { .. } => &containers::Scroll,
         WidgetSpec::LabeledSection { .. } => &containers::LabeledSection,
         WidgetSpec::Overlay { .. } => &containers::Overlay,
         WidgetSpec::Component { .. } => &component::Component,

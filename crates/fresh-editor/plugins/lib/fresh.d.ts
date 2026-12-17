@@ -2540,6 +2540,10 @@ type WidgetSpec = {
 	children: Array<WidgetSpec>;
 	key?: string | null;
 } | {
+	"kind": "scroll";
+	children: Array<WidgetSpec>;
+	key?: string | null;
+} | {
 	"kind": "hintBar";
 	entries: Array<HintEntry>;
 	key?: string | null;
@@ -3222,6 +3226,15 @@ type WidgetSpec = {
 	* under it. Defaults to `false`.
 	*/
 	combo: boolean;
+	/**
+	* Which end of a single-line value too long for its field an
+	* unfocused field shows. `head` keeps the value's end and marks the
+	* cut at its start (`…/doc/notes.html`): for a path, whose last
+	* component is the part worth seeing. Otherwise the field shows the
+	* value's start. A focused field's window follows its caret either
+	* way.
+	*/
+	elide: Elide;
 	key?: string | null;
 } | {
 	"kind": "labeledSection";

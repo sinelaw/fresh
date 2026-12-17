@@ -8415,10 +8415,9 @@ function endPreview(): void {
 
 let exporting = false;
 
-/** "Markdown: Export…": the Export dialog for the active Markdown document,
- * its preview beside it. */
-/** Opens the export dialog on the active buffer: a Markdown document, or
- * any other text as a listing. "Print…" is this same dialog. */
+/** "Markdown: Export…": opens the export dialog on the active buffer, its
+ * preview beside it: a Markdown document, or any other text as a
+ * listing. */
 async function markdownExport(): Promise<void> {
   const bufferId = editor.getActiveBufferId();
   const docPath = editor.getBufferPath(bufferId);
@@ -8585,18 +8584,9 @@ editor.registerCommand(
   null
 );
 
-// "Print…" is Export under the name people look for: the same dialog,
-// which prints the page to a PDF.
-editor.registerCommand(
-  "%cmd.print",
-  "%cmd.print_desc",
-  "markdownExport",
-  null
-);
-
-// File ▸ Export… and Print…, under Revert and Reload, both the export
-// dialog: rows any buffer has (one that isn't Markdown goes out as a
-// listing: a program's source, text, a terminal). The anchor is the neighbouring row's action, so the placement
+// File ▸ Export…, under Reload with Encoding: a row any buffer has (one
+// that isn't Markdown goes out as a listing: a program's source, text, a
+// terminal). The anchor is the neighbouring row's action, so the placement
 // holds in every locale.
 editor.addMenuItem({
   menu: "File",
@@ -8604,13 +8594,6 @@ editor.addMenuItem({
   action: "markdownExport",
   when: "has_buffer",
   after: "reload_with_encoding",
-});
-editor.addMenuItem({
-  menu: "File",
-  label: editor.t("menu.print"),
-  action: "markdownExport",
-  when: "has_buffer",
-  after: "markdownExport",
 });
 
 // Initialization

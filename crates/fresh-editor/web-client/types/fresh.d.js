@@ -33,7 +33,7 @@
 // orchestrator and workboard plugins use. `key` is "" for a widget given none.
 /** type WSpec =
  *   | {kind: "row", key: String, children: WSpec[], wrap: Boolean, justifyEnd: Boolean}
- *   | {kind: "col", key: String, children: WSpec[]}
+ *   | {kind: "col", key: String, children: WSpec[], scroll: Boolean}
  *   | {kind: "hintBar", key: String, entries: WHint[]}
  *   | {kind: "label", key: String, text: String, segments: WSegment[], style: Style | Null, labelWidth: Number, caption: String, wrap: Boolean, elide: String, role: String}
  *   | {kind: "raw", key: String, entries: Entry[]}

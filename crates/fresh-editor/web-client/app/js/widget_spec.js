@@ -121,7 +121,10 @@ export function specOf(host, v) {
   /** const children: () => WSpec[] */
   const children = () => items(o, "children").map((c) => specOf(host, c));
   if (kind === "row") return { kind: "row", key, children: children(), wrap: flag(o, "wrap", false), justifyEnd: flag(o, "justifyEnd", false) };
-  if (kind === "col") return { kind: "col", key, children: children() };
+  if (kind === "col") return { kind: "col", key, children: children(), scroll: false };
+  // A column that scrolls: a column to everything that walks the spec, and
+  // a box that scrolls when it is drawn.
+  if (kind === "scroll") return { kind: "col", key, children: children(), scroll: true };
   if (kind === "hintBar") {
     return { kind: "hintBar", key, entries: items(o, "entries").map((e) => { const h = fieldsOf(e, "a hint"); return { keys: text(h, "keys", ""), label: text(h, "label", "") }; }) };
   }

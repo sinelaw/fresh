@@ -2157,6 +2157,7 @@ mod tests {
             title: " Settings [user] ".into(),
             search: Search::Active {
                 field: std::rc::Rc::new(fresh_core::api::WidgetSpec::Text {
+                    elide: Default::default(),
                     value: query.into(),
                     cursor_byte: query.len() as i32,
                     focused: true,

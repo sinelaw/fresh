@@ -678,7 +678,7 @@ export class PluginPanel {
       return;
     }
     if (s.kind === "col") {
-      b.open("div", id, "wcol");
+      b.open("div", id, s.scroll ? "wcol wscroll" : "wcol");
       s.children.forEach((x, i) => { this.widget(b, c, x, `${path}.${i}`); });
       b.close();
       return;

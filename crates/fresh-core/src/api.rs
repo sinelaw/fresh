@@ -2985,6 +2985,20 @@ pub enum WidgetSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
+    /// **A column that scrolls**: children stacked top-to-bottom in a window
+    /// that takes the height its parent leaves it, with a scrollbar when they
+    /// are taller than that. The wheel scrolls it, and a control inside it
+    /// that the keyboard focuses is brought into view.
+    ///
+    /// It needs a height to fill: a panel mounted to its full height (the
+    /// floating panel's `fill`), or a parent column of fixed height. In a
+    /// panel that grows with its rows it is as tall as its children, and
+    /// never scrolls.
+    Scroll {
+        children: Vec<WidgetSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
     /// Keyboard-hint footer (one row, comma-separated `<keys> <label>` items).
     HintBar {
         entries: Vec<HintEntry>,
@@ -3826,6 +3840,14 @@ pub enum WidgetSpec {
         /// under it. Defaults to `false`.
         #[serde(default)]
         combo: bool,
+        /// Which end of a single-line value too long for its field an
+        /// unfocused field shows. `head` keeps the value's end and marks the
+        /// cut at its start (`…/doc/notes.html`): for a path, whose last
+        /// component is the part worth seeing. Otherwise the field shows the
+        /// value's start. A focused field's window follows its caret either
+        /// way.
+        #[serde(default)]
+        elide: Elide,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
@@ -4088,6 +4110,7 @@ impl WidgetSpec {
         let k = match self {
             WidgetSpec::Button { key, .. }
             | WidgetSpec::Col { key, .. }
+            | WidgetSpec::Scroll { key, .. }
             | WidgetSpec::Component { key, .. }
             | WidgetSpec::Divider { key, .. }
             | WidgetSpec::Dropdown { key, .. }
@@ -4168,9 +4191,9 @@ impl WidgetSpec {
 
     pub fn children(&self) -> Box<dyn Iterator<Item = &WidgetSpec> + '_> {
         match self {
-            WidgetSpec::Row { children, .. } | WidgetSpec::Col { children, .. } => {
-                Box::new(children.iter())
-            }
+            WidgetSpec::Row { children, .. }
+            | WidgetSpec::Col { children, .. }
+            | WidgetSpec::Scroll { children, .. } => Box::new(children.iter()),
             WidgetSpec::LabeledSection { child, .. }
             | WidgetSpec::Overlay { child, .. }
             | WidgetSpec::Component { child, .. }
@@ -4185,9 +4208,9 @@ impl WidgetSpec {
     /// can recurse generically.
     pub fn children_mut(&mut self) -> Box<dyn Iterator<Item = &mut WidgetSpec> + '_> {
         match self {
-            WidgetSpec::Row { children, .. } | WidgetSpec::Col { children, .. } => {
-                Box::new(children.iter_mut())
-            }
+            WidgetSpec::Row { children, .. }
+            | WidgetSpec::Col { children, .. }
+            | WidgetSpec::Scroll { children, .. } => Box::new(children.iter_mut()),
             WidgetSpec::LabeledSection { child, .. }
             | WidgetSpec::Overlay { child, .. }
             | WidgetSpec::Component { child, .. }

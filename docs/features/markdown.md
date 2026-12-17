@@ -284,7 +284,7 @@ A picture's pixels are drawn one for one at your terminal's cell size, so a draw
 
 ## Exporting
 
-**Markdown: Export…** (command palette, or **File → Export...**) writes the document as an HTML page or a PDF. **Print…** (command palette, or **File → Print...**) is the same dialog: print the page to a PDF, then print that from a PDF viewer. The dialog has the options on the left and, on the right, a picture of the page as it will come out. The picture is drawn with kitty graphics, sixel or half blocks, whichever your terminal shows, and is drawn again as you change the options.
+**Markdown: Export…** (command palette, or **File → Export...**) writes the document as an HTML page or a PDF. The dialog has the options on the left and, on the right, a picture of the page as it will come out. The picture is drawn with kitty graphics, sixel or half blocks, whichever your terminal shows, and is drawn again as you change the options.
 
 | Option | What it does |
 |---|---|

@@ -16,8 +16,8 @@
  */
 
 import {
-  FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, divider, flexSpacer, image, label,
-  number, radio, row, spacer, text, textInputChar, toggle,
+  FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, divider, dropdown, flexSpacer, image, label,
+  number, radio, row, scroll, spacer, text, textInputChar, toggle,
 } from "../lib/widgets.ts";
 
 const editor = getEditor();
@@ -124,35 +124,87 @@ type Preview = { handle: number; cols: number; rows: number; caption: string } |
 type State = Kept & { path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview };
 
 const MODE = "markdown-export-dialog";
-/** The label column: labels are right-aligned into it (the panel is
- * mounted `labelAlign: "right"`), so every field opens on one column, and
- * notes and toggles indent into the field column after it. */
-const LABEL_W = 12;
 const NOTE_STYLE = { fg: "ui.menu_disabled_fg", italic: true } as const;
 const RULE_STYLE = { fg: "ui.menu_disabled_fg" } as const;
 /** Blank columns inside the frame, on either side. */
 const PAD = 2;
-/** The dialog's share of the screen, and the preview's of the dialog. */
+/** The dialog's share of the screen. */
 const WIDTH_PCT = 94;
 const HEIGHT_PCT = 92;
 /** Columns between the form and the preview. */
 const GAP = 3;
-/** Rows of the dialog that are not the preview's picture: the frame, a
- * blank row above, the preview's heading and caption, and the rule, the
- * buttons and the blank rows around them below (one to spare). */
-const CHROME_ROWS = 11;
+/** Columns a panel with a focus marker opens each row with. */
+const GUTTER = 2;
+/** The least room, inside the frame, the form and the preview side by side
+ * take; on a smaller screen the form has the dialog to itself. */
+const TWO_COLUMNS_MIN = { cols: 70, rows: 16 };
+/** Below this many rows inside the frame the buttons go without the blank
+ * rows around them. */
+const ROOMY_ROWS = 26;
+/** The label column's narrowest and widest: labels are right-aligned into
+ * it (the panel is mounted `labelAlign: "right"`), so every field opens on
+ * one column, and notes and toggles indent into the field column after
+ * it. */
+const LABEL_MIN = 6;
+const LABEL_MAX = 16;
+/** Columns a row is kept short of the form's estimated width by, so one
+ * that is judged to fit does. */
+const SLACK = 2;
 
 let panel: FloatingWidgetPanel | null = null;
 let state: State | null = null;
 
-/** The room the preview's picture has on this screen. */
-function previewRoom(): PreviewRoom {
+/** How the dialog fits this screen, the part that follows from its size
+ * alone. */
+type Frame = {
+  /** The preview beside the form; false: the form alone. */
+  twoColumns: boolean;
+  /** The form column's width, its gutter included and its scrollbar's
+   * column not. */
+  formCols: number;
+  /** Rows inside the frame. */
+  rows: number;
+  /** The buttons without the blank rows around them. */
+  compactFooter: boolean;
+  /** The preview's picture's room (none without the preview). */
+  room: PreviewRoom;
+};
+
+function frame(): Frame {
   const screen = editor.getScreenSize();
-  const inner = Math.floor(screen.width * WIDTH_PCT / 100) - 4;
-  return {
-    cols: Math.max(10, Math.floor((inner - GAP - 2 * PAD) / 2) - 1),
-    rows: Math.max(6, Math.floor(screen.height * HEIGHT_PCT / 100) - CHROME_ROWS),
-  };
+  const cols = Math.floor(screen.width * WIDTH_PCT / 100) - 2;
+  const rows = Math.floor(screen.height * HEIGHT_PCT / 100) - 2;
+  const twoColumns = cols >= TWO_COLUMNS_MIN.cols && rows >= TWO_COLUMNS_MIN.rows;
+  const compactFooter = rows < ROOMY_ROWS;
+  // The form and the preview share what the margins and the gap leave; the
+  // form's window keeps a column for its scrollbar.
+  const share = twoColumns ? Math.floor((cols - GAP - 2 * PAD) / 2) : cols - 2 * PAD;
+  const formCols = share - 1;
+  // The picture starts under its heading, past the gutter; above it the
+  // blank top row, its heading and caption; below it the footer and a row
+  // to spare.
+  const room = twoColumns
+    ? {
+      cols: Math.max(10, share - GUTTER),
+      rows: Math.max(4, rows - 1 - 2 - footerRows(compactFooter) - 1),
+    }
+    : { cols: 0, rows: 0 };
+  return { twoColumns, formCols, rows, compactFooter, room };
+}
+
+function footerRows(compact: boolean): number {
+  return compact ? 2 : 5;
+}
+
+function width(text: string): number {
+  return editor.stringWidth(text);
+}
+
+/** Rows a `text` takes wrapped into `room` columns. */
+function wrappedRows(text: string, room: number): number {
+  if (room <= 0) return 1;
+  // Words don't break, so a wrapped row is a little short of full.
+  return Math.max(1, Math.ceil(width(text) / Math.max(1, room - 4)));
 }
 
 function releasePreview(p: Preview): void {
@@ -211,84 +263,131 @@ function previewSpec(s: State): WidgetSpec {
 
 /** The form and the preview side by side, the dialog's own frame the only
  * box: each half under its sections' headings, a blank margin inside the
- * frame, and the buttons under a rule. */
+ * frame, and the buttons under a rule. A screen too small for both has the
+ * form alone. The form fits itself to the screen (`formSpec`), and what
+ * still does not fit scrolls, the buttons staying put under it. */
 function spec(s: State): WidgetSpec {
-  return col(
-    spacer(0),
-    row(spacer(PAD), col(formSpec(s)), spacer(GAP), col(previewSpec(s)), spacer(PAD)),
-    ...footerSpec(s),
-  );
+  const f = frame();
+  const form = formSpec(s, f);
+  const scrolled = scroll([form.spec], { key: "export-form" });
+  const body = f.twoColumns
+    ? row(spacer(PAD), scrolled, spacer(GAP), col(previewSpec(s)), spacer(PAD))
+    : row(spacer(PAD), scrolled, spacer(PAD));
+  return col(...(form.top ? [spacer(0)] : []), body, ...footerSpec(s, f));
 }
 
-function formSpec(s: State): WidgetSpec {
+/** A row of the form, the rows it takes at the form's width, and, for one
+ * the form can go without, when it goes: the lowest first. */
+type Item = { spec: WidgetSpec; rows: number; drop?: number };
+
+/** The form, and whether the dialog keeps its blank top row. */
+function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
+  // The label column: the longest label, in this language.
+  const labels = ["format", "path", "style", "text_font", "code_font", "font", "font_size", "colors"]
+    .map((k) => t(`export.${k}`));
+  const lw = Math.min(LABEL_MAX, Math.max(LABEL_MIN, ...labels.map(width)));
+  // The field column: past the gutter, the labels and their ": ".
+  const fieldCols = f.formCols - GUTTER - lw - 2;
+  const items: Item[] = [];
+  const add = (spec: WidgetSpec, rows = 1, drop?: number) => items.push({ spec, rows, drop });
   // A note under a field, in the field column (its wrapped lines too).
-  const note = (msg: string) => label(msg, { labelWidth: LABEL_W, style: NOTE_STYLE, wrap: true });
-  const children: WidgetSpec[] = [
-    section(t("export.section_output")),
-    radio(["HTML", "PDF"], {
-      selectedIndex: s.format === "pdf" ? 1 : 0, label: t("export.format"), labelWidth: LABEL_W, key: "export-format",
-    }),
-    text({ value: s.path, label: t("export.path"), labelWidth: LABEL_W, fullWidth: true, key: "export-path" }),
-  ];
-  if (s.format === "pdf") children.push(note(s.ctx.local ? t("export.pdf_note") : t("export.pdf_remote")));
-  children.push(
-    spacer(0),
-    section(t("export.section_page")),
-    radio(STYLES.map((st) => t(`export.style_${st}`)), {
-      selectedIndex: STYLES.indexOf(s.style), label: t("export.style"), labelWidth: LABEL_W, key: "export-style",
-    }),
-    note(t(`export.style_${s.style}_note`)),
-  );
+  const note = (msg: string, drop?: number) =>
+    add(label(msg, { labelWidth: lw, style: NOTE_STYLE, wrap: true }), wrappedRows(msg, fieldCols), drop);
+  // A choice: its options in a row when they fit in one, else a list that
+  // drops down.
+  const choice = (opts: string[], selectedIndex: number, name: string, key: string) => {
+    const one = GUTTER + lw + 2 + opts.reduce((n, o) => n + 4 + width(o), 0) + 2 * (opts.length - 1);
+    add(one <= f.formCols - SLACK
+      ? radio(opts, { selectedIndex, label: name, labelWidth: lw, key })
+      : dropdown(opts, { selectedIndex, label: name, labelWidth: lw, key }));
+  };
+  // The blank row before a section goes early when rows run short; the
+  // sections' headings late, the fields are their own names.
+  const gap = () => add(spacer(0), 1, 3);
+  const heading = (key: string) => add(section(t(key)), 1, 5);
+  // The dialog's blank top row, the last to go.
+  const top = { spec: spacer(0), rows: 1, drop: 6 };
+  items.push(top);
+
+  heading("export.section_output");
+  choice(["HTML", "PDF"], s.format === "pdf" ? 1 : 0, t("export.format"), "export-format");
+  // A path too long for the field shows its end: the file's name.
+  add(text({ value: s.path, label: t("export.path"), labelWidth: lw, fullWidth: true, elide: "head", key: "export-path" }));
+  if (s.format === "pdf") {
+    // Why there is no PDF stays; which program makes it can go.
+    if (s.ctx.local) note(t("export.pdf_note"), 2);
+    else note(t("export.pdf_remote"));
+  }
+  gap();
+  heading("export.section_page");
+  choice(STYLES.map((st) => t(`export.style_${st}`)), STYLES.indexOf(s.style), t("export.style"), "export-style");
+  note(t(`export.style_${s.style}_note`), 1);
   if (s.style !== "terminal") {
-    children.push(text({
-      value: s.textFont, label: t("export.text_font"), labelWidth: LABEL_W, fullWidth: true, combo: true,
+    add(text({
+      value: s.textFont, label: t("export.text_font"), labelWidth: lw, fullWidth: true, combo: true,
       placeholder: t("export.font_default"), key: "export-text-font",
     }));
   }
-  children.push(
-    text({
-      value: s.codeFont, label: s.style === "terminal" ? t("export.font") : t("export.code_font"), labelWidth: LABEL_W,
-      fullWidth: true, combo: true, placeholder: t("export.font_default"), key: "export-code-font",
-    }),
-    number(s.fontSize, { min: 6, max: 48, step: 1, integer: true, label: t("export.font_size"), labelWidth: LABEL_W, key: "export-size" }),
-    radio([t("export.colors_paper"), t("export.colors_theme")], {
-      selectedIndex: s.colors === "theme" ? 1 : 0, label: t("export.colors"), labelWidth: LABEL_W, key: "export-colors",
-    }),
-    spacer(0),
-    section(t("export.section_options")),
-  );
-  // Toggles chip first, in the field column.
-  const flag = (on: boolean, text: string, key: string, disabled = false) =>
-    toggle(on, text, { key, labelWidth: LABEL_W, ...(disabled ? { disabled } : {}) });
+  add(text({
+    value: s.codeFont, label: s.style === "terminal" ? t("export.font") : t("export.code_font"), labelWidth: lw,
+    fullWidth: true, combo: true, placeholder: t("export.font_default"), key: "export-code-font",
+  }));
+  add(number(s.fontSize, { min: 6, max: 48, step: 1, integer: true, label: t("export.font_size"), labelWidth: lw, key: "export-size" }));
+  choice([t("export.colors_paper"), t("export.colors_theme")], s.colors === "theme" ? 1 : 0, t("export.colors"), "export-colors");
+  gap();
+  heading("export.section_options");
+  // Toggles chip first: in the field column when each one's words fit on
+  // its row there, else from the gutter, so they wrap less.
+  const flags: [boolean, string, string, boolean][] = [];
   if (!s.ctx.listing) {
-    children.push(flag(s.draw && s.ctx.trusted, t("export.draw"), "export-draw", !s.ctx.trusted));
-    if (!s.ctx.trusted && s.ctx.hasDrawn) children.push(note(t("export.draw_untrusted")));
-    children.push(flag(s.embedImages, t("export.embed_images"), "export-images"));
+    flags.push([s.draw && s.ctx.trusted, t("export.draw"), "export-draw", !s.ctx.trusted]);
+    flags.push([s.embedImages, t("export.embed_images"), "export-images", false]);
   }
-  children.push(flag(s.open, t("export.open"), "export-open"));
+  flags.push([s.open, t("export.open"), "export-open", false]);
+  const chip = 4;
+  const indent = flags.every(([, text]) => GUTTER + lw + 2 + chip + width(text) <= f.formCols - SLACK) ? lw : 0;
+  const head = GUTTER + (indent ? indent + 2 : 0) + chip;
+  for (const [on, text, key, disabled] of flags) {
+    add(
+      toggle(on, text, { key, labelWidth: indent, ...(disabled ? { disabled } : {}) }),
+      wrappedRows(text, f.formCols - head),
+    );
+    if (key === "export-draw" && !s.ctx.trusted && s.ctx.hasDrawn) note(t("export.draw_untrusted"), 4);
+  }
   if (s.error) {
-    children.push(spacer(0), label(`✗ ${s.error}`, { labelWidth: LABEL_W, style: { fg: "diagnostic.error_fg", bold: true }, wrap: true }));
+    const msg = `✗ ${s.error}`;
+    add(spacer(0), 1, 3);
+    add(label(msg, { labelWidth: lw, style: { fg: "diagnostic.error_fg", bold: true }, wrap: true }), wrappedRows(msg, fieldCols));
   }
-  return col(...children);
+  // What doesn't fit goes, the least needed first, so the buttons stay on
+  // the screen.
+  const budget = f.rows - footerRows(f.compactFooter);
+  let rows = items.reduce((n, i) => n + i.rows, 0);
+  const ranks = [...new Set(items.map((i) => i.drop).filter((d): d is number => d !== undefined))].sort((a, b) => a - b);
+  const dropped = new Set<number>();
+  for (const rank of ranks) {
+    if (rows <= budget) break;
+    dropped.add(rank);
+    rows -= items.filter((i) => i.drop === rank).reduce((n, i) => n + i.rows, 0);
+  }
+  const kept = items.filter((i) => i !== top && (i.drop === undefined || !dropped.has(i.drop)));
+  return { spec: col(...kept.map((i) => i.spec)), top: !dropped.has(top.drop) };
 }
 
-/** The buttons, right-aligned under a rule, each with its key. */
-function footerSpec(s: State): WidgetSpec[] {
-  return [
-    spacer(0),
-    divider({ style: RULE_STYLE }),
-    spacer(0),
-    row(
-      flexSpacer(),
-      button(t("export.cancel"), { key: "export-cancel", hint: "Esc" }),
-      spacer(3),
-      button(t("export.run"), {
-        intent: "primary", key: "export-run", hint: "Ctrl+Enter", disabled: s.format === "pdf" && !s.ctx.local,
-      }),
-      spacer(PAD),
-    ),
-    spacer(0),
-  ];
+/** The buttons, right-aligned under a rule, each with its key; on a short
+ * screen, without the blank rows around them. */
+function footerSpec(s: State, f: Frame): WidgetSpec[] {
+  const buttons = row(
+    flexSpacer(),
+    button(t("export.cancel"), { key: "export-cancel", hint: "Esc" }),
+    spacer(3),
+    button(t("export.run"), {
+      intent: "primary", key: "export-run", hint: "Ctrl+Enter", disabled: s.format === "pdf" && !s.ctx.local,
+    }),
+    spacer(PAD),
+  );
+  const rule = divider({ style: RULE_STYLE });
+  return f.compactFooter ? [rule, buttons] : [spacer(0), rule, spacer(0), buttons, spacer(0)];
 }
 
 function render(): void {
@@ -297,7 +396,8 @@ function render(): void {
 
 /** The preview is drawn again a moment after the last change. */
 function changed(): void {
-  if (state) state.ctx.preview(options(state), state.room);
+  // Without the preview's column there is nothing to draw.
+  if (state && state.room.cols > 0) state.ctx.preview(options(state), state.room);
 }
 
 function close(): void {
@@ -346,7 +446,7 @@ export function openExportDialog(ctx: ExportDialogContext): void {
   close();
   const k = kept();
   const path = `${ctx.stem}.${k.format}`;
-  state = { ...k, path, error: "", ctx, room: previewRoom(), preview: { message: t("export.preview_wait") } };
+  state = { ...k, path, error: "", ctx, room: frame().room, preview: { message: t("export.preview_wait") } };
   panel = new FloatingWidgetPanel();
   panel.mount(spec(state), {
     widthPct: WIDTH_PCT,
@@ -357,6 +457,8 @@ export function openExportDialog(ctx: ExportDialogContext): void {
     closable: true,
     mode: MODE,
   });
+  // As tall as `heightPct`, so the form's window has rows to take.
+  editor.floatingPanelControl(panel.id(), "fill", 1);
   panel.setFocusKey("export-run");
   changed();
 }
@@ -427,6 +529,10 @@ function handle(e: WidgetEvt): void {
       if (e.widget_key === "export-draw") s.draw = checked ?? !s.draw;
       else if (e.widget_key === "export-images") s.embedImages = checked ?? !s.embedImages;
       else if (e.widget_key === "export-open") s.open = checked ?? !s.open;
+      else return;
+      // The spec says what is checked, so the box changes only when it is
+      // drawn again.
+      render();
       if (e.widget_key === "export-draw" || e.widget_key === "export-images") changed();
       return;
     }
@@ -464,10 +570,12 @@ export function registerExportDialog(): void {
   // The screen changed size: the preview takes the room it has now.
   editor.on("resize", () => {
     if (!state) return;
-    const room = previewRoom();
-    if (room.cols === state.room.cols && room.rows === state.room.rows) return;
+    // The form fits itself to the new size; the preview is drawn again
+    // when its room changed.
+    const room = frame().room;
+    const same = room.cols === state.room.cols && room.rows === state.room.rows;
     state.room = room;
     render();
-    changed();
+    if (!same) changed();
   });
 }

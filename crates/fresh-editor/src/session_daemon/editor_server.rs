@@ -1785,6 +1785,7 @@ mod wave_dismiss_tests {
         let panel_key = crate::widgets::PanelKey::new("test-plugin", 1);
         let buffer_id = crate::model::event::BufferId(9999);
         let spec = fresh_core::api::WidgetSpec::Text {
+            elide: Default::default(),
             value: String::new(),
             cursor_byte: 0,
             focused: true,
