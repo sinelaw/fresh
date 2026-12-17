@@ -60,7 +60,12 @@
     "notice.hide": "عدم الإظهار مجددًا",
     "install.copy_url": "%{program} - نسخ الرابط: %{url}",
     "install.maybe": "%{program} - ربما: %{command}",
-    "install.typed": "كُتب في طرفية جديدة دون تشغيل: اضغط Enter هناك لتشغيل %{command}"
+    "install.typed": "كُتب في طرفية جديدة دون تشغيل: اضغط Enter هناك لتشغيل %{command}",
+    "cmd.toggle_pictures": "Markdown: تبديل الصور",
+    "cmd.toggle_pictures_desc": "إيقاف الصور في هذا المستند (الصور والكتل المرسومة كصور) أو تشغيلها مجددًا",
+    "status.pictures_hidden": "الصور متوقفة في هذا المستند",
+    "status.pictures_shown": "الصور مُفعّلة في هذا المستند",
+    "status.pictures_off_in_settings": "الصور متوقفة في الإعدادات (Markdown Compose: Pictures)"
   },
   "bg": {
     "cmd.toggle_compose": "Markdown: Превключване на Композиция/Преглеждане",
@@ -123,7 +128,12 @@
     "notice.hide": "Не показвай повече",
     "install.copy_url": "%{program} - Копиране на URL: %{url}",
     "install.maybe": "%{program} - Може би: %{command}",
-    "install.typed": "Въведено в нов терминал, без изпълнение: натиснете Enter там, за да изпълните %{command}"
+    "install.typed": "Въведено в нов терминал, без изпълнение: натиснете Enter там, за да изпълните %{command}",
+    "cmd.toggle_pictures": "Markdown: Превключване на картините",
+    "cmd.toggle_pictures_desc": "Изключване на картините в този документ (изображения и блокове, изчертани като картини) или включването им отново",
+    "status.pictures_hidden": "Картините са изключени в този документ",
+    "status.pictures_shown": "Картините са включени в този документ",
+    "status.pictures_off_in_settings": "Картините са изключени в настройките (Markdown Compose: Pictures)"
   },
   "cs": {
     "cmd.toggle_compose": "Markdown: Prepnout Compose/Preview",
@@ -186,7 +196,12 @@
     "notice.hide": "Už nezobrazovat",
     "install.copy_url": "%{program} - Kopírovat URL: %{url}",
     "install.maybe": "%{program} - Možná: %{command}",
-    "install.typed": "Napsáno do nového terminálu, nespuštěno: stiskněte tam Enter pro spuštění %{command}"
+    "install.typed": "Napsáno do nového terminálu, nespuštěno: stiskněte tam Enter pro spuštění %{command}",
+    "cmd.toggle_pictures": "Markdown: Přepnout obrázky",
+    "cmd.toggle_pictures_desc": "Vypnout obrázky v tomto dokumentu (obrázky a bloky vykreslené jako obrázky), nebo je znovu zapnout",
+    "status.pictures_hidden": "Obrázky jsou v tomto dokumentu vypnuté",
+    "status.pictures_shown": "Obrázky jsou v tomto dokumentu zapnuté",
+    "status.pictures_off_in_settings": "Obrázky jsou vypnuté v nastavení (Markdown Compose: Pictures)"
   },
   "de": {
     "cmd.toggle_compose": "Markdown: Compose/Preview umschalten",
@@ -249,7 +264,12 @@
     "notice.hide": "Nicht mehr zeigen",
     "install.copy_url": "%{program} - URL kopieren: %{url}",
     "install.maybe": "%{program} - Vielleicht: %{command}",
-    "install.typed": "In ein neues Terminal getippt, nicht ausgeführt: Drücken Sie dort Enter, um %{command} auszuführen"
+    "install.typed": "In ein neues Terminal getippt, nicht ausgeführt: Drücken Sie dort Enter, um %{command} auszuführen",
+    "cmd.toggle_pictures": "Markdown: Bilder umschalten",
+    "cmd.toggle_pictures_desc": "Bilder in diesem Dokument ausschalten (Bilder und als Bild gezeichnete Blöcke) oder wieder einschalten",
+    "status.pictures_hidden": "Bilder in diesem Dokument aus",
+    "status.pictures_shown": "Bilder in diesem Dokument an",
+    "status.pictures_off_in_settings": "Bilder sind in den Einstellungen aus (Markdown Compose: Pictures)"
   },
   "en": {
     "cmd.toggle_compose": "Markdown: Toggle Compose/Preview",
@@ -312,7 +332,12 @@
     "notice.hide": "Don't show again",
     "install.copy_url": "%{program} - Copy URL: %{url}",
     "install.maybe": "%{program} - Maybe: %{command}",
-    "install.typed": "Typed into a new terminal, not run: press Enter there to run %{command}"
+    "install.typed": "Typed into a new terminal, not run: press Enter there to run %{command}",
+    "cmd.toggle_pictures": "Markdown: Toggle Pictures",
+    "cmd.toggle_pictures_desc": "Turn the pictures off in this document (images, and blocks drawn as pictures), or on again",
+    "status.pictures_hidden": "Pictures off in this document",
+    "status.pictures_shown": "Pictures on in this document",
+    "status.pictures_off_in_settings": "Pictures are off in Settings (Markdown Compose: Pictures)"
   },
   "es": {
     "cmd.toggle_compose": "Markdown: Alternar Compose/Preview",
@@ -375,7 +400,12 @@
     "notice.hide": "No volver a mostrar",
     "install.copy_url": "%{program} - Copiar URL: %{url}",
     "install.maybe": "%{program} - Quizás: %{command}",
-    "install.typed": "Escrito en un terminal nuevo, sin ejecutar: pulse Enter allí para ejecutar %{command}"
+    "install.typed": "Escrito en un terminal nuevo, sin ejecutar: pulse Enter allí para ejecutar %{command}",
+    "cmd.toggle_pictures": "Markdown: Alternar imágenes",
+    "cmd.toggle_pictures_desc": "Desactivar las imágenes en este documento (imágenes y bloques dibujados como imagen) o volver a activarlas",
+    "status.pictures_hidden": "Imágenes desactivadas en este documento",
+    "status.pictures_shown": "Imágenes activadas en este documento",
+    "status.pictures_off_in_settings": "Las imágenes están desactivadas en la configuración (Markdown Compose: Pictures)"
   },
   "fr": {
     "cmd.toggle_compose": "Markdown: Basculer Compose/Preview",
@@ -438,7 +468,12 @@
     "notice.hide": "Ne plus afficher",
     "install.copy_url": "%{program} - Copier l'URL : %{url}",
     "install.maybe": "%{program} - Peut-être : %{command}",
-    "install.typed": "Saisie dans un nouveau terminal, non exécutée : appuyez sur Entrée là-bas pour exécuter %{command}"
+    "install.typed": "Saisie dans un nouveau terminal, non exécutée : appuyez sur Entrée là-bas pour exécuter %{command}",
+    "cmd.toggle_pictures": "Markdown: Afficher/masquer les images",
+    "cmd.toggle_pictures_desc": "Masquer les images de ce document (images et blocs dessinés en image), ou les afficher à nouveau",
+    "status.pictures_hidden": "Images masquées dans ce document",
+    "status.pictures_shown": "Images affichées dans ce document",
+    "status.pictures_off_in_settings": "Les images sont désactivées dans les paramètres (Markdown Compose: Pictures)"
   },
   "he": {
     "cmd.toggle_compose": "Markdown: הפעלה/כיבוי של מצב חיבור/תצוגה מקדימה",
@@ -501,7 +536,12 @@
     "notice.hide": "לא להציג שוב",
     "install.copy_url": "%{program} - העתקת כתובת: %{url}",
     "install.maybe": "%{program} - אולי: %{command}",
-    "install.typed": "הוקלד במסוף חדש ולא הורץ: יש ללחוץ שם Enter כדי להריץ את %{command}"
+    "install.typed": "הוקלד במסוף חדש ולא הורץ: יש ללחוץ שם Enter כדי להריץ את %{command}",
+    "cmd.toggle_pictures": "Markdown: הפעלה/כיבוי של תמונות",
+    "cmd.toggle_pictures_desc": "כיבוי התמונות במסמך הזה (תמונות ובלוקים שמצוירים כתמונה), או הפעלה שלהן מחדש",
+    "status.pictures_hidden": "התמונות כבויות במסמך הזה",
+    "status.pictures_shown": "התמונות מופעלות במסמך הזה",
+    "status.pictures_off_in_settings": "התמונות כבויות בהגדרות (Markdown Compose: Pictures)"
   },
   "it": {
     "cmd.toggle_compose": "Markdown: Alterna Compose/Preview",
@@ -564,7 +604,12 @@
     "notice.hide": "Non mostrare più",
     "install.copy_url": "%{program} - Copia URL: %{url}",
     "install.maybe": "%{program} - Forse: %{command}",
-    "install.typed": "Scritto in un nuovo terminale, non eseguito: premi Invio lì per eseguire %{command}"
+    "install.typed": "Scritto in un nuovo terminale, non eseguito: premi Invio lì per eseguire %{command}",
+    "cmd.toggle_pictures": "Markdown: Attiva/disattiva immagini",
+    "cmd.toggle_pictures_desc": "Disattiva le immagini in questo documento (immagini e blocchi disegnati come immagine) o riattivale",
+    "status.pictures_hidden": "Immagini disattivate in questo documento",
+    "status.pictures_shown": "Immagini attivate in questo documento",
+    "status.pictures_off_in_settings": "Le immagini sono disattivate nelle impostazioni (Markdown Compose: Pictures)"
   },
   "ja": {
     "cmd.toggle_compose": "Markdown: Compose/Preview 切り替え",
@@ -627,7 +672,12 @@
     "notice.hide": "今後表示しない",
     "install.copy_url": "%{program} - URL をコピー: %{url}",
     "install.maybe": "%{program} - 候補: %{command}",
-    "install.typed": "新しいターミナルに入力しました (未実行)。そこで Enter を押すと実行されます: %{command}"
+    "install.typed": "新しいターミナルに入力しました (未実行)。そこで Enter を押すと実行されます: %{command}",
+    "cmd.toggle_pictures": "Markdown: 画像の表示切り替え",
+    "cmd.toggle_pictures_desc": "この文書の画像(画像と、画像として描かれるブロック)をオフにする、または再びオンにする",
+    "status.pictures_hidden": "この文書の画像はオフです",
+    "status.pictures_shown": "この文書の画像はオンです",
+    "status.pictures_off_in_settings": "画像は設定でオフになっています (Markdown Compose: Pictures)"
   },
   "ko": {
     "cmd.toggle_compose": "Markdown: Compose/Preview 전환",
@@ -690,7 +740,12 @@
     "notice.hide": "다시 표시 안 함",
     "install.copy_url": "%{program} - URL 복사: %{url}",
     "install.maybe": "%{program} - 추정: %{command}",
-    "install.typed": "새 터미널에 입력했습니다 (실행 안 됨). 그곳에서 Enter를 눌러 실행하세요: %{command}"
+    "install.typed": "새 터미널에 입력했습니다 (실행 안 됨). 그곳에서 Enter를 눌러 실행하세요: %{command}",
+    "cmd.toggle_pictures": "Markdown: 그림 켜기/끄기",
+    "cmd.toggle_pictures_desc": "이 문서의 그림(이미지와 그림으로 그려지는 블록)을 끄거나 다시 켭니다",
+    "status.pictures_hidden": "이 문서의 그림이 꺼졌습니다",
+    "status.pictures_shown": "이 문서의 그림이 켜졌습니다",
+    "status.pictures_off_in_settings": "그림이 설정에서 꺼져 있습니다 (Markdown Compose: Pictures)"
   },
   "pt-BR": {
     "cmd.toggle_compose": "Markdown: Alternar Compose/Preview",
@@ -753,7 +808,12 @@
     "notice.hide": "Não mostrar novamente",
     "install.copy_url": "%{program} - Copiar URL: %{url}",
     "install.maybe": "%{program} - Talvez: %{command}",
-    "install.typed": "Digitado em um terminal novo, sem executar: pressione Enter lá para executar %{command}"
+    "install.typed": "Digitado em um terminal novo, sem executar: pressione Enter lá para executar %{command}",
+    "cmd.toggle_pictures": "Markdown: Alternar imagens",
+    "cmd.toggle_pictures_desc": "Desligar as imagens neste documento (imagens e blocos desenhados como imagem) ou ligá-las de novo",
+    "status.pictures_hidden": "Imagens desligadas neste documento",
+    "status.pictures_shown": "Imagens ligadas neste documento",
+    "status.pictures_off_in_settings": "As imagens estão desligadas nas configurações (Markdown Compose: Pictures)"
   },
   "ru": {
     "cmd.toggle_compose": "Markdown: Переключить Compose/Preview",
@@ -816,7 +876,12 @@
     "notice.hide": "Больше не показывать",
     "install.copy_url": "%{program} - Копировать URL: %{url}",
     "install.maybe": "%{program} - Возможно: %{command}",
-    "install.typed": "Введено в новом терминале, не запущено: нажмите там Enter, чтобы выполнить %{command}"
+    "install.typed": "Введено в новом терминале, не запущено: нажмите там Enter, чтобы выполнить %{command}",
+    "cmd.toggle_pictures": "Markdown: Переключить изображения",
+    "cmd.toggle_pictures_desc": "Выключить изображения в этом документе (картинки и блоки, нарисованные картинкой) или включить их снова",
+    "status.pictures_hidden": "Изображения в этом документе выключены",
+    "status.pictures_shown": "Изображения в этом документе включены",
+    "status.pictures_off_in_settings": "Изображения выключены в настройках (Markdown Compose: Pictures)"
   },
   "th": {
     "cmd.toggle_compose": "Markdown: สลับ Compose/Preview",
@@ -879,7 +944,12 @@
     "notice.hide": "ไม่ต้องแสดงอีก",
     "install.copy_url": "%{program} - คัดลอก URL: %{url}",
     "install.maybe": "%{program} - อาจเป็น: %{command}",
-    "install.typed": "พิมพ์ลงในเทอร์มินัลใหม่แล้ว ยังไม่ได้รัน: กด Enter ที่นั่นเพื่อรัน %{command}"
+    "install.typed": "พิมพ์ลงในเทอร์มินัลใหม่แล้ว ยังไม่ได้รัน: กด Enter ที่นั่นเพื่อรัน %{command}",
+    "cmd.toggle_pictures": "Markdown: เปิด/ปิดรูปภาพ",
+    "cmd.toggle_pictures_desc": "ปิดรูปภาพในเอกสารนี้ (รูปภาพ และบล็อกที่วาดเป็นรูปภาพ) หรือเปิดอีกครั้ง",
+    "status.pictures_hidden": "ปิดรูปภาพในเอกสารนี้แล้ว",
+    "status.pictures_shown": "เปิดรูปภาพในเอกสารนี้แล้ว",
+    "status.pictures_off_in_settings": "รูปภาพถูกปิดในการตั้งค่า (Markdown Compose: Pictures)"
   },
   "uk": {
     "cmd.toggle_compose": "Markdown: Перемкнути Compose/Preview",
@@ -942,7 +1012,12 @@
     "notice.hide": "Більше не показувати",
     "install.copy_url": "%{program} - Копіювати URL: %{url}",
     "install.maybe": "%{program} - Можливо: %{command}",
-    "install.typed": "Введено в новому терміналі, не запущено: натисніть там Enter, щоб виконати %{command}"
+    "install.typed": "Введено в новому терміналі, не запущено: натисніть там Enter, щоб виконати %{command}",
+    "cmd.toggle_pictures": "Markdown: Перемкнути зображення",
+    "cmd.toggle_pictures_desc": "Вимкнути зображення в цьому документі (картинки та блоки, намальовані картинкою) або ввімкнути їх знову",
+    "status.pictures_hidden": "Зображення в цьому документі вимкнено",
+    "status.pictures_shown": "Зображення в цьому документі ввімкнено",
+    "status.pictures_off_in_settings": "Зображення вимкнено в налаштуваннях (Markdown Compose: Pictures)"
   },
   "vi": {
     "cmd.toggle_compose": "Markdown: Bật/tắt Compose/Preview",
@@ -1005,7 +1080,12 @@
     "notice.hide": "Không hiện lại",
     "install.copy_url": "%{program} - Sao chép URL: %{url}",
     "install.maybe": "%{program} - Có thể: %{command}",
-    "install.typed": "Đã gõ vào terminal mới, chưa chạy: nhấn Enter ở đó để chạy %{command}"
+    "install.typed": "Đã gõ vào terminal mới, chưa chạy: nhấn Enter ở đó để chạy %{command}",
+    "cmd.toggle_pictures": "Markdown: Bật/tắt hình ảnh",
+    "cmd.toggle_pictures_desc": "Tắt hình ảnh trong tài liệu này (ảnh và các khối được vẽ thành hình), hoặc bật lại",
+    "status.pictures_hidden": "Đã tắt hình ảnh trong tài liệu này",
+    "status.pictures_shown": "Đã bật hình ảnh trong tài liệu này",
+    "status.pictures_off_in_settings": "Hình ảnh đang tắt trong cài đặt (Markdown Compose: Pictures)"
   },
   "zh-CN": {
     "cmd.toggle_compose": "Markdown: 切换 Compose/Preview",
@@ -1068,6 +1148,11 @@
     "notice.hide": "不再显示",
     "install.copy_url": "%{program} - 复制网址：%{url}",
     "install.maybe": "%{program} - 也许：%{command}",
-    "install.typed": "已输入到新终端，尚未运行：在那里按 Enter 运行 %{command}"
+    "install.typed": "已输入到新终端，尚未运行：在那里按 Enter 运行 %{command}",
+    "cmd.toggle_pictures": "Markdown: 切换图片",
+    "cmd.toggle_pictures_desc": "关闭此文档中的图片(图像以及绘制为图片的代码块),或重新打开",
+    "status.pictures_hidden": "此文档的图片已关闭",
+    "status.pictures_shown": "此文档的图片已打开",
+    "status.pictures_off_in_settings": "图片已在设置中关闭 (Markdown Compose: Pictures)"
   }
 }

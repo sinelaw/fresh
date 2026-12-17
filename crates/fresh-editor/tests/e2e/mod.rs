@@ -290,6 +290,8 @@ pub mod markdown_compose_page_view_toggle;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_page_width;
 #[cfg(feature = "plugins")]
+pub mod markdown_compose_pictures;
+#[cfg(feature = "plugins")]
 pub mod markdown_compose_reflow;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_scroll_perf;
