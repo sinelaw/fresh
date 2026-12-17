@@ -103,11 +103,11 @@ function prepareParagraph(c: Inline[], doc: Doc, ctx: Ctx): Prep {
     const lines = setParagraph(env.m, id, {
       width: () => inner,
       indent: (l) => (capLine && l < capLines ? capW : l === 0 && firstIndent ? spec.indent : 0),
-      justify, align: "start", maxObject: inner,
+      justify, align: "start", maxObject: inner, side: ctx.side,
     });
     const fl = textLines(lines, { size: look.size, leading, x: () => env.left(box), primary: env.primary(id) });
     if (capLine && fl.length > 0) {
-      const x = env.left(box) + (lines[0].rtl ? inner - capLine.width : 0);
+      const x = env.left(box) + ((ctx.side ?? (lines[0].rtl ? "rtl" : "ltr")) === "rtl" ? inner - capLine.width : 0);
       let y = fl[0].base ?? 0;
       for (let k = 1; k < capLines; k++) y += k < fl.length ? fl[k].h : lineH;
       drawLine(capLine, x, y, fl[0].items);

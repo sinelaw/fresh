@@ -8042,12 +8042,14 @@ async function listingOf(bufferId: number, bg: string, light: boolean): Promise<
   return { block: { t: "listing", source, spans, numbered: code }, title: name, subtitle: where };
 }
 
-/** A terminal's text: the lines that scrolled off it (its backing file,
- * in their colors), then its screen, its blank rows at the foot left out. */
+/** A terminal's text: the lines that scrolled off it (its backing file),
+ * then its screen, its blank rows at the foot left out; all in their
+ * colors. */
 async function terminalText(bufferId: number): Promise<string> {
   const screen = (await editor.getTerminalScreens()).find((t) => t.bufferId === bufferId);
-  const rows = screen?.lines ?? [];
-  while (rows.length > 0 && rows[rows.length - 1].trim() === "") rows.pop();
+  const plain = screen?.lines ?? [];
+  const rows = screen && screen.styled.length === plain.length ? [...screen.styled] : [...plain];
+  while (rows.length > 0 && ansiListing(rows[rows.length - 1]).source.trim() === "") rows.pop();
   const file = screen?.file ? await editor.readFile(screen.file) : null;
   const lines = (file ?? "").split("\n");
   const blank = (l: string) => ansiListing(l).source.trim() === "";

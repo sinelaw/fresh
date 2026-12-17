@@ -36,7 +36,7 @@ export async function typesetDocument(blocks: Block[], opts: PageOptions, measur
   const dir = opts.dir === "rtl" ? "rtl" : "ltr";
   const c = new Collector(spec.families);
   const doc: Doc = {
-    spec, c, drawings: opts.drawings, images: opts.images, lang: opts.lang, anchors: new Map(),
+    spec, c, drawings: opts.drawings, images: opts.images, lang: opts.lang, dir, anchors: new Map(),
     prepare: (bs, ctx) => prepareBlocks(bs, doc, ctx),
     // A drawing's size is as it shows beside 16px text: here, beside the body's.
     drawingScale: spec.body / 16,

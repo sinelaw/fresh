@@ -5209,6 +5209,11 @@ type TerminalScreen = {
   */
   lines: Array<string>;
   /**
+  * The same lines in their colors: styles as SGR escape codes, as the
+  * backing file holds its lines
+  */
+  styled: Array<string>;
+  /**
   * The terminal's backing file (in `getTerminalDir()`), or "" when it
   * has none. A checkpoint leaves the screen there too, after the
   * scrollback, until the next one replaces it.

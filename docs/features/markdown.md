@@ -298,7 +298,7 @@ A picture's pixels are drawn one for one at your terminal's cell size, so a draw
 | Put images in the file | The document's images (`![…](…)`) are put in the page, so the one file is the whole export. Off: an HTML page links to them. A PDF always has its images in it. |
 | Open the file when done | Opens the export in the program your system opens it with. |
 
-Your choices are kept for the next export.
+Your choices are kept for the next export. Ctrl+Enter or Alt+Enter exports from any field (some terminals, tmux among them, send Ctrl+Enter as a plain Enter; Alt+Enter gets through).
 
 Any other buffer is exported too, as a listing under its name, in the chosen style and with the same preview:
 
@@ -339,7 +339,7 @@ dir: ltr                 # or rtl; usually left out
 
 A document in Hebrew, Arabic or another language written right to left is exported as a right-to-left page. The page's direction comes from `dir` in the front matter, or else from `lang`, or else from the letters most of the text is written in; code, links' addresses and formulas are not counted. On a right-to-left page:
 - **Layout:** the page is mirrored. Lists, quotations, drop capitals, columns and page numbers move to the other side.
-- **Mixed text:** a paragraph, heading, list item or table cell written the other way, such as an English paragraph on a Hebrew page, reads its own way.
+- **Mixed text:** a paragraph, heading, list item or table cell written the other way, such as an English paragraph on a Hebrew page, reads its own way. A list item stays beside its bullet or number, on the page's side.
 - **Code:** it still reads left to right.
 - **Arabic script:** drop capitals and letter spacing are left out, because they would break the joined letters apart.
 - **Language:** without a `lang`, the page is in Hebrew or Arabic, as its letters say. It is in the editor's language instead when that language uses the same script, such as Persian for an Arabic-script page.

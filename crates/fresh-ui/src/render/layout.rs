@@ -1211,7 +1211,19 @@ impl<M: 'static> Ui<M> {
     // -- positioning ---------------------------------------------------------
 
     pub(crate) fn arrange(&mut self, r: RenderId, origin: Point, clip: Rect) {
-        let (size, clips, clip_inset, translate, scroll, kids, dirty, was, cached, direction) = {
+        let (
+            size,
+            clips,
+            clip_inset,
+            translate,
+            scroll,
+            kids,
+            dirty,
+            was,
+            cached,
+            direction,
+            window,
+        ) = {
             let Some(n) = self.render.get(r) else { return };
             (
                 n.data.size,
@@ -1224,9 +1236,20 @@ impl<M: 'static> Ui<M> {
                 (n.data.rect, n.data.clip),
                 n.data.layers.clone(),
                 n.direction,
+                n.data
+                    .window
+                    .filter(|_| n.data.scroll_axis == crate::event::Axis::Vertical),
             )
         };
         let rtl = direction.unwrap_or(self.arranged_rtl);
+        // What a right-to-left UI mirrors the children across: the node's
+        // width, or a vertical window's — narrower by the scrollbar's column,
+        // which stays at the right edge, so the content mirrors beside it
+        // rather than under it.
+        let mirror_w = match window {
+            Some(w) if w.w < size.w => w.w,
+            _ => size.w,
+        };
         let rect = Rect::at(origin, size);
         // Nothing below was laid out and this node lands where it already is:
         // every rectangle in the subtree is the one it already has. The layers
@@ -1269,7 +1292,7 @@ impl<M: 'static> Ui<M> {
             // focus geometry and paint all read the mirrored rectangles.
             let x = if rtl {
                 let cw = self.render[k].data.size.w as i32;
-                origin.x + size.w as i32 - (off.x - sc.x) - cw
+                origin.x + mirror_w as i32 - (off.x - sc.x) - cw
             } else {
                 origin.x + off.x - sc.x
             };

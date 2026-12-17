@@ -228,7 +228,9 @@ eq(mirrorCss("@page { @bottom-right { content: counter(page); } } a { border-rad
   has(page, `<html lang="he" dir="rtl">`, "a right-to-left page");
   has(page, `<p>פסקה בעברית.</p>`, "a block that reads the page's way has no dir of its own");
   has(page, `<p dir="ltr">An English paragraph.</p>`, "an English paragraph on a Hebrew page reads left to right");
-  has(page, `<li dir="ltr">an item</li>`, "an English item too");
+  has(page, `<li><bdi dir="ltr">an item</bdi></li>`, "an English item too, beside its bullet on the right");
+  has(renderHtml(parseMarkdown("- פריט\n\n- an item."), { ...opts, style: "book" }), `<li><p><bdi dir="ltr">an item.</bdi></p></li>`,
+    "a loose list's English item too");
   has(page, "ul, ol { padding-right: 1.5em; }", "the sheet mirrored: a list's indent on the right");
   has(page, "code, pre, kbd, samp { direction: ltr;", "code reads left to right");
   eq(page.includes("letter-spacing: normal !important"), false, "Hebrew's letters do not join: the design is kept");

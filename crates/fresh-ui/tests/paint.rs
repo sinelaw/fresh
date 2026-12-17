@@ -412,6 +412,39 @@ fn a_hanging_wrap_indents_every_row_after_the_first() {
     );
 }
 
+/// **Right to left a window's content mirrors beside its scrollbar.**
+///
+/// The bar keeps the window's right edge, and the content is measured a
+/// column narrower for it; mirroring the content across the window's whole
+/// width pushed it a column right, under the bar — which painted over the
+/// content's last column, a focused picture's focus bar in a Hebrew UI.
+#[test]
+fn a_right_to_left_window_keeps_its_content_clear_of_its_scrollbar() {
+    let mut ui: Ui<()> = Ui::new();
+    let rows: Vec<Node<()>> = (0..100).map(|_| text("x".repeat(40))).collect();
+    let spec = ui.frame(
+        viewport(col().children(rows)).scrollbar().direction(true),
+        FRAME,
+    );
+    let visible: Vec<_> = spec.visible().collect();
+    let bar = visible
+        .iter()
+        .find(|i| matches!(i.draw, Draw::Scrollbar { .. }))
+        .expect("a scrollbar");
+    assert_eq!(
+        bar.rect.x,
+        FRAME.w as i32 - 1,
+        "the bar is at the right edge"
+    );
+    for line in visible.iter().filter(|i| matches!(i.draw, Draw::Lines(_))) {
+        assert_eq!(
+            (line.rect.x, line.rect.right()),
+            (0, bar.rect.x),
+            "a row runs from the left edge to the bar"
+        );
+    }
+}
+
 /// **Right to left a hanging indent is on the right**, the start side.
 ///
 /// A right-to-left row is start-aligned on the right, so painting the

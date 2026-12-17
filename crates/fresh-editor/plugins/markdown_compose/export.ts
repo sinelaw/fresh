@@ -1376,10 +1376,15 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
           const box = it.task === null ? "" : term
             ? `<span class="box">${it.task ? "[x]" : "[ ]"}</span> `
             : `<input type="checkbox" disabled${it.task ? " checked" : ""}> `;
-          const body = it.c.map((x) => block(x, b.tight, cols - indent)).join("\n");
-          const first = it.c[0];
-          const dir = first && (first.t === "para" || first.t === "heading") ? dirOf(plainText(first.c)) : "";
-          return `<li${it.task !== null ? ` class="task"` : ""}${dir}>${box}${body}</li>`;
+          // An item's text reads its own way, but sits beside its marker,
+          // on the page's side: isolated, not turned the other way.
+          const body = it.c.map((x) => {
+            const d = x.t === "para" && !(x.c.length === 1 && x.c[0].t === "img") ? dirOf(plainText(x.c)) : "";
+            if (d === "" || x.t !== "para") return block(x, b.tight, cols - indent);
+            const text = `<bdi${d}>${inl(x.c)}</bdi>`;
+            return b.tight ? text : `<p>${text}</p>`;
+          }).join("\n");
+          return `<li${it.task !== null ? ` class="task"` : ""}>${box}${body}</li>`;
         });
         return `<${tag}${start}${counter}${loose}>\n${items.join("\n")}\n</${tag}>`;
       }

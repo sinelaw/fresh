@@ -12,6 +12,8 @@ import type { Look } from "./text.ts";
  * prepared (`blocks.ts`'s `prepareBlocks`). */
 export type Doc = InlineContext & {
   lang?: string;
+  /** The page's direction. */
+  dir: "ltr" | "rtl";
   anchors: Map<string, number>;
   prepare: (blocks: Block[], ctx: Ctx) => Prep;
 };
@@ -19,6 +21,10 @@ export type Doc = InlineContext & {
 /** Where a block is: the look of the text around it, the block before it,
  * whether it is in a tight list, the characters' width it has (the
  * terminal style), whether it is at the top level, whether its
- * paragraphs are set plain (ragged, not indented: a pull quote), and
- * whether it is the document's first. */
-export type Ctx = { look: Look; prev: Block | null; tight: boolean; cols: number; top: boolean; plain?: boolean; first?: boolean };
+ * paragraphs are set plain (ragged, not indented: a pull quote), whether
+ * it is the document's first, and the side its paragraphs' lines start
+ * from (none: each its own, the way its first letter reads). */
+export type Ctx = {
+  look: Look; prev: Block | null; tight: boolean; cols: number; top: boolean; plain?: boolean; first?: boolean;
+  side?: "ltr" | "rtl";
+};

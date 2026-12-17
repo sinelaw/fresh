@@ -163,6 +163,9 @@ pub struct TerminalScreen {
     /// The screen's lines, top to bottom, as plain text: rows a wrap
     /// continues are joined into one
     pub lines: Vec<String>,
+    /// The same lines in their colors: styles as SGR escape codes, as the
+    /// backing file holds its lines
+    pub styled: Vec<String>,
     /// The terminal's backing file (in `getTerminalDir()`), or "" when it
     /// has none. A checkpoint leaves the screen there too, after the
     /// scrollback, until the next one replaces it.

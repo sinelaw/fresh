@@ -139,6 +139,8 @@ type Fonts = { offer: FontOffer | null; busy: string; error: string };
 
 type State = Kept & {
   path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview; fonts: Fonts;
+  /** The key of the control that has the focus. */
+  focus: string;
 };
 
 const MODE = "markdown-export-dialog";
@@ -284,7 +286,11 @@ async function downloadFonts(): Promise<void> {
   if (state !== s) return;
   s.fonts.busy = "";
   if (failed !== null) s.fonts.error = failed;
-  else s.fonts.offer = null;
+  else {
+    // The button goes with the offer: the focus goes back to the font.
+    s.fonts.offer = null;
+    if (s.focus === "export-fonts") panel?.setFocusKey("export-text-font");
+  }
   render();
   changed();
 }
@@ -401,12 +407,13 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   add(number(s.fontSize, { min: 6, max: 48, step: 1, integer: true, label: t("export.font_size"), labelWidth: lw, key: "export-size" }));
   choice([t("export.colors_paper"), t("export.colors_theme")], s.colors === "theme" ? 1 : 0, t("export.colors"), "export-colors");
   // The design's fonts, when they aren't installed: a button downloads
-  // them, under the note that names them.
-  if (s.fonts.busy) note(s.fonts.busy);
-  else if (s.fonts.offer) {
+  // them, under the note that names them. The button stays while they
+  // download, so the focus Enter left on it stays there too.
+  if (s.fonts.offer) {
     note(t("export.fonts_missing", { names: s.fonts.offer.families.join(", ") }));
     if (s.fonts.offer.download) add(row(spacer(lw + 2), button(t("export.fonts_download"), { key: "export-fonts" })));
   }
+  if (s.fonts.busy) note(s.fonts.busy);
   if (s.fonts.error) note(`✗ ${s.fonts.error}`);
   gap();
   heading("export.section_options");
@@ -522,7 +529,7 @@ export function openExportDialog(ctx: ExportDialogContext): void {
   const path = `${ctx.stem}.${k.format}`;
   state = {
     ...k, path, error: "", ctx, room: frame().room, preview: { message: t("export.preview_wait") },
-    fonts: { offer: null, busy: "", error: "" },
+    fonts: { offer: null, busy: "", error: "" }, focus: "export-run",
   };
   panel = new FloatingWidgetPanel();
   panel.mount(spec(state), {
@@ -598,6 +605,7 @@ function handle(e: WidgetEvt): void {
       if (e.widget_key) panel?.setCompletions(e.widget_key, []);
       return;
     case "focus":
+      s.focus = e.widget_key ?? "";
       // Leaving a font field puts its list away.
       for (const key of ["export-text-font", "export-code-font"]) if (e.widget_key !== key) panel?.setCompletions(key, []);
       return;
@@ -627,10 +635,13 @@ function handle(e: WidgetEvt): void {
 /** The dialog's keys and events; call once at startup. */
 export function registerExportDialog(): void {
   // The focused control answers a key first (a field types, a radio
-  // steps, Tab walks the form); these are the dialog's own.
+  // steps, Tab walks the form); these are the dialog's own. Ctrl+Enter
+  // and Alt+Enter export from any control: many terminals (tmux among
+  // them) send Ctrl+Enter as a plain Enter, Alt+Enter gets through.
   editor.defineMode(MODE, [
     ["Return", "markdownExportDialogSubmit", "on:export-path"],
-    ["C-Return", "markdownExportDialogSubmit"],
+    ["C-Return", "markdownExportDialogSubmit", "shortcut"],
+    ["M-Return", "markdownExportDialogSubmit", "shortcut"],
     ["Escape", "markdownExportDialogClose"],
   ], true, true);
   registerHandler("markdownExportDialogSubmit", () => submit());

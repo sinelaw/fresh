@@ -28,7 +28,9 @@ export function prepareList(b: { ordered: boolean; start: number; tight: boolean
       underline: undefined, strike: false };
     if (b.ordered && !term) look.color = spec.list.marker;
     const markerId = doc.c.para([{ text: marker, attrs: look }], { dir: "" });
-    const body = doc.prepare(it.c, { ...ctx, tight: b.tight, prev: null, top: false, cols: ctx.cols - indent, first: false });
+    // An item's text reads its own way, but starts beside its marker, on
+    // the page's start side.
+    const body = doc.prepare(it.c, { ...ctx, tight: b.tight, prev: null, top: false, cols: ctx.cols - indent, first: false, side: doc.dir });
     return { markerId, indent, body, look };
   });
   return (env, box): Laid => {

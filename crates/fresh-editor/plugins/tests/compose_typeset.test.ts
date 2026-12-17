@@ -48,8 +48,14 @@ async function fakeMeasure(req: TypesetMeasureRequest): Promise<TypesetMeasureRe
           cur.space += 0.25;
           continue;
         }
-        if (cur.space > 0) flush(false);
         const level = HEBREW.test(ch) ? 1 : rtl && !/[\p{L}\p{N}]/u.test(ch) ? 1 : rtl ? 2 : 0;
+        if (cur.space > 0) {
+          // A space between two words of one direction is theirs (the
+          // bidirectional algorithm's rule N1); else the paragraph's.
+          const before = cur.runs[cur.runs.length - 1]?.level;
+          if (before === level) cur.spaceLevel = level;
+          flush(false);
+        }
         let run = cur.runs[cur.runs.length - 1];
         if (!run || run.span !== si || run.level !== level) {
           run = { font: 0, span: si, level, text: "", glyphs: [], hyphen: [1, 0.3] };
@@ -177,6 +183,34 @@ const run = async () => {
     const abc = g.find((x) => x.text === "abc")!;
     ok(shalom.x > abc.x, "the first word of a right-to-left line is at its right");
     eq(String.fromCodePoint(shalom.glyphs[0][0]), "ם", "a right-to-left word's glyphs are drawn from its last letter");
+  }
+
+  // A list in a right-to-left document: an item in English still sits
+  // beside its bullet, on the right, as the Hebrew one does.
+  {
+    const req = await typesetDocument(parseMarkdown("- שלום\n- abc"), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const g = glyphTexts(req.pages[0]).filter((x) => x.size > 9);
+    const bullets = g.filter((x) => x.text === "\u2022").sort((a, b) => a.y - b.y);
+    const shalom = g.find((x) => x.text === "שלום")!;
+    const abc = g.find((x) => x.text === "abc")!;
+    const end = (x: { x: number; size: number; glyphs: unknown[] }) => x.x + x.glyphs.length * ADVANCE * x.size;
+    eq(bullets.length, 2, "both items have their bullets");
+    ok(bullets[1].x > abc.x, "the English item's bullet is at its right");
+    eq(Math.round(end(abc)), Math.round(end(shalom)), "it ends where the Hebrew item ends, beside its bullet");
+  }
+
+  // Words of English in a right-to-left paragraph: read left to right,
+  // in their order, on a line of their own as among Hebrew words.
+  {
+    const req = await typesetDocument(parseMarkdown("- third item in English\n\nשלום big world עולם"), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const rows = linesOf(req.pages[0]).filter((r) => r !== "");
+    ok(rows.includes("third item in English •"), "an English item of a right-to-left list keeps its words' order");
+    ok(rows.includes("םלוע big world םולש"), "so do English words among Hebrew ones");
+    // A Hebrew paragraph run on in English: its later lines, all English,
+    // read in order.
+    const long = await typesetDocument(parseMarkdown(`שלום ${words(60)}`), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const later = linesOf(long.pages[0]).filter((r) => r !== "").slice(1, -1);
+    ok(later.length > 0 && later.every((r) => words(60).includes(r)), "a right-to-left paragraph's lines all in English keep its words' order");
   }
 
   // A right-to-left word too long for a line: cut from its first letter.

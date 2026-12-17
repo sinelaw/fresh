@@ -29,6 +29,9 @@ export type SetOptions = {
   indent?: (line: number) => number;
   justify: boolean;
   align: "start" | "center" | "end";
+  /** The side lines start from: the paragraph's own by default. A list
+   * item's text, whichever way it reads, sits on the list's side. */
+  side?: "ltr" | "rtl";
   /** First fit, white space kept: code. */
   greedy?: boolean;
   /** The widest an inline picture may be. */
@@ -401,9 +404,13 @@ function setLine(m: Measured, items: Item[], s: number, b: number, L: number, in
   if (!o.greedy) while (atoms.length > 0 && "glue" in atoms[atoms.length - 1]) atoms.pop();
   const base = rtl ? 1 : 0;
   for (const a of atoms) if (a.level < base) a.level = base;
+  // From the line's highest level down to the lowest odd one at or above
+  // its lowest: a line all of Latin in a right-to-left paragraph (level 2
+  // throughout) is not turned round at all.
   const top = atoms.reduce((h, a) => Math.max(h, a.level), base);
-  const lowestOdd = atoms.reduce((h, a) => (a.level % 2 === 1 ? Math.min(h, a.level) : h), top + 1);
-  for (let k = top; k >= Math.min(lowestOdd, top) && k >= 1; k--) {
+  const low = atoms.reduce((h, a) => Math.min(h, a.level), top);
+  const lowestOdd = low % 2 === 1 ? low : low + 1;
+  for (let k = top; k >= lowestOdd; k--) {
     for (let i = 0; i < atoms.length;) {
       if (atoms[i].level < k) {
         i++;
@@ -442,8 +449,9 @@ function setLine(m: Measured, items: Item[], s: number, b: number, L: number, in
   // Where the line sits in its room: its start side, its middle, or its
   // end; a justified line fills it.
   const free = Math.max(0, L - x);
-  const atEnd = o.align === "center" ? 0.5 : (o.align === "start") === !rtl ? 0 : 1;
-  const shift = free * atEnd + (rtl ? 0 : indent);
+  const fromRight = o.side ? o.side === "rtl" : rtl;
+  const atEnd = o.align === "center" ? 0.5 : (o.align === "start") === !fromRight ? 0 : 1;
+  const shift = free * atEnd + (fromRight ? 0 : indent);
   for (const piece of pieces) piece.x += shift;
   return { pieces, ascent, descent, rtl, width: x };
 }

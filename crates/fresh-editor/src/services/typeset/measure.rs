@@ -471,6 +471,21 @@ mod tests {
     }
 
     #[test]
+    fn latin_words_in_a_right_to_left_paragraph_keep_their_order() {
+        // The spaces between them are embedded with them (level 2), so the
+        // phrase is turned round as one, not word by word.
+        let mut fonts = Fonts::only(&[HEBREW]);
+        let out = measure(
+            &mut fonts,
+            &req(Some("rtl"), &[("third item in English", "body")]),
+        );
+        let p = &out.paragraphs[0];
+        assert!(p.rtl);
+        let levels: Vec<u8> = p.segments.iter().map(|s| s.space_level).collect();
+        assert_eq!(levels, vec![2, 2, 2, 0]);
+    }
+
+    #[test]
     fn a_hard_break_keeps_the_paragraph_direction() {
         // Latin after a forced break in a Hebrew paragraph: still embedded
         // in it (level 2), not a left-to-right paragraph of its own.

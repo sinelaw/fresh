@@ -1381,6 +1381,30 @@ impl TerminalState {
         lines
     }
 
+    /// [`Self::screen_lines`] in their colors: each logical line as the
+    /// backing file holds one, its styles as SGR escape codes.
+    pub fn screen_styled_lines(&self) -> Vec<String> {
+        let rows = self.rows as i32;
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for row in 0..rows {
+            if self.row_wraps(Line(row)) && row + 1 < rows {
+                continue;
+            }
+            let mut out = Vec::new();
+            if self
+                .write_logical_line(&mut out, (start..=row).map(Line))
+                .is_ok()
+            {
+                let mut line = String::from_utf8_lossy(&out).into_owned();
+                line.truncate(line.trim_end_matches('\n').len());
+                lines.push(line);
+            }
+            start = row + 1;
+        }
+        lines
+    }
+
     /// Get all visible content as a string (for testing/debugging)
     pub fn content_string(&self) -> String {
         let mut result = String::new();
@@ -2090,6 +2114,24 @@ mod tests {
             "dim was dropped on serialization: {first:?}"
         );
         assert!(first.contains("\x1b[1m"), "bold regressed: {first:?}");
+    }
+
+    /// The screen in its colors, line for line with its plain text.
+    #[test]
+    fn the_screen_comes_in_its_colors_too() {
+        let mut state = TerminalState::new(10, 4);
+        state.process_output(b"\x1b[1;31mred\x1b[0m plain\r\n0123456789abc\r\nend");
+        let plain = state.screen_lines();
+        let styled = state.screen_styled_lines();
+        assert_eq!(plain.len(), styled.len());
+        assert_eq!(plain[0], "red plain");
+        assert!(
+            styled[0].contains("\x1b[") && styled[0].contains("red"),
+            "{:?}",
+            styled[0]
+        );
+        assert_eq!(styled[1], "0123456789abc", "a wrapped line is one line");
+        assert_eq!(styled[2], "end");
     }
 
     #[test]
