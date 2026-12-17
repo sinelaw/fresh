@@ -17,23 +17,27 @@
 
 import {
   FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, divider, flexSpacer, hintBar, image, label,
-  labeledSection, number, radio, row, spacer, text, textInputChar, toggle,
+  number, radio, row, spacer, text, textInputChar, toggle,
 } from "../lib/widgets.ts";
 
 const editor = getEditor();
 
 export type ExportFormat = "html" | "pdf";
-export type ExportStyle = "document" | "terminal";
+export type ExportStyle = "book" | "article" | "modern" | "terminal";
+
+/** The styles, in the order the dialog offers them. */
+const STYLES: ExportStyle[] = ["book", "article", "modern", "terminal"];
 
 /** What an export makes, and how. */
 export type ExportOptions = {
   format: ExportFormat;
   /** The file to write. */
   path: string;
-  /** "document": typeset, headings in sizes; "terminal": the compose view's
+  /** A typeset page in one of the designs (book, article, modern:
+   * `page_designs.ts`); "terminal": the compose view's
    * page, one monospace face at one size. */
   style: ExportStyle;
-  /** The text's typeface (the document style's), empty for the browser's. */
+  /** The text's typeface (a typeset style's), empty for the style's own. */
   textFont: string;
   /** The code's typeface, and the terminal style's every line's. */
   codeFont: string;
@@ -55,7 +59,7 @@ type Kept = Omit<ExportOptions, "path">;
 
 const KEPT_STATE = "exportOptions";
 const DEFAULTS: Kept = {
-  format: "html", style: "document", textFont: "", codeFont: "", fontSize: 16,
+  format: "html", style: "book", textFont: "", codeFont: "", fontSize: 16,
   draw: true, colors: "paper", embedImages: true, open: false,
 };
 
@@ -66,7 +70,8 @@ function kept(): Kept {
   const bool = (x: unknown, d: boolean) => (typeof x === "boolean" ? x : d);
   return {
     format: v.format === "pdf" ? "pdf" : "html",
-    style: v.style === "terminal" ? "terminal" : "document",
+    // An earlier version's "document" is the article.
+    style: STYLES.includes(v.style as ExportStyle) ? v.style as ExportStyle : v.style === ("document" as string) ? "article" : DEFAULTS.style,
     textFont: str(v.textFont),
     codeFont: str(v.codeFont),
     fontSize: typeof v.fontSize === "number" && v.fontSize >= 6 && v.fontSize <= 48 ? v.fontSize : DEFAULTS.fontSize,
@@ -121,10 +126,11 @@ const NOTE_STYLE = { fg: "ui.menu_disabled_fg", italic: true } as const;
 /** The dialog's share of the screen, and the preview's of the dialog. */
 const WIDTH_PCT = 94;
 const HEIGHT_PCT = 92;
-const PREVIEW_PCT = 50;
+/** Columns between the form and the preview. */
+const GAP = 3;
 /** Rows of the dialog that are not the preview's picture: the frame, the
- * sections' borders, the caption, and the buttons and hints below. */
-const CHROME_ROWS = 10;
+ * preview's heading, and the buttons and hints below. */
+const CHROME_ROWS = 8;
 
 let panel: FloatingWidgetPanel | null = null;
 let state: State | null = null;
@@ -134,7 +140,7 @@ function previewRoom(): PreviewRoom {
   const screen = editor.getScreenSize();
   const inner = Math.floor(screen.width * WIDTH_PCT / 100) - 4;
   return {
-    cols: Math.max(10, Math.floor(inner * PREVIEW_PCT / 100) - 4),
+    cols: Math.max(10, Math.floor((inner - GAP) / 2) - 1),
     rows: Math.max(6, Math.floor(screen.height * HEIGHT_PCT / 100) - CHROME_ROWS),
   };
 }
@@ -179,20 +185,18 @@ function t(key: string, args?: Record<string, string>): string {
 
 function previewSpec(s: State): WidgetSpec {
   const p = s.preview;
-  if ("handle" in p) {
-    return col(label(p.caption, { style: NOTE_STYLE }), image(p.handle, s.room.rows));
-  }
-  // Blank rows under the message keep the dialog's shape while the page is
+  const heading = `${t("export.preview")} · ${"handle" in p ? p.caption : p.message}`;
+  // Blank rows under a message keep the dialog's shape while the page is
   // drawn.
-  return col(label(p.message, { style: NOTE_STYLE, wrap: true }), image(0, s.room.rows));
+  return col(label(heading, { style: NOTE_STYLE }), image("handle" in p ? p.handle : 0, s.room.rows));
 }
 
+/** The form and the preview side by side, the dialog's own frame the only
+ * box: the two halves are told apart by what is in them. */
 function spec(s: State): WidgetSpec {
   return col(
-    row(
-      labeledSection({ label: t("export.options"), child: formSpec(s), widthPct: 100 - PREVIEW_PCT }),
-      labeledSection({ label: t("export.preview"), child: previewSpec(s), widthPct: PREVIEW_PCT }),
-    ),
+    row(col(formSpec(s)), spacer(GAP), col(previewSpec(s))),
+    spacer(0),
     ...footerSpec(s),
   );
 }
@@ -209,12 +213,12 @@ function formSpec(s: State): WidgetSpec {
   if (s.format === "pdf") children.push(note(s.ctx.local ? t("export.pdf_note") : t("export.pdf_remote")));
   children.push(
     spacer(0),
-    radio([t("export.style_document"), t("export.style_terminal")], {
-      selectedIndex: s.style === "terminal" ? 1 : 0, label: t("export.style"), labelWidth: LABEL_W, key: "export-style",
+    radio(STYLES.map((st) => t(`export.style_${st}`)), {
+      selectedIndex: STYLES.indexOf(s.style), label: t("export.style"), labelWidth: LABEL_W, key: "export-style",
     }),
-    note(s.style === "terminal" ? t("export.style_terminal_note") : t("export.style_document_note")),
+    note(t(`export.style_${s.style}_note`)),
   );
-  if (s.style === "document") {
+  if (s.style !== "terminal") {
     children.push(text({
       value: s.textFont, label: t("export.text_font"), labelWidth: LABEL_W, fullWidth: true, combo: true,
       placeholder: t("export.font_default"), key: "export-text-font",
@@ -370,7 +374,7 @@ function handle(e: WidgetEvt): void {
           return;
         }
         case "export-style":
-          s.style = index === 1 ? "terminal" : "document";
+          s.style = STYLES[index] ?? s.style;
           render();
           changed();
           return;
