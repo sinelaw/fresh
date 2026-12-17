@@ -1237,6 +1237,27 @@ pub fn render_toggle(
     label_width: u32,
     panel_width: u32,
 ) -> TextPropertyEntry {
+    toggle_entry(
+        checked,
+        label,
+        focused,
+        marker_gutter,
+        label_width,
+        panel_width,
+        fresh_core::bidi::ui_rtl(),
+    )
+}
+
+/// [`render_toggle`] for a UI that runs right to left (`rtl`) or not.
+fn toggle_entry(
+    checked: bool,
+    label: &str,
+    focused: bool,
+    marker_gutter: bool,
+    label_width: u32,
+    panel_width: u32,
+    rtl: bool,
+) -> TextPropertyEntry {
     let glyph = if checked { "[v]" } else { "[ ]" };
     // When the panel reserves the focus-marker gutter, every toggle
     // leads with a two-column gutter — `▸ ` when focused, two spaces
@@ -1252,11 +1273,25 @@ pub fn render_toggle(
         crate::primitives::display_width::str_width(marker),
         panel_width,
     );
-    let mut text = String::with_capacity(marker.len() + indent + glyph.len() + 1 + label.len());
+    // Right to left the row is a right-to-left paragraph whatever its
+    // label's script (the RLM), and the chip a left-to-right isolate: its
+    // `v` is a strong left-to-right letter, which would otherwise make a
+    // checked toggle's row read left to right and lay out backwards.
+    let (dir, lri, pdi) = if rtl {
+        ("\u{200F}", "\u{2066}", "\u{2069}")
+    } else {
+        ("", "", "")
+    };
+    let mut text = String::with_capacity(
+        marker.len() + indent + dir.len() + lri.len() + glyph.len() + pdi.len() + 1 + label.len(),
+    );
     text.push_str(marker);
     text.extend(std::iter::repeat_n(' ', indent));
+    text.push_str(dir);
+    text.push_str(lri);
     let glyph_start = text.len();
     text.push_str(glyph);
+    text.push_str(pdi);
     text.push(' ');
     text.push_str(label);
 
@@ -4008,10 +4043,20 @@ pub fn render_text_input(
     };
 
     // Compose the final text: optional label, `[`, inner, `]`.
+    //
+    // Right to left the field is an isolate taking its value's own
+    // direction (FSI … PDI), so a path or a URL reads as it is typed: in
+    // the row of a right-to-left label its leading `/` took the label's
+    // direction and was drawn at the far end. The marks take no column, and
+    // every offset below is read after they are pushed.
+    let rtl = fresh_core::bidi::ui_rtl();
     let mut text = String::new();
     if !label.is_empty() {
         text.push_str(label);
         text.push(' ');
+    }
+    if rtl {
+        text.push('\u{2068}');
     }
     let bracket_open_byte = text.len();
     text.push('[');
@@ -4020,6 +4065,9 @@ pub fn render_text_input(
     let inner_byte_end = text.len();
     text.push(']');
     let bracket_close_byte = text.len();
+    if rtl {
+        text.push('\u{2069}');
+    }
 
     let mut overlays = Vec::new();
 
@@ -5048,6 +5096,18 @@ pub mod tests {
         assert_eq!(entry.inline_overlays.len(), 1);
         assert_eq!(entry.inline_overlays[0].start, 0);
         assert_eq!(entry.inline_overlays[0].end, 3);
+    }
+
+    /// Right to left a checked toggle's `v` must not set its row's
+    /// direction: the row is a right-to-left paragraph (the RLM) and the
+    /// chip an isolate, so the chip stays at the start, on the right, and
+    /// still reads `[v]`. The glyph's colour still covers the glyph.
+    #[test]
+    fn toggle_right_to_left_isolates_its_chip() {
+        let entry = toggle_entry(true, "הטמעה", false, false, 0, 40, true);
+        assert_eq!(entry.text, "\u{200F}\u{2066}[v]\u{2069} הטמעה");
+        let o = &entry.inline_overlays[0];
+        assert_eq!(&entry.text[o.start..o.end], "[v]");
     }
 
     #[test]
