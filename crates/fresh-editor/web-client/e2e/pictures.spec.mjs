@@ -251,7 +251,7 @@ test.describe("the renderers' notice, a program not installed", () => {
     await ed.type("Markdown: Install Help for Renderers");
     await expect(ed.prompt.locator(".list .item.sel .t")).toHaveText("Markdown: Install Help for Renderers");
     await ed.press("Enter");
-    await expect(ed.prompt.locator(".list .item").first()).toContainText("termaid - https://github.com/fasouto/termaid");
+    await expect(ed.prompt.locator(".list .item").first()).toContainText("termaid - Copy URL: https://github.com/fasouto/termaid");
     await ed.press("Escape");
     expect(ed.consoleErrors).toEqual([]);
   });
