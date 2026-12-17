@@ -531,6 +531,7 @@ impl crate::app::Editor {
                 ratio: None,
                 focus: true,       // newly spawned terminal is the seed
                 persistent: false, // ephemeral by default; orchestrator owns persistence
+                local: false,
                 command,
                 title: title.filter(|t| !t.is_empty()),
                 env: terminal_env.clone(),
@@ -1175,6 +1176,7 @@ impl crate::app::Editor {
         let program_resumed = src.program_resumed_terminals.remove(&terminal_id);
         let ephemeral = src.ephemeral_terminals.remove(&terminal_id);
         let explicit_title = src.terminal_explicit_titles.remove(&buffer_id);
+        let local = src.local_terminals.remove(&buffer_id);
         let fg_name = src.terminal_fg_cache.remove(&buffer_id);
 
         let Some(tgt) = self.windows.get_mut(&target) else {
@@ -1207,6 +1209,9 @@ impl crate::app::Editor {
         }
         if explicit_title {
             tgt.terminal_explicit_titles.insert(buffer_id);
+        }
+        if local {
+            tgt.local_terminals.insert(buffer_id);
         }
         if let Some(n) = fg_name {
             tgt.terminal_fg_cache.insert(buffer_id, n);

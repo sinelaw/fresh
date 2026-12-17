@@ -402,6 +402,7 @@ impl Editor {
         self.active_window_mut()
             .terminal_explicit_titles
             .remove(&id);
+        self.active_window_mut().local_terminals.remove(&id);
         self.active_window_mut().terminal_fg_cache.remove(&id);
 
         // Retain the rendered backing file so its scrollback stays

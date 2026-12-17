@@ -1762,6 +1762,7 @@
   "terminal.closed": "המסוף %{id} נסגר",
   "terminal.exited": "המסוף %{id} יצא",
   "terminal.failed_to_open": "פתיחת המסוף נכשלה: %{error}",
+  "terminal.local_title": "%{name} (מקומי)",
   "terminal.blocked_by_trust": "מהימנות סביבת העבודה במצב חסום: מסופים לא פועלים בתיקייה הזו. אפשר לשנות זאת דרך 'מהימנות סביבת העבודה…'.",
   "terminal.no_terminal_open": "אין מסוף פתוח — יש לפתוח מסוף תחילה",
   "terminal.opened": "המסוף %{id} נפתח (%{exit_key} ליציאה)",

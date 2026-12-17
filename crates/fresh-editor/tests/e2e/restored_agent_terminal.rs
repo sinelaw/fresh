@@ -53,6 +53,7 @@ fn spawn_agent_terminal(window: &mut fresh::app::window::Window, argv: &[&str]) 
             ratio: None,
             focus: true,       // the agent terminal is the seed
             persistent: false, // ephemeral — exactly the Orchestrator agent case
+            local: false,
             command: Some(argv.clone()),
             title: None,
             env: std::collections::HashMap::new(),
@@ -80,6 +81,7 @@ fn spawn_resumable_agent_terminal(
             ratio: None,
             focus: true,
             persistent: false,
+            local: false,
             command: Some(launch.clone()),
             title: None,
             env: std::collections::HashMap::new(),
@@ -263,6 +265,7 @@ fn spawn_agent_with_record(
             ratio: None,
             focus: true,
             persistent: false,
+            local: false,
             command: Some(v(launch)),
             title: None,
             env: std::collections::HashMap::new(),

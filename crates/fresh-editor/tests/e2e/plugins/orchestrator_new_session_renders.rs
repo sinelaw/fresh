@@ -111,6 +111,7 @@ fn new_session_renders_terminal_output_without_keypress() {
             relaunch: None,
             env: None,
             allow_script: false,
+            local: false,
             request_id: 0,
         })
         .unwrap();

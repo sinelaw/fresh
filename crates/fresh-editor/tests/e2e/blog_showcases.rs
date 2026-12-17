@@ -5091,6 +5091,7 @@ impl Pool {
                     // Focus stays in the code pane: the agent runs, you read.
                     focus: false,
                     persistent: false,
+                    local: false,
                     command: Some(vec![
                         "python3".to_string(),
                         agent_py.clone(),

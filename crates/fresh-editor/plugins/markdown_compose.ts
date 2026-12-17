@@ -15,6 +15,7 @@ import {
 import { abcMarks, abcTranslation } from "./markdown_compose/abc.ts";
 import { createTrustNotice } from "./markdown_compose/trust.ts";
 import { installRows, type Needed, programSite } from "./markdown_compose/install.ts";
+import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import type {
   Dialect, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine, TextRange,
@@ -1361,8 +1362,44 @@ function hiddenPrograms(): Set<string> {
 
 const INSTALL_POPUP_ID = "markdown-compose-install";
 /** What the open install popup's rows do: the programs listed, and the
- * sites their rows copy. */
-let installPopupState: { needed: Needed[]; sites: string[] } | null = null;
+ * text of each row with something to give: a site its row copies, or a
+ * command its row types into a terminal. */
+let installPopupState: { needed: Needed[]; texts: string[] } | null = null;
+
+/** This computer's platform, learned once: the renderer programs run here
+ * (`spawnHostProcess`) whatever the window's authority, so it is this
+ * computer's OS (a machine opened on the local authority reports it) and
+ * os-release that say which install command to suggest. */
+let hostPlatformPromise: Promise<HostPlatform | null> | null = null;
+function thisComputer(): Promise<HostPlatform | null> {
+  hostPlatformPromise ??= hostPlatform({
+    localOs: async () => {
+      try {
+        const machine = await editor.openMachine({
+          filesystem: { kind: "local" },
+          spawner: { kind: "local" },
+          terminal_wrapper: { kind: "host-shell" },
+        });
+        const os = machine.platform;
+        await machine.close();
+        return os;
+      } catch {
+        return null;
+      }
+    },
+    readLocalFile: async (path) => {
+      const text = await editor.readFile(editor.localPath(path));
+      return typeof text === "string" ? text : null;
+    },
+  })
+    .catch(() => null)
+    .then((host) => {
+      // Not learned (the machine didn't open): ask again next time.
+      if (host === null) hostPlatformPromise = null;
+      return host;
+    });
+  return hostPlatformPromise;
+}
 
 /** The languages of the blocks in a buffer's whole text. */
 async function bufferLanguages(bufferId: number): Promise<string[]> {
@@ -1404,13 +1441,23 @@ async function showInstallHelp(bufferId: number, fromNotice: boolean): Promise<v
     editor.setStatus(editor.t(langs.length > 0 ? "install.none_missing" : "install.no_blocks"));
     return;
   }
-  showInstallPopup(needed, untrusted);
+  showInstallPopup(needed, untrusted, await thisComputer());
 }
 
 /** The popup: a row per program showing its official site, which copies
- * the link when chosen; then the rows that hide or show the notice. */
-function showInstallPopup(needed: Needed[], untrusted: boolean): void {
-  const { rows, sites } = installRows(needed, editor.t("install.not_on_path"));
+ * the link when chosen, and one with the command that probably installs it
+ * on `host`, which types the command into a new terminal (`typeInTerminal`);
+ * then the rows that hide or show the notice. */
+function showInstallPopup(needed: Needed[], untrusted: boolean, host: HostPlatform | null): void {
+  const { rows, texts } = installRows(
+    needed,
+    {
+      copyUrl: (program, url) => editor.t("install.copy_url", { program, url }),
+      maybe: (program, command) => editor.t("install.maybe", { program, command }),
+      notOnPath: editor.t("install.not_on_path"),
+    },
+    (program) => installCommand(program, host),
+  );
   if (!untrusted) {
     const hidden = hiddenPrograms();
     const shown = needed.filter((n) => !hidden.has(n.program)).map((n) => n.program);
@@ -1419,7 +1466,7 @@ function showInstallPopup(needed: Needed[], untrusted: boolean): void {
     if (quiet.length > 0) rows.push({ id: "unhide", label: editor.t("install.unhide", { programs: quiet.join(", ") }) });
   }
   rows.push({ id: "dismiss", label: editor.t("install.dismiss") });
-  installPopupState = { needed, sites };
+  installPopupState = { needed, texts };
   editor.showActionPopup({
     id: INSTALL_POPUP_ID,
     title: editor.t(untrusted ? "install.title_untrusted" : "install.title"),
@@ -1433,18 +1480,64 @@ editor.on("action_popup_result", (data) => {
   const state = installPopupState;
   installPopupState = null;
   const id = data.action_id;
-  if (id.startsWith("site:")) {
-    const site = state.sites[Number(id.slice("site:".length))];
-    if (site !== undefined) {
-      editor.setClipboard(site);
-      editor.setStatus(editor.t("install.copied", { command: site }));
+  if (id.startsWith("copy:")) {
+    const text = state.texts[Number(id.slice("copy:".length))];
+    if (text !== undefined) {
+      editor.setClipboard(text);
+      editor.setStatus(editor.t("install.copied", { command: text }));
     }
+  } else if (id.startsWith("type:")) {
+    const command = state.texts[Number(id.slice("type:".length))];
+    if (command !== undefined) void typeInTerminal(command);
   } else if (id.startsWith("unknown:")) {
     editor.setStatus(editor.t("install.unknown", { program: id.slice("unknown:".length) }));
   } else if (id === "hide" || id === "unhide") {
     setProgramsHidden(state.needed.map((n) => n.program), id === "hide");
   }
 });
+
+/** Type an install command into a new terminal, below the document, without
+ * running it: the user reads it, and presses Enter there to run it (or
+ * edits it, or closes the terminal). The renderer programs run on this
+ * computer, so the terminal does too (`local`), even in a window whose
+ * terminals otherwise open on an SSH host or in a container. The command is
+ * copied instead when the terminal can't be opened. */
+async function typeInTerminal(command: string): Promise<void> {
+  const copy = () => {
+    editor.setClipboard(command);
+    editor.setStatus(editor.t("install.copied", { command }));
+  };
+  let terminal: TerminalResult;
+  try {
+    terminal = await editor.createTerminal({ direction: "horizontal", ratio: 0.65, focus: true, local: true });
+  } catch {
+    copy();
+    return;
+  }
+  // Input sent before the shell reads its line can be echoed twice, or
+  // land above the prompt: wait (a few seconds at most) until the screen
+  // shows something and then stops changing — the prompt, after whatever
+  // the shell's startup files print.
+  let last = "";
+  let steadySince = 0;
+  for (let waited = 0; waited < 4000; waited += 50) {
+    const screens = await editor.getTerminalScreens();
+    const screen = screens.find((s) => s.bufferId === terminal.bufferId);
+    const text = screen ? screen.lines.join("\n").trimEnd() : "";
+    if (text !== last) {
+      last = text;
+      steadySince = waited;
+    } else if (text !== "" && waited - steadySince >= 300) {
+      break;
+    }
+    await editor.delay(50);
+  }
+  if (editor.sendTerminalInput(terminal.terminalId, command)) {
+    editor.setStatus(editor.t("install.typed", { command }));
+  } else {
+    copy();
+  }
+}
 
 /** Stop the notice naming `programs` (`hide`), or let it again. */
 function setProgramsHidden(programs: string[], hide: boolean): void {

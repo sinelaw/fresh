@@ -97,6 +97,7 @@ fn spawn_agent_terminal(harness: &mut EditorTestHarness, launch: &[&str], resume
             relaunch: None,
             env: None,
             allow_script: false,
+            local: false,
             request_id: 0,
         })
         .expect("agent terminal should spawn");

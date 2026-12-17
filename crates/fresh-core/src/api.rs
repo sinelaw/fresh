@@ -6733,6 +6733,10 @@ pub enum PluginCommand {
         /// `CreateTerminalOptions::allow_script`.
         #[serde(default)]
         allow_script: bool,
+        /// Run the shell on this computer, not the window's authority.
+        /// See `CreateTerminalOptions::local`.
+        #[serde(default)]
+        local: bool,
         /// Callback ID for async response
         request_id: u64,
     },
@@ -8683,6 +8687,18 @@ pub struct CreateTerminalOptions {
     #[serde(default, rename = "allowScript")]
     #[ts(optional, rename = "allowScript")]
     pub allow_script: Option<bool>,
+    /// Run the terminal on this computer — where the editor runs, and
+    /// where `spawnHostProcess` runs — instead of where the window's files
+    /// are. A window attached to an SSH host or a container otherwise opens
+    /// its terminals there. `true` starts the user's local shell (or
+    /// `command`) on this computer, in `cwd` when given, else in the
+    /// window's folder if it exists here, else in the home directory. Such
+    /// a terminal is not saved with the workspace: restoring it would put
+    /// it back on the window's authority. `false` (the default) keeps the
+    /// window's authority.
+    #[serde(default)]
+    #[ts(optional)]
+    pub local: Option<bool>,
 }
 
 /// Options for `createWindowWithTerminal` — the atomic

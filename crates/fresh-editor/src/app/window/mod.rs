@@ -763,6 +763,12 @@ pub struct Window {
     /// auto-naming so a program running inside doesn't clobber the chosen
     /// title; an OSC title emitted by the program still takes precedence.
     pub terminal_explicit_titles: std::collections::HashSet<BufferId>,
+    /// Terminals opened on this computer in a window whose own terminals run
+    /// elsewhere (a plugin's `createTerminal({ local: true })` in an SSH or
+    /// container window). A restart starts them here again, a reconnect or an
+    /// authority change leaves them be, and while their window's terminals
+    /// run elsewhere their tab names say `(local)`.
+    pub local_terminals: std::collections::HashSet<BufferId>,
 
     /// Last time foreground-process names were polled for terminal tab
     /// auto-naming. Throttles the `tcgetpgrp` + `/proc` reads to roughly
@@ -2601,6 +2607,7 @@ impl Window {
             terminal_backing_files: HashMap::new(),
             terminal_log_files: HashMap::new(),
             terminal_explicit_titles: std::collections::HashSet::new(),
+            local_terminals: std::collections::HashSet::new(),
             terminal_fg_poll_at: None,
             terminal_fg_cache: HashMap::new(),
             event_logs: HashMap::new(),

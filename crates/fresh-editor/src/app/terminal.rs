@@ -87,6 +87,9 @@ pub struct PluginTerminalSpec {
     /// process, on top of the inherited + activated env. Applied after
     /// the control vars (`TERM`, `FRESH_SESSION`). Empty adds nothing.
     pub env: HashMap<String, String>,
+    /// Run on this computer rather than the window's authority (an SSH
+    /// host, a container): see [`Window::spawn_local_terminal_session`].
+    pub local: bool,
 }
 
 /// Assemble the extra env for a terminal that hosts an agent which may drive
@@ -218,6 +221,12 @@ impl Window {
     }
 }
 
+/// A tab name with the mark of a terminal on this computer in a window whose
+/// terminals otherwise run elsewhere: `bash (local)`.
+fn local_title(name: &str) -> String {
+    t!("terminal.local_title", name = name).to_string()
+}
+
 /// Build a [`TerminalWrapper`] that runs `argv` directly as a local PTY child,
 /// mirroring `Authority::terminal_command`'s `CommandWrap::Direct` arm but
 /// unconditionally local — it consults no window authority. Used for terminals
@@ -243,6 +252,13 @@ impl Window {
     /// See `TerminalWrapper::with_user_shell_override` for the override
     /// rules; this is just the per-window wiring that supplies the
     /// active config.
+    /// Whether this window's terminals run on another machine: its wrapper
+    /// relays the shell (`ssh …`, `docker exec …`) and pins the remote cwd
+    /// itself, where a local shell leaves cwd to the PTY.
+    pub(crate) fn terminals_run_elsewhere(&self) -> bool {
+        self.authority().terminal_wrapper.manages_cwd
+    }
+
     pub(crate) fn resolved_terminal_wrapper(&self) -> TerminalWrapper {
         self.authority()
             .terminal_wrapper
@@ -364,8 +380,13 @@ impl Window {
     /// Like [`Self::spawn_terminal_session`] but builds the command wrapper from
     /// the **local host** rather than this window's authority, so `argv` runs
     /// where the editor process itself runs even when the window is attached to
-    /// a remote (SSH / container) authority. Used by the self-update flow, whose
-    /// in-place binary swap must target the local `fresh`.
+    /// a remote (SSH / container) authority. Without `argv` it starts the local
+    /// shell (honouring `terminal.shell`). Without `cwd` it starts in the
+    /// window's folder when that exists on this computer (a container's
+    /// workspace is mounted from here), else in the home directory: an SSH
+    /// window's folder is a path on the remote host. Used by the self-update
+    /// flow, whose in-place binary swap must target the local `fresh`, and by
+    /// plugins' `createTerminal({ local: true })`.
     pub fn spawn_local_terminal_session(
         &mut self,
         cwd: Option<PathBuf>,
@@ -448,7 +469,13 @@ impl Window {
         let bridge = self.bridge.clone();
         self.terminal_manager.set_async_bridge(bridge);
 
-        let working_dir = cwd.unwrap_or_else(|| self.root.clone());
+        let working_dir = match cwd {
+            Some(dir) => dir,
+            None if force_local && !self.root.is_dir() => {
+                dirs::home_dir().unwrap_or_else(|| self.root.clone())
+            }
+            None => self.root.clone(),
+        };
         let terminal_root = self.resources.dir_context.terminal_dir_for(&working_dir);
         if let Err(e) = terminal_backing_fs().create_dir_all(terminal_root.as_host()) {
             tracing::warn!("Failed to create terminal directory: {}", e);
@@ -486,6 +513,8 @@ impl Window {
         let wrapper = match command_override {
             Some(argv) if !argv.is_empty() && force_local => local_direct_wrapper(&argv),
             Some(argv) if !argv.is_empty() => self.authority().terminal_command(&argv),
+            _ if force_local => TerminalWrapper::host_shell()
+                .with_user_shell_override(self.resources.config.terminal.shell.as_ref()),
             _ => self.resolved_terminal_wrapper(),
         };
         // A forced-local command must not inherit a remote authority's activated
@@ -679,6 +708,7 @@ impl Window {
             command,
             title,
             env,
+            local,
         } = spec;
         // Derive the auto-title from the command's executable name
         // (basename of argv[0]). The host writes this into the
@@ -695,9 +725,17 @@ impl Window {
             })
         });
         let resolved_title = title.or(auto_title);
-        let terminal_id = self
-            .spawn_terminal_session(cwd, persistent, command, env)
-            .ok_or_else(|| "Failed to spawn terminal".to_string())?;
+        // Only a window whose terminals run on another machine needs telling:
+        // in one whose terminals run here anyway, the ordinary path is the
+        // local one, and it keeps the activated env (venv/direnv/mise).
+        let local = local && self.terminals_run_elsewhere();
+        let marked_local = local;
+        let terminal_id = if local {
+            self.spawn_local_terminal_session(cwd, persistent, command, env)
+        } else {
+            self.spawn_terminal_session(cwd, persistent, command, env)
+        }
+        .ok_or_else(|| "Failed to spawn terminal".to_string())?;
 
         // Compute split-creation behaviour. The two cases (with /
         // without direction) diverge in whether we attach to the
@@ -841,6 +879,11 @@ impl Window {
         // simultaneous python3 sessions read as "python3" and
         // "python3 (2)" instead of colliding.
         if let Some(title) = resolved_title {
+            let title = if marked_local {
+                local_title(&title)
+            } else {
+                title
+            };
             let final_name = self.disambiguate_terminal_title(&title, buffer_id);
             if let Some(meta) = self.buffer_metadata.get_mut(&buffer_id) {
                 meta.display_name = final_name;
@@ -848,6 +891,15 @@ impl Window {
             // Mark this tab as explicitly titled so foreground-process
             // auto-naming leaves it alone (an OSC title still overrides).
             self.terminal_explicit_titles.insert(buffer_id);
+        } else if marked_local {
+            // Auto-named: `sync_terminal_titles` keeps the suffix on every
+            // name it derives; this is the name until it first does.
+            if let Some(meta) = self.buffer_metadata.get_mut(&buffer_id) {
+                meta.display_name = local_title(&meta.display_name);
+            }
+        }
+        if marked_local {
+            self.local_terminals.insert(buffer_id);
         }
 
         // When the new terminal ended up as this window's active buffer, focus
@@ -1010,6 +1062,12 @@ impl Window {
             let name = self
                 .auto_terminal_title(*buffer_id, tb.terminal_id)
                 .unwrap_or_else(|| format!("*Terminal {}*", tb.terminal_id.0));
+            let name = if self.local_terminals.contains(buffer_id) && self.terminals_run_elsewhere()
+            {
+                local_title(&name)
+            } else {
+                name
+            };
             updates.push((*buffer_id, name));
         }
 
@@ -1207,6 +1265,11 @@ impl Window {
 
         let mut revived = 0usize;
         for (buffer_id, old_id) in bindings {
+            // A terminal on this computer neither died with the remote's
+            // carrier nor belongs on the window's new authority.
+            if self.local_terminals.contains(&buffer_id) {
+                continue;
+            }
             let handle = self.terminal_manager.get(old_id);
             if !include_live && handle.is_some_and(|h| h.is_alive()) {
                 continue;
@@ -1261,7 +1324,8 @@ impl Window {
     /// restart (`restart_terminal_buffer`), so the two can never drift on argv
     /// precedence, scrollback reuse, or id remapping. Argv is composed through
     /// the window's *current* authority, so the reborn PTY always runs inside
-    /// the session's backend.
+    /// the session's backend — except a terminal opened on this computer
+    /// (`local_terminals`), which is restarted here.
     ///
     /// Returns the new terminal id, or `None` when the spawn failed (logged;
     /// the old handle is left in place for the caller to report on).
@@ -1285,12 +1349,25 @@ impl Window {
             spec.launch_argv.as_ref(),
             spec.cwd.as_deref(),
         );
-        let wrapper = match spawn_argv {
-            Some(argv) => self.authority().terminal_command(argv),
-            None => self.resolved_terminal_wrapper(),
+        // A terminal opened on this computer (`createTerminal({ local })`)
+        // is restarted here too, as `spawn_local_terminal_session` started it.
+        let local = self.local_terminals.contains(&buffer_id);
+        let (wrapper, env_delta) = if local {
+            let wrapper = match spawn_argv {
+                Some(argv) if !argv.is_empty() => local_direct_wrapper(argv),
+                _ => TerminalWrapper::host_shell()
+                    .with_user_shell_override(self.resources.config.terminal.shell.as_ref()),
+            };
+            (wrapper, crate::services::env_provider::EnvDelta::default())
+        } else {
+            let wrapper = match spawn_argv {
+                Some(argv) => self.authority().terminal_command(argv),
+                None => self.resolved_terminal_wrapper(),
+            };
+            let wrapper = self.apply_remote_terminal_env(wrapper);
+            let env_delta = self.terminal_env_delta(&wrapper);
+            (wrapper, env_delta)
         };
-        let wrapper = self.apply_remote_terminal_env(wrapper);
-        let env_delta = self.terminal_env_delta(&wrapper);
 
         // An agent that was granted editor control keeps it across the
         // respawn: the reborn child gets a freshly-minted token bound to this

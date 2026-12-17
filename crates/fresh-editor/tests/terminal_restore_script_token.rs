@@ -108,6 +108,7 @@ fn spawn_agent_terminal(editor: &mut fresh::app::Editor) {
             relaunch: None,
             env: None,
             allow_script: true,
+            local: false,
             request_id: 0,
         })
         .expect("agent terminal should spawn");
