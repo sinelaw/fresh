@@ -76,6 +76,7 @@ pub mod file_permissions;
 pub mod flash;
 #[cfg(feature = "plugins")]
 pub mod floating_modal_frame_chrome;
+#[cfg(feature = "plugins")]
 pub mod floating_picture_scroll;
 pub mod folding;
 pub mod frame_once_per_pane;
