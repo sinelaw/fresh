@@ -7992,7 +7992,7 @@ editor.on("config_changed", () => exportDrawings.clear());
 async function buildPage(
   bufferId: number, options: ExportOptions, allImages: boolean,
   progress?: (done: number, total: number) => void,
-): Promise<{ html: string; title: string; wanted: number; drawn: number }> {
+): Promise<{ html: string; wanted: number; drawn: number }> {
   const text = await editor.getBufferText(bufferId);
   // A file that isn't Markdown is printed as a listing: its text as
   // written, under its name.
@@ -8042,7 +8042,7 @@ async function buildPage(
     fonts: { text: options.textFont, code: options.codeFont, size: options.fontSize },
     columns: activeComposeWidth() ?? FALLBACK_PAGE_WIDTH,
   });
-  return { html, title: meta.title ?? title, wanted: wanted.length, drawn: drawings.size };
+  return { html, wanted: wanted.length, drawn: drawings.size };
 }
 
 /** Whether `bufferId` holds a Markdown document (else it is exported as a
@@ -8053,66 +8053,6 @@ function isMarkdownBuffer(bufferId: number): boolean {
   return (path !== "" && path !== null && MARKDOWN.matches(path.toLowerCase())) || language === "markdown";
 }
 
-// -----------------------------------------------------------------------------
-// Printing
-// -----------------------------------------------------------------------------
-//
-// "Print…" makes the PDF an export would, in a directory of its own, and
-// hands it to the system's print spooler: CUPS's `lp`, or `lpr` (Linux, the
-// BSDs, macOS). Windows has neither: there the PDF is exported and printed
-// from a viewer.
-
-/** How long the spooler may take to take the job. */
-const PRINT_TIMEOUT_MS = 60_000;
-
-let printerList: Promise<string[]> | null = null;
-
-/** The printers this computer can print on, as CUPS names them (`lpstat
- * -e`, or an older one's `lpstat -a`); none when it has no CUPS. Asked
- * once a dialog. */
-function printers(): Promise<string[]> {
-  if (!printerList) {
-    printerList = (async () => {
-      for (const args of [["-e"], ["-a"]]) {
-        try {
-          const r = await editor.spawnHostProcess("lpstat", args).result;
-          if (r.exit_code !== 0) continue;
-          const names = r.stdout.split("\n").map((l) => l.trim().split(/\s+/)[0]).filter((n) => n !== "");
-          return [...new Set(names)].sort((a, b) => a.localeCompare(b));
-        } catch (_e) {
-          // No CUPS here.
-        }
-      }
-      return [];
-    })();
-  }
-  return printerList;
-}
-
-/** Sends the PDF `pdf` to `printer` (empty: the default one), `copies`
- * times, as the job `title`: null when the spooler took it, else why not. */
-async function sendToPrinter(pdf: string, printer: string, copies: number, title: string): Promise<string | null> {
-  const n = String(Math.max(1, Math.min(99, Math.floor(copies))));
-  const spoolers = [
-    { command: "lp", args: [...(printer ? ["-d", printer] : []), "-n", n, "-t", title, pdf] },
-    { command: "lpr", args: [...(printer ? ["-P", printer] : []), `-#${n}`, "-T", title, pdf] },
-  ];
-  for (const { command, args } of spoolers) {
-    let done: SpawnResult | null;
-    try {
-      done = await runFor(command, args, editor.pathDirname(pdf), PRINT_TIMEOUT_MS);
-    } catch (_e) {
-      continue;
-    }
-    if (done === null) return `${command} took over ${PRINT_TIMEOUT_MS / 1000} s; stopped`;
-    // Not installed: the next one.
-    if (done.exit_code === -1) continue;
-    if (done.exit_code === 0) return null;
-    const said = `${done.stderr}\n${done.stdout}`.split("\n").map((l) => l.trim()).filter((l) => l !== "").pop();
-    return `${command}: ${said ?? `exit code ${done.exit_code}`}`;
-  }
-  return editor.t("status.print_no_spooler");
-}
 
 // -----------------------------------------------------------------------------
 // The fonts offered
@@ -8332,8 +8272,8 @@ let exporting = false;
 /** "Markdown: Export…": the Export dialog for the active Markdown document,
  * its preview beside it. */
 /** Opens the export dialog on the active buffer: a Markdown document, or
- * any other text as a listing. `print`: set to send it to a printer. */
-async function openExport(print: boolean): Promise<void> {
+ * any other text as a listing. "Print…" is this same dialog. */
+async function markdownExport(): Promise<void> {
   const bufferId = editor.getActiveBufferId();
   const docPath = editor.getBufferPath(bufferId);
   if (exporting) {
@@ -8345,7 +8285,6 @@ async function openExport(print: boolean): Promise<void> {
   const text = await editor.getBufferText(bufferId);
   forgetFailedExportDrawings();
   endPreview();
-  printerList = null;
   exportPreview = { docBufferId: bufferId, gen: 0, token: null, stopper: null };
   openExportDialog({
     name,
@@ -8355,14 +8294,12 @@ async function openExport(print: boolean): Promise<void> {
     hasDrawn: isMarkdownBuffer(bufferId) && exportWanted(parseMarkdown(text)).length > 0,
     local: filesAreLocal(),
     fonts: (mono) => fontFamilies(mono),
-    printers: () => printers(),
     preview: (options, room) => schedulePreview(options, room),
     run: (options) => void exportDocument(bufferId, options),
     closed: () => endPreview(),
-  }, print);
+  });
 }
-registerHandler("markdownExport", () => openExport(false));
-registerHandler("markdownPrint", () => openExport(true));
+registerHandler("markdownExport", markdownExport);
 
 /** Exports `bufferId`'s document as `options` say. */
 async function exportDocument(bufferId: number, options: ExportOptions): Promise<void> {
@@ -8373,27 +8310,11 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
   const out = options.path;
   exporting = true;
   try {
-    // A PDF, printed or not, has its pictures in it whatever the choice (it
-    // is printed from a directory of its own, and may not read local files:
-    // `printable`).
-    const page = await buildPage(bufferId, options, options.format !== "html", (done, total) => {
+    // A PDF has its pictures in it whatever the choice (it is printed from a
+    // directory of its own, and may not read local files: `printable`).
+    const page = await buildPage(bufferId, options, options.format === "pdf", (done, total) => {
       if (total > 0) editor.setStatus(editor.t("status.export_drawing", { done: String(done), total: String(total) }));
     });
-    if (options.format === "printer") {
-      editor.setStatus(editor.t("status.printing"));
-      const failed = await inToolDir(async (dir) => {
-        const pdf = editor.pathJoin(dir, "print.pdf");
-        return (await printPdf(page.html, pdf)) ?? (await sendToPrinter(pdf, options.printer, options.copies, page.title));
-      });
-      editor.setStatus(
-        failed !== null
-          ? editor.t("status.print_failed", { reason: failed })
-          : options.printer
-          ? editor.t("status.print_sent", { printer: options.printer })
-          : editor.t("status.print_sent_default"),
-      );
-      return;
-    }
     if (options.format === "html") {
       if (!(await editor.replaceFile(out, page.html))) {
         editor.setStatus(editor.t("status.export_failed", { reason: `cannot write ${out}` }));
@@ -8502,16 +8423,19 @@ editor.registerCommand(
   null
 );
 
+// "Print…" is Export under the name people look for: the same dialog,
+// which prints the page to a PDF.
 editor.registerCommand(
   "%cmd.print",
   "%cmd.print_desc",
-  "markdownPrint",
+  "markdownExport",
   null
 );
 
-// File ▸ Export… and Print…, under Revert and Reload: rows any text file
-// has (one that isn't Markdown goes out as a listing). The anchor is the
-// neighbouring row's action, so the placement holds in every locale.
+// File ▸ Export… and Print…, under Revert and Reload, both the export
+// dialog: rows any text file has (one that isn't Markdown goes out as a
+// listing). The anchor is the neighbouring row's action, so the placement
+// holds in every locale.
 editor.addMenuItem({
   menu: "File",
   label: editor.t("menu.export"),
@@ -8522,7 +8446,7 @@ editor.addMenuItem({
 editor.addMenuItem({
   menu: "File",
   label: editor.t("menu.print"),
-  action: "markdownPrint",
+  action: "markdownExport",
   when: "has_text_buffer",
   after: "markdownExport",
 });

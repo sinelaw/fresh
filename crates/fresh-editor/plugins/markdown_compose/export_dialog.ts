@@ -1,10 +1,9 @@
 /// <reference path="../lib/fresh.d.ts" />
 
 /**
- * The Export dialog of "Markdown: Export…" and "Print…": what to make (an
- * HTML page, a PDF, or the page printed on a printer), where, and how — the
- * page typeset (headings in sizes) or as the compose view shows it (one
- * monospace face), its fonts, the document's
+ * The Export dialog of "Markdown: Export…": what to make (an HTML page or a
+ * PDF), where, and how — the page typeset (headings in sizes) or as the
+ * compose view shows it (one monospace face), its fonts, the document's
  * drawn blocks drawn by their programs or left as written, the page light or
  * in the editor's theme, its images put in the file, and the file opened once
  * it is made.
@@ -23,11 +22,7 @@ import {
 
 const editor = getEditor();
 
-/** An HTML page, a PDF, or the PDF sent to a printer. */
-export type ExportFormat = "html" | "pdf" | "printer";
-
-/** The formats, in the order the dialog offers them. */
-const FORMATS: ExportFormat[] = ["html", "pdf", "printer"];
+export type ExportFormat = "html" | "pdf";
 export type ExportStyle = "book" | "article" | "modern" | "magazine" | "terminal";
 
 /** The styles, in the order the dialog offers them. */
@@ -36,12 +31,8 @@ const STYLES: ExportStyle[] = ["book", "article", "modern", "magazine", "termina
 /** What an export makes, and how. */
 export type ExportOptions = {
   format: ExportFormat;
-  /** The file to write (not for a printer). */
+  /** The file to write. */
   path: string;
-  /** The printer to print on, empty for the default one. */
-  printer: string;
-  /** How many copies to print. */
-  copies: number;
   /** A typeset page in one of the designs (book, article, modern, magazine:
    * `page_designs.ts`); "terminal": the compose view's
    * page, one monospace face at one size. */
@@ -63,14 +54,12 @@ export type ExportOptions = {
   open: boolean;
 };
 
-/** The choices kept between exports (not the path: each document's own).
- * The format kept is the file's (HTML or PDF): "Export…" opens with it,
- * and "Print…" with the printer. */
+/** The choices kept between exports (not the path: each document's own). */
 type Kept = Omit<ExportOptions, "path">;
 
 const KEPT_STATE = "exportOptions";
 const DEFAULTS: Kept = {
-  format: "html", printer: "", copies: 1, style: "book", textFont: "", codeFont: "", fontSize: 16,
+  format: "html", style: "book", textFont: "", codeFont: "", fontSize: 16,
   draw: true, colors: "paper", embedImages: true, open: false,
 };
 
@@ -81,8 +70,6 @@ function kept(): Kept {
   const bool = (x: unknown, d: boolean) => (typeof x === "boolean" ? x : d);
   return {
     format: v.format === "pdf" ? "pdf" : "html",
-    printer: str(v.printer),
-    copies: typeof v.copies === "number" && v.copies >= 1 && v.copies <= 99 ? Math.floor(v.copies) : DEFAULTS.copies,
     // An earlier version's "document" is the article.
     style: STYLES.includes(v.style as ExportStyle) ? v.style as ExportStyle : v.style === ("document" as string) ? "article" : DEFAULTS.style,
     textFont: str(v.textFont),
@@ -116,8 +103,6 @@ export type ExportDialogContext = {
   local: boolean;
   /** The font families this computer has (`mono`: fixed-width ones). */
   fonts(mono: boolean): Promise<string[]>;
-  /** The printers this computer can print on. */
-  printers(): Promise<string[]>;
   /** The choices changed (or the dialog opened): draw the preview, at most
    * `room` cells, and hand it to `showExportPreview`. */
   preview(options: ExportOptions, room: PreviewRoom): void;
@@ -133,11 +118,7 @@ export type PreviewRoom = { cols: number; rows: number };
 /** What the preview shows: the page's picture, or why there is none. */
 type Preview = { handle: number; cols: number; rows: number; caption: string } | { message: string };
 
-type State = Kept & {
-  path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview;
-  /** The file's format, for when the printer is chosen and then left. */
-  fileFormat: "html" | "pdf";
-};
+type State = Kept & { path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview };
 
 const MODE = "markdown-export-dialog";
 const LABEL_W = 12;
@@ -187,8 +168,6 @@ function options(s: State): ExportOptions {
   return {
     format: s.format,
     path: path === "" || editor.pathIsAbsolute(path) ? path : editor.pathJoin(s.ctx.dir, path),
-    printer: s.printer.trim(),
-    copies: s.copies,
     style: s.style,
     textFont: s.textFont.trim(),
     codeFont: s.codeFont.trim(),
@@ -225,26 +204,13 @@ function spec(s: State): WidgetSpec {
 function formSpec(s: State): WidgetSpec {
   const indent = () => label("", { labelWidth: LABEL_W });
   const note = (msg: string) => label(msg, { labelWidth: LABEL_W, style: NOTE_STYLE, wrap: true });
-  const printing = s.format === "printer";
   const children: WidgetSpec[] = [
-    radio(["HTML", "PDF", t("export.format_printer")], {
-      selectedIndex: FORMATS.indexOf(s.format), label: t("export.format"), labelWidth: LABEL_W, key: "export-format",
+    radio(["HTML", "PDF"], {
+      selectedIndex: s.format === "pdf" ? 1 : 0, label: t("export.format"), labelWidth: LABEL_W, key: "export-format",
     }),
+    text({ value: s.path, label: t("export.path"), labelWidth: LABEL_W, fullWidth: true, key: "export-path" }),
   ];
-  if (printing) {
-    children.push(
-      text({
-        value: s.printer, label: t("export.printer"), labelWidth: LABEL_W, fullWidth: true, combo: true,
-        placeholder: t("export.printer_default"), key: "export-printer",
-      }),
-      number(s.copies, { min: 1, max: 99, step: 1, integer: true, label: t("export.copies"), labelWidth: LABEL_W, key: "export-copies" }),
-    );
-  } else {
-    children.push(text({ value: s.path, label: t("export.path"), labelWidth: LABEL_W, fullWidth: true, key: "export-path" }));
-  }
-  if (s.format !== "html") {
-    children.push(note(!s.ctx.local ? t("export.pdf_remote") : printing ? t("export.printer_note") : t("export.pdf_note")));
-  }
+  if (s.format === "pdf") children.push(note(s.ctx.local ? t("export.pdf_note") : t("export.pdf_remote")));
   children.push(
     spacer(0),
     radio(STYLES.map((st) => t(`export.style_${st}`)), {
@@ -271,10 +237,10 @@ function formSpec(s: State): WidgetSpec {
     row(indent(), toggle(s.draw && s.ctx.trusted, t("export.draw"), { key: "export-draw", disabled: !s.ctx.trusted })),
   );
   if (!s.ctx.trusted && s.ctx.hasDrawn) children.push(note(t("export.draw_untrusted")));
-  // A PDF, printed or not, has its pictures in it; only an HTML page links
-  // to them, and only a file is opened.
-  if (s.format === "html") children.push(row(indent(), toggle(s.embedImages, t("export.embed_images"), { key: "export-images" })));
-  if (!printing) children.push(row(indent(), toggle(s.open, t("export.open"), { key: "export-open" })));
+  children.push(
+    row(indent(), toggle(s.embedImages, t("export.embed_images"), { key: "export-images" })),
+    row(indent(), toggle(s.open, t("export.open"), { key: "export-open" })),
+  );
   if (s.error) {
     children.push(label(`✗ ${s.error}`, { labelWidth: LABEL_W, style: { fg: "diagnostic.error_fg", bold: true }, wrap: true }));
   }
@@ -282,20 +248,19 @@ function formSpec(s: State): WidgetSpec {
 }
 
 function footerSpec(s: State): WidgetSpec[] {
-  const run = s.format === "printer" ? t("export.print") : t("export.run");
   return [
     row(
       flexSpacer(),
       button(t("export.cancel"), { key: "export-cancel", hint: "Esc" }),
       spacer(3),
-      button(run, {
-        intent: "primary", key: "export-run", hint: "Ctrl+Enter", disabled: s.format !== "html" && !s.ctx.local,
+      button(t("export.run"), {
+        intent: "primary", key: "export-run", hint: "Ctrl+Enter", disabled: s.format === "pdf" && !s.ctx.local,
       }),
       spacer(1),
     ),
     hintBar([
       { keys: "Tab", label: t("export.hint_next") },
-      { keys: "Ctrl+Enter", label: run },
+      { keys: "Ctrl+Enter", label: t("export.run") },
       { keys: "Esc", label: t("export.cancel") },
     ]),
   ];
@@ -323,16 +288,15 @@ function close(): void {
 function submit(): void {
   const s = state;
   if (!s) return;
-  if (s.format !== "printer" && s.path.trim() === "") {
+  if (s.path.trim() === "") {
     s.error = editor.t("export.err_path");
     render();
     return;
   }
-  if (s.format !== "html" && !s.ctx.local) return;
+  if (s.format === "pdf" && !s.ctx.local) return;
   const o = options(s);
-  // The folder's trust is not a choice: Draw is kept as the user left it;
-  // and the format kept is the file's.
-  const keep: Kept = { ...o, draw: s.draw, format: s.fileFormat };
+  // The folder's trust is not a choice: Draw is kept as the user left it.
+  const keep: Kept = { ...o, draw: s.draw };
   delete (keep as Partial<ExportOptions>).path;
   editor.setGlobalState(KEPT_STATE, keep);
   const run = s.ctx.run;
@@ -340,37 +304,30 @@ function submit(): void {
   run(o);
 }
 
-/** The fields that offer a list as they are typed in. */
-const LISTED = ["export-text-font", "export-code-font", "export-printer"];
-
-/** What a listed field offers: this computer's fonts, or its printers,
- * narrowed by what is typed. */
-async function suggest(key: string, typed: string): Promise<void> {
+/** The fonts offered for a font field: this computer's, narrowed by what
+ * is typed. */
+async function suggestFonts(key: string, typed: string): Promise<void> {
   const s = state;
   if (!s || !panel) return;
-  const all = key === "export-printer" ? await s.ctx.printers() : await s.ctx.fonts(key === "export-code-font");
+  const all = await s.ctx.fonts(key === "export-code-font");
   if (state !== s || !panel) return;
   const q = typed.trim().toLowerCase();
   const items = all.filter((f) => f.toLowerCase().includes(q) && f.toLowerCase() !== q).slice(0, 200);
   panel.setCompletions(key, items);
 }
 
-/** Opens the Export dialog; `print`: as "Print…", the printer chosen. */
-export function openExportDialog(ctx: ExportDialogContext, print = false): void {
+/** Opens the Export dialog. */
+export function openExportDialog(ctx: ExportDialogContext): void {
   close();
   const k = kept();
-  const fileFormat = k.format === "pdf" ? "pdf" : "html";
-  const path = `${ctx.stem}.${fileFormat}`;
-  state = {
-    ...k, format: print ? "printer" : fileFormat, fileFormat, path, error: "", ctx, room: previewRoom(),
-    preview: { message: t("export.preview_wait") },
-  };
+  const path = `${ctx.stem}.${k.format}`;
+  state = { ...k, path, error: "", ctx, room: previewRoom(), preview: { message: t("export.preview_wait") } };
   panel = new FloatingWidgetPanel();
   panel.mount(spec(state), {
     widthPct: WIDTH_PCT,
     heightPct: HEIGHT_PCT,
     focusMarker: true,
-    title: t(print ? "export.print_title" : "export.title", { name: ctx.name }),
+    title: t("export.title", { name: ctx.name }),
     closable: true,
     mode: MODE,
   });
@@ -397,28 +354,22 @@ function handle(e: WidgetEvt): void {
           if (typeof payload.value !== "string") return;
           if (e.widget_key === "export-text-font") s.textFont = payload.value;
           else s.codeFont = payload.value;
-          void suggest(e.widget_key, payload.value);
+          void suggestFonts(e.widget_key, payload.value);
           changed();
-          return;
-        case "export-printer":
-          if (typeof payload.value !== "string") return;
-          s.printer = payload.value;
-          void suggest(e.widget_key, payload.value);
-          return;
-        case "export-copies":
-          if (typeof payload.value === "number") s.copies = payload.value;
           return;
         case "export-size":
           if (typeof payload.value === "number") s.fontSize = payload.value;
           changed();
           return;
         case "export-format": {
-          s.format = FORMATS[index] ?? s.format;
-          if (s.format !== "printer") s.fileFormat = s.format;
+          s.format = index === 1 ? "pdf" : "html";
           // The path follows the format, when it names one.
-          s.path = withFormatExtension(s.path, s.fileFormat);
+          const path = withFormatExtension(s.path, s.format);
+          if (path !== s.path) {
+            s.path = path;
+            panel?.setValue("export-path", path, editor.utf8ByteLength(path));
+          }
           render();
-          if (s.format !== "printer") panel?.setValue("export-path", s.path, editor.utf8ByteLength(s.path));
           changed();
           return;
         }
@@ -434,17 +385,16 @@ function handle(e: WidgetEvt): void {
       }
       return;
     case "completion_request":
-      if (e.widget_key && LISTED.includes(e.widget_key)) {
-        const typed = { "export-text-font": s.textFont, "export-code-font": s.codeFont, "export-printer": s.printer }[e.widget_key];
-        void suggest(e.widget_key, typed ?? "");
+      if (e.widget_key === "export-text-font" || e.widget_key === "export-code-font") {
+        void suggestFonts(e.widget_key, e.widget_key === "export-text-font" ? s.textFont : s.codeFont);
       }
       return;
     case "completion_accept":
       if (e.widget_key) panel?.setCompletions(e.widget_key, []);
       return;
     case "focus":
-      // Leaving a listed field puts its list away.
-      for (const key of LISTED) if (e.widget_key !== key) panel?.setCompletions(key, []);
+      // Leaving a font field puts its list away.
+      for (const key of ["export-text-font", "export-code-font"]) if (e.widget_key !== key) panel?.setCompletions(key, []);
       return;
     case "toggle": {
       const checked = typeof payload.checked === "boolean" ? payload.checked : null;
@@ -470,7 +420,6 @@ export function registerExportDialog(): void {
   // steps, Tab walks the form); these are the dialog's own.
   editor.defineMode(MODE, [
     ["Return", "markdownExportDialogSubmit", "on:export-path"],
-    ["Return", "markdownExportDialogSubmit", "on:export-copies"],
     ["C-Return", "markdownExportDialogSubmit"],
     ["Escape", "markdownExportDialogClose"],
   ], true, true);
