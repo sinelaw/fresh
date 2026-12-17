@@ -412,6 +412,49 @@ fn a_hanging_wrap_indents_every_row_after_the_first() {
     );
 }
 
+/// **Right to left a hanging indent is on the right**, the start side.
+///
+/// A right-to-left row is start-aligned on the right, so painting the
+/// indent's spaces left of the text, as left to right does, pushed every
+/// continuation row's text against the right edge, past the first row's —
+/// into the label column of a form, in a Hebrew UI.
+#[test]
+fn a_right_to_left_hanging_wrap_indents_on_the_right() {
+    let mut ui: Ui<()> = Ui::new();
+    let entry = "    אבג דהו זחט יכל מנס עפצ קרש תאב";
+    let spec = ui.frame(
+        text(entry)
+            .wrap_hanging()
+            .w(Sizing::Cells(20))
+            .direction(true),
+        Size::new(20, 6),
+    );
+    // Where each row's letters are, from the items' own positions.
+    let mut spans: std::collections::BTreeMap<i32, (i32, i32)> = Default::default();
+    for it in &spec.items {
+        if let Draw::Lines(lines) = &it.draw {
+            for (i, line) in lines.iter().enumerate() {
+                for (c, ch) in line.chars().enumerate() {
+                    if ch != ' ' {
+                        let x = it.rect.x + c as i32;
+                        let e = spans.entry(it.rect.y + i as i32).or_insert((x, x));
+                        e.0 = e.0.min(x);
+                        e.1 = e.1.max(x);
+                    }
+                }
+            }
+        }
+    }
+    let rows: Vec<(i32, i32)> = spans.into_values().collect();
+    assert!(rows.len() > 1, "the entry wraps: {rows:?}");
+    for (i, &(_, right)) in rows.iter().enumerate() {
+        assert_eq!(
+            right, 15,
+            "row {i} ends four cells in from the right edge, under the first: {rows:?}"
+        );
+    }
+}
+
 /// **Wrapping is not allowed to normalise the text it wraps.**
 ///
 /// `split(' ')` yields an empty piece per space, and skipping empties quietly

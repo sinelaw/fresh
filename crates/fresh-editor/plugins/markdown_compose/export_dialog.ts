@@ -16,7 +16,7 @@
  */
 
 import {
-  FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, divider, flexSpacer, hintBar, image, label,
+  FloatingWidgetPanel, type WidgetEvt, type WidgetSpec, button, col, divider, flexSpacer, image, label,
   number, radio, row, spacer, text, textInputChar, toggle,
 } from "../lib/widgets.ts";
 
@@ -124,16 +124,23 @@ type Preview = { handle: number; cols: number; rows: number; caption: string } |
 type State = Kept & { path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview };
 
 const MODE = "markdown-export-dialog";
+/** The label column: labels are right-aligned into it (the panel is
+ * mounted `labelAlign: "right"`), so every field opens on one column, and
+ * notes and toggles indent into the field column after it. */
 const LABEL_W = 12;
 const NOTE_STYLE = { fg: "ui.menu_disabled_fg", italic: true } as const;
+const RULE_STYLE = { fg: "ui.menu_disabled_fg" } as const;
+/** Blank columns inside the frame, on either side. */
+const PAD = 2;
 /** The dialog's share of the screen, and the preview's of the dialog. */
 const WIDTH_PCT = 94;
 const HEIGHT_PCT = 92;
 /** Columns between the form and the preview. */
 const GAP = 3;
-/** Rows of the dialog that are not the preview's picture: the frame, the
- * preview's heading, and the buttons and hints below. */
-const CHROME_ROWS = 8;
+/** Rows of the dialog that are not the preview's picture: the frame, a
+ * blank row above, the preview's heading and caption, and the rule, the
+ * buttons and the blank rows around them below (one to spare). */
+const CHROME_ROWS = 11;
 
 let panel: FloatingWidgetPanel | null = null;
 let state: State | null = null;
@@ -143,7 +150,7 @@ function previewRoom(): PreviewRoom {
   const screen = editor.getScreenSize();
   const inner = Math.floor(screen.width * WIDTH_PCT / 100) - 4;
   return {
-    cols: Math.max(10, Math.floor((inner - GAP) / 2) - 1),
+    cols: Math.max(10, Math.floor((inner - GAP - 2 * PAD) / 2) - 1),
     rows: Math.max(6, Math.floor(screen.height * HEIGHT_PCT / 100) - CHROME_ROWS),
   };
 }
@@ -186,28 +193,38 @@ function t(key: string, args?: Record<string, string>): string {
   return editor.t(key, args);
 }
 
+/** A section's heading: its name, and a quiet rule to the column's edge. */
+function section(title: string): WidgetSpec {
+  return divider({ title, style: RULE_STYLE });
+}
+
 function previewSpec(s: State): WidgetSpec {
   const p = s.preview;
-  const heading = `${t("export.preview")} · ${"handle" in p ? p.caption : p.message}`;
   // Blank rows under a message keep the dialog's shape while the page is
   // drawn.
-  return col(label(heading, { style: NOTE_STYLE }), image("handle" in p ? p.handle : 0, s.room.rows));
+  return col(
+    section(t("export.preview")),
+    label("handle" in p ? p.caption : p.message, { style: NOTE_STYLE }),
+    image("handle" in p ? p.handle : 0, s.room.rows),
+  );
 }
 
 /** The form and the preview side by side, the dialog's own frame the only
- * box: the two halves are told apart by what is in them. */
+ * box: each half under its sections' headings, a blank margin inside the
+ * frame, and the buttons under a rule. */
 function spec(s: State): WidgetSpec {
   return col(
-    row(col(formSpec(s)), spacer(GAP), col(previewSpec(s))),
     spacer(0),
+    row(spacer(PAD), col(formSpec(s)), spacer(GAP), col(previewSpec(s)), spacer(PAD)),
     ...footerSpec(s),
   );
 }
 
 function formSpec(s: State): WidgetSpec {
-  const indent = () => label("", { labelWidth: LABEL_W });
+  // A note under a field, in the field column (its wrapped lines too).
   const note = (msg: string) => label(msg, { labelWidth: LABEL_W, style: NOTE_STYLE, wrap: true });
   const children: WidgetSpec[] = [
+    section(t("export.section_output")),
     radio(["HTML", "PDF"], {
       selectedIndex: s.format === "pdf" ? 1 : 0, label: t("export.format"), labelWidth: LABEL_W, key: "export-format",
     }),
@@ -216,6 +233,7 @@ function formSpec(s: State): WidgetSpec {
   if (s.format === "pdf") children.push(note(s.ctx.local ? t("export.pdf_note") : t("export.pdf_remote")));
   children.push(
     spacer(0),
+    section(t("export.section_page")),
     radio(STYLES.map((st) => t(`export.style_${st}`)), {
       selectedIndex: STYLES.indexOf(s.style), label: t("export.style"), labelWidth: LABEL_W, key: "export-style",
     }),
@@ -237,21 +255,29 @@ function formSpec(s: State): WidgetSpec {
       selectedIndex: s.colors === "theme" ? 1 : 0, label: t("export.colors"), labelWidth: LABEL_W, key: "export-colors",
     }),
     spacer(0),
+    section(t("export.section_options")),
   );
+  // Toggles chip first, in the field column.
+  const flag = (on: boolean, text: string, key: string, disabled = false) =>
+    toggle(on, text, { key, labelWidth: LABEL_W, ...(disabled ? { disabled } : {}) });
   if (!s.ctx.listing) {
-    children.push(row(indent(), toggle(s.draw && s.ctx.trusted, t("export.draw"), { key: "export-draw", disabled: !s.ctx.trusted })));
+    children.push(flag(s.draw && s.ctx.trusted, t("export.draw"), "export-draw", !s.ctx.trusted));
     if (!s.ctx.trusted && s.ctx.hasDrawn) children.push(note(t("export.draw_untrusted")));
-    children.push(row(indent(), toggle(s.embedImages, t("export.embed_images"), { key: "export-images" })));
+    children.push(flag(s.embedImages, t("export.embed_images"), "export-images"));
   }
-  children.push(row(indent(), toggle(s.open, t("export.open"), { key: "export-open" })));
+  children.push(flag(s.open, t("export.open"), "export-open"));
   if (s.error) {
-    children.push(label(`✗ ${s.error}`, { labelWidth: LABEL_W, style: { fg: "diagnostic.error_fg", bold: true }, wrap: true }));
+    children.push(spacer(0), label(`✗ ${s.error}`, { labelWidth: LABEL_W, style: { fg: "diagnostic.error_fg", bold: true }, wrap: true }));
   }
   return col(...children);
 }
 
+/** The buttons, right-aligned under a rule, each with its key. */
 function footerSpec(s: State): WidgetSpec[] {
   return [
+    spacer(0),
+    divider({ style: RULE_STYLE }),
+    spacer(0),
     row(
       flexSpacer(),
       button(t("export.cancel"), { key: "export-cancel", hint: "Esc" }),
@@ -259,13 +285,9 @@ function footerSpec(s: State): WidgetSpec[] {
       button(t("export.run"), {
         intent: "primary", key: "export-run", hint: "Ctrl+Enter", disabled: s.format === "pdf" && !s.ctx.local,
       }),
-      spacer(1),
+      spacer(PAD),
     ),
-    hintBar([
-      { keys: "Tab", label: t("export.hint_next") },
-      { keys: "Ctrl+Enter", label: t("export.run") },
-      { keys: "Esc", label: t("export.cancel") },
-    ]),
+    spacer(0),
   ];
 }
 
@@ -330,6 +352,7 @@ export function openExportDialog(ctx: ExportDialogContext): void {
     widthPct: WIDTH_PCT,
     heightPct: HEIGHT_PCT,
     focusMarker: true,
+    labelAlign: "right",
     title: t("export.title", { name: ctx.name }),
     closable: true,
     mode: MODE,

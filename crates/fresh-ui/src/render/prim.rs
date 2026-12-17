@@ -1257,6 +1257,38 @@ fn start_shift(row: &[Frag], w: u16) -> i32 {
     (w as i32 - fw).max(0)
 }
 
+/// The bytes of a row's hanging indent that a right-to-left UI paints on
+/// the right instead (see `TextRender::paint`): the indent, when the row
+/// does start with that many spaces; none left to right.
+fn rtl_lead(row: &[Frag], indent: usize) -> usize {
+    if indent == 0 || !crate::render::bidi::text_rtl() {
+        return 0;
+    }
+    let text: String = row.iter().map(|f| &*f.text).collect();
+    indent_head(&text, indent)
+}
+
+/// `row` without its first `n` bytes (spaces, so no cluster is split).
+fn drop_lead(row: &[Frag], mut n: usize) -> Vec<Frag> {
+    let mut out = Vec::with_capacity(row.len());
+    for f in row {
+        if n >= f.text.len() {
+            n -= f.text.len();
+            continue;
+        }
+        out.push(Frag {
+            text: if n == 0 {
+                f.text.clone()
+            } else {
+                Rc::from(&f.text[n..])
+            },
+            theme: f.theme.clone(),
+        });
+        n = 0;
+    }
+    out
+}
+
 impl TextRender {
     pub fn new(props: TextProps) -> Self {
         TextRender {
@@ -1400,11 +1432,41 @@ impl RenderObject for TextRender {
         // items, so several items for one node is the existing model.
         self.painted_w.set(g.rect.w);
         let shifts: Vec<i32> = rows.iter().map(|r| start_shift(r, g.rect.w)).collect();
+        // **Right to left a hanging indent is on the right**, the start
+        // side, so a wrapped row lines up under the first one's text rather
+        // than running into the column beside it. The row is painted without
+        // its indent's spaces, flush with where its text ends; `lead` is
+        // how far left that put it of where `cell_of` and `byte_of` count
+        // from (the indent's left edge), which the caret, the selection and
+        // a press take off (`text_shift_of`).
+        let leads: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| rtl_lead(r, shaping.rows.get(i).map_or(0, |r| r.indent)))
+            .collect();
+        let stripped: Vec<Vec<Frag>>;
+        let rows: &[Vec<Frag>] = if leads.iter().any(|&n| n > 0) {
+            stripped = rows
+                .iter()
+                .zip(&leads)
+                .map(|(r, &n)| drop_lead(r, n))
+                .collect();
+            &stripped
+        } else {
+            rows
+        };
         let shift_of = |i: usize| shifts.get(i).copied().unwrap_or(0);
+        let text_shift_of = |i: usize| shift_of(i) - leads.get(i).copied().unwrap_or(0) as i32;
         let para_rtl = crate::render::bidi::base_rtl(&shaping.whole);
-        // A row's hanging indent stays where it is, left of its text, as
-        // `cell_of` and `byte_of` (through `row_bidi`) read it.
-        let indent_of = |i: usize| shaping.rows.get(i).map_or(0, |r| r.indent);
+        // Left to right a row's hanging indent stays where it is, left of its
+        // text, as `cell_of` and `byte_of` (through `row_bidi`) read it.
+        let indent_of = |i: usize| {
+            if leads.get(i).copied().unwrap_or(0) > 0 {
+                0
+            } else {
+                shaping.rows.get(i).map_or(0, |r| r.indent)
+            }
+        };
         if rows.iter().all(|r| r.iter().all(|f| f.theme.is_none())) {
             let lines: Vec<Rc<str>> = rows
                 .iter()
@@ -1484,7 +1546,7 @@ impl RenderObject for TextRender {
         if let Some((bytes, theme)) = &self.props.selection {
             for (row, span) in selected_spans(&shaping.rows, &shaping.whole, bytes.clone()) {
                 let rect = Rect::new(
-                    g.rect.x + shift_of(row) + span.start as i32,
+                    g.rect.x + text_shift_of(row) + span.start as i32,
                     g.rect.y + row as i32,
                     span.end - span.start,
                     1,
@@ -1500,7 +1562,12 @@ impl RenderObject for TextRender {
         // are drawn in, and the end of a line is drawn nowhere.
         if let Some((byte, theme)) = &self.props.block_caret {
             let (row, col) = caret_cell(&shaping.rows, &shaping.whole, *byte);
-            let rect = Rect::new(g.rect.x + shift_of(row) + col, g.rect.y + row as i32, 1, 1);
+            let rect = Rect::new(
+                g.rect.x + text_shift_of(row) + col,
+                g.rect.y + row as i32,
+                1,
+                1,
+            );
             out.push_themed(Draw::Wash, rect, g.clip, theme.clone());
         }
         // The caret is a byte of the run's own string, and this is where the
@@ -1509,7 +1576,7 @@ impl RenderObject for TextRender {
         // above knows which row a byte landed on.
         if let Some(byte) = self.props.cursor {
             let (row, col) = caret_cell(&shaping.rows, &shaping.whole, byte);
-            let at = Point::new(g.rect.x + shift_of(row) + col, g.rect.y + row as i32);
+            let at = Point::new(g.rect.x + text_shift_of(row) + col, g.rect.y + row as i32);
             // A caret the window is not showing is not on screen. Wrapped text
             // is routinely taller than the rect it is scrolled inside, and a
             // terminal has one cursor — placing it on a clipped row would put
@@ -1563,12 +1630,11 @@ impl RenderObject for TextRender {
         if local.x < 0 || local.y < 0 {
             return None;
         }
-        let shift = self
-            .shaped
-            .frags
-            .get(local.y as usize)
-            .map(|r| start_shift(r, self.painted_w.get()))
-            .unwrap_or(0);
+        let y = local.y as usize;
+        let shift = self.shaped.frags.get(y).map_or(0, |r| {
+            let indent = self.shaped.rows.get(y).map_or(0, |r| r.indent);
+            start_shift(r, self.painted_w.get()) - rtl_lead(r, indent) as i32
+        });
         byte_of(
             &self.shaped.rows,
             &self.shaped.whole,

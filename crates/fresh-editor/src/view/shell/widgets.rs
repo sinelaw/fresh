@@ -5482,6 +5482,19 @@ fn row_pieces(
         cuts.push(*b);
     }
     cuts.extend(caret);
+    // **A right-to-left row's field keeps its own order around the caret.**
+    // The caret cuts the row into pieces, each a paragraph of its own laid
+    // out in a mirrored row: the field's tail — its padding and its `]` —
+    // went left of its value and turned round. The field is an isolate
+    // (`render_text_input`), so the pieces inside it go in a row of their
+    // own, laid out in the value's direction, as the isolate reads them.
+    let isolate = caret
+        .filter(|_| fresh_core::bidi::ui_rtl())
+        .and_then(|c| caret_isolate(&entry.text, c));
+    if let Some((range, _)) = &isolate {
+        cuts.push(range.start);
+        cuts.push(range.end);
+    }
     let runs = entry_runs(entry, &cuts, surface);
     // Group consecutive runs by which hit covers them. A byte covered by two
     // ranges takes the first that names it, which is the order the collector
@@ -5534,14 +5547,25 @@ fn row_pieces(
             });
         };
     let mut end = 0usize;
+    // Which of `kids` are the isolate's: `iso_kids.0..iso_kids.1`.
+    let mut iso_kids: (Option<usize>, Option<usize>) = (None, None);
     for (at, run) in runs {
         let of = owner(&at);
+        let iso_edge = isolate
+            .as_ref()
+            .filter(|(r, _)| at.start == r.start || at.start == r.end);
         // The caret sits *between* two runs, so the group before it has to
         // close whether or not the hit changes there.
-        if of != group_of || caret == Some(at.start) {
+        if of != group_of || caret == Some(at.start) || iso_edge.is_some() {
             flush(&mut kids, &mut group, group_of, group_at);
             group_of = of;
             group_at = at.start;
+        }
+        if let Some((r, _)) = iso_edge {
+            match at.start == r.start {
+                true => iso_kids.0 = Some(kids.len()),
+                false => iso_kids.1 = Some(kids.len()),
+            }
         }
         if caret == Some(at.start) {
             kids.push(marker());
@@ -5554,6 +5578,14 @@ fn row_pieces(
     // end, which no run starts at.
     if caret.is_some_and(|c| c >= end) {
         kids.push(marker());
+    }
+    if let (Some((_, rtl)), (Some(from), to)) = (&isolate, iso_kids) {
+        let to = to.unwrap_or(kids.len()).max(from);
+        let inner: Vec<Node<UiMsg>> = kids.drain(from..to).collect();
+        kids.insert(
+            from,
+            row().h(Sizing::Cells(1)).direction(*rtl).children(inner),
+        );
     }
     // **A row-wide hit has to be stated past the row's text.**
     //
@@ -5596,6 +5628,24 @@ fn row_pieces(
         Some(ink) => r.theme(ink.to_string()),
         None => r,
     }
+}
+
+/// The first-strong isolate (FSI … PDI) of a row that holds the caret at
+/// byte `caret`, and whether its text reads right to left: what
+/// [`row_pieces`] lays out as a row of its own in a right-to-left UI.
+/// `None` for a row with no such isolate, or a caret outside it.
+fn caret_isolate(text: &str, caret: usize) -> Option<(std::ops::Range<usize>, bool)> {
+    let start = text.find('\u{2068}')?;
+    let body = start + '\u{2068}'.len_utf8();
+    let end = text[body..]
+        .find('\u{2069}')
+        .map_or(text.len(), |e| body + e);
+    let range = start..(end + '\u{2069}'.len_utf8()).min(text.len());
+    if caret < body || caret > end {
+        return None;
+    }
+    let rtl = fresh_core::bidi::first_strong_rtl(&text[body..end]).unwrap_or(false);
+    Some((range, rtl))
 }
 
 /// The styled pieces of an entry, each with the byte range it covers.
@@ -5746,6 +5796,27 @@ pub(crate) mod tests {
     use fresh_ui::{Size, Ui};
 
     const WIDTH: u16 = 40;
+
+    /// A focused field's caret cuts its row in pieces; right to left the
+    /// field's own pieces are found by its isolate, in its value's
+    /// direction, so they stay in their order around the caret.
+    #[test]
+    fn a_caret_isolate_is_the_field_that_holds_the_caret() {
+        let row = "שמירה אל: \u{2068}[/tmp/a.html  ]\u{2069}";
+        let fsi = row.find('\u{2068}').unwrap();
+        let pdi_end = row.len();
+        let open = fsi + 3;
+        assert_eq!(caret_isolate(row, open + 5), Some((fsi..pdi_end, false)));
+        assert_eq!(caret_isolate(row, 2), None, "the caret in the label");
+        let hebrew = "שם: \u{2068}[קובץ.html]\u{2069}";
+        let fsi = hebrew.find('\u{2068}').unwrap();
+        assert_eq!(
+            caret_isolate(hebrew, fsi + 4).map(|(_, rtl)| rtl),
+            Some(true),
+            "a Hebrew name reads right to left"
+        );
+        assert_eq!(caret_isolate("Name: [x]", 7), None, "no isolate");
+    }
 
     fn no_state() -> &'static std::collections::HashMap<String, crate::widgets::WidgetInstanceState>
     {
