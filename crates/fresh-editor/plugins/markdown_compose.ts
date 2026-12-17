@@ -8087,8 +8087,14 @@ function isMarkdownBuffer(bufferId: number): boolean {
 
 /** How long the choices must stay put before the preview is drawn again. */
 const PREVIEW_SETTLE_MS = 350;
-/** The preview page's width, in pixels. */
+/** The preview page's width in pixels: the least, and per column of room
+ * (a terminal's cells are rarely wider), so the page fills the preview's
+ * width without being enlarged. */
 const PREVIEW_PAGE_PX = 900;
+const PREVIEW_PX_PER_COL = 20;
+/** Rows the preview's picture may take per column of room: a page as wide
+ * as the room is taller than it, and scrolls. */
+const PREVIEW_ROWS_PER_COL = 4;
 
 type ExportPreview = {
   /** The document previewed. */
@@ -8137,7 +8143,8 @@ async function drawPreview(pv: ExportPreview, options: ExportOptions, room: Prev
     return;
   }
   const png = editor.pathJoin(dir, "page.png");
-  const failed = await typesetPreview(page.blocks, page.page, png, PREVIEW_PAGE_PX);
+  const px = Math.max(PREVIEW_PAGE_PX, room.cols * PREVIEW_PX_PER_COL);
+  const failed = await typesetPreview(page.blocks, page.page, png, px);
   if (!current()) {
     void editor.scratchDiscard(token);
     return;
@@ -8149,7 +8156,9 @@ async function drawPreview(pv: ExportPreview, options: ExportOptions, room: Prev
   }
   let picture: Picture;
   try {
-    picture = await editor.loadImageFile(png, room.cols, room.rows);
+    // As wide as the room; as tall as that makes it, which can be taller
+    // than the room: the dialog scrolls it.
+    picture = await editor.loadImageFile(png, room.cols, room.cols * PREVIEW_ROWS_PER_COL);
   } catch (e) {
     void editor.scratchDiscard(token);
     if (current()) showExportPreview({ message: editor.t("export.preview_failed", { reason: String(e) }) });

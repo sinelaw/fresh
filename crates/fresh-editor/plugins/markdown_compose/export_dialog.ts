@@ -200,12 +200,12 @@ function frame(): Frame {
   // form's window keeps a column for its scrollbar.
   const share = twoColumns ? Math.floor((cols - GAP - 2 * PAD) / 2) : cols - 2 * PAD;
   const formCols = share - 1;
-  // The picture starts under its heading, past the gutter; above it the
-  // blank top row and its heading; below it the footer and a row to
-  // spare.
+  // The picture starts under its heading, past the gutter, and leaves a
+  // column for its window's scrollbar; above it the blank top row and its
+  // heading; below it the footer and a row to spare.
   const room = twoColumns
     ? {
-      cols: Math.max(10, share - GUTTER),
+      cols: Math.max(10, share - GUTTER - 1),
       rows: Math.max(4, rows - 1 - 1 - footerRows(compactFooter) - 1),
     }
     : { cols: 0, rows: 0 };
@@ -316,7 +316,11 @@ function section(title: string): WidgetSpec {
 
 function previewSpec(s: State): WidgetSpec {
   const p = s.preview;
-  if ("handle" in p) return col(section(t("export.preview")), image(p.handle, s.room.rows));
+  // The page as wide as the column, cut at the bottom of the room: the
+  // rest scrolls into view.
+  if ("handle" in p) {
+    return col(section(t("export.preview")), scroll([image(p.handle, p.rows)], { key: "export-preview" }));
+  }
   // While there is no picture, why; and blank rows under it, so the dialog
   // keeps its shape while the page is drawn.
   return col(

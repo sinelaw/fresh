@@ -358,7 +358,7 @@ A block is drawn for the page by its language's first tool that writes a picture
 
 A PDF is typeset by the editor itself, with no other program: the same five styles, laid out for the printed page. Paragraphs are broken into lines the way TeX breaks them, justified and hyphenated in the styles that are, and a page never starts with a paragraph's last line or ends with its first. Headings stay with what follows them, Magazine's columns are balanced, and right-to-left pages are mirrored. Fonts come from the ones installed on this computer and those downloaded for the styles (below), with a fallback for any letter the font lacks. They are embedded in the PDF, which has the headings as bookmarks, its links, and the title and author from the front matter.
 
-The dialog's preview is drawn the same way, for either format: an HTML page is shown as its first printed page.
+The dialog's preview is drawn the same way, for either format: an HTML page is shown as its first printed page. The page is as wide as the preview's column; what doesn't fit below scrolls into view with the mouse wheel.
 
 ### Fonts for the styles
 

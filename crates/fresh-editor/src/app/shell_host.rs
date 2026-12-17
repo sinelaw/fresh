@@ -925,9 +925,33 @@ impl crate::view::shell::fold::HostPainter for BodyPainter<'_> {
             HostTarget::Card(_) => {}
             // A picture in a plugin panel.
             HostTarget::Image(handle) => {
+                let laid = fresh_ui::Rect {
+                    x: i32::from(rect.x),
+                    y: i32::from(rect.y),
+                    w: rect.width,
+                    h: rect.height,
+                };
                 self.editor
-                    .paint_panel_image(handle, rect, buf, !self.embed)
+                    .paint_panel_image(handle, laid, rect, buf, !self.embed)
             }
+        }
+    }
+
+    /// A picture in a scrolled window shows the part of it scrolled to:
+    /// it is placed where its leaf was laid out, and cut to what shows.
+    fn paint_host_in(
+        &mut self,
+        target: HostTarget,
+        laid: fresh_ui::Rect,
+        area: Rect,
+        buf: &mut Buffer,
+    ) {
+        match target {
+            HostTarget::Image(handle) => {
+                self.editor
+                    .paint_panel_image(handle, laid, area, buf, !self.embed)
+            }
+            other => self.paint_host(other, area, buf),
         }
     }
 }

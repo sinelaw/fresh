@@ -326,10 +326,14 @@ impl Editor {
     /// was laid out for room the panel may not quite give it); one a
     /// program drew is cropped. A handle that names no picture leaves the
     /// rectangle as it is.
+    /// Paint the picture `handle` laid out at `laid` (in the layout's
+    /// cells: above the screen when scrolled past its top) into `area`, the
+    /// part of it that shows (all of it, unless the panel scrolled it).
     pub(crate) fn paint_panel_image(
         &self,
         handle: u64,
-        rect: ratatui::layout::Rect,
+        laid: fresh_ui::Rect,
+        area: ratatui::layout::Rect,
         buf: &mut ratatui::buffer::Buffer,
         to_screen: bool,
     ) {
@@ -343,10 +347,16 @@ impl Editor {
         // At the leaf's left edge, which is where the panel's text starts
         // (the leaf keeps the focus-marker gutter): a picture centred in
         // its leaf started right of the heading above it, or left of it.
-        let draws: Vec<_> = match &image.draws[..] {
-            [one] if !image.by_program => vec![one.narrowed(rect.width)],
+        let mut draws: Vec<_> = match &image.draws[..] {
+            [one] if !image.by_program => vec![one.narrowed(laid.w)],
             all => all.to_vec(),
         };
+        // From the leaf's corner to the part shown: negative where the
+        // panel has scrolled past its top.
+        let (dx, dy) = (laid.x - i32::from(area.x), laid.y - i32::from(area.y));
+        for d in &mut draws {
+            d.at = (d.at.0 + dx, d.at.1 + dy);
+        }
         if draws.is_empty() {
             return;
         }
@@ -355,7 +365,7 @@ impl Editor {
             host.record_held(draws.iter().map(|d| d.image.clone()).collect::<Vec<_>>());
         }
         let bg = window.resources.theme.read().unwrap().editor_bg;
-        crate::app::terminal_images::paint_pane_images(buf, rect, draws, host, to_screen, Some(bg));
+        crate::app::terminal_images::paint_pane_images(buf, area, draws, host, to_screen, Some(bg));
     }
 }
 

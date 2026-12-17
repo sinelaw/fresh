@@ -6193,6 +6193,75 @@ pub(crate) mod tests {
         );
     }
 
+    /// **A picture in a scrolled window is handed the part that shows.** A
+    /// page taller than its window, scrolled down (here by focus on what
+    /// follows it): its painter gets the rectangle it was laid out at, which
+    /// starts above the window, and the part of it inside the window, so it
+    /// draws the rows scrolled to rather than its top squeezed in.
+    #[test]
+    fn a_scrolled_picture_is_painted_from_where_it_was_laid_out() {
+        let spec: WidgetSpec = serde_json::from_value(serde_json::json!({
+            "kind": "scroll", "key": "preview", "children": [
+                {"kind": "image", "handle": 7, "rows": 20},
+                {"kind": "toggle", "checked": false, "label": "below", "focused": false,
+                    "indeterminate": false, "labelFirst": false, "labelWidth": 0, "key": "below"}
+            ]
+        }))
+        .unwrap();
+        let kept = Projections::kept();
+        let cx = Ctx {
+            fill: true,
+            focus_key: "below".into(),
+            projections: &kept,
+            ..cx()
+        };
+        let mut ui: Ui<UiMsg> = Ui::new();
+        ui.frame(node(&spec, 30, &cx), Size::new(30, 8));
+        ui.frame(node(&spec, 30, &cx), Size::new(30, 8));
+        #[derive(Default)]
+        struct Seen(Vec<(fresh_ui::Rect, ratatui::layout::Rect)>);
+        impl super::super::fold::HostPainter for Seen {
+            fn paint_host(
+                &mut self,
+                _: super::super::frame::HostTarget,
+                _: ratatui::layout::Rect,
+                _: &mut ratatui::buffer::Buffer,
+            ) {
+                panic!("a picture is painted through paint_host_in");
+            }
+            fn paint_host_in(
+                &mut self,
+                _: super::super::frame::HostTarget,
+                laid: fresh_ui::Rect,
+                area: ratatui::layout::Rect,
+                _: &mut ratatui::buffer::Buffer,
+            ) {
+                self.0.push((laid, area));
+            }
+        }
+        struct Plain;
+        impl super::super::fold::Palette for Plain {
+            fn style(&self, _: &fresh_ui::ThemeKey) -> ratatui::style::Style {
+                ratatui::style::Style::default()
+            }
+        }
+        let mut seen = Seen::default();
+        let area = ratatui::layout::Rect::new(0, 0, 30, 8);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        super::super::fold::fold(ui.spec(), &mut buf, &Plain, &mut seen);
+        let [(rect, shown)] = seen.0[..] else {
+            panic!("one picture painted: {:?}", seen.0);
+        };
+        assert_eq!(rect.h, 20, "laid out whole: {rect:?} {shown:?}");
+        assert!(shown.height < 20 && shown.height > 0, "{shown:?}");
+        assert!(rect.y < 0, "it starts above the window: {rect:?}");
+        assert_eq!(
+            i32::from(shown.y + shown.height),
+            rect.y + i32::from(rect.h),
+            "scrolled down, the page's foot shows: {rect:?} {shown:?}"
+        );
+    }
+
     /// **In a panel as tall as its rows, a scroll is just a column.**
     #[test]
     fn a_scroll_window_without_rows_to_fill_hugs_its_children() {
