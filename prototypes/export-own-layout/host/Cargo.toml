@@ -1,0 +1,23 @@
+[package]
+name = "host"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fontdb = "0.23"
+hypher = "0.1"
+miniz_oxide = "0.8"
+pdf-writer = "0.16"
+rustybuzz = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subsetter = "0.2"
+tiny-skia = "0.11"
+unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
+
+[profile.release]
+opt-level = 2
+
+# Standalone: not a member of the fresh workspace.
+[workspace]
