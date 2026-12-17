@@ -16,7 +16,7 @@
  * next call (`typesetFonts`).
  */
 
-import { type FontsourceFamily, filesOf, type WantedFont } from "./font_offer.ts";
+import { familyOf, filesOf, type WantedFont } from "./font_offer.ts";
 
 const editor = getEditor();
 
@@ -28,6 +28,13 @@ const PACKAGES = "https://cdn.jsdelivr.net/npm/@fontsource/";
 const LICENSES = ["OFL-1.1", "Apache-2.0"];
 /** Files fetched at once. */
 const PARALLEL = 4;
+
+/** Whether this editor can download fonts: fetch files and install them
+ * in its own fonts folder (the web client does neither). */
+export function canDownloadFonts(): boolean {
+  const e = editor as unknown as Record<string, unknown>;
+  return typeof e.httpFetch === "function" && typeof e.installScratch === "function";
+}
 
 /** Fetches `url` to `path`: null, or why not. */
 async function fetchTo(url: string, path: string): Promise<string | null> {
@@ -41,22 +48,25 @@ async function fetchTo(url: string, path: string): Promise<string | null> {
 export async function downloadFont(
   font: WantedFont, progress: (done: number, total: number) => void,
 ): Promise<string | null> {
-  const token = editor.scratchCreate(`font-${font.id}`);
-  const dir = token ? editor.scratchPath(token) : null;
-  if (!token || !dir) return editor.t("export.fonts_no_folder");
+  const token = await editor.scratchCreate(`font-${font.id}`);
+  if (!token) return editor.t("export.fonts_no_folder");
   try {
+    const dir = await editor.scratchPath(token);
+    if (!dir) return editor.t("export.fonts_no_folder");
     const metaPath = editor.pathJoin(dir, "fontsource.json");
     const failed = await fetchTo(API + encodeURIComponent(font.id), metaPath);
     if (failed === "HTTP 404") return editor.t("export.fonts_not_found", { family: font.family });
     if (failed !== null) return failed;
-    let meta: FontsourceFamily;
+    let answer: unknown = null;
     try {
-      meta = JSON.parse(editor.readFile(metaPath) ?? "") as FontsourceFamily;
+      answer = JSON.parse((await editor.readFile(metaPath)) ?? "");
     } catch (_e) {
-      return editor.t("export.fonts_bad_answer");
+      // Not JSON: not an answer.
     }
+    const meta = familyOf(answer);
+    if (meta === null) return editor.t("export.fonts_bad_answer");
     if (!LICENSES.includes(meta.license)) {
-      return editor.t("export.fonts_license", { family: font.family, license: String(meta.license) });
+      return editor.t("export.fonts_license", { family: font.family, license: meta.license });
     }
     const files = filesOf(meta);
     if (files.length === 0) return editor.t("export.fonts_bad_answer");
@@ -77,9 +87,9 @@ export async function downloadFont(
     };
     await Promise.all(Array.from({ length: Math.min(PARALLEL, files.length) }, worker));
     if (error !== null) return error;
-    return editor.installScratch(token, "font", font.id, "") ? null : editor.t("export.fonts_no_folder");
+    return (await editor.installScratch(token, "font", font.id, "")) ? null : editor.t("export.fonts_no_folder");
   } finally {
     // Spent once installed: then this removes nothing.
-    editor.scratchDiscard(token);
+    await editor.scratchDiscard(token);
   }
 }

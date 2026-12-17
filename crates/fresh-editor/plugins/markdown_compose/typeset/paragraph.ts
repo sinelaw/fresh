@@ -197,16 +197,20 @@ function fitted(parts: Part[], room: number): Extract<Item, { t: "box" }>[] {
       w += part.w;
       continue;
     }
+    // A right-to-left run's glyphs are in the order they are drawn, its
+    // last letter first: the word is cut from its first letter, so the
+    // first line has its start, and each piece is drawn as it was.
+    const rtl = part.run.level % 2 === 1;
     let gs: Glyph[] = [];
     let gw = 0;
     const take = (last: boolean) => {
       if (gs.length === 0) return;
-      cur.push({ ...part, glyphs: gs, w: gw, end: last ? part.end : undefined });
+      cur.push({ ...part, glyphs: rtl ? gs.reverse() : gs, w: gw, end: last ? part.end : undefined });
       w += gw;
       gs = [];
       gw = 0;
     };
-    for (const g of part.glyphs) {
+    for (const g of rtl ? [...part.glyphs].reverse() : part.glyphs) {
       const a = g[1] * part.size;
       if (w + gw + a > room && (gs.length > 0 || cur.length > 0)) {
         take(false);

@@ -5,7 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -28,7 +28,12 @@ const FILE_CALLS = /editor\.(readFile|readFileBase64|fileExists|readDir|writeFil
 test("the plugins this client runs await the file calls whose answer they use", () => {
   const names = runs();
   const libs = readdirSync(join(plugins, "lib")).filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts")).map((f) => `lib/${f}`);
-  const files = [...names.map((n) => `${n}.ts`), ...libs];
+  // A plugin's own modules (`<plugin>/**/*.ts`) are bundled into it.
+  const modules = names.filter((n) => existsSync(join(plugins, n))).flatMap((n) =>
+    readdirSync(join(plugins, n), { recursive: true })
+      .filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts"))
+      .map((f) => `${n}/${f}`));
+  const files = [...names.map((n) => `${n}.ts`), ...modules, ...libs];
   const unawaited = [];
   for (const f of files) {
     const lines = readFileSync(join(plugins, f), "utf8").split("\n");

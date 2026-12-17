@@ -208,7 +208,14 @@ fn cut_paragraph(
         Some("ltr") => Some(unicode_bidi::Level::ltr()),
         _ => None,
     };
-    let bidi = unicode_bidi::BidiInfo::new(&text, level);
+    let mut bidi = unicode_bidi::BidiInfo::new(&text, level);
+    // A hard line break is a paragraph separator to the bidi algorithm,
+    // which would give each line its own direction: the paragraph has one,
+    // its first line's.
+    if level.is_none() && bidi.paragraphs.len() > 1 {
+        let first = bidi.paragraphs[0].level;
+        bidi = unicode_bidi::BidiInfo::new(&text, Some(first));
+    }
     let rtl = bidi
         .paragraphs
         .first()
@@ -461,6 +468,25 @@ mod tests {
         let latin = &p.segments[1].runs[0];
         assert_eq!(latin.level, 2);
         assert_eq!(p.segments[0].space_level, 1);
+    }
+
+    #[test]
+    fn a_hard_break_keeps_the_paragraph_direction() {
+        // Latin after a forced break in a Hebrew paragraph: still embedded
+        // in it (level 2), not a left-to-right paragraph of its own.
+        let mut fonts = Fonts::only(&[HEBREW]);
+        let out = measure(
+            &mut fonts,
+            &req(None, &[("שלום עולם\nhello world", "body")]),
+        );
+        let p = &out.paragraphs[0];
+        assert!(p.rtl);
+        let hello = p
+            .segments
+            .iter()
+            .find(|s| s.runs.iter().any(|r| r.text == "hello"))
+            .unwrap();
+        assert_eq!(hello.runs[0].level, 2);
     }
 
     #[test]

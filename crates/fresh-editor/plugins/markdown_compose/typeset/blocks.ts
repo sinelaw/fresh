@@ -229,13 +229,13 @@ export function prepareTitleBlock(meta: FrontMatter, doc: Doc, ctx: Ctx): Prep |
       const set = setParagraph(env.m, p.id, { width: () => inner, justify: false, align: p.hs.align });
       const fl = textLines(set, { size: p.look.size, leading: p.hs.leading, x: () => env.left(box), primary: env.primary(p.id) });
       if (fl.length > 0 && lines.length > 0) fl[0].before = p.hs.before * p.look.size;
-      lines.push(...fl);
+      for (const one of fl) lines.push(one);
     }
     if (ruleId >= 0) {
       const set = setParagraph(env.m, ruleId, { width: () => inner, justify: false, align: "start", greedy: true });
       const fl = textLines(set.slice(0, 1), { size: spec.body, leading: spec.leading, x: () => env.left(box), primary: env.primary(ruleId) });
       if (fl.length > 0) fl[0].before = 0.65 * spec.body;
-      lines.push(...fl);
+      for (const one of fl) lines.push(one);
     }
     if (t.rule && lines.length > 0) {
       const last = lines[lines.length - 1];

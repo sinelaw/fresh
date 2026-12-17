@@ -31,7 +31,12 @@ export async function typesetPdf(blocks: Block[], opts: PageOptions, out: string
 export async function typesetPreview(blocks: Block[], opts: PageOptions, png: string, width: number): Promise<string | null> {
   try {
     const req = await typesetDocument(blocks, opts, (r) => editor.typesetMeasure(r));
-    await editor.typesetRender({ ...req, pdf: false, preview: { page: 0, width, path: png } });
+    // Only the first page goes to the typesetter, with only its pictures.
+    const pages = req.pages.slice(0, 1);
+    const used = new Set<number>();
+    for (const page of pages) for (const it of page.items) if (it.t === "image") used.add(it.image);
+    const images = req.images?.map((src, k) => (used.has(k) ? src : ""));
+    await editor.typesetRender({ ...req, pages, images, outline: [], pdf: false, preview: { page: 0, width, path: png } });
     return null;
   } catch (e) {
     return reason(e);

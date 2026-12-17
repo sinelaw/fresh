@@ -179,6 +179,17 @@ const run = async () => {
     eq(String.fromCodePoint(shalom.glyphs[0][0]), "ם", "a right-to-left word's glyphs are drawn from its last letter");
   }
 
+  // A right-to-left word too long for a line: cut from its first letter.
+  {
+    const word = "אבגדהוזחטיכלמנסעפצקרשת".repeat(12);
+    const req = await typesetDocument(parseMarkdown(word), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const pieces = glyphTexts(req.pages[0]).filter((x) => x.size > 9).sort((a, b) => a.y - b.y);
+    // Each piece drawn last letter first: read back, it is the word in order.
+    const read = pieces.map((p) => p.glyphs.map((x) => String.fromCodePoint(x[0])).reverse().join(""));
+    ok(pieces.length > 1, "the word is cut over lines");
+    eq(read.join(""), word, "its first line has its start, and each piece reads on from the last");
+  }
+
   // Lists, quotes, tables and code.
   {
     const md = "- one\n- two\n\n1. first\n\n> quoted\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\ncode\n  indented\n```";

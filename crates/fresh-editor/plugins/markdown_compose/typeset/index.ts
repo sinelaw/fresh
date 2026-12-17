@@ -81,7 +81,7 @@ export async function typesetDocument(blocks: Block[], opts: PageOptions, measur
   const pages: TypesetPage[] = flowed.pages.map((items, k) => {
     const out: TypesetItem[] = [];
     if (paper) out.push({ t: "rect", x: 0, y: 0, w: page.w, h: page.h, color: spec.ink.bg });
-    out.push(...items);
+    for (const one of items) out.push(one);
     if (folio && spec.folio && (k > 0 || spec.folio.first)) {
       const line = env.number(folio, String(k + 1));
       const x = spec.folio.align === "center" ? (page.w - line.width) / 2 : dir === "rtl" ? frame.x : frame.x + width - line.width;

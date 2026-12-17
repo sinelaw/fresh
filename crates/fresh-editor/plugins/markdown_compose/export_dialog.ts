@@ -129,8 +129,9 @@ export type FontOffer = {
   /** Their names, for the note. */
   families: string[];
   /** Downloads them: null once they are installed, else why not;
-   * `progress` says how far it has got. */
-  download(progress: (message: string) => void): Promise<string | null>;
+   * `progress` says how far it has got. Null where the editor can't
+   * download them (the note names them all the same). */
+  download: ((progress: (message: string) => void) => Promise<string | null>) | null;
 };
 
 /** The fonts the dialog offers, and their download under way or failed. */
@@ -265,16 +266,21 @@ export function showExportFonts(offer: FontOffer | null): void {
 /** Downloads the fonts offered, then draws the preview again in them. */
 async function downloadFonts(): Promise<void> {
   const s = state;
-  const offer = s?.fonts.offer;
-  if (!s || !offer || s.fonts.busy) return;
+  const download = s?.fonts.offer?.download;
+  if (!s || !download || s.fonts.busy) return;
   s.fonts.error = "";
   s.fonts.busy = t("export.fonts_starting");
   render();
-  const failed = await offer.download((message) => {
-    if (state !== s) return;
-    s.fonts.busy = message;
-    render();
-  });
+  let failed: string | null;
+  try {
+    failed = await download((message) => {
+      if (state !== s) return;
+      s.fonts.busy = message;
+      render();
+    });
+  } catch (e) {
+    failed = e instanceof Error ? e.message : String(e);
+  }
   if (state !== s) return;
   s.fonts.busy = "";
   if (failed !== null) s.fonts.error = failed;
@@ -393,7 +399,7 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   if (s.fonts.busy) note(s.fonts.busy);
   else if (s.fonts.offer) {
     note(t("export.fonts_missing", { names: s.fonts.offer.families.join(", ") }));
-    add(row(spacer(lw + 2), button(t("export.fonts_download"), { key: "export-fonts" })));
+    if (s.fonts.offer.download) add(row(spacer(lw + 2), button(t("export.fonts_download"), { key: "export-fonts" })));
   }
   if (s.fonts.error) note(`✗ ${s.fonts.error}`);
   gap();

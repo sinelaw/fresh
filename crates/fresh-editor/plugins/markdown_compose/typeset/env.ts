@@ -129,7 +129,7 @@ export function sequence(parts: { laid: Laid; flush?: boolean }[]): Laid {
       laid.lines[0].before = flush ? 0 : Math.max(after, laid.before);
       if (laid.glued) laid.lines[0].canBreak = false;
     }
-    lines.push(...laid.lines);
+    for (const one of laid.lines) lines.push(one);
     after = laid.after;
   }
   return { lines, before, after, glued };

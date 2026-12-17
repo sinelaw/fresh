@@ -16,7 +16,7 @@ import { ARABIC_SANS, ARABIC_SERIF, HEBREW_SANS, HEBREW_SERIF } from "./page_des
 import { families, specFor } from "./typeset/design.ts";
 
 /** Where Fontsource's font files are: a file from anywhere else is not
- * taken. */
+ * taken (`filesOf`). */
 export const FONTSOURCE_FILES = "https://cdn.jsdelivr.net/fontsource/fonts/";
 /** The weights the designs set text in: each the nearest the family has. */
 const WEIGHTS = [400, 600, 700, 800];
@@ -109,26 +109,44 @@ export type FontsourceFamily = {
   variants: Record<string, Record<string, Record<string, { url?: { ttf?: string } }>>>;
 };
 
+/** `json` as Fontsource's answer for a family, or null when it isn't one:
+ * the answer comes off the network, so each part used is checked. */
+export function familyOf(json: unknown): FontsourceFamily | null {
+  if (typeof json !== "object" || json === null) return null;
+  const m = json as Record<string, unknown>;
+  const strings = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === "string");
+  if (typeof m.license !== "string" || typeof m.npmVersion !== "string") return null;
+  if (!Array.isArray(m.weights) || !m.weights.every((w) => typeof w === "number")) return null;
+  if (!strings(m.styles) || !strings(m.subsets)) return null;
+  if (typeof m.variants !== "object" || m.variants === null || Array.isArray(m.variants)) return null;
+  return json as FontsourceFamily;
+}
+
+/** A part of a file's name: lowercase letters, digits and dashes. */
+const NAME_PART = /^[a-z0-9-]+$/;
+/** A font file on Fontsource's CDN: `<family>@<version>/<file>.ttf`. */
+const FILE_URL = /^https:\/\/cdn\.jsdelivr\.net\/fontsource\/fonts\/[a-z0-9-]+@[0-9A-Za-z.-]+\/[a-z0-9-]+\.ttf$/;
+
 /** The files to fetch for `meta`: each script's TrueType file at the
  * designs' weights (the nearest the family has), upright and italic, named
- * `<script>-<weight>-<style>.ttf`. A file not on Fontsource's CDN is left
- * out. */
+ * `<script>-<weight>-<style>.ttf`. A file not on Fontsource's CDN, or one
+ * whose script or weight isn't a plain name or number, is left out. */
 export function filesOf(meta: FontsourceFamily): Array<{ url: string; name: string }> {
-  const weights = meta.weights.length === 0 ? [] : [...new Set(WEIGHTS.map((w) =>
-    meta.weights.reduce((best, x) => (Math.abs(x - w) < Math.abs(best - w) ? x : best))
+  const have = meta.weights.filter((w) => Number.isInteger(w) && w >= 1 && w <= 1000);
+  const weights = have.length === 0 ? [] : [...new Set(WEIGHTS.map((w) =>
+    have.reduce((best, x) => (Math.abs(x - w) < Math.abs(best - w) ? x : best))
   ))];
-  const safe = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]/g, "");
   const out: Array<{ url: string; name: string }> = [];
   for (const w of weights) {
     for (const style of ["normal", "italic"]) {
       if (!meta.styles.includes(style)) continue;
       for (const subset of meta.subsets) {
+        if (!NAME_PART.test(subset)) continue;
         const url = meta.variants[String(w)]?.[style]?.[subset]?.url?.ttf;
-        if (typeof url !== "string" || !url.startsWith(FONTSOURCE_FILES)) continue;
-        out.push({ url, name: `${safe(subset)}-${w}-${safe(style)}.ttf` });
+        if (typeof url !== "string" || !FILE_URL.test(url)) continue;
+        out.push({ url, name: `${subset}-${w}-${style}.ttf` });
       }
     }
   }
   return out;
 }
-

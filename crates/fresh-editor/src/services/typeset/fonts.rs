@@ -82,6 +82,10 @@ pub struct Want {
     pub italic: bool,
 }
 
+/// An installed face, its family's name, and the characters it has
+/// (sorted ranges).
+type Coverage = (fontdb::ID, String, Vec<(u32, u32)>);
+
 /// This computer's fonts, and the faces in use.
 pub struct Fonts {
     db: fontdb::Database,
@@ -96,6 +100,11 @@ pub struct Fonts {
     last_resort: Option<fontdb::ID>,
     /// The font files read from Fresh's own folder.
     own_files: HashSet<PathBuf>,
+    /// Each font file's data, read once: the faces of a collection, and a
+    /// variable face at each weight, share it.
+    file_data: HashMap<PathBuf, Arc<Vec<u8>>>,
+    /// The installed faces' characters (`coverage`), once read.
+    coverage: Option<Vec<Coverage>>,
 }
 
 /// The fonts, shared by every call (listed on first use).
@@ -136,23 +145,42 @@ impl Fonts {
             fallback_for: HashMap::new(),
             last_resort,
             own_files: HashSet::new(),
+            file_data: HashMap::new(),
+            coverage: None,
         }
     }
 
     /// Reads the font files in `dir` (Fresh's own folder, and the folders
-    /// in it) that aren't read yet. A family found anew can change what a
-    /// style is set in, so what was worked out before is forgotten; the
-    /// faces in use keep their indices.
+    /// in it) that aren't read yet, and forgets those that are gone. A
+    /// family found or gone can change what a style is set in, so what was
+    /// worked out before is forgotten; the faces in use keep their indices.
     pub fn use_dir(&mut self, dir: &Path) {
         let mut found = Vec::new();
         font_files(dir, &mut found, 0);
-        let mut added = false;
-        for path in found {
-            if self.own_files.insert(path.clone()) {
-                added |= self.db.load_font_file(&path).is_ok();
+        let found: HashSet<PathBuf> = found.into_iter().collect();
+        let gone: Vec<PathBuf> = self.own_files.difference(&found).cloned().collect();
+        let mut changed = !gone.is_empty();
+        for path in &gone {
+            self.own_files.remove(path);
+            self.file_data.remove(path);
+            let ids: Vec<_> = self
+                .db
+                .faces()
+                .filter(|f| source_path(&f.source) == Some(path.as_path()))
+                .map(|f| f.id)
+                .collect();
+            for id in ids {
+                self.db.remove_face(id);
             }
         }
-        if added {
+        let mut new: Vec<&PathBuf> = found.difference(&self.own_files).collect();
+        new.sort();
+        for path in new.into_iter().cloned().collect::<Vec<_>>() {
+            changed |= self.db.load_font_file(&path).is_ok();
+            self.own_files.insert(path);
+        }
+        if changed {
+            self.coverage = None;
             self.chains.clear();
             self.fallback_for.clear();
         }
@@ -220,9 +248,23 @@ impl Fonts {
         if let Some(&i) = self.by_key.get(&key) {
             return Some(i);
         }
-        let (data, index) = self
+        let path = self
             .db
-            .with_face_data(id, |data, index| (data.to_vec(), index))?;
+            .face(id)
+            .and_then(|f| source_path(&f.source))
+            .map(Path::to_path_buf);
+        let (data, index) = match path.as_ref().and_then(|p| self.file_data.get(p)) {
+            Some(data) => (data.clone(), self.db.face(id)?.index),
+            None => {
+                let (data, index) = self
+                    .db
+                    .with_face_data(id, |data, index| (Arc::new(data.to_vec()), index))?;
+                if let Some(p) = path {
+                    self.file_data.insert(p, data.clone());
+                }
+                (data, index)
+            }
+        };
         let monospace = self.db.face(id).is_some_and(|f| f.monospaced);
         let post_script = self
             .db
@@ -233,7 +275,7 @@ impl Fonts {
             .map(|c| vec![(ttf_parser::Tag::from_bytes(b"wght"), c)])
             .unwrap_or_default();
         let mut face = Face {
-            data: Arc::new(data),
+            data,
             index,
             coords,
             info: Default::default(),
@@ -387,40 +429,73 @@ impl Fonts {
         }
         // Every installed face, upright ones first; then that family at the
         // weight and slant asked for.
-        let mut ids: Vec<(bool, fontdb::ID, String)> = self
-            .db
-            .faces()
-            .map(|f| {
-                (
-                    f.style != fontdb::Style::Normal,
-                    f.id,
-                    f.families
-                        .first()
-                        .map(|(n, _)| n.clone())
-                        .unwrap_or_default(),
-                )
+        let cp = u32::from(c);
+        let hit = self
+            .coverage()
+            .iter()
+            .find(|(_, _, ranges)| {
+                let k = ranges.partition_point(|&(_, hi)| hi < cp);
+                ranges.get(k).is_some_and(|&(lo, _)| lo <= cp)
             })
-            .collect();
-        ids.sort_by_key(|(slanted, _, _)| *slanted);
-        let hit = ids.into_iter().find(|(_, id, _)| {
-            self.db
-                .with_face_data(*id, |data, index| {
-                    ttf_parser::Face::parse(data, index).is_ok_and(|f| {
-                        f.glyph_index(c).is_some()
-                            && [b"glyf", b"CFF ", b"CFF2"].iter().any(|t| {
-                                f.raw_face().table(ttf_parser::Tag::from_bytes(t)).is_some()
-                            })
-                    })
-                })
-                .unwrap_or(false)
-        })?;
-        let id = self.query(&hit.2, weight, italic).unwrap_or(hit.1);
+            .map(|(id, family, _)| (*id, family.clone()))?;
+        let (found, family) = hit;
+        let id = self.query(&family, weight, italic).unwrap_or(found);
         let f = self
             .load(id, weight)
             .filter(|&f| self.covers(f, c))
-            .or_else(|| self.load(hit.1, weight))?;
+            .or_else(|| self.load(found, weight))?;
         self.fallbacks.insert(0, f);
         Some(f)
+    }
+
+    /// Every installed face that has outlines, upright ones first, with
+    /// the characters it has (sorted ranges): read once, when a character
+    /// none of the named faces has is first set, so that each such
+    /// character after it is a lookup, not a read of every font.
+    fn coverage(&mut self) -> &[Coverage] {
+        if self.coverage.is_none() {
+            let mut ids: Vec<(bool, fontdb::ID, String)> = self
+                .db
+                .faces()
+                .map(|f| {
+                    let family = f.families.first().map(|(n, _)| n.clone());
+                    (
+                        f.style != fontdb::Style::Normal,
+                        f.id,
+                        family.unwrap_or_default(),
+                    )
+                })
+                .collect();
+            ids.sort_by_key(|(slanted, _, _)| *slanted);
+            let mut list = Vec::new();
+            for (_, id, family) in ids {
+                let ranges = self.db.with_face_data(id, |data, index| {
+                    let face = ttf_parser::Face::parse(data, index).ok()?;
+                    let outlines = [b"glyf", b"CFF ", b"CFF2"].iter().any(|t| {
+                        face.raw_face()
+                            .table(ttf_parser::Tag::from_bytes(t))
+                            .is_some()
+                    });
+                    if !outlines {
+                        return None;
+                    }
+                    let mut cps = Vec::new();
+                    for table in face.tables().cmap?.subtables {
+                        if table.is_unicode() {
+                            table.codepoints(|c| cps.push(c));
+                        }
+                    }
+                    Some(ranges_of(cps))
+                });
+                if let Some(Some(ranges)) = ranges {
+                    if !ranges.is_empty() {
+                        list.push((id, family, ranges));
+                    }
+                }
+            }
+            self.coverage = Some(list);
+        }
+        self.coverage.as_deref().unwrap_or_default()
     }
 
     /// The fonts in use, by index, as the plugin sees them.
@@ -429,7 +504,30 @@ impl Fonts {
     }
 }
 
-/// The font files under `dir`, a few folders deep, in a stable order.
+/// `cps` as sorted, merged ranges.
+fn ranges_of(mut cps: Vec<u32>) -> Vec<(u32, u32)> {
+    cps.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for c in cps {
+        match out.last_mut() {
+            Some((_, hi)) if c <= hi.saturating_add(1) => *hi = (*hi).max(c),
+            _ => out.push((c, c)),
+        }
+    }
+    out
+}
+
+/// The file a face was read from, if it was.
+fn source_path(source: &fontdb::Source) -> Option<&Path> {
+    match source {
+        fontdb::Source::File(p) | fontdb::Source::SharedFile(p, _) => Some(p),
+        fontdb::Source::Binary(_) => None,
+    }
+}
+
+/// The font files under `dir`, three folders deep. A hidden entry (a name
+/// starting with a dot: a package's copy set aside while it is replaced)
+/// is left out.
 fn font_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -437,6 +535,13 @@ fn font_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
     paths.sort();
     for path in paths {
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('.'))
+        {
+            continue;
+        }
         if path.is_dir() {
             if depth < 3 {
                 font_files(&path, out, depth + 1);
@@ -530,6 +635,43 @@ pub(super) mod tests {
         let faces = fonts.db.len();
         fonts.use_dir(dir.path());
         assert_eq!(fonts.db.len(), faces);
+        // A copy set aside (a hidden folder) is not read.
+        let aside = dir.path().join(".noto-sans-hebrew.replaced-1");
+        std::fs::create_dir(&aside).unwrap();
+        std::fs::write(aside.join("hebrew-400-normal.ttf"), HEBREW).unwrap();
+        fonts.use_dir(dir.path());
+        assert_eq!(fonts.db.len(), faces);
+        // Removed, it is gone from the families, and a style asking for it
+        // is set in another face; the face already in use still draws.
+        std::fs::remove_dir_all(&sub).unwrap();
+        fonts.use_dir(dir.path());
+        assert_eq!(fonts.db.len(), faces - 1);
+        assert!(fonts.families().iter().all(|f| !f.name.contains("Hebrew")));
+        assert_eq!(fonts.chain(&want), before);
+        assert!(fonts.faces[after[0]].parse().is_some());
+    }
+
+    #[test]
+    fn faces_of_one_file_share_its_data() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.ttf"), HEBREW).unwrap();
+        let mut fonts = Fonts::only(&[]);
+        fonts.use_dir(dir.path());
+        let id = fonts
+            .db
+            .faces()
+            .find(|f| source_path(&f.source).is_some())
+            .unwrap()
+            .id;
+        let a = fonts.load(id, 400).unwrap();
+        let b = fonts.load(id, 700).unwrap();
+        // Not a variable face: one face for both weights.
+        assert_eq!(a, b);
+        assert_eq!(fonts.file_data.len(), 1);
+        assert!(Arc::ptr_eq(
+            &fonts.faces[a].data,
+            fonts.file_data.values().next().unwrap()
+        ));
     }
 
     #[test]

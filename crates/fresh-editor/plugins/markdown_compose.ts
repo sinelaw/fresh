@@ -23,7 +23,7 @@ import {
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
 import { fontFamilies, installedFamilies, typesetPdf, typesetPreview } from "./markdown_compose/typeset_export.ts";
-import { downloadFont } from "./markdown_compose/font_download.ts";
+import { canDownloadFonts, downloadFont } from "./markdown_compose/font_download.ts";
 import { fontsToOffer, scriptsOf } from "./markdown_compose/font_offer.ts";
 import {
   type ExportOptions, type PreviewRoom, openExportDialog, registerExportDialog, showExportFonts, showExportPreview,
@@ -8048,7 +8048,8 @@ async function terminalText(bufferId: number): Promise<string> {
   const screen = (await editor.getTerminalScreens()).find((t) => t.bufferId === bufferId);
   const rows = screen?.lines ?? [];
   while (rows.length > 0 && rows[rows.length - 1].trim() === "") rows.pop();
-  const lines = ((screen?.file ? editor.readFile(screen.file) : null) ?? "").split("\n");
+  const file = screen?.file ? await editor.readFile(screen.file) : null;
+  const lines = (file ?? "").split("\n");
   const blank = (l: string) => ansiListing(l).source.trim() === "";
   while (lines.length > 0 && blank(lines[lines.length - 1])) lines.pop();
   // The file can end with the screen already, in its colors (scroll-back
@@ -8107,7 +8108,7 @@ async function offerFonts(pv: ExportPreview, page: PageOptions, current: () => b
   if (!current()) return;
   showExportFonts(wanted.length === 0 ? null : {
     families: wanted.map((w) => w.family),
-    download: async (progress) => {
+    download: !canDownloadFonts() ? null : async (progress) => {
       for (const w of wanted) {
         const failed = await downloadFont(w, (done, total) => {
           progress(editor.t("export.fonts_downloading", { family: w.family, done: String(done), total: String(total) }));

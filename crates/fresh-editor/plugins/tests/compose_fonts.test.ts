@@ -2,7 +2,7 @@
  * (`markdown_compose/font_offer.ts`). */
 import type { PageOptions } from "../markdown_compose/export.ts";
 import {
-  filesOf, FONTSOURCE_FILES, fontsourceId, fontsToOffer, type FontsourceFamily, scriptsOf,
+  familyOf, filesOf, FONTSOURCE_FILES, fontsourceId, fontsToOffer, type FontsourceFamily, scriptsOf,
 } from "../markdown_compose/font_offer.ts";
 
 let failures = 0;
@@ -78,8 +78,15 @@ eq(offered(page("terminal", { code: "Fira Code" }), "x"), ["Fira Code"], "Termin
     ["latin-400-normal.ttf", "hebrew-400-normal.ttf", "latin-400-italic.ttf", "latin-500-normal.ttf"],
     "each script, weight and slant there is; 600 as 500, 800 as 700; a file off the CDN left out");
   eq(filesOf({ ...meta, styles: ["normal"] }).some((f) => f.name.includes("italic")), false, "no italics when the family has none");
-  eq(filesOf({ ...meta, subsets: ["../etc"], variants: { "400": { normal: { "../etc": url(400, "normal", "latin") } } } })
-    .map((f) => f.name), ["etc-400-normal.ttf"], "a name from the answer can't leave the folder");
+  eq(filesOf({ ...meta, subsets: ["../etc"], variants: { "400": { normal: { "../etc": url(400, "normal", "latin") } } } }),
+    [], "a script that isn't a plain name: left out");
+  eq(filesOf({ ...meta, weights: ["1/../../x" as unknown as number] }), [], "a weight that isn't a number: nothing");
+  const dots = { url: { ttf: `${FONTSOURCE_FILES}../../npm/evil@1/latin-400-normal.ttf` } };
+  eq(filesOf({ ...meta, variants: { "400": { normal: { latin: dots } } } }), [], "a URL that climbs out of the fonts: left out");
+  eq(familyOf(meta) !== null, true, "an answer with every part: taken");
+  eq(familyOf(null), null, "no answer: none");
+  eq(familyOf({ license: "OFL-1.1" }), null, "an answer without its files: none");
+  eq(familyOf({ ...meta, weights: "400" }), null, "weights not a list: none");
 }
 
 if (failures > 0) {

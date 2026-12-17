@@ -53,8 +53,8 @@ export function prepareTable(b: { align: Align[]; head: Inline[][]; rows: Inline
     const padH = 0.9 * size;
     const padV = 0.35 * size;
     const all = [head, ...rows];
-    const want = Array.from({ length: n }, (_, k) => Math.max(...all.map((r) => widths(env.m, r[k]).natural)) + 2 * padH);
-    const least = Array.from({ length: n }, (_, k) => Math.max(...all.map((r) => widths(env.m, r[k]).least)) + 2 * padH);
+    const want = Array.from({ length: n }, (_, k) => all.reduce((most, r) => Math.max(most, widths(env.m, r[k]).natural), -Infinity) + 2 * padH);
+    const least = Array.from({ length: n }, (_, k) => all.reduce((most, r) => Math.max(most, widths(env.m, r[k]).least), -Infinity) + 2 * padH);
     const cols = columnWidths(want, least, inner, t.align === "full");
     const tableW = cols.reduce((s, w) => s + w, 0);
     const rtl = env.dir === "rtl";

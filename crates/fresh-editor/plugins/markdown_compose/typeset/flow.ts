@@ -84,7 +84,7 @@ export function flow(lines: FlowLine[], f: Frame): Flowed {
       const extra = b.before ? before : 0;
       items.push({ t: "rect", x: x + b.x, y: top - extra, w: b.w, h: ln.h + extra, color: b.color });
     }
-    items.push(...moved(ln.items, x, top));
+    for (const one of moved(ln.items, x, top)) items.push(one);
     if (ln.outline) outline.push({ title: ln.outline.title, level: ln.outline.level, page: pages.length - 1, y: top });
   };
   const spans = f.columns > 1;
@@ -140,7 +140,7 @@ export function flow(lines: FlowLine[], f: Frame): Flowed {
         cy += lines[idx].h;
       });
     });
-    const tallest = Math.max(0, ...res.heights);
+    const tallest = res.heights.reduce((a, b) => Math.max(a, b), 0);
     if (f.rule && res.cols.filter((c) => c.length > 0).length > 1) {
       for (let c = 1; c < res.cols.length; c++) {
         if (res.cols[c].length === 0) continue;

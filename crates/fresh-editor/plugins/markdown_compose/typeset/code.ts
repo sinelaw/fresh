@@ -113,7 +113,7 @@ function prepareTextDrawing(text: string, label: string, doc: Doc, ctx: Ctx): Pr
   const ids = rowParas(doc, rows, look);
   return (env, box) => {
     const inner = env.inner(box, env.col);
-    const widest = Math.max(1, ...ids.map((id) => widths(env.m, id).natural));
+    const widest = ids.reduce((most, id) => Math.max(most, widths(env.m, id).natural), 1);
     const scale = Math.min(1, inner / widest);
     const first = ids.find((id) => env.m.para(id).p.segments.length > 0) ?? ids[0];
     const primary = env.primary(first);
@@ -165,7 +165,7 @@ function prepareSource(source: string, lang: string, doc: Doc, ctx: Ctx): Prep {
       if (set.length === 0) set = [EMPTY_LINE];
       const fl = textLines(set, { size: cs, leading: spec.code.leading, x: () => x, primary });
       fl.forEach((_, i) => starts.push(i === 0));
-      lines.push(...fl);
+      for (const one of fl) lines.push(one);
     }
     padTop(lines[0], padV);
     lines[lines.length - 1].h += padV;
@@ -242,7 +242,7 @@ export function prepareListing(b: Listing, doc: Doc, _ctx: Ctx): Prep {
         const num = env.number(numbers, String(n + 1));
         drawLine(num, env.left(box) + gutter - 2 * ch - num.width, fl[0].base ?? size, fl[0].items);
       }
-      lines.push(...fl);
+      for (const one of fl) lines.push(one);
     });
     return { lines, before: 0, after: 0 };
   };
