@@ -276,12 +276,13 @@ A picture's pixels are drawn one for one at your terminal's cell size, so a draw
 
 ## Exporting
 
-**Markdown: Export…** (command palette) writes the document as an HTML page or a PDF. Its dialog has the options on the left and, on the right, a picture of the page as it will come out. The picture is drawn with kitty graphics, sixel or half blocks, whichever your terminal shows, and is drawn again as you change the options.
+**Markdown: Export…** (command palette, or **File → Export...**) writes the document as an HTML page or a PDF, or prints it. Its dialog has the options on the left and, on the right, a picture of the page as it will come out. The picture is drawn with kitty graphics, sixel or half blocks, whichever your terminal shows, and is drawn again as you change the options.
 
 | Option | What it does |
 |---|---|
-| Format | **HTML** writes one page, its styles and pictures inside it. **PDF** prints that page (see below). |
+| Format | **HTML** writes one page, its styles and pictures inside it. **PDF** prints that page (see below). **Printer** sends that PDF to a printer (see [Printing](#printing)). |
 | Save to | The file to write. It starts as the document's own name with the format's extension. |
+| Printer, Copies | For **Printer**: the printer (suggested from the printers this computer has; empty for the default one), and how many copies. |
 | Style | Four typeset designs, or the terminal's layout (see [Export styles](#export-styles)). |
 | Text font, Code font (Font) | A font family installed on this computer (suggested as you type), or the style's own when left empty. The Terminal style uses one font. |
 | Size (px) | The text's size. |
@@ -291,6 +292,12 @@ A picture's pixels are drawn one for one at your terminal's cell size, so a draw
 | Open the file when done | Opens the export in the program your system opens it with. |
 
 Your choices are kept for the next export.
+
+A file that isn't Markdown (a program's source, a log, a text file) is exported too: as a listing, its text as written under the file's name.
+
+### Printing
+
+**Print…** (command palette, or **File → Print...**) opens the same dialog with **Printer** chosen. The page is made exactly as for a PDF export, in the chosen style, with its pictures drawn. That PDF is then sent to the printer by CUPS's `lp`, or else by `lpr` (Linux, the BSDs and macOS). Where neither is installed (Windows), export a PDF and print it from a PDF viewer. A document on another computer (a remote session) can't be printed here: export it to HTML instead.
 
 ### Export styles
 
