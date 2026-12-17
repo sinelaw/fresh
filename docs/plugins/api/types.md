@@ -7179,6 +7179,10 @@ type WidgetSpec = {
   */
   rows: number;
   key?: string | null;
+  /**
+  * A Tab stop (with a `key`). Defaults to false.
+  */
+  focusable?: boolean;
 } | {
   "kind": "label";
   text: string;

@@ -557,6 +557,10 @@ fn bar_ink() -> String {
     pair("ui.scrollbar_thumb_fg", "ui.scrollbar_track_fg")
 }
 
+/// The colour of the bar down a focused picture's side
+/// (`WidgetSpec::Image`): the accent the dialogs' keys and checks wear.
+const IMAGE_FOCUS_BAR: &str = crate::widgets::render::KEY_HELP_KEY_FG;
+
 /// Whether every node of this spec is a variant this module describes.
 ///
 /// A panel is described or painted, never half of each — a `Row` of migrated
@@ -4557,19 +4561,45 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
         // focus-marker gutter opens every row two columns in, so the
         // picture's leaf does too: placed at the column's edge, it started
         // left of the heading above it, under the column beside it.
-        WidgetSpec::Image { handle, rows, .. } => {
+        //
+        // **Focused, a bar runs down its gutter.** The `▸` marker a control
+        // has on its row would mark one row of a picture, which a window
+        // can scroll away; a bar down the picture's side shows on every row
+        // that shows. Without a gutter it runs down the picture's first
+        // column.
+        WidgetSpec::Image {
+            handle, rows, key, ..
+        } => {
             let h = Sizing::Cells((*rows).min(u16::MAX as u32) as u16);
             let leaf = fresh_ui::host(super::frame::image_host_id(*handle)).h(h);
-            match cx.marker_gutter {
-                true => {
+            let focused = cx.is_focused(key.as_deref())
+                && crate::widgets::kinds::focusable_key(spec).is_some();
+            // A filled column, not a glyph: a block glyph leaves a gap
+            // between rows in a terminal whose lines are spaced.
+            let bar = || {
+                row().w(Sizing::Cells(1)).h(h).theme(
+                    cx.surface
+                        .clone()
+                        .with_bg(Paint::key(IMAGE_FOCUS_BAR))
+                        .to_string(),
+                )
+            };
+            match (cx.marker_gutter, focused) {
+                (true, _) => {
                     let gutter = crate::primitives::display_width::str_width(
                         crate::widgets::render::focus_gutter_prefix(false, true),
                     ) as u16;
-                    row()
-                        .h(h)
-                        .children([row().w(Sizing::Cells(gutter)).h(h), leaf.w(Sizing::Flex(1))])
+                    let side = match focused {
+                        true => row()
+                            .w(Sizing::Cells(gutter))
+                            .h(h)
+                            .children([bar(), row().w(Sizing::Flex(1)).h(h)]),
+                        false => row().w(Sizing::Cells(gutter)).h(h),
+                    };
+                    row().h(h).children([side, leaf.w(Sizing::Flex(1))])
                 }
-                false => leaf,
+                (false, true) => row().h(h).children([bar(), leaf.w(Sizing::Flex(1))]),
+                (false, false) => leaf,
             }
         }
         // **Unreachable, and the attribute is the proof**: the arms above are
@@ -6972,6 +7002,7 @@ pub(crate) mod tests {
             handle: 7,
             rows: 4,
             key: None,
+            focusable: false,
         };
         let mut ui: Ui<UiMsg> = Ui::new();
         ui.frame(node(&picture, WIDTH, &cx()), Size::new(WIDTH, 24));

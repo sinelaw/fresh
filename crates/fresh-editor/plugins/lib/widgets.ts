@@ -1124,9 +1124,15 @@ export function windowEmbed(options: {
  * names no picture (released, or `0` while one is made) leaves them blank,
  * so the space can be laid out before the picture is ready. Load the
  * picture at most as large as the room it gets.
+ *
+ * With a `key` and `focusable`, Tab stops on it and a bar beside it marks
+ * it focused; in a `scroll` window the arrows, Page Up/Down and Home/End
+ * then scroll the window over it (a picture taller than its window).
  */
-export function image(handle: number, rows: number, options: { key?: string } = {}): WidgetSpec {
-  return { kind: "image", handle, rows, key: options.key };
+export function image(
+  handle: number, rows: number, options: { key?: string; focusable?: boolean } = {},
+): WidgetSpec {
+  return { kind: "image", handle, rows, key: options.key, ...(options.focusable ? { focusable: true } : {}) };
 }
 
 /** Group a single child widget inside a rounded, thin border

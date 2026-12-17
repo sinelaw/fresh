@@ -317,9 +317,11 @@ function section(title: string): WidgetSpec {
 function previewSpec(s: State): WidgetSpec {
   const p = s.preview;
   // The page as wide as the column, cut at the bottom of the room: the
-  // rest scrolls into view.
+  // rest scrolls into view, with the wheel or, once Tab has focused the
+  // page, the arrow and page keys.
   if ("handle" in p) {
-    return col(section(t("export.preview")), scroll([image(p.handle, p.rows)], { key: "export-preview" }));
+    const page = image(p.handle, p.rows, { key: "export-preview-page", focusable: true });
+    return col(section(t("export.preview")), scroll([page], { key: "export-preview" }));
   }
   // While there is no picture, why; and blank rows under it, so the dialog
   // keeps its shape while the page is drawn.

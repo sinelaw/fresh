@@ -3947,7 +3947,12 @@ pub enum WidgetSpec {
     /// its top, centred across the width the parent gives it, and cropped
     /// to the rectangle. A handle that names no picture (released, or not
     /// loaded yet) leaves the rectangle blank, so a plugin can lay out the
-    /// space before its picture is ready. Not focusable, never a hit.
+    /// space before its picture is ready. Never a hit.
+    ///
+    /// With a `key` and `focusable`, Tab stops on it: a bar beside it marks
+    /// it focused, and in a `Scroll` window the arrows, Page Up/Down and
+    /// Home/End scroll that window over it (a picture taller than its
+    /// window, read by moving down it).
     Image {
         /// The picture's handle.
         #[ts(type = "number")]
@@ -3956,6 +3961,9 @@ pub enum WidgetSpec {
         rows: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
+        /// A Tab stop (with a `key`). Defaults to false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        focusable: bool,
     },
     /// One row of static text — the hint under a field, a status line,
     /// a read-only summary. Not focusable, never a hit. `style` colours

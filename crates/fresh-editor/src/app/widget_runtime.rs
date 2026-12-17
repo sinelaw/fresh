@@ -1334,6 +1334,16 @@ impl super::panel_host::PanelHost for Editor {
     fn flash_scrollbar(&mut self, panel_key: &crate::widgets::PanelKey) {
         self.flash_dock_scrollbar(panel_key);
     }
+    fn scroll_window_anchor(
+        &self,
+        panel_key: &crate::widgets::PanelKey,
+        window: &str,
+    ) -> std::rc::Rc<fresh_ui::behavior::anchor::Anchor> {
+        self.projections_for(panel_key)
+            .scroll_window(window)
+            .anchor
+            .clone()
+    }
     /// On a `focusFollowsCursor` page the caret is half of what focus is,
     /// so it comes along — re-entrantly, at most once: see
     /// `PanelHost::set_panel_focus_and_notify`. `seat_focus_depth` makes

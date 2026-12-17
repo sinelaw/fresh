@@ -34,6 +34,23 @@ fn find_scrollable_widget_key(spec: &fresh_core::api::WidgetSpec) -> Option<Stri
     }
     spec.children().find_map(find_scrollable_widget_key)
 }
+/// The key of the innermost `Scroll` window in `spec` that holds the widget
+/// keyed `key` (`inside`: the window around `spec`, if any).
+fn scroll_holding<'s>(
+    spec: &'s fresh_core::api::WidgetSpec,
+    key: &str,
+    inside: Option<&'s str>,
+) -> Option<&'s str> {
+    if spec.key() == Some(key) {
+        return inside;
+    }
+    let here = match spec {
+        fresh_core::api::WidgetSpec::Scroll { key: Some(k), .. } => Some(k.as_str()),
+        _ => inside,
+    };
+    spec.children().find_map(|c| scroll_holding(c, key, here))
+}
+
 /// The widget focused in `ui`'s focus tree, by its widget key; `None` when
 /// nothing a widget owns has focus.
 pub(crate) fn focused_widget_key(ui: &fresh_ui::Ui<UiMsg>) -> Option<String> {
@@ -188,6 +205,12 @@ pub(crate) trait PanelHost {
     fn copy_to_clipboard(&mut self, text: String);
     /// A keyboard move asked the panel's overlay scrollbar to show.
     fn flash_scrollbar(&mut self, panel_key: &PanelKey);
+    /// The handle on the window of the panel's `Scroll` keyed `window`.
+    fn scroll_window_anchor(
+        &self,
+        panel_key: &PanelKey,
+        window: &str,
+    ) -> std::rc::Rc<fresh_ui::behavior::anchor::Anchor>;
 
     /// A host-driven focus move landed on `new_key`, after the plugin was
     /// told: whatever of the host's follows focus follows it now.
@@ -622,6 +645,54 @@ pub(crate) trait PanelHost {
     /// give a key handler with no width something to count rows in. The
     /// rows are layout's now, so the handler that has the tree does the
     /// counting, and the document's state holds the document.
+    /// **A focused picture's keys move the window it is in.** A picture
+    /// taller than its `Scroll` window (a page in a preview) is read by
+    /// scrolling: the arrows move a row, Page Up/Down a window's height, and
+    /// Home/End to either end. The window is the host's (`Projections`), so
+    /// the kind can't; Tab and every other key go on as for any control.
+    fn picture_scroll_key(
+        &mut self,
+        panel_key: &crate::widgets::PanelKey,
+        widget: &fresh_core::api::WidgetSpec,
+        widget_key: &str,
+        key: &crate::input::keybindings::KeySeq,
+    ) -> bool {
+        use crossterm::event::KeyCode;
+        if !matches!(
+            widget,
+            fresh_core::api::WidgetSpec::Image {
+                focusable: true,
+                ..
+            }
+        ) {
+            return false;
+        }
+        let Some(press) = key.single().filter(|k| k.mods().is_empty()) else {
+            return false;
+        };
+        let Some(window) = self
+            .widget_registry()
+            .get(panel_key)
+            .and_then(|p| scroll_holding(&p.spec, widget_key, None).map(str::to_string))
+        else {
+            return false;
+        };
+        let anchor = self.scroll_window_anchor(panel_key, &window);
+        // Far past either end: the window clamps to its content.
+        const ALL: i32 = i32::MAX / 4;
+        match press.code() {
+            KeyCode::Up => anchor.scroll_by(-1),
+            KeyCode::Down => anchor.scroll_by(1),
+            KeyCode::PageUp => anchor.scroll_by_pages(-1),
+            KeyCode::PageDown => anchor.scroll_by_pages(1),
+            KeyCode::Home => anchor.scroll_by(-ALL),
+            KeyCode::End => anchor.scroll_by(ALL),
+            _ => return false,
+        }
+        self.rerender_widget_panel(panel_key);
+        true
+    }
+
     fn prose_vertical_key(
         &mut self,
         panel_key: &crate::widgets::PanelKey,
@@ -744,6 +815,9 @@ pub(crate) trait PanelHost {
                 // kind a byte. Everything else on that surface stays the
                 // kind's and stays logical.
                 if self.prose_vertical_key(panel_key, &widget, &focus_key, key) {
+                    return KeyDisposition::Consumed;
+                }
+                if self.picture_scroll_key(panel_key, &widget, &focus_key, key) {
                     return KeyDisposition::Consumed;
                 }
                 let mut fx = crate::widgets::kinds::KeyFx::default();
