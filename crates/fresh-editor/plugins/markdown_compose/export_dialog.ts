@@ -23,17 +23,17 @@ import {
 const editor = getEditor();
 
 export type ExportFormat = "html" | "pdf";
-export type ExportStyle = "book" | "article" | "modern" | "terminal";
+export type ExportStyle = "book" | "article" | "modern" | "magazine" | "terminal";
 
 /** The styles, in the order the dialog offers them. */
-const STYLES: ExportStyle[] = ["book", "article", "modern", "terminal"];
+const STYLES: ExportStyle[] = ["book", "article", "modern", "magazine", "terminal"];
 
 /** What an export makes, and how. */
 export type ExportOptions = {
   format: ExportFormat;
   /** The file to write. */
   path: string;
-  /** A typeset page in one of the designs (book, article, modern:
+  /** A typeset page in one of the designs (book, article, modern, magazine:
    * `page_designs.ts`); "terminal": the compose view's
    * page, one monospace face at one size. */
   style: ExportStyle;

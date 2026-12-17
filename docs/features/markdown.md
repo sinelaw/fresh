@@ -282,7 +282,7 @@ A picture's pixels are drawn one for one at your terminal's cell size, so a draw
 |---|---|
 | Format | **HTML** writes one page, its styles and pictures inside it. **PDF** prints that page (see below). |
 | Save to | The file to write. It starts as the document's own name with the format's extension. |
-| Style | Three typeset designs, or the terminal's layout (see [Export styles](#export-styles)). |
+| Style | Four typeset designs, or the terminal's layout (see [Export styles](#export-styles)). |
 | Text font, Code font (Font) | A font family installed on this computer (suggested as you type), or the style's own when left empty. The Terminal style uses one font. |
 | Size (px) | The text's size. |
 | Colors | **Light page**: dark ink on white. **Editor theme**: the theme's text and background colours, and its heading colours. |
@@ -299,6 +299,7 @@ Your choices are kept for the next export.
 | **Book** | An old-style serif (EB Garamond, else Palatino or a font like it), justified and hyphenated, with paragraphs indented rather than spaced. Headings are in small capitals, a drop capital follows each chapter heading, quotations are in italic, and the title is at the top of each printed page after the first. |
 | **Article** | The look of a LaTeX article: Latin Modern (Computer Modern), justified, with bold headings and tables ruled at the top and bottom only. |
 | **Modern** | A sans serif (Inter, else the system's), ragged right, with bold, tight headings marked by an accent bar, and shaded code blocks labelled with their language. |
+| **Magazine** | Two justified columns under a thin rule, a heavy grotesque for the headline and for each top-level section's head across both columns, a lead paragraph opened by a drop capital, and quotations set as pull quotes. |
 | **Terminal** | The page as compose mode shows it: one monospace font at one size, at the compose width, with code blocks and tables framed in box-drawing lines. A page too wide for the printed page is printed smaller, to fit. |
 
 The typeset styles share one stylesheet for the page's structure: spacing, lists, tables, pictures, page breaks and page numbers. Each adds only its type. A style uses the first of its fonts that is installed. A text font you choose replaces the style's font, headings included.
@@ -312,10 +313,19 @@ subtitle: On drawing music and mathematics in plain text
 author: A. Writer        # or a list: [A. Writer, B. Writer]
 date: December 2026
 lang: en
+dir: ltr                 # or rtl; usually left out
 ---
 ```
 
 `title` names the page; without it, the document's file name does. `lang` is the language the browser hyphenates by, and it is the editor's language when not given.
+
+A document in Hebrew, Arabic or another language written right to left is exported as a right-to-left page. The page's direction comes from `dir` in the front matter, or else from `lang`, or else from the letters most of the text is written in; code, links' addresses and formulas are not counted. On a right-to-left page:
+- **Layout:** the page is mirrored. Lists, quotations, drop capitals, columns and page numbers move to the other side.
+- **Mixed text:** a paragraph, heading, list item or table cell written the other way, such as an English paragraph on a Hebrew page, reads its own way.
+- **Code:** it still reads left to right.
+- **Arabic script:** drop capitals and letter spacing are left out, because they would break the joined letters apart.
+- **Language:** without a `lang`, the page is in Hebrew or Arabic, as its letters say. It is in the editor's language instead when that language uses the same script, such as Persian for an Arabic-script page.
+- **Fonts:** each style lists Hebrew and Arabic fonts after its own, such as Noto Serif Hebrew or Frank Ruehl for the serifs, and Noto Sans Hebrew or Rubik for the sans. The first installed one is used.
 
 To change a style, give a CSS file as the `export_css` setting (in Settings under *Plugins → markdown_compose*). A path that isn't absolute is read from the document's folder. The file is added after the style's own rules, so it needs to hold only what it changes:
 

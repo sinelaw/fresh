@@ -973,17 +973,24 @@ export type PageOptions = {
    * Omitted: ink on paper. */
   colors?: { fg: string; bg: string; link: string; headings?: string[] };
   /** A typeset page in one of the designs (`page_designs.ts`: "book",
-   * "article", "modern"; "document" is the article), or "terminal": the
+   * "article", "modern", "magazine"; "document" is the article), or "terminal": the
    * compose view's page — one monospace face at one size, `columns` wide,
    * code and tables framed in box-drawing lines, headings told apart by
    * color. */
-  style?: "document" | "book" | "article" | "modern" | "terminal";
+  style?: "document" | "book" | "article" | "modern" | "magazine" | "terminal";
   fonts?: PageFonts;
   /** The terminal style's width in columns (the compose width). */
   columns?: number;
   /** The document's language (`en`, `de-CH`): what a justified page
    * hyphenates by. */
   lang?: string;
+  /** Which way the page reads: "rtl" for a Hebrew or Arabic document. A
+   * block written the other way (an English paragraph in a Hebrew page)
+   * reads its own way. Omitted: left to right. */
+  dir?: TextDirection;
+  /** The page is in a script whose letters join (Arabic): no drop capital
+   * and no letter spacing, which would break the letters apart. */
+  joined?: boolean;
   /** What the front matter says of the document: a title block. */
   meta?: FrontMatter;
   /** A sheet of the user's own, after the page's. */
@@ -991,7 +998,9 @@ export type PageOptions = {
 };
 
 /** What a document's front matter says of it, as a title block shows it. */
-export type FrontMatter = { title?: string; subtitle?: string; author?: string; date?: string; lang?: string };
+export type FrontMatter = { title?: string; subtitle?: string; author?: string; date?: string; lang?: string; dir?: string };
+
+export type TextDirection = "ltr" | "rtl";
 
 /** The document's front matter (`---` … `---` at the top), read for its
  * title, subtitle, author (a name or a list of them), date and language.
@@ -1018,11 +1027,103 @@ export function frontMatter(text: string): FrontMatter {
   }
   const one = (k: string) => (out[k] && out[k].length > 0 ? out[k].join(", ") : undefined);
   const meta: FrontMatter = {};
-  for (const k of ["title", "subtitle", "author", "date", "lang"] as const) {
+  for (const k of ["title", "subtitle", "author", "date", "lang", "dir"] as const) {
     const v = one(k === "author" && !out.author ? "authors" : k);
     if (v) meta[k] = v;
   }
   return meta;
+}
+
+/** Letters of the scripts written right to left: Hebrew, and Arabic and
+ * the scripts that join their letters as it does (Syriac, Thaana, N'Ko). */
+const HEBREW = /[\u0590-\u05FF\uFB1D-\uFB4F]/gu;
+const JOINED = /[\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u0780-\u07BF\u07C0-\u07FF\u0860-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/gu;
+const LETTER = /\p{L}/gu;
+/** The languages written right to left, by their primary subtag. */
+const RTL_LANGS = new Set(["ar", "arc", "ckb", "dv", "fa", "he", "iw", "ks", "ku", "ps", "sd", "syr", "ug", "ur", "yi"]);
+const JOINED_LANGS = new Set(["ar", "arc", "ckb", "dv", "fa", "ks", "ku", "ps", "sd", "syr", "ug", "ur"]);
+
+/** How many of `s`'s letters are Hebrew, how many join (Arabic), and how
+ * many are written left to right. */
+function letterCounts(s: string): { hebrew: number; joined: number; ltr: number } {
+  const hebrew = (s.match(HEBREW) ?? []).length;
+  const joined = (s.match(JOINED) ?? []).length;
+  return { hebrew, joined, ltr: (s.match(LETTER) ?? []).length - hebrew - joined };
+}
+
+/** The way most of `s`'s letters read, or null when it has none. */
+export function textDirection(s: string): TextDirection | null {
+  const n = letterCounts(s);
+  const rtl = n.hebrew + n.joined;
+  return rtl + n.ltr === 0 ? null : rtl > n.ltr ? "rtl" : "ltr";
+}
+
+/** Which way a document reads, whether its letters join, and its language.
+ * The front matter's `dir`, or its `lang`, says; otherwise most of the
+ * prose's letters do (not its code, links' addresses or formulas). A page
+ * in Hebrew or Arabic is in that language unless `locale` (the editor's)
+ * is another written in the same script; a left-to-right page is not in a
+ * right-to-left `locale`. */
+export function readingOrder(text: string, meta: FrontMatter, locale: string): {
+  dir: TextDirection; joined: boolean; lang: string | undefined;
+} {
+  const primary = (tag: string | undefined) => (tag ?? "").toLowerCase().split(/[-_]/)[0];
+  const prose = text.replace(/\r\n?/g, "\n")
+    .replace(/^---\n[\s\S]*?\n(?:---|\.\.\.)(?:\n|$)/, "")
+    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n {0,3}\1[^\n]*|$)/gm, "")
+    .replace(/`[^`\n]*`/g, "")
+    .replace(/\$\$[\s\S]*?\$\$|\$[^$\n]+\$/g, "")
+    .replace(/\]\([^)\s]*[^)]*\)/g, "]")
+    .replace(/<[^>\n]*>|https?:\/\/\S+/g, "");
+  const n = letterCounts(prose);
+  const asked = (meta.dir ?? "").toLowerCase();
+  const said = primary(meta.lang);
+  const dir: TextDirection = asked === "rtl" || asked === "ltr" ? asked
+    : said !== "" ? (RTL_LANGS.has(said) ? "rtl" : "ltr")
+    : n.hebrew + n.joined > n.ltr ? "rtl" : "ltr";
+  const joined = dir === "rtl" && (said !== "" ? JOINED_LANGS.has(said) : n.joined > n.hebrew);
+  const own = primary(locale);
+  let lang: string | undefined = meta.lang ?? locale;
+  if (!meta.lang) {
+    if (dir === "rtl" && joined && !JOINED_LANGS.has(own)) lang = "ar";
+    else if (dir === "rtl" && !joined && own !== "he" && own !== "iw" && own !== "yi") lang = "he";
+    else if (dir === "ltr" && RTL_LANGS.has(own)) lang = undefined;
+  }
+  return { dir, joined, lang: lang === "" ? undefined : lang };
+}
+
+/** `css` for a right-to-left page: what is on the left goes on the right
+ * and the other way round — properties (`padding-left`), values (`float:
+ * left`), page-margin boxes (`@bottom-right`), and the left and right of a
+ * four-sided `margin` or `padding`. `start` and `end` are left as they are:
+ * they already follow the page's direction. */
+export function mirrorCss(css: string): string {
+  const tokens = (v: string) => {
+    const out: string[] = [];
+    let depth = 0;
+    let cur = "";
+    for (const ch of v.trim()) {
+      if (ch === "(") depth++;
+      if (ch === ")") depth--;
+      if (/\s/.test(ch) && depth === 0) {
+        if (cur !== "") out.push(cur);
+        cur = "";
+      } else cur += ch;
+    }
+    if (cur !== "") out.push(cur);
+    return out;
+  };
+  return css
+    .replace(/\b(left|right)\b/g, (m) => (m === "left" ? "right" : "left"))
+    .replace(/(^|[\s{;])(margin|padding|border-width|border-style|border-color|border-radius)(\s*:\s*)([^;}!]+)/g,
+      (m, before: string, prop: string, colon: string, value: string) => {
+        const t = tokens(value);
+        if (t.length !== 4) return m;
+        // Top right bottom left; a radius's corners: top-left top-right
+        // bottom-right bottom-left.
+        const swapped = prop === "border-radius" ? [t[1], t[0], t[3], t[2]] : [t[0], t[3], t[2], t[1]];
+        return `${before}${prop}${colon}${swapped.join(" ")}${value.endsWith(" ") ? " " : ""}`;
+      });
 }
 
 /** The columns `s` takes in a terminal: two for a wide character. */
@@ -1101,6 +1202,12 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
   const size = fonts.size > 0 ? fonts.size : 16;
   const columns = Math.max(20, opts.columns ?? 80);
   const pic = (d: Extract<Drawing, { kind: "picture" }>, alt: string, cls: string) => pictureTag(d, alt, cls, size);
+  const pageDir: TextDirection = opts.dir ?? "ltr";
+  /** ` dir="…"` for a block that reads the other way from the page. */
+  const dirOf = (text: string): string => {
+    const d = textDirection(text);
+    return d && d !== pageDir ? ` dir="${d}"` : "";
+  };
 
   const inl = (nodes: Inline[]): string => nodes.map((n) => {
     switch (n.t) {
@@ -1156,12 +1263,12 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
     switch (b.t) {
       case "heading": {
         const id = slug(plainText(b.c), used);
-        return `<h${b.level} id="${escapeHtml(id)}">${inl(b.c)}</h${b.level}>`;
+        return `<h${b.level} id="${escapeHtml(id)}"${dirOf(plainText(b.c))}>${inl(b.c)}</h${b.level}>`;
       }
       case "para": {
         // An image on its own: a figure.
         if (b.c.length === 1 && b.c[0].t === "img") return `<p class="figure">${inl(b.c)}</p>`;
-        return tight ? inl(b.c) : `<p>${inl(b.c)}</p>`;
+        return tight ? inl(b.c) : `<p${dirOf(plainText(b.c))}>${inl(b.c)}</p>`;
       }
       case "code": {
         const d = b.lang !== "" ? opts.drawings.get(drawKey(b.lang, b.source, false)) : undefined;
@@ -1199,14 +1306,16 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
             ? `<span class="box">${it.task ? "[x]" : "[ ]"}</span> `
             : `<input type="checkbox" disabled${it.task ? " checked" : ""}> `;
           const body = it.c.map((x) => block(x, b.tight, cols - indent)).join("\n");
-          return `<li${it.task !== null ? ` class="task"` : ""}>${box}${body}</li>`;
+          const first = it.c[0];
+          const dir = first && (first.t === "para" || first.t === "heading") ? dirOf(plainText(first.c)) : "";
+          return `<li${it.task !== null ? ` class="task"` : ""}${dir}>${box}${body}</li>`;
         });
         return `<${tag}${start}${counter}${loose}>\n${items.join("\n")}\n</${tag}>`;
       }
       case "table": {
         if (term) return boxTable(b);
         const cell = (tag: string, c: Inline[], k: number) =>
-          `<${tag}${b.align[k] ? ` style="text-align:${b.align[k]}"` : ""}>${inl(c)}</${tag}>`;
+          `<${tag}${b.align[k] ? ` style="text-align:${b.align[k]}"` : ""}${dirOf(plainText(c))}>${inl(c)}</${tag}>`;
         const head = `<tr>${b.head.map((c, k) => cell("th", c, k)).join("")}</tr>`;
         const rows = b.rows.map((r) => `<tr>${r.map((c, k) => cell("td", c, k)).join("")}</tr>`).join("\n");
         return `<table>\n<thead>\n${head}\n</thead>\n<tbody>\n${rows}\n</tbody>\n</table>`;
@@ -1217,15 +1326,15 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
 
   const meta = opts.meta ?? {};
   const titleBlock = !term && meta.title
-    ? `<header class="title-block">\n<h1 class="title">${escapeHtml(meta.title)}</h1>\n` +
-      (meta.subtitle ? `<p class="subtitle">${escapeHtml(meta.subtitle)}</p>\n` : "") +
-      (meta.author ? `<p class="author">${escapeHtml(meta.author)}</p>\n` : "") +
+    ? `<header class="title-block">\n<h1 class="title"${dirOf(meta.title)}>${escapeHtml(meta.title)}</h1>\n` +
+      (meta.subtitle ? `<p class="subtitle"${dirOf(meta.subtitle)}>${escapeHtml(meta.subtitle)}</p>\n` : "") +
+      (meta.author ? `<p class="author"${dirOf(meta.author)}>${escapeHtml(meta.author)}</p>\n` : "") +
       (meta.date ? `<p class="date">${escapeHtml(meta.date)}</p>\n` : "") + "</header>\n"
     : "";
   const body = titleBlock + blocks.map((b) => block(b, false, columns)).join("\n");
   const lang = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/.test(opts.lang ?? "") ? opts.lang!.replace(/_/g, "-") : "";
   return `<!DOCTYPE html>
-<html${lang ? ` lang="${lang}"` : ""}>
+<html${lang ? ` lang="${lang}"` : ""}${pageDir === "rtl" ? ` dir="rtl"` : ""}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1249,7 +1358,7 @@ const CODE_FONTS = `ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "D
 
 /** The design a page is set in, by its style's name. */
 function designName(style: PageOptions["style"]): string {
-  return style === "book" || style === "modern" ? style : "article";
+  return style === "book" || style === "modern" || style === "magazine" ? style : "article";
 }
 
 /** `s` as a CSS string. */
@@ -1316,7 +1425,8 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
     h1: headings[0], h2: headings[1], h3: headings[2], h4: headings[3], h5: headings[4], h6: headings[5],
   };
   const dark = (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) / 255 < 0.5;
-  const sheet = PAGE_CSS + "\n" + (term ? TERMINAL_CSS : `${BASE_CSS}\n${design.css}`);
+  const ours = PAGE_CSS + "\n" + (term ? TERMINAL_CSS : `${BASE_CSS}\n${design.css}`) + (opts.joined ? `\n${JOINED_CSS}` : "");
+  const sheet = opts.dir === "rtl" ? mirrorCss(ours) : ours;
   // The user's sheet is theirs: their variables are left to the browser.
   const own = opts.extraCss ? `\n/* export_css */\n${opts.extraCss.replace(/<\/style/gi, "<\\/style")}` : "";
   return `:root { color-scheme: ${dark ? "dark" : "light"}; }\n` +
@@ -1329,12 +1439,22 @@ body { margin: 0; background: var(--bg); color: var(--fg); font-size: var(--size
 a { color: var(--link); text-decoration: none; } a:hover { text-decoration: underline; }
 img { max-width: 100%; height: auto; }
 img.math { vertical-align: middle; }
+/* Code reads left to right on any page, kept apart from the text around it. */
+code, pre, kbd, samp { direction: ltr; unicode-bidi: isolate; }
 @page { margin: 18mm 16mm; }
 @media print {
   main { max-width: none; padding: 0; }
   pre, figure, table, img, .math.display, blockquote { break-inside: avoid; }
   h1, h2, h3, h4, h5, h6 { break-after: avoid; }
 }`;
+
+/** A page in a script whose letters join (Arabic): a drop capital, a
+ * small-capital first line or spaced letters would break a word's letters
+ * apart, so a design's are undone. */
+const JOINED_CSS = `*::first-letter { float: none !important; font: inherit !important; color: inherit !important;
+  padding: 0 !important; margin: 0 !important; }
+*::first-line { font-variant: normal !important; letter-spacing: normal !important; }
+* { letter-spacing: normal !important; }`;
 
 /** The compose view's page: one monospace face at one size, a row a line,
  * a blank row between blocks, and the compose width. */
