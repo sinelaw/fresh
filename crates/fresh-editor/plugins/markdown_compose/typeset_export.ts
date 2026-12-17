@@ -39,7 +39,7 @@ export async function pageFonts(blocks: Block[], opts: PageOptions): Promise<Emb
       return res;
     });
     // The fonts are on this computer, wherever the document is.
-    return await embedFonts(used, (path) => editor.readFileBase64(editor.localPath(path)));
+    return await embedFonts(used, async (path) => await editor.readFileBase64(editor.localPath(path)));
   } catch (e) {
     editor.debug(`markdown_compose: export: no fonts for the page: ${reason(e)}`);
     return null;
