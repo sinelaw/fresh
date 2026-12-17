@@ -1063,10 +1063,17 @@ impl Workspace {
             msg::PluginReplaceFile::OP => {
                 use fresh_core::services::PluginFilesystem;
                 let r: msg::PluginReplaceFile = args(op, m)?;
+                // `data64`: bytes that need not be text.
+                let bytes = match r.data64 {
+                    Some(b) => base64::engine::general_purpose::STANDARD
+                        .decode(b)
+                        .map_err(|e| err(Code::BadRequest, format!("data64: {e}")))?,
+                    None => r.text.into_bytes(),
+                };
                 let p = ws.resolve(&r.path);
                 let change = self.change_to(&p);
                 let fs = crate::services::plugins::bridge::RoutedFilesystem::fixed(ws.fs());
-                let ok = fs.replace_file(&p, r.text.as_bytes());
+                let ok = fs.replace_file(&p, &bytes);
                 if ok {
                     self.files_changed(&[(p, change)]);
                 }

@@ -7170,6 +7170,19 @@ interface EditorAPI {
 	*/
 	replaceFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
 	/**
+	* Replace a file with bytes given as base64 (standard alphabet,
+	* padded), as `replaceFile` does with text: atomically, so a reader
+	* sees the old file or the new one. How a plugin puts a binary file it
+	* made in a directory of its own (`scratchCreate`), a PDF a program
+	* printed, where the user asked for it. Returns false if `base64` is
+	* not base64 or the file cannot be written.
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
+	*/
+	replaceFileBase64(path: string | LocalPath | WindowPath | AuthorityPath, base64: string): boolean;
+	/**
 	* Read directory contents (returns array of {name, is_file, is_dir})
 	* 
 	* Entries are in no particular order. Entry names are relative to the

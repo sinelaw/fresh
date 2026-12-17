@@ -146,12 +146,30 @@ function displayMathOpener(s: string): "$$" | "\\]" | null {
   return null;
 }
 
-/** Whether `line` starts a block that ends a paragraph above it. */
-function interrupts(line: string): boolean {
+/** The closer of the display math the line at `k` opens: `$$` or `\[` at
+ * its start, closed at the end of that line or of one after it before a
+ * blank line. Null for an opener never closed, which is text (`\[TODO\]
+ * write it`, `$$100 a month`): taking it for math would make the rest of
+ * the document one formula. */
+function displayMathAt(lines: string[], k: number): "$$" | "\\]" | null {
+  const t = lines[k].trim();
+  const closer = displayMathOpener(t);
+  if (closer === null) return null;
+  const rest = t.slice(2);
+  if (rest.includes(closer)) return rest.endsWith(closer) && !rest.slice(0, -closer.length).includes(closer) ? closer : null;
+  for (let j = k + 1; j < lines.length && !isBlank(lines[j]); j++) {
+    if (lines[j].trimEnd().endsWith(closer)) return closer;
+  }
+  return null;
+}
+
+/** Whether the line at `k` starts a block that ends a paragraph above it. */
+function interrupts(lines: string[], k: number): boolean {
+  const line = lines[k];
   if (isBlank(line) || indentOf(line) >= 4) return false;
   const s = line.trimStart();
   if (FENCE.test(s) || ATX.test(s) || HR.test(s) || s.startsWith(">")) return true;
-  if (displayMathOpener(s) !== null || htmlBlockStart(s)) return true;
+  if (displayMathAt(lines, k) !== null || htmlBlockStart(s)) return true;
   const mk = listMarker(line);
   // An empty item, or a numbered one not starting at 1, can't interrupt one.
   return mk !== null && mk.content.trim() !== "" && (!mk.ordered || mk.start === 1);
@@ -230,7 +248,7 @@ function parseRawBlocks(input: string[], refs: Map<string, LinkRef>): RawBlock[]
     }
 
     // Display math: `$$ … $$` or `\[ … \]`, on one line or several.
-    const opener = displayMathOpener(s);
+    const opener = displayMathAt(lines, i);
     if (opener !== null) {
       const closer = opener;
       const t = s.trimEnd();
@@ -288,7 +306,7 @@ function parseRawBlocks(input: string[], refs: Map<string, LinkRef>): RawBlock[]
         if (indentOf(l) < 4 && ls.startsWith(">")) {
           inner.push(ls.slice(1).startsWith(" ") ? ls.slice(2) : ls.slice(1));
           i++;
-        } else if (!isBlank(l) && inner.length > 0 && !isBlank(inner[inner.length - 1]) && !interrupts(l)) {
+        } else if (!isBlank(l) && inner.length > 0 && !isBlank(inner[inner.length - 1]) && !interrupts(lines, i)) {
           inner.push(l);
           i++;
         } else {
@@ -317,7 +335,7 @@ function parseRawBlocks(input: string[], refs: Map<string, LinkRef>): RawBlock[]
           } else if (indentOf(l) >= mk.width) {
             body.push(dedent(l, mk.width));
             i++;
-          } else if (!isBlank(body[body.length - 1]) && !interrupts(l) && !listMarker(l)) {
+          } else if (!isBlank(body[body.length - 1]) && !interrupts(lines, i) && !listMarker(l)) {
             body.push(l.trimStart());
             i++;
           } else {
@@ -358,7 +376,7 @@ function parseRawBlocks(input: string[], refs: Map<string, LinkRef>): RawBlock[]
         });
         const rows: string[][] = [];
         i += 2;
-        while (i < n && !isBlank(lines[i]) && lines[i].includes("|") && !interrupts(lines[i])) {
+        while (i < n && !isBlank(lines[i]) && lines[i].includes("|") && !interrupts(lines, i)) {
           rows.push(splitCells(lines[i++]));
         }
         out.push({ t: "table", align: head.map((_, k) => align[k] ?? ""), head, rows });
@@ -402,7 +420,7 @@ function parseRawBlocks(input: string[], refs: Map<string, LinkRef>): RawBlock[]
         i++;
         break;
       }
-      if (interrupts(l)) break;
+      if (interrupts(lines, i)) break;
       // A table under a line of text starts there, not in the paragraph.
       if (l.includes("|") && i + 1 < n && TABLE_DELIM.test(lines[i + 1]) && lines[i + 1].includes("-")) break;
       para.push(l.trimStart());
@@ -928,22 +946,56 @@ export function pngInfo(base64: string): { width: number; height: number; dpi: n
 // The page
 // =============================================================================
 
-/** `html` (a page `renderHtml` made) with its scripts refused, by a
- * Content-Security-Policy every browser honors: for a page a browser opens
- * to print or draw it, where a script the document's raw HTML carries has
- * no business running. (Chromium's switch for turning scripts off stops its
- * headless screenshots too.) */
-export function withoutScripts(html: string): string {
-  return html.replace("<head>\n", `<head>\n<meta http-equiv="Content-Security-Policy" content="script-src 'none'">\n`);
+/** What a page a browser opens to print or draw may load: its own styles,
+ * pictures already in it (`data:`) or on the web, and nothing else. The
+ * document's raw HTML is the document's: a frame, an object or an image of
+ * a local file would print that file into a PDF the user then sends away.
+ * (Chromium's switch for turning scripts off stops its headless screenshots
+ * too.) */
+export const PRINT_POLICY = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; " +
+  "img-src data: http: https:; font-src data: http: https:; frame-src 'none'; object-src 'none'; " +
+  "base-uri 'none'; form-action 'none'";
+
+/** `html` (a page `renderHtml` made) as a browser may open it to print or
+ * draw it: under `PRINT_POLICY`, and without a `<meta http-equiv=refresh>`,
+ * which would take the browser to another page before it prints. */
+export function printable(html: string): string {
+  return html
+    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh[^>]*>/gi, "")
+    .replace("<head>\n", `<head>\n<meta http-equiv="Content-Security-Policy" content="${PRINT_POLICY}">\n`);
 }
 
 export function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-/** A link target as an attribute: `javascript:` and the like are dropped. */
+/** The local file an image's source names, decoded: a path, or a `file:`
+ * URL's. A Windows path (`C:/pics/a.png`) is a path, not a URL. Null for a
+ * web address or another URL. */
+export function imageSourcePath(src: string): string | null {
+  if (src === "") return null;
+  let path = src;
+  if (/^file:/i.test(src)) {
+    path = src.replace(/^file:(?:\/\/(?:localhost)?)?/i, "");
+    // `file:///C:/a.png`: the drive's path.
+    if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1);
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(src) && !/^[A-Za-z]:[\\/]/.test(src)) {
+    return null;
+  }
+  try {
+    return decodeURI(path);
+  } catch (_e) {
+    // Not percent-encoded: the path as written.
+    return path;
+  }
+}
+
+/** A link target as an attribute: `javascript:` and the like are dropped,
+ * however written: a browser reads a scheme with tabs and line breaks
+ * taken out of it (`java\tscript:`). */
 function safeHref(href: string): string {
-  return /^\s*(?:javascript|vbscript|data(?!:image\/)):/i.test(href) ? "#" : href;
+  const scheme = href.replace(/[\t\n\r]/g, "").trimStart();
+  return /^(?:javascript|vbscript|data(?!:image\/)):/i.test(scheme) ? "#" : href;
 }
 
 /** A heading's anchor, as GitHub makes one. */
@@ -1013,17 +1065,26 @@ export function frontMatter(text: string): FrontMatter {
   const out: Record<string, string[]> = {};
   let key: string | null = null;
   const unquote = (v: string) => v.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
+  // A comment: `#` after a space, outside a quoted value; a quoted value
+  // ends at its closing quote.
+  const uncomment = (v: string) => {
+    const t = v.trim();
+    const q = /^(["'])/.exec(t)?.[1];
+    const close = q ? t.indexOf(q, 1) : -1;
+    if (close > 0) return t.slice(0, close + 1);
+    return t.startsWith("#") ? "" : t.replace(/\s+#.*$/, "");
+  };
   for (const line of lines.slice(1, end)) {
     const kv = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line);
     if (kv) {
       key = kv[1].toLowerCase();
-      const v = kv[2].trim();
+      const v = uncomment(kv[2]);
       const list = /^\[(.*)\]$/.exec(v);
       out[key] = list ? list[1].split(",").map(unquote).filter((x) => x !== "") : v === "" ? [] : [unquote(v)];
       continue;
     }
     const item = /^\s+-\s+(.*)$/.exec(line);
-    if (item && key) out[key].push(unquote(item[1].replace(/^name:\s*/, "")));
+    if (item && key) out[key].push(unquote(uncomment(item[1].replace(/^name:\s*/, ""))));
   }
   const one = (k: string) => (out[k] && out[k].length > 0 ? out[k].join(", ") : undefined);
   const meta: FrontMatter = {};
@@ -1058,6 +1119,23 @@ export function textDirection(s: string): TextDirection | null {
   return rtl + n.ltr === 0 ? null : rtl > n.ltr ? "rtl" : "ltr";
 }
 
+/** `text` without its fenced code blocks: from a fence to the fence that
+ * closes it (as long, or longer, of the same character), or to the end. */
+function withoutFences(text: string): string {
+  const out: string[] = [];
+  let open: string | null = null;
+  for (const line of text.split("\n")) {
+    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (open === null) {
+      if (fence) open = fence;
+      else out.push(line);
+    } else if (fence && fence[0] === open[0] && fence.length >= open.length && line.trim() === fence) {
+      open = null;
+    }
+  }
+  return out.join("\n");
+}
+
 /** Which way a document reads, whether its letters join, and its language.
  * The front matter's `dir`, or its `lang`, says; otherwise most of the
  * prose's letters do (not its code, links' addresses or formulas). A page
@@ -1068,9 +1146,7 @@ export function readingOrder(text: string, meta: FrontMatter, locale: string): {
   dir: TextDirection; joined: boolean; lang: string | undefined;
 } {
   const primary = (tag: string | undefined) => (tag ?? "").toLowerCase().split(/[-_]/)[0];
-  const prose = text.replace(/\r\n?/g, "\n")
-    .replace(/^---\n[\s\S]*?\n(?:---|\.\.\.)(?:\n|$)/, "")
-    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n {0,3}\1[^\n]*|$)/gm, "")
+  const prose = withoutFences(text.replace(/\r\n?/g, "\n").replace(/^---\n[\s\S]*?\n(?:---|\.\.\.)(?:\n|$)/, ""))
     .replace(/`[^`\n]*`/g, "")
     .replace(/\$\$[\s\S]*?\$\$|\$[^$\n]+\$/g, "")
     .replace(/\]\([^)\s]*[^)]*\)/g, "]")
@@ -1126,12 +1202,16 @@ export function mirrorCss(css: string): string {
       });
 }
 
+/** A character drawn over the one before it, taking no column of its own:
+ * accents, Hebrew points, Arabic vowel marks, variation selectors. */
+const COMBINING = /^[\p{Mn}\p{Me}]$/u;
+
 /** The columns `s` takes in a terminal: two for a wide character. */
 export function displayWidth(s: string): number {
   let w = 0;
   for (const ch of s) {
     const c = ch.codePointAt(0)!;
-    if (c < 32 || (c >= 0x300 && c < 0x370) || c === 0x200d || (c >= 0xfe00 && c <= 0xfe0f)) continue;
+    if (c < 32 || c === 0x200d || COMBINING.test(ch)) continue;
     const wide = (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) ||
       (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60) ||
       (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd);
@@ -1363,7 +1443,8 @@ function designName(style: PageOptions["style"]): string {
 
 /** `s` as a CSS string. */
 function cssString(s: string): string {
-  return `"${s.replace(/[\\"]/g, (ch) => `\\${ch}`).replace(/[\n\r]/g, " ")}"`;
+  // `<` as an escape, so a title never closes the page's `<style>`.
+  return `"${s.replace(/[\\"]/g, (ch) => `\\${ch}`).replace(/[\n\r]/g, " ").replace(/</g, "\\3C ")}"`;
 }
 
 /** A font family's name as CSS reads it, before `fallback`. */

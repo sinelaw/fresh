@@ -570,12 +570,18 @@ pub struct PluginCreateDir {
     pub path: String,
 }
 
-/// Write `text` to the file `path`, replacing it (atomically), as the
-/// editor's plugin API does (`editor.replaceFile`): whether it was written.
+/// Write `text`, or `data64`'s bytes (base64), to the file `path`,
+/// replacing it (atomically), as the editor's plugin API does
+/// (`editor.replaceFile`, `editor.replaceFileBase64`): whether it was
+/// written.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PluginReplaceFile {
     pub path: String,
+    #[serde(default, deserialize_with = "null_default")]
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub data64: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
