@@ -64,6 +64,15 @@ export async function typesetPreview(blocks: Block[], opts: PageOptions, png: st
   }
 }
 
+/** Whether this build of Fresh has the typesetter (the `pdf-export`
+ * feature; Debian's build hasn't): without it there is no PDF and no
+ * preview. Asked once. */
+let typesetter: Promise<boolean> | null = null;
+export function hasTypesetter(): Promise<boolean> {
+  typesetter ??= editor.typesetFonts().then((list) => list.typesetter, () => false);
+  return typesetter;
+}
+
 /** The families a page can be set in (`mono`: the fixed-width ones), by
  * name: this computer's and Fresh's own. */
 export async function fontFamilies(mono: boolean): Promise<string[]> {

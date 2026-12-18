@@ -27,6 +27,7 @@ pub mod http;
 #[cfg(feature = "image-formats")]
 pub mod image_decode;
 /// The typesetter "Export…" makes PDFs and previews with.
+#[cfg(feature = "pdf-export")]
 pub mod typeset;
 pub use fresh_editor_core::log_dirs;
 pub mod lsp;

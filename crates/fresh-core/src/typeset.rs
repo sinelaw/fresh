@@ -316,11 +316,29 @@ pub struct TypesetFamily {
 
 /// `typesetFonts`'s answer: the families installed, by name, and the
 /// folder of Fresh's own fonts (fonts put there are found as installed
-/// ones are, on the next call).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+/// ones are, on the next call); and whether this build has the typesetter
+/// at all (without it, a page can't be measured or rendered: no PDF, no
+/// preview).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
 pub struct TypesetFontList {
     pub families: Vec<TypesetFamily>,
     pub dir: String,
+    pub typesetter: bool,
+}
+
+/// Why `typesetMeasure` and `typesetRender` are refused in a build without
+/// the typesetter.
+pub const NO_TYPESETTER: &str = "this build of Fresh has no typesetter (the pdf-export feature)";
+
+impl TypesetFontList {
+    /// The answer of a build without the typesetter.
+    pub fn without_typesetter() -> Self {
+        Self {
+            families: Vec::new(),
+            dir: String::new(),
+            typesetter: false,
+        }
+    }
 }

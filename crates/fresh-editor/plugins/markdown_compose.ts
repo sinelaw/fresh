@@ -22,7 +22,7 @@ import {
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
-import { fontFamilies, installedFamilies, pageFontLinks, typesetPdf, typesetPreview } from "./markdown_compose/typeset_export.ts";
+import { fontFamilies, hasTypesetter, installedFamilies, pageFontLinks, typesetPdf, typesetPreview } from "./markdown_compose/typeset_export.ts";
 import { canDownloadFonts, downloadFont, fontOnFontsource } from "./markdown_compose/font_download.ts";
 import { FONTSOURCE_IDS, fontsToOffer, scriptsOf } from "./markdown_compose/font_offer.ts";
 import {
@@ -8139,6 +8139,10 @@ async function offerFonts(pv: ExportPreview, page: PageOptions, current: () => b
 /** Draws `options`' page of the document and shows it in the dialog. */
 async function drawPreview(pv: ExportPreview, options: ExportOptions, room: PreviewRoom, gen: number): Promise<void> {
   const current = () => exportPreview === pv && pv.gen === gen;
+  if (!(await hasTypesetter())) {
+    if (current()) showExportPreview({ message: editor.t("export.no_preview") });
+    return;
+  }
   const page = await buildPage(pv.docBufferId, options, true, (done, total) => {
     if (current() && total > 0 && done < total) {
       showExportProgress(editor.t("status.export_drawing", { done: String(done), total: String(total) }));
@@ -8252,6 +8256,7 @@ async function markdownExport(): Promise<void> {
     hasDrawn: markdown && exportWanted(parseMarkdown(text)).length > 0,
     listing: !markdown,
     local: filesAreLocal(),
+    typesetter: await hasTypesetter(),
     fonts: (mono) => fontFamilies(mono),
     preview: (options, room) => schedulePreview(options, room),
     run: (options) => void exportDocument(bufferId, options),
@@ -8275,7 +8280,7 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
     });
     if (options.format === "html") {
       // The page links to the fonts the PDF would be set in, on Fontsource's CDN.
-      const fonts = await pageFontLinks(page.blocks, page.page);
+      const fonts = (await hasTypesetter()) ? await pageFontLinks(page.blocks, page.page) : null;
       const html = renderHtml(page.blocks, fonts ? { ...page.page, fontLinks: fonts } : page.page);
       if (!(await editor.replaceFile(out, html))) {
         editor.setStatus(editor.t("status.export_failed", { reason: `cannot write ${out}` }));

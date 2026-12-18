@@ -63,7 +63,7 @@ name = "all_tests"
 path = "tests/all_tests.rs"
 
 [features]
-default = ["plugins", "runtime", "embed-plugins", "precompiled-plugins", "tree-sitter", "http", "self-update", "oxc", "image-formats"]
+default = ["plugins", "runtime", "embed-plugins", "precompiled-plugins", "tree-sitter", "http", "self-update", "oxc", "image-formats", "pdf-export"]
 plugins = [
     "dep:fresh-plugin-runtime",
 ]
@@ -117,20 +117,6 @@ runtime = [
     "dep:lsp-types",
     "dep:tokio",
     "dep:async-trait",
-    # The typesetter "Export…" makes PDFs with (`typesetMeasure`,
-    # `typesetRender`, `typesetFonts`): fonts found (fontdb), text shaped
-    # (rustybuzz), its directions (unicode-bidi), break opportunities
-    # (unicode-linebreak) and hyphenation points (hypher) told, and pages
-    # written as a PDF with subset fonts (pdf-writer, subsetter) or drawn
-    # for the preview (tiny-skia).
-    "dep:fontdb",
-    "dep:rustybuzz",
-    "dep:unicode-bidi",
-    "dep:unicode-linebreak",
-    "dep:hypher",
-    "dep:pdf-writer",
-    "dep:subsetter",
-    "dep:tiny-skia",
 
     "dep:ignore",
     "dep:notify",
@@ -165,6 +151,25 @@ runtime = [
 # no outside program. Off: only PNG is read, and the others need the
 # configured program (`kitten icat`, with `editor.external_image_programs`).
 image-formats = ["runtime", "dep:image"]
+# The in-process typesetter "Export…" makes PDFs and its preview with
+# (`typesetMeasure`, `typesetRender`, `typesetFonts`): fonts found (fontdb),
+# text shaped (rustybuzz), its directions (unicode-bidi), break
+# opportunities (unicode-linebreak) and hyphenation points (hypher) told,
+# and pages written as a PDF with subset fonts (pdf-writer, subsetter) or
+# drawn for the preview (tiny-skia). Off (Debian's build: hypher,
+# pdf-writer and subsetter aren't packaged there): the export writes HTML
+# only, with no preview, and `typesetMeasure`/`typesetRender` reject.
+pdf-export = [
+    "runtime",
+    "dep:fontdb",
+    "dep:rustybuzz",
+    "dep:unicode-bidi",
+    "dep:unicode-linebreak",
+    "dep:hypher",
+    "dep:pdf-writer",
+    "dep:subsetter",
+    "dep:tiny-skia",
+]
 # HTTP(S) networking: the update/release checker, anonymous open-count
 # telemetry, and the `editor.httpFetch` plugin API. Enabled by default.
 # When disabled, those paths become no-ops / return errors and the whole
@@ -342,7 +347,7 @@ png = { version = "0.18", optional = true }
 # keeps the `png` crate's path, which hands the file to kitty unchanged.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "webp", "bmp"], optional = true }
 flate2 = { version = "1", optional = true }
-# The in-process typesetter (in `runtime`). fontdb, rustybuzz,
+# The in-process typesetter (the `pdf-export` feature). fontdb, rustybuzz,
 # unicode-bidi, unicode-linebreak and tiny-skia are already in the graph (the
 # GUI's, and the terminal's); hypher, pdf-writer and subsetter are its own.
 fontdb = { version = "0.23", optional = true }

@@ -9692,6 +9692,8 @@ impl JsEditorApi {
     /// `images`, their sizes in pixels too.
     ///
     /// The fonts are listed on the first call, off the editor's thread.
+    /// Rejects in a build without the typesetter (`typesetFonts` says
+    /// whether there is one).
     /// @param request - The styles, paragraphs and images to measure
     #[plugin_api(
         async_promise,
@@ -9719,7 +9721,8 @@ impl JsEditorApi {
     /// language; and with `preview`, one page drawn as a PNG to a file on
     /// this computer, from the same items, for a preview.
     ///
-    /// Rejects when a page names no font `typesetMeasure` gave.
+    /// Rejects when a page names no font `typesetMeasure` gave, and in a
+    /// build without the typesetter.
     ///
     /// @param request - The pages, and what to make of them
     #[plugin_api(
@@ -9747,7 +9750,9 @@ impl JsEditorApi {
     /// (`dir`, in the config folder), by name, sorted. A font file put
     /// there, or a `font` package installed (`installScratch(token,
     /// "font", name, "")`, which lands in `dir/packages/<name>`), is found
-    /// on the next call.
+    /// on the next call. `typesetter` is false in a build without the
+    /// typesetter (no families then, and `typesetMeasure` and
+    /// `typesetRender` reject).
     #[plugin_api(async_promise, js_name = "typesetFonts", ts_return = "TypesetFontList")]
     #[qjs(rename = "_typesetFontsStart")]
     pub fn typeset_fonts_start(&self) -> u64 {

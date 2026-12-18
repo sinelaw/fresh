@@ -360,6 +360,8 @@ A PDF is typeset by the editor itself, with no other program: the same five styl
 
 The dialog's preview is drawn the same way, for either format: an HTML page is shown as its first printed page. The page is as wide as the preview's column; what doesn't fit below scrolls into view with the mouse wheel, or with the keyboard: Tab to the page (a bar beside it shows it has focus), then the arrow keys, Page Up/Down, Home and End.
 
+The typesetter is the `pdf-export` build feature, on in Fresh's own builds. A build without it, such as Debian's package (some of the typesetter's libraries aren't packaged there), exports HTML only: the dialog says so when PDF is chosen, there is no preview, and the HTML page names its fonts without linking them.
+
 ### Fonts for the styles
 
 Each style names its fonts best first, and the page is set in the first one installed. When a style's own font is missing, the dialog names it under the Page options, with a **Download fonts** button:

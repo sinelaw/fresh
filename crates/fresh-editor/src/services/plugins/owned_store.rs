@@ -702,6 +702,7 @@ mod tests {
         assert!(!s.scratch_discard(&token));
     }
 
+    #[cfg(feature = "pdf-export")]
     #[test]
     fn a_font_package_lands_where_the_typesetter_reads_fonts() {
         let (s, guard) = store();

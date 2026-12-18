@@ -5741,12 +5741,15 @@ type TypesetFont = {
 
 `typesetFonts`'s answer: the families installed, by name, and the
 folder of Fresh's own fonts (fonts put there are found as installed
-ones are, on the next call).
+ones are, on the next call); and whether this build has the typesetter
+at all (without it, a page can't be measured or rendered: no PDF, no
+preview).
 
 ```typescript
 type TypesetFontList = {
   families: Array<TypesetFamily>;
   dir: string;
+  typesetter: boolean;
 };
 ```
 

@@ -106,6 +106,9 @@ export type ExportDialogContext = {
   listing: boolean;
   /** The document's files are on this computer (a PDF can be made). */
   local: boolean;
+  /** This build of Fresh has the typesetter (a PDF and the preview can be
+   * made). */
+  typesetter: boolean;
   /** The font families this computer has (`mono`: fixed-width ones). */
   fonts(mono: boolean): Promise<string[]>;
   /** The choices changed (or the dialog opened): draw the preview, at most
@@ -300,6 +303,15 @@ async function downloadFonts(): Promise<void> {
   changed();
 }
 
+/** Why a PDF can't be made, as a message key, when the format is PDF and
+ * it can't: this Fresh has no typesetter, or the document isn't on this
+ * computer. */
+function pdfBlocked(s: State): string | null {
+  if (s.format !== "pdf") return null;
+  if (!s.ctx.typesetter) return "export.no_pdf";
+  return s.ctx.local ? null : "export.pdf_remote";
+}
+
 function options(s: State): ExportOptions {
   const path = s.path.trim();
   return {
@@ -395,7 +407,8 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   choice(["HTML", "PDF"], s.format === "pdf" ? 1 : 0, t("export.format"), "export-format");
   // A path too long for the field shows its end: the file's name.
   add(text({ value: s.path, label: t("export.path"), labelWidth: lw, fullWidth: true, elide: "head", key: "export-path" }));
-  if (s.format === "pdf" && !s.ctx.local) note(t("export.pdf_remote"));
+  const blocked = pdfBlocked(s);
+  if (blocked) note(t(blocked));
   gap();
   heading("export.section_page");
   choice(STYLES.map((st) => t(`export.style_${st}`)), STYLES.indexOf(s.style), t("export.style"), "export-style");
@@ -472,7 +485,7 @@ function footerSpec(s: State, f: Frame): WidgetSpec[] {
     button(t("export.cancel"), { key: "export-cancel", hint: "Esc" }),
     spacer(3),
     button(t("export.run"), {
-      intent: "primary", key: "export-run", hint: "Ctrl+Enter", disabled: s.format === "pdf" && !s.ctx.local,
+      intent: "primary", key: "export-run", hint: "Ctrl+Enter", disabled: pdfBlocked(s) !== null,
     }),
     spacer(PAD),
   );
@@ -508,7 +521,7 @@ function submit(): void {
     render();
     return;
   }
-  if (s.format === "pdf" && !s.ctx.local) return;
+  if (pdfBlocked(s) !== null) return;
   const o = options(s);
   // The folder's trust is not a choice: Draw is kept as the user left it.
   const keep: Kept = { ...o, draw: s.draw };

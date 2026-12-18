@@ -726,6 +726,8 @@ by index into `fonts`, which `typesetRender` draws with; with
 `images`, their sizes in pixels too.
 
 The fonts are listed on the first call, off the editor's thread.
+Rejects in a build without the typesetter (`typesetFonts` says
+whether there is one).
 
 ```typescript
 typesetMeasure(request: TypesetMeasureRequest): Promise<TypesetMeasureResult>;
@@ -743,7 +745,8 @@ used, its text copying out as it reads, its links, outline, title and
 language; and with `preview`, one page drawn as a PNG to a file on
 this computer, from the same items, for a preview.
 
-Rejects when a page names no font `typesetMeasure` gave.
+Rejects when a page names no font `typesetMeasure` gave, and in a
+build without the typesetter.
 
 ```typescript
 typesetRender(request: TypesetRenderRequest): Promise<TypesetRenderResult>;
@@ -760,7 +763,9 @@ installed on this computer and those in Fresh's own font folder
 (`dir`, in the config folder), by name, sorted. A font file put
 there, or a `font` package installed (`installScratch(token,
 "font", name, "")`, which lands in `dir/packages/&lt;name>`), is found
-on the next call.
+on the next call. `typesetter` is false in a build without the
+typesetter (no families then, and `typesetMeasure` and
+`typesetRender` reject).
 
 ```typescript
 typesetFonts(): Promise<TypesetFontList>;

@@ -48,6 +48,7 @@ pub fn font_list(font_dir: &Path) -> Result<TypesetFontList, String> {
         TypesetFontList {
             families: fonts.families(),
             dir: font_dir.to_string_lossy().into_owned(),
+            typesetter: true,
         }
     })
 }
