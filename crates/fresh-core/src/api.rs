@@ -1582,8 +1582,8 @@ impl<'js> fresh_js::FromJs<'js> for StyledText {
 /// differently from the rest — e.g. `"history"` rows render with
 /// a leading marker glyph + italic so the user can tell at-a-glance
 /// that the entry came from their submission history rather than
-/// from the live completion source. `None` is the default "regular"
-/// candidate.
+/// from the live completion source. Without a `kind`, a row is a
+/// regular candidate.
 ///
 /// Serializes from JS either as a bare string (treated as
 /// `{ value: <string>, kind: null }` for the legacy

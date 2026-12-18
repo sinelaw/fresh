@@ -56,17 +56,20 @@ function windowOf(ed) { return ed.windowId(); }
 // no workspace for yet.
 /** function windowsOf(ed: PluginsEditor, preparing: Map<WindowId, Preparing>) => WindowInfo[] */
 function windowsOf(ed, preparing) {
-  /** const kept: WindowInfo[] */
-  const kept = ed.workspaces().map((w) => {
+  // Built where their type (the plugin API's, generated) is known: inty
+  // does not widen a callback's result through `map`. No machine is
+  // `null`, as the editor gives it (`Option::None`).
+  /** const out: WindowInfo[] */
+  const out = [];
+  for (const w of ed.workspaces()) {
     const worktree = w.worktree, remote = w.remote;
-    return { id: w.id, base: false, label: w.name, root: w.root, project_path: worktree === null ? w.root : worktree.repo, remote: remote === null ? undefined : remote };
-  });
+    out.push({ id: w.id, base: false, label: w.name, root: w.root, project_path: worktree === null ? w.root : worktree.repo, remote });
+  }
   // (On no machine yet.)
-  /** const nowhere: RemoteBackend? */
-  const nowhere = undefined;
-  /** const made: WindowInfo[] */
-  const made = [...preparing.values()].map((p) => ({ id: p.id, base: false, label: p.label, root: p.root, project_path: p.root, remote: nowhere }));
-  return [...kept, ...made];
+  for (const p of preparing.values()) {
+    out.push({ id: p.id, base: false, label: p.label, root: p.root, project_path: p.root, remote: null });
+  }
+  return out;
 }
 
 // A window being prepared: a placeholder the orchestrator shows while it
@@ -1200,7 +1203,7 @@ export class EditorPlugins {
     const win = windowOf(ed);
     const id = ++this.lastSearch;
     /** const s: SearchFound */
-    const s = { matches: [], done: false, truncated: false, error: null, ended };
+    const s = { matches: [], seen: 0, done: false, truncated: false, error: null, ended };
     this.searches.set(id, s);
     /** const replica: (Number) => Replica */
     const replica = (bufferId) => {
@@ -1221,11 +1224,11 @@ export class EditorPlugins {
       });
     };
     start().catch((e) => { s.error = failure(e); s.done = true; s.ended(); });
-    /** const take: () => SearchTake */
+    /** const take: () => SearchTakeResult */
     const take = () => {
       const matches = s.matches.splice(0).map((m) => ({ ...m, bufferId: m.bufferId === 0 ? 0 : ed.bufferOfDoc(win, m.bufferId).at(0)?.id ?? 0 }));
       if (s.done) this.searches.delete(id);
-      return { matches, done: s.done, truncated: s.truncated, error: s.error ?? undefined };
+      return { matches, done: s.done, totalSeen: s.seen, truncated: s.truncated, error: s.error };
     };
     /** const cancel: () => Undefined */
     const cancel = () => {
@@ -1240,6 +1243,7 @@ export class EditorPlugins {
   searchFound(ev) {
     for (const s of found(this.searches.get(ev.search))) {
       s.matches.push(...ev.matches);
+      s.seen += ev.matches.length;
       if (ev.done) { s.done = true; s.truncated = ev.truncated; s.error = ev.error; s.ended(); }
     }
   }
@@ -1251,11 +1255,11 @@ export class EditorPlugins {
    *   pattern: String,
    *   o: SearchOptions,
    *   max: Number,
-   * ) => Promise<SearchTake> */
+   * ) => Promise<SearchTakeResult> */
   searchBuffer(b, pattern, o, max) {
     return new Promise((resolve) => {
-      /** let take: () => SearchTake */
-      let take = () => ({ matches: [], done: true, truncated: false, error: undefined });
+      /** let take: () => SearchTakeResult */
+      let take = () => ({ matches: [], done: true, totalSeen: 0, truncated: false, error: null });
       let ended = false;
       const h = this.beginSearch(pattern, { ...o, bufferId: b.id, maxResults: max }, max, () => { ended = true; resolve(take()); });
       take = h.take;

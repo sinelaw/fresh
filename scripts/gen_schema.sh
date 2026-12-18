@@ -23,11 +23,15 @@ echo "Generated plugins/lib/fresh.d.ts and docs/plugins/api/"
 cargo run -q -p fresh-editor --features ts --bin generate_wire_types > crates/fresh-editor/web-client/types/wire.d.js
 echo "Generated web-client/types/wire.d.js"
 
+# Only with inty, which lays it out: an unformatted file fails CI.
 inty=${INTY:-inty}
-cargo run -q -p fresh-editor --features ts --bin generate_plugin_api_inty > crates/fresh-editor/plugins/lib/fresh.d.js
 if command -v "$inty" >/dev/null; then
-  "$inty" fmt crates/fresh-editor/plugins/lib/fresh.d.js
+  tmp=$(mktemp --suffix=.d.js)
+  cargo run -q -p fresh-editor --features ts --bin generate_plugin_api_inty > "$tmp"
+  "$inty" fmt "$tmp"
+  mv "$tmp" crates/fresh-editor/plugins/lib/fresh.d.js
   echo "Generated plugins/lib/fresh.d.js"
 else
-  echo "warning: inty not found; plugins/lib/fresh.d.js is not laid out (run: inty fmt crates/fresh-editor/plugins/lib/fresh.d.js)" >&2
+  echo "warning: inty not found, so plugins/lib/fresh.d.js was not regenerated." >&2
+  echo "  Install it (the revision .github/workflows/ci.yml pins), or set INTY." >&2
 fi

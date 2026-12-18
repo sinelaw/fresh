@@ -11,12 +11,15 @@
 //   FreshConfig: member `theme`: TypeScript the translator does not read
 //   namespace FreshConfig: an ambient block inty has no form for
 //   editor.searchBuffer: an intersection with a non-object (a thenable)
+//   editor.getPluginApi: an overload, left out
 //   editor.defineConfigEnum: a constrained type parameter (`extends`)
+//   editor.getPluginConfig: an overload, left out
 //   HookEventMap: member `workspace_server_event`: TypeScript the translator does not read
+//   editor.t: said another way (OVERRIDES)
+//   editor.pathJoin: said another way (OVERRIDES)
+//   editor.on: said another way (OVERRIDES)
+//   editor.off: said another way (OVERRIDES)
 //   FreshMachine: refers to `ProcessHandle`, left out
-//   TreeNode: refers to `TableCell`, left out
-//   WidgetMutation: refers to `CompletionItem`, left out
-//   WidgetSpec: refers to `TabEntry`, left out
 //   editor.getConfig: refers to `FreshConfig`, left out
 //   editor.getUserConfig: refers to `FreshConfig`, left out
 //   editor.httpFetch: refers to `ProcessHandle`, left out
@@ -33,21 +36,21 @@
  *   title: String,
  *   message: String,
  *   actions: TsActionPopupAction[],
- *   buffer_id: Number | Undefined,
- *   focus: Boolean | Undefined,
- *   width: Number | Undefined,
+ *   buffer_id?: Number,
+ *   focus?: Boolean,
+ *   width?: Number,
  * } */
 
-/** type ActionSpec = {action: String, count: Number, args: Dict<Json> | Undefined} */
+/** type ActionSpec = {action: String, count: Number, args?: Dict<Json>} */
 
 /** type AddMenuItemOptions = {
  *   menu: String,
  *   label: String,
  *   action: String,
- *   checkbox: String | Undefined,
- *   when: String | Undefined,
- *   after: String | Undefined,
- *   before: String | Undefined,
+ *   checkbox?: String,
+ *   when?: String,
+ *   after?: String,
+ *   before?: String,
  * } */
 
 /** type AnimationRect = {x: Number, y: Number, width: Number, height: Number} */
@@ -60,9 +63,9 @@
  *   filesystem: AuthorityFilesystem,
  *   spawner: AuthoritySpawner,
  *   terminal_wrapper: AuthorityTerminalWrapper,
- *   display_label: String | Undefined,
- *   place_name: String | Undefined,
- *   path_translation: PathTranslationSpec | Undefined,
+ *   display_label?: String,
+ *   place_name?: String,
+ *   path_translation?: PathTranslationSpec,
  * } */
 
 /** type AuthoritySpawner =
@@ -83,7 +86,7 @@
 
 /** type BufferGroupResult = {groupId: Number, panels: Dict<Number>, panelSplits: Dict<Number>} */
 
-/** type BufferGroupTitleSegment = {text: String, panel: String | Undefined} */
+/** type BufferGroupTitleSegment = {text: String, panel?: String} */
 
 /** type BufferId = Number */
 
@@ -132,13 +135,13 @@
  *   spans: ([Number, Number] | Null)[],
  * } */
 
-/** type ConfirmButton = {id: String, label: String, destructive: Boolean | Undefined} */
+/** type ConfirmButton = {id: String, label: String, destructive?: Boolean} */
 
 /** type ConfirmOptions = {
  *   id: String,
  *   title: String,
  *   message: String,
- *   detail: String | Undefined,
+ *   detail?: String,
  *   buttons: ConfirmButton[],
  * } */
 
@@ -146,85 +149,85 @@
  *   root: String,
  *   label: String,
  *   message: String,
- *   activate: Boolean | Undefined,
+ *   activate?: Boolean,
  * } */
 
 /** type CreateTerminalOptions = {
- *   cwd: String | Undefined,
- *   direction: String | Undefined,
- *   ratio: Number | Undefined,
- *   focus: Boolean | Undefined,
- *   persistent: Boolean | Undefined,
- *   windowId: WindowId | Undefined,
- *   command: String[] | Undefined,
- *   title: String | Undefined,
- *   env: Dict<String> | Undefined,
- *   resume: String[] | Undefined,
- *   resumeRequires: String | Undefined,
- *   relaunch: String[] | Undefined,
- *   allowScript: Boolean | Undefined,
- *   local: Boolean | Undefined,
+ *   cwd?: String,
+ *   direction?: String,
+ *   ratio?: Number,
+ *   focus?: Boolean,
+ *   persistent?: Boolean,
+ *   windowId?: WindowId,
+ *   command?: String[],
+ *   title?: String,
+ *   env?: Dict<String>,
+ *   resume?: String[],
+ *   resumeRequires?: String,
+ *   relaunch?: String[],
+ *   allowScript?: Boolean,
+ *   local?: Boolean,
  * } */
 
 /** type CreateVirtualBufferInExistingSplitOptions = {
  *   name: String,
  *   splitId: Number,
- *   mode: String | Undefined,
- *   readOnly: Boolean | Undefined,
- *   showLineNumbers: Boolean | Undefined,
- *   showCursors: Boolean | Undefined,
- *   editingDisabled: Boolean | Undefined,
- *   lineWrap: Boolean | Undefined,
- *   entries: TextPropertyEntry[] | Undefined,
- *   initialCursorLine: Number | Undefined,
+ *   mode?: String,
+ *   readOnly?: Boolean,
+ *   showLineNumbers?: Boolean,
+ *   showCursors?: Boolean,
+ *   editingDisabled?: Boolean,
+ *   lineWrap?: Boolean,
+ *   entries?: TextPropertyEntry[],
+ *   initialCursorLine?: Number,
  * } */
 
 /** type CreateVirtualBufferInSplitOptions = {
  *   name: String,
- *   mode: String | Undefined,
- *   readOnly: Boolean | Undefined,
- *   ratio: Number | Undefined,
- *   direction: String | Undefined,
- *   panelId: String | Undefined,
- *   showLineNumbers: Boolean | Undefined,
- *   showCursors: Boolean | Undefined,
- *   editingDisabled: Boolean | Undefined,
- *   lineWrap: Boolean | Undefined,
- *   before: Boolean | Undefined,
- *   entries: TextPropertyEntry[] | Undefined,
- *   role: String | Undefined,
- *   scrollable: Boolean | Undefined,
+ *   mode?: String,
+ *   readOnly?: Boolean,
+ *   ratio?: Number,
+ *   direction?: String,
+ *   panelId?: String,
+ *   showLineNumbers?: Boolean,
+ *   showCursors?: Boolean,
+ *   editingDisabled?: Boolean,
+ *   lineWrap?: Boolean,
+ *   before?: Boolean,
+ *   entries?: TextPropertyEntry[],
+ *   role?: String,
+ *   scrollable?: Boolean,
  * } */
 
 /** type CreateVirtualBufferOptions = {
  *   name: String,
- *   mode: String | Undefined,
- *   readOnly: Boolean | Undefined,
- *   showLineNumbers: Boolean | Undefined,
- *   showCursors: Boolean | Undefined,
- *   editingDisabled: Boolean | Undefined,
- *   hiddenFromTabs: Boolean | Undefined,
- *   background: Boolean | Undefined,
- *   highlightCurrentLine: Boolean | Undefined,
- *   scrollable: Boolean | Undefined,
- *   entries: TextPropertyEntry[] | Undefined,
- *   splitId: Number | Undefined,
- *   initialCursorLine: Number | Undefined,
- *   indentationGuide: Boolean | Undefined,
+ *   mode?: String,
+ *   readOnly?: Boolean,
+ *   showLineNumbers?: Boolean,
+ *   showCursors?: Boolean,
+ *   editingDisabled?: Boolean,
+ *   hiddenFromTabs?: Boolean,
+ *   background?: Boolean,
+ *   highlightCurrentLine?: Boolean,
+ *   scrollable?: Boolean,
+ *   entries?: TextPropertyEntry[],
+ *   splitId?: Number,
+ *   initialCursorLine?: Number,
+ *   indentationGuide?: Boolean,
  * } */
 
 /** type CreateWindowWithTerminalOptions = {
  *   root: String,
  *   label: String,
- *   cwd: String | Undefined,
- *   command: String[] | Undefined,
- *   title: String | Undefined,
- *   resume: String[] | Undefined,
- *   resumeRequires: String | Undefined,
- *   relaunch: String[] | Undefined,
- *   env: Dict<String> | Undefined,
- *   allowScript: Boolean | Undefined,
- *   adoptWindow: WindowId | Undefined,
+ *   cwd?: String,
+ *   command?: String[],
+ *   title?: String,
+ *   resume?: String[],
+ *   resumeRequires?: String,
+ *   relaunch?: String[],
+ *   env?: Dict<String>,
+ *   allowScript?: Boolean,
+ *   adoptWindow?: WindowId,
  * } */
 
 /** type CursorInfo = {
@@ -245,25 +248,25 @@
 
 /** type DocumentDrawing = {title: String, rows: DocumentDrawingRow[]} */
 
-/** type DocumentDrawingRow = {text: String, overlays: VirtualLineTextOverlay[] | Undefined} */
+/** type DocumentDrawingRow = {text: String, overlays?: VirtualLineTextOverlay[]} */
 
 /** type DocumentLine = {
  *   kind: DocumentLineKind,
- *   continues: Boolean | Undefined,
- *   level: Number | Undefined,
- *   depth: Number | Undefined,
- *   indent: Number | Undefined,
- *   underlines: Number | Undefined,
- *   marker: String | Undefined,
- *   lang: String | Undefined,
- *   row: DocumentTableRow | Undefined,
- *   align: (DocumentAlign | Null)[] | Undefined,
- *   cells: DocumentRange[] | Undefined,
- *   markup: DocumentMarkup[] | Undefined,
- *   src: String | Undefined,
- *   alt: String | Undefined,
- *   drawing: DocumentDrawing | Undefined,
- *   report: DocumentDrawing | Undefined,
+ *   continues?: Boolean,
+ *   level?: Number,
+ *   depth?: Number,
+ *   indent?: Number,
+ *   underlines?: Number,
+ *   marker?: String,
+ *   lang?: String,
+ *   row?: DocumentTableRow,
+ *   align?: (DocumentAlign | Null)[],
+ *   cells?: DocumentRange[],
+ *   markup?: DocumentMarkup[],
+ *   src?: String,
+ *   alt?: String,
+ *   drawing?: DocumentDrawing,
+ *   report?: DocumentDrawing,
  * } */
 
 /** type DocumentLineKind =
@@ -277,7 +280,7 @@
  *   | "image"
  */
 
-/** type DocumentMarkup = {start: Number, end: Number, text: String | Undefined} */
+/** type DocumentMarkup = {start: Number, end: Number, text?: String} */
 
 /** type DocumentRange = {start: Number, end: Number} */
 
@@ -285,11 +288,11 @@
 
 /** type EditRule = {
  *   on: EditRuleTrigger,
- *   before: String | Undefined,
- *   after: String | Undefined,
- *   insert: String | Undefined,
- *   replaceBefore: String | Undefined,
- *   replaceAfter: String | Undefined,
+ *   before?: String,
+ *   after?: String,
+ *   insert?: String,
+ *   replaceBefore?: String,
+ *   replaceAfter?: String,
  * } */
 
 /** type EditRuleSet = {languages: String[], rules: EditRule[]} */
@@ -300,12 +303,12 @@
  *   label: String,
  *   scope: FileExplorerMenuScope,
  *   handler: String,
- *   context: String | Undefined,
+ *   context?: String,
  * } */
 
 /** type FileExplorerMenuScope = "file" | "directory" | "fileOrDirectory" */
 
-/** type FilePrefix = {path: String, text: String | Undefined, error: String | Undefined} */
+/** type FilePrefix = {path: String, text?: String, error?: String} */
 
 /** type FormatterPackConfig = {command: String, args: String[]} */
 
@@ -331,19 +334,19 @@
  *   start: Number,
  *   end: Number,
  *   style: {
- *     fg: OverlayColorSpec | Null | Undefined,
- *     bg: OverlayColorSpec | Null | Undefined,
- *     underline: Boolean | Undefined,
- *     bold: Boolean | Undefined,
- *     italic: Boolean | Undefined,
- *     strikethrough: Boolean | Undefined,
- *     extendToLineEnd: Boolean | Undefined,
- *     reversed: Boolean | Undefined,
- *     fgOnCollisionOnly: Boolean | Undefined,
- *     url: String | Null | Undefined,
+ *     fg?: OverlayColorSpec | Null,
+ *     bg?: OverlayColorSpec | Null,
+ *     underline?: Boolean,
+ *     bold?: Boolean,
+ *     italic?: Boolean,
+ *     strikethrough?: Boolean,
+ *     extendToLineEnd?: Boolean,
+ *     reversed?: Boolean,
+ *     fgOnCollisionOnly?: Boolean,
+ *     url?: String | Null,
  *   },
- *   properties: Dict<Json> | Undefined,
- *   unit: OffsetUnit | Undefined,
+ *   properties?: Dict<Json>,
+ *   unit?: OffsetUnit,
  * } */
 
 /** type JsDiagnostic = {
@@ -351,7 +354,7 @@
  *   message: String,
  *   severity: Number | Null,
  *   range: JsRange,
- *   source: String | Undefined,
+ *   source?: String,
  * } */
 
 /** type JsPosition = {line: Number, character: Number} */
@@ -375,21 +378,16 @@
  *   autoIndent: Boolean | Null,
  *   showWhitespaceTabs: Boolean | Null,
  *   formatter: FormatterPackConfig | Null,
- *   editRules: EditRule[] | Undefined,
- *   extensions: String[] | Undefined,
- *   filenames: String[] | Undefined,
+ *   editRules?: EditRule[],
+ *   extensions?: String[],
+ *   filenames?: String[],
  * } */
 
-/** type LayoutHints = {composeWidth: Number | Undefined, columnGuides: Number[] | Undefined} */
+/** type LayoutHints = {composeWidth?: Number, columnGuides?: Number[]} */
 
 /** type LineDiffHunk = {oldStart: Number, oldCount: Number, newStart: Number, newCount: Number} */
 
-/** type LineTarget = {
- *   line: Number,
- *   path: String,
- *   target: Number | Undefined,
- *   into: String | Undefined,
- * } */
+/** type LineTarget = {line: Number, path: String, target?: Number, into?: String} */
 
 /** type LocalPath = {kind: "local", value: String} */
 
@@ -448,22 +446,22 @@
 /** type PromptSuggestion = {
  *   id: String,
  *   text: String,
- *   description: String | Undefined,
- *   value: String | Undefined,
- *   disabled: Boolean | Undefined,
- *   description_spans: StyledText[] | Undefined,
- *   keybinding: String | Undefined,
+ *   description?: String,
+ *   value?: String,
+ *   disabled?: Boolean,
+ *   description_spans?: StyledText[],
+ *   keybinding?: String,
  * } */
 
 /** type ReleaseNotes = {version: String, markdown: String} */
 
 /** type RemoteAgentSpec = {
  *   transport: RemoteAgentTransport,
- *   base_env: [String, String][] | Undefined,
- *   window: Boolean | Undefined,
- *   label: String | Undefined,
- *   command: String[] | Undefined,
- *   adopt_window: WindowId | Undefined,
+ *   base_env?: [String, String][],
+ *   window?: Boolean,
+ *   label?: String,
+ *   command?: String[],
+ *   adopt_window?: WindowId,
  * } */
 
 /** type RemoteAgentTransport =
@@ -526,12 +524,12 @@
 /** type ScrollAlign = "top" | "minimal" */
 
 /** type ScrollbarMarker = {
- *   position: Number | Undefined,
- *   line: Number | Undefined,
- *   end: Number | Undefined,
- *   endLine: Number | Undefined,
+ *   position?: Number,
+ *   line?: Number,
+ *   end?: Number,
+ *   endLine?: Number,
  *   color: OverlayColorSpec,
- *   priority: Number | Undefined,
+ *   priority?: Number,
  * } */
 
 /** type SearchHandle = {searchId: Number, take: () => SearchTakeResult, cancel: () => Undefined} */
@@ -541,7 +539,7 @@
  *   done: Boolean,
  *   totalSeen: Number,
  *   truncated: Boolean,
- *   error: String | Null | Undefined,
+ *   error?: String | Null,
  * } */
 
 /** type SessionWithTerminalResult = {windowId: WindowId, terminalId: Number, bufferId: Number} */
@@ -574,51 +572,51 @@
  * } */
 
 /** type SplitWindowOptions = {
- *   direction: SplitAxis | Undefined,
- *   place: SplitPlacement | Undefined,
- *   ratio: Number | Undefined,
- *   file: String | Undefined,
- *   keepFocus: Boolean | Undefined,
+ *   direction?: SplitAxis,
+ *   place?: SplitPlacement,
+ *   ratio?: Number,
+ *   file?: String,
+ *   keepFocus?: Boolean,
  * } */
 
 /** type StyledSegment = {
  *   text: String,
- *   style: {
- *     fg: OverlayColorSpec | Null | Undefined,
- *     bg: OverlayColorSpec | Null | Undefined,
- *     underline: Boolean | Undefined,
- *     bold: Boolean | Undefined,
- *     italic: Boolean | Undefined,
- *     strikethrough: Boolean | Undefined,
- *     extendToLineEnd: Boolean | Undefined,
- *     reversed: Boolean | Undefined,
- *     fgOnCollisionOnly: Boolean | Undefined,
- *     url: String | Null | Undefined,
- *   } | Undefined,
- *   overlays: InlineOverlay[] | Undefined,
+ *   style?: {
+ *     fg?: OverlayColorSpec | Null,
+ *     bg?: OverlayColorSpec | Null,
+ *     underline?: Boolean,
+ *     bold?: Boolean,
+ *     italic?: Boolean,
+ *     strikethrough?: Boolean,
+ *     extendToLineEnd?: Boolean,
+ *     reversed?: Boolean,
+ *     fgOnCollisionOnly?: Boolean,
+ *     url?: String | Null,
+ *   },
+ *   overlays?: InlineOverlay[],
  * } */
 
 /** type StyledText = {
  *   text: String,
- *   style: {
- *     fg: OverlayColorSpec | Null | Undefined,
- *     bg: OverlayColorSpec | Null | Undefined,
- *     underline: Boolean | Undefined,
- *     bold: Boolean | Undefined,
- *     italic: Boolean | Undefined,
- *     strikethrough: Boolean | Undefined,
- *     extendToLineEnd: Boolean | Undefined,
- *     reversed: Boolean | Undefined,
- *     fgOnCollisionOnly: Boolean | Undefined,
- *     url: String | Null | Undefined,
- *   } | Undefined,
+ *   style?: {
+ *     fg?: OverlayColorSpec | Null,
+ *     bg?: OverlayColorSpec | Null,
+ *     underline?: Boolean,
+ *     bold?: Boolean,
+ *     italic?: Boolean,
+ *     strikethrough?: Boolean,
+ *     extendToLineEnd?: Boolean,
+ *     reversed?: Boolean,
+ *     fgOnCollisionOnly?: Boolean,
+ *     url?: String | Null,
+ *   },
  * } */
 
 /** type TabMenuItemOptions = {
  *   label: String,
  *   scope: TabMenuScope,
  *   handler: String,
- *   context: String | Undefined,
+ *   context?: String,
  * } */
 
 /** type TabMenuScope = "fileTab" | "anyTab" */
@@ -637,24 +635,24 @@
 
 /** type TextPropertyEntry = {
  *   text: String,
- *   properties: Dict<Json> | Undefined,
- *   style: {
- *     fg: OverlayColorSpec | Null | Undefined,
- *     bg: OverlayColorSpec | Null | Undefined,
- *     underline: Boolean | Undefined,
- *     bold: Boolean | Undefined,
- *     italic: Boolean | Undefined,
- *     strikethrough: Boolean | Undefined,
- *     extendToLineEnd: Boolean | Undefined,
- *     reversed: Boolean | Undefined,
- *     fgOnCollisionOnly: Boolean | Undefined,
- *     url: String | Null | Undefined,
- *   } | Undefined,
- *   inlineOverlays: InlineOverlay[] | Undefined,
- *   padToChars: Number | Undefined,
- *   truncateToChars: Number | Undefined,
- *   segments: StyledSegment[] | Undefined,
- *   trailing: StyledSegment[] | Undefined,
+ *   properties?: Dict<Json>,
+ *   style?: {
+ *     fg?: OverlayColorSpec | Null,
+ *     bg?: OverlayColorSpec | Null,
+ *     underline?: Boolean,
+ *     bold?: Boolean,
+ *     italic?: Boolean,
+ *     strikethrough?: Boolean,
+ *     extendToLineEnd?: Boolean,
+ *     reversed?: Boolean,
+ *     fgOnCollisionOnly?: Boolean,
+ *     url?: String | Null,
+ *   },
+ *   inlineOverlays?: InlineOverlay[],
+ *   padToChars?: Number,
+ *   truncateToChars?: Number,
+ *   segments?: StyledSegment[],
+ *   trailing?: StyledSegment[],
  * } */
 
 /** type TokenColor = [Number, Number, Number] | String */
@@ -666,21 +664,21 @@
  *   oldCount: Number,
  *   newStart: Number,
  *   newCount: Number,
- *   ops: String | Undefined,
+ *   ops?: String,
  * } */
 
 /** type TsCompositeLayoutConfig = {
  *   type: String,
- *   ratios: Number[] | Undefined,
+ *   ratios?: Number[],
  *   showSeparator: Boolean,
- *   spacing: Number | Undefined,
+ *   spacing?: Number,
  * } */
 
 /** type TsCompositePaneStyle = {
- *   addBg: [Number, Number, Number] | Undefined,
- *   removeBg: [Number, Number, Number] | Undefined,
- *   modifyBg: [Number, Number, Number] | Undefined,
- *   gutterStyle: String | Undefined,
+ *   addBg?: [Number, Number, Number],
+ *   removeBg?: [Number, Number, Number],
+ *   modifyBg?: [Number, Number, Number],
+ *   gutterStyle?: String,
  * } */
 
 /** type TsCompositeSourceConfig = {
@@ -696,7 +694,7 @@
  *   layout: TsCompositeLayoutConfig,
  *   sources: TsCompositeSourceConfig[],
  *   hunks: TsCompositeHunk[] | Null,
- *   initialFocusHunk: Number | Undefined,
+ *   initialFocusHunk?: Number,
  * } */
 
 /** type TsHighlightSpan = {
@@ -753,7 +751,7 @@
 /** type TypesetMeasureRequest = {
  *   styles: Dict<TypesetStyle>,
  *   paragraphs: TypesetParagraph[],
- *   images: String[] | Undefined,
+ *   images?: String[],
  * } */
 
 /** type TypesetMeasureResult = {
@@ -770,25 +768,25 @@
 
 /** type TypesetParagraph = {
  *   spans: TypesetSpan[],
- *   lang: String | Undefined,
- *   dir: String | Undefined,
- *   hyphenate: Boolean | Undefined,
+ *   lang?: String,
+ *   dir?: String,
+ *   hyphenate?: Boolean,
  * } */
 
 /** type TypesetPreview = {page: Number, width: Number, path: String} */
 
 /** type TypesetRenderRequest = {
  *   pages: TypesetPage[],
- *   pdf: Boolean | Undefined,
- *   preview: TypesetPreview | Undefined,
- *   title: String | Undefined,
- *   author: String | Undefined,
- *   lang: String | Undefined,
- *   outline: TypesetOutlineEntry[] | Undefined,
- *   images: String[] | Undefined,
+ *   pdf?: Boolean,
+ *   preview?: TypesetPreview,
+ *   title?: String,
+ *   author?: String,
+ *   lang?: String,
+ *   outline?: TypesetOutlineEntry[],
+ *   images?: String[],
  * } */
 
-/** type TypesetRenderResult = {pdf: String | Undefined, pages: Number} */
+/** type TypesetRenderResult = {pdf?: String, pages: Number} */
 
 /** type TypesetRun = {
  *   font: Number,
@@ -811,9 +809,9 @@
 
 /** type TypesetStyle = {
  *   families: String[],
- *   weight: Number | Undefined,
- *   italic: Boolean | Undefined,
- *   features: String[] | Undefined,
+ *   weight?: Number,
+ *   italic?: Boolean,
+ *   features?: String[],
  * } */
 
 /** type ViewportInfo = {
@@ -832,8 +830,8 @@
  *   bold: Boolean,
  *   underline: Boolean,
  *   italic: Boolean,
- *   fg: TokenColor | Undefined,
- *   bg: TokenColor | Undefined,
+ *   fg?: TokenColor,
+ *   bg?: TokenColor,
  * } */
 
 /** type WalkTreeEntry = {
@@ -845,19 +843,19 @@
  * } */
 
 /** type WalkTreeOptions = {
- *   skipDirs: String[] | Undefined,
- *   includeHidden: Boolean | Undefined,
- *   includeDirs: Boolean | Undefined,
- *   maxDepth: Number | Undefined,
- *   maxEntries: Number | Undefined,
+ *   skipDirs?: String[],
+ *   includeHidden?: Boolean,
+ *   includeDirs?: Boolean,
+ *   maxDepth?: Number,
+ *   maxEntries?: Number,
  * } */
 
 /** type WalkTreeResult = {entries: WalkTreeEntry[], truncated: Boolean} */
 
 /** type WidgetPanelOptions = {
- *   autoFocusFirst: Boolean | Undefined,
- *   page: Boolean | Undefined,
- *   focusFollowsCursor: Boolean | Undefined,
+ *   autoFocusFirst?: Boolean,
+ *   page?: Boolean,
+ *   focusFollowsCursor?: Boolean,
  * } */
 
 /** type WindowId = String */
@@ -868,8 +866,8 @@
  *   label: String,
  *   root: String,
  *   project_path: String,
- *   shared_worktree: Boolean | Undefined,
- *   remote: RemoteBackendInfo | Null | Undefined,
+ *   shared_worktree?: Boolean,
+ *   remote?: RemoteBackendInfo | Null,
  * } */
 
 /** type WindowPath = {kind: "authority", window: WindowId, value: String} */
@@ -903,7 +901,7 @@
  *   attachRemoteAgent: (payload: RemoteAgentSpec) => Promise<Undefined>,
  *   authorityPath: (path: String) => AuthorityPath,
  *   beginKeyCapture: () => Boolean,
- *   beginSearch: (pattern: String, opts?: {fixedString: Boolean | Undefined, caseSensitive: Boolean | Undefined, maxResults: Number | Undefined, wholeWords: Boolean | Undefined, sourceBufferId: Number | Undefined, fileGlob: String | Undefined, bufferId: Number | Undefined}) => SearchHandle,
+ *   beginSearch: (pattern: String, opts?: {fixedString?: Boolean, caseSensitive?: Boolean, maxResults?: Number, wholeWords?: Boolean, sourceBufferId?: Number, fileGlob?: String, bufferId?: Number}) => SearchHandle,
  *   cancelAnimation: (id: Number) => Boolean,
  *   cancelPrompt: () => Boolean,
  *   cancelRemoteAgent: () => Undefined,
@@ -952,7 +950,7 @@
  *   compositePrevHunk: (bufferId: Number) => Boolean,
  *   computeLineDiff: (oldText: String, newText: String) => LineDiffHunk[],
  *   copyToClipboard: (text: String) => Undefined,
- *   createBufferGroup: <A>(name: String, mode: String, layout: A, options?: {inTabOf: Number | Undefined}) => Promise<BufferGroupResult>,
+ *   createBufferGroup: <A>(name: String, mode: String, layout: A, options?: {inTabOf?: Number}) => Promise<BufferGroupResult>,
  *   createCompositeBuffer: (opts: TsCreateCompositeBufferOptions) => Promise<Number>,
  *   createDir: (path: String | LocalPath | WindowPath | AuthorityPath) => Boolean,
  *   createMarker: <A>(bufferId: Number, key: String, start: Number, end: Number, payload: A) => Boolean,
@@ -965,12 +963,12 @@
  *   createWindow: (root: String, label: String) => Boolean,
  *   createWindowWithTerminal: (opts: CreateWindowWithTerminalOptions) => Promise<SessionWithTerminalResult>,
  *   debug: (msg: String) => Undefined,
- *   defineConfigBoolean: (name: String, options: {default: Boolean, description: String | Undefined}) => Boolean,
- *   defineConfigInteger: (name: String, options: {default: Number, description: String | Undefined, minimum: Number | Undefined, maximum: Number | Undefined}) => Number,
- *   defineConfigMap: (name: String, options: {default: Dict<Dict<Json>>, value: Dict<"string" | "string[]" | "boolean" | "integer" | "number" | {type: "string" | "string[]" | "boolean" | "integer" | "number", description: String | Undefined}>, displayField: String | Undefined, description: String | Undefined}) => Dict<Dict<Json>>,
- *   defineConfigNumber: (name: String, options: {default: Number, description: String | Undefined, minimum: Number | Undefined, maximum: Number | Undefined}) => Number,
- *   defineConfigString: (name: String, options: {default: String, description: String | Undefined}) => String,
- *   defineConfigStringArray: (name: String, options: {default: String[], description: String | Undefined}) => String[],
+ *   defineConfigBoolean: (name: String, options: {default: Boolean, description?: String}) => Boolean,
+ *   defineConfigInteger: (name: String, options: {default: Number, description?: String, minimum?: Number, maximum?: Number}) => Number,
+ *   defineConfigMap: (name: String, options: {default: Dict<Dict<Json>>, value: Dict<"string" | "string[]" | "boolean" | "integer" | "number" | {type: "string" | "string[]" | "boolean" | "integer" | "number", description: String | Undefined}>, displayField?: String, description?: String}) => Dict<Dict<Json>>,
+ *   defineConfigNumber: (name: String, options: {default: Number, description?: String, minimum?: Number, maximum?: Number}) => Number,
+ *   defineConfigString: (name: String, options: {default: String, description?: String}) => String,
+ *   defineConfigStringArray: (name: String, options: {default: String[], description?: String}) => String[],
  *   defineMacro: (register: String, steps: ActionSpec[]) => Boolean,
  *   defineMode: (name: String, bindingsArr: String[][], readOnly?: Boolean, allowTextInput?: Boolean, inheritNormalBindings?: Boolean, holdKeys?: Boolean) => Boolean,
  *   delay: (durationMs: Number) => Promise<Undefined>,
@@ -1088,13 +1086,13 @@
  *   machineEnv: (names: String[]) => Promise<Dict<String>>,
  *   markFileReadOnly: (path: String) => Boolean,
  *   mountFloatingWidget: <A>(panelId: Number, specObj: A, widthPct: Number, heightPct: Number, asDock?: Boolean, focusMarker?: Boolean, title?: String, closable?: Boolean, startBlurred?: Boolean, mode?: String, labelAlign?: String) => Boolean,
- *   mountSidebarSection: <A>(panelId: Number, specObj: A, title: String, rows: Number, opts?: {closable: Boolean | Undefined, startBlurred: Boolean | Undefined, scope: {buffer: Number} | {window: WindowId} | "editor" | Undefined}) => Boolean,
+ *   mountSidebarSection: <A>(panelId: Number, specObj: A, title: String, rows: Number, opts?: {closable?: Boolean, startBlurred?: Boolean, scope?: {buffer: Number} | {window: WindowId} | "editor"}) => Boolean,
  *   mountWidgetPanel: <A>(panelId: Number, bufferId: Number, specObj: A, optionsObj?: WidgetPanelOptions) => Boolean,
  *   moveBufferToSplit: (bufferId: Number, splitId: Number) => Boolean,
  *   moveTabToLeft: () => Boolean,
  *   moveTabToRight: () => Boolean,
- *   off: (eventName: String, handlerName: String) => Undefined,
- *   on: (eventName: String, handlerName: String) => Undefined,
+ *   off: <A>(eventName: String, handler: A) => Undefined,
+ *   on: <A>(eventName: String, handler: A) => Undefined,
  *   openFile: (path: String, line?: Number | Null, column?: Number | Null) => Boolean,
  *   openFileInBackground: (path: String, windowId?: WindowId) => Boolean,
  *   openFileInSplit: (splitId: Number, path: String, line?: Number, column?: Number) => Boolean,
@@ -1150,7 +1148,7 @@
  *   removeVirtualTextsByPrefix: (bufferId: Number, prefix: String) => Boolean,
  *   replaceFile: (path: String | LocalPath | WindowPath | AuthorityPath, content: String) => Boolean,
  *   replaceFileBase64: (path: String | LocalPath | WindowPath | AuthorityPath, base64: String) => Boolean,
- *   replaceInFile: (filePath: String, matches: Number[][], replacement: String, bufferId?: Number, regex?: {pattern: String, caseSensitive: Boolean | Undefined, wholeWords: Boolean | Undefined}) => Promise<ReplaceResult>,
+ *   replaceInFile: (filePath: String, matches: Number[][], replacement: String, bufferId?: Number, regex?: {pattern: String, caseSensitive?: Boolean, wholeWords?: Boolean}) => Promise<ReplaceResult>,
  *   replaceRange: (bufferId: Number, start: Number, end: Number, text: String, expectedVersion?: Number) => Promise<Boolean>,
  *   restartLspForLanguage: (language: String) => Boolean,
  *   runCommand: (name: String) => Promise<Boolean>,

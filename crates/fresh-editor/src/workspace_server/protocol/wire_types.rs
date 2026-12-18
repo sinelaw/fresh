@@ -24,21 +24,14 @@ pub fn declarations() -> String {
         decls: BTreeMap::new(),
     };
     super::msg::visit_replies(&mut found);
-    // `serde_json::Value`, which ts-rs leaves undeclared.
-    found.decls.insert(
-        "Json".into(),
-        (
-            vec!["A JSON value (`serde_json::Value`).".into()],
-            "/** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */".into(),
-        ),
-    );
     let mut out = String::from(
         "// The workspace server's replies, as the web client reads them: generated\n\
          // from `src/workspace_server/protocol/msg.rs` (ts-rs) by\n\
          //   cargo run -p fresh-editor --features ts --bin generate_wire_types \\\n\
          //     > crates/fresh-editor/web-client/types/wire.d.js\n\
          // Do not edit: change the Rust types and generate it again (CI checks it\n\
-         // is current).\n",
+         // is current). `Json` (`serde_json::Value`) is declared with the plugin\n\
+         // API's types, in plugins/lib/fresh.d.js.\n",
     );
     for (_, (docs, decl)) in found.decls {
         out.push('\n');
@@ -163,7 +156,9 @@ fn declaration(ts: &str) -> String {
         p.expect(">");
     }
     p.expect("=");
-    let ty = Ty::parse(&mut p);
+    // The client reads replies: a field that may be missing is one that
+    // may be `Undefined`.
+    let ty = Ty::parse(&mut p).optionals_as_undefined();
     p.eat(";");
     p.end();
     let head = if params.is_empty() {
@@ -221,6 +216,8 @@ pub(crate) enum Ty {
 pub(crate) struct Field {
     pub(crate) name: String,
     pub(crate) ty: Ty,
+    /// `name?: T`: it may be missing.
+    pub(crate) optional: bool,
 }
 
 impl Field {
@@ -230,7 +227,8 @@ impl Field {
         } else {
             format!("\"{}\"", self.name)
         };
-        format!("{name}: {}", self.ty.write())
+        let mark = if self.optional { "?" } else { "" };
+        format!("{name}{mark}: {}", self.ty.write())
     }
 }
 
@@ -241,6 +239,44 @@ pub(crate) fn is_ident(s: &str) -> bool {
 
 impl Ty {
     /// `A | B`, flattened, `Null` last.
+    /// Each optional field (`x?: T`) as a required one that may be
+    /// `Undefined` (`x: T | Undefined`), throughout.
+    pub(crate) fn optionals_as_undefined(self) -> Ty {
+        match self {
+            Ty::Object(fields) => Ty::Object(
+                fields
+                    .into_iter()
+                    .map(|f| {
+                        let ty = f.ty.optionals_as_undefined();
+                        Field {
+                            name: f.name,
+                            ty: if f.optional {
+                                Ty::union(vec![ty, Ty::Prim("Undefined")])
+                            } else {
+                                ty
+                            },
+                            optional: false,
+                        }
+                    })
+                    .collect(),
+            ),
+            Ty::Named(n, a) => {
+                Ty::Named(n, a.into_iter().map(Ty::optionals_as_undefined).collect())
+            }
+            Ty::Tuple(a) => Ty::Tuple(a.into_iter().map(Ty::optionals_as_undefined).collect()),
+            Ty::Union(a) => Ty::Union(a.into_iter().map(Ty::optionals_as_undefined).collect()),
+            Ty::Array(t) => Ty::Array(Box::new(t.optionals_as_undefined())),
+            Ty::Dict(t) => Ty::Dict(Box::new(t.optionals_as_undefined())),
+            Ty::Func(ps, r) => Ty::Func(
+                ps.into_iter()
+                    .map(|(n, o, t)| (n, o, t.optionals_as_undefined()))
+                    .collect(),
+                Box::new(r.optionals_as_undefined()),
+            ),
+            t @ (Ty::Prim(_) | Ty::Literal(_)) => t,
+        }
+    }
+
     pub(crate) fn union(members: Vec<Ty>) -> Ty {
         let mut flat = Vec::new();
         for m in members {
@@ -404,12 +440,7 @@ impl Ty {
             let optional = p.eat("?");
             p.expect(":");
             let ty = Ty::parse(p);
-            let ty = if optional {
-                Ty::union(vec![ty, Ty::Prim("Undefined")])
-            } else {
-                ty
-            };
-            fields.push(Field { name, ty });
+            fields.push(Field { name, ty, optional });
             if !p.eat(",") {
                 p.eat(";");
             }

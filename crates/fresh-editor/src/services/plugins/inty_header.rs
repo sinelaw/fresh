@@ -51,6 +51,8 @@ pub struct Header {
 struct Member {
     generics: Vec<String>,
     ty: Ty,
+    /// An interface's `name?: T`.
+    optional: bool,
 }
 
 impl Member {
@@ -75,6 +77,13 @@ const OVERRIDES: &[(&str, &str)] = &[
         "pathJoin",
         "(a?: string, b?: string, c?: string, d?: string, e?: string, f?: string): string",
     ),
+    // `on(event, handlerName: string)` and `on<K>(event: K, handler:
+    // (args: HookEventMap[K]) => ...)`: inty cannot index a type by a key,
+    // so the handler is a type parameter (a name or a function), as
+    // `registerHandler`'s is; the handler's own annotation types its
+    // argument.
+    ("on", "(eventName: string, handler: unknown): void"),
+    ("off", "(eventName: string, handler: unknown): void"),
 ];
 
 /// `fresh.d.ts` read: its named types, its global functions and the
@@ -99,9 +108,12 @@ pub fn declarations(dts: &str, roots: &[String]) -> Header {
             api.failed.retain(|(n, _)| n != &key);
             api.editor
                 .insert(name.to_string(), signature(Parser::new(ts)));
+            api.failed
+                .push((key, "said another way (OVERRIDES)".into()));
         }
     }
     expand_partial(&mut api);
+    union_optionals_as_undefined(&mut api);
     drop_dangling(&mut api);
     let all = roots.is_empty();
     let wanted_global = |n: &str| all || roots.iter().any(|r| r == n);
@@ -173,7 +185,8 @@ pub fn declarations(dts: &str, roots: &[String]) -> Header {
     }
     out.push_str("\n/** type EditorAPI = {\n");
     for (n, m) in &members {
-        out.push_str(&format!(" *   {n}: {},\n", m.write()));
+        let mark = if m.optional { "?" } else { "" };
+        out.push_str(&format!(" *   {n}{mark}: {},\n", m.write()));
     }
     out.push_str(" * } */\n");
     for (n, m) in &globals {
@@ -203,7 +216,7 @@ pub fn declarations(dts: &str, roots: &[String]) -> Header {
 }
 
 /// `Partial<X>` (TypeScript's mapped type) written out: `X`'s fields,
-/// each `| Undefined`. inty has no mapped types; the API uses `Partial`
+/// each optional. inty has no mapped types; the API uses `Partial`
 /// only of declared object types (`OverlayOptions`).
 fn expand_partial(api: &mut Api) {
     fn walk(ty: &mut Ty, types: &BTreeMap<String, (Vec<String>, Ty)>) {
@@ -215,7 +228,8 @@ fn expand_partial(api: &mut Api) {
                             .iter()
                             .map(|f| crate::workspace_server::protocol::wire_types::Field {
                                 name: f.name.clone(),
-                                ty: Ty::union(vec![f.ty.clone(), Ty::Prim("Undefined")]),
+                                ty: f.ty.clone(),
+                                optional: true,
                             })
                             .collect();
                         *ty = Ty::Object(fields);
@@ -243,6 +257,49 @@ fn expand_partial(api: &mut Api) {
     }
     for m in api.editor.values_mut().chain(api.globals.values_mut()) {
         walk(&mut m.ty, &types);
+    }
+}
+
+/// inty (at the revision CI pins) does not always unify a union of
+/// records with itself when a member has an optional field: `{kind: "b",
+/// label: String | Null} | {kind: "c", label: String | Null} | {kind: "d",
+/// error?: String}` fails, as does `{kind: "a", l?: String} | {kind: "b",
+/// l?: String}`. So inside a union, an optional field is written as one that
+/// may be `Undefined` (`error: String | Undefined`), and a caller passes it,
+/// as `undefined` if need be. Optional fields of plain records (most
+/// options objects) stay optional.
+fn union_optionals_as_undefined(api: &mut Api) {
+    use crate::workspace_server::protocol::wire_types::Field;
+    fn walk(ty: &mut Ty) {
+        if let Ty::Union(members) = ty {
+            for m in members.iter_mut() {
+                if let Ty::Object(fields) = m {
+                    for f in fields.iter_mut().filter(|f| f.optional) {
+                        *f = Field {
+                            name: std::mem::take(&mut f.name),
+                            ty: Ty::union(vec![f.ty.clone(), Ty::Prim("Undefined")]),
+                            optional: false,
+                        };
+                    }
+                }
+            }
+        }
+        match ty {
+            Ty::Named(_, a) | Ty::Tuple(a) | Ty::Union(a) => a.iter_mut().for_each(walk),
+            Ty::Array(t) | Ty::Dict(t) => walk(t),
+            Ty::Object(fs) => fs.iter_mut().for_each(|f| walk(&mut f.ty)),
+            Ty::Func(ps, r) => {
+                ps.iter_mut().for_each(|(_, _, t)| walk(t));
+                walk(r);
+            }
+            Ty::Prim(_) | Ty::Literal(_) => {}
+        }
+    }
+    for (_, (_, ty)) in api.types.iter_mut() {
+        walk(ty);
+    }
+    for m in api.editor.values_mut().chain(api.globals.values_mut()) {
+        walk(&mut m.ty);
     }
 }
 
@@ -293,6 +350,16 @@ fn drop_dangling(api: &mut Api) {
     }
 }
 
+/// How the parser (`wire_types::Parser`, `Ty::parse`) refuses TypeScript
+/// it does not read: its `expect`s and `assert`s.
+const PARSE_REFUSALS: &[&str] = &[
+    "assertion `left == right` failed",
+    "unexpected `",
+    "a name, not",
+    "the type ends early",
+    "an intersection with",
+];
+
 /// A refusal said shortly: the translator's own words where it has them
 /// (a rest parameter, a constrained type parameter, a reference to what
 /// was left out), else that it met TypeScript it does not read; `member
@@ -313,8 +380,14 @@ fn brief(why: &str) -> String {
         why.to_string()
     } else if why.starts_with("an intersection") {
         "an intersection with a non-object (a thenable)".to_string()
-    } else {
+    } else if why.starts_with("an overload") || why.starts_with("said another way") {
+        why.split(": ").next().unwrap_or(why).to_string()
+    } else if PARSE_REFUSALS.iter().any(|r| why.starts_with(r)) {
         "TypeScript the translator does not read".to_string()
+    } else {
+        // Not one of the parser's refusals: a bug of the translator's own,
+        // said as it is so that it is seen and fixed.
+        format!("translator error: {why}")
     }
 }
 
@@ -378,8 +451,18 @@ fn items(dts: &str) -> Vec<Vec<String>> {
             ")" | "]" => depth -= 1,
             "}" => {
                 depth -= 1;
-                // `type X = { ... };` goes on to its `;`.
-                if depth == 0 && cur.first().map(String::as_str) != Some("type") {
+                // A block declaration (`interface X { }`, `declare
+                // namespace N { }`) ends at its `}`; anything else (`type X
+                // = { };`, `declare function f(): { };`) at its `;`.
+                let block = matches!(
+                    (
+                        cur.first().map(String::as_str),
+                        cur.get(1).map(String::as_str)
+                    ),
+                    (Some("interface"), _)
+                        | (Some("declare"), Some("namespace" | "global" | "module"))
+                );
+                if depth == 0 && block {
                     out.push(std::mem::take(&mut cur));
                 }
             }
@@ -406,17 +489,28 @@ fn read(dts: &str) -> Api {
             }
             ["interface", "EditorAPI", "{"] => {
                 for (name, member) in interface_members(&item[3..item.len() - 1]) {
+                    // TypeScript keeps every signature of a name (overloads,
+                    // and the later `interface EditorAPI` blocks of
+                    // ts_export.rs); inty has one. The first that translates
+                    // is kept, and every other is reported, so that no call
+                    // form goes missing unseen (`on(event, handler)`; such a
+                    // member is given in OVERRIDES).
                     match member {
-                        Ok(m) => {
-                            // An overload: TypeScript's later blocks narrow an
-                            // earlier signature; inty has one per name.
+                        Ok(m) if !api.editor.contains_key(&name) => {
                             api.editor.insert(name, m);
                         }
-                        Err(e) => {
-                            if !api.editor.contains_key(&name) {
-                                api.failed.push((format!("editor.{name}"), e));
-                            }
-                        }
+                        Ok(_) => api.failed.push((
+                            format!("editor.{name}"),
+                            "an overload, not kept (inty has one signature per name)".into(),
+                        )),
+                        Err(e) => api.failed.push((
+                            format!("editor.{name}"),
+                            if api.editor.contains_key(&name) {
+                                format!("an overload, left out: {e}")
+                            } else {
+                                e
+                            },
+                        )),
                     }
                 }
             }
@@ -448,13 +542,6 @@ fn read(dts: &str) -> Api {
             )),
         }
     }
-    // Declaration merging put methods in later blocks whose earlier
-    // translation failed: they are translated after all.
-    let editor = &api.editor;
-    api.failed.retain(|(n, _)| {
-        !n.strip_prefix("editor.")
-            .is_some_and(|m| editor.contains_key(m))
-    });
     api
 }
 
@@ -497,7 +584,11 @@ fn interface_type(tokens: Vec<String>) -> (Vec<String>, Ty) {
     for (name, m) in interface_members(&body) {
         let m = m.unwrap_or_else(|e| panic!("member `{name}`: {e}"));
         assert!(m.generics.is_empty(), "member `{name}` is generic");
-        fields.push(crate::workspace_server::protocol::wire_types::Field { name, ty: m.ty });
+        fields.push(crate::workspace_server::protocol::wire_types::Field {
+            name,
+            ty: m.ty,
+            optional: m.optional,
+        });
     }
     (params, Ty::Object(fields))
 }
@@ -566,11 +657,8 @@ fn member(tokens: Vec<String>) -> Member {
     p.end();
     Member {
         generics: Vec::new(),
-        ty: if optional {
-            Ty::union(vec![ty, Ty::Prim("Undefined")])
-        } else {
-            ty
-        },
+        ty,
+        optional,
     }
 }
 
@@ -627,6 +715,7 @@ fn signature(mut p: Parser) -> Member {
     Member {
         generics,
         ty: Ty::Func(params, Box::new(result)),
+        optional: false,
     }
 }
 
@@ -680,7 +769,7 @@ interface EditorAPI {
              \n/** type EditorAPI = {\n \
              *   getDiff: (bufferId: Number) => Diff | Null,\n \
              *   getViewState: <A>(bufferId: Number, key: String) => A,\n \
-             *   setStyle: (style: {fg: String | Undefined, bold: Boolean | Undefined}, \
+             *   setStyle: (style: {fg?: String, bold?: Boolean}, \
              cb?: (ok: Boolean) => Undefined) => Boolean,\n \
              *   t: (key: String, args?: Dict<String>) => String,\n \
              * } */\n\
@@ -698,5 +787,35 @@ interface EditorAPI {
         assert!(out.contains(&"editor.spawn"), "{out:?}");
         assert!(!h.text.contains(" *   spawn:"));
         assert_eq!(h.methods, 4);
+    }
+
+    /// The committed fresh.d.ts declares every type it refers to (it once
+    /// used `TableCell`, `TabEntry` and `CompletionItem` without: tsc,
+    /// with `skipLibCheck`, does not say so). What refers to a type left
+    /// out must refer to one left out for a reason of its own.
+    #[test]
+    fn fresh_d_ts_declares_what_it_refers_to() {
+        let dts = include_str!("../../../plugins/lib/fresh.d.ts");
+        let h = declarations(dts, &[]);
+        let left_out: Vec<&str> = h.untranslated.iter().map(|(n, _)| n.as_str()).collect();
+        let undeclared: Vec<String> = h
+            .untranslated
+            .iter()
+            .filter_map(|(n, why)| {
+                let target = why.strip_prefix("refers to `")?.split('`').next()?;
+                (!left_out.contains(&target)).then(|| format!("{n} -> {target}"))
+            })
+            .collect();
+        assert!(
+            undeclared.is_empty(),
+            "fresh.d.ts refers to undeclared types: {undeclared:?}"
+        );
+        // Nor are there translator bugs hiding as refusals.
+        let bugs: Vec<_> = h
+            .untranslated
+            .iter()
+            .filter(|(_, why)| brief(why).starts_with("translator error"))
+            .collect();
+        assert!(bugs.is_empty(), "{bugs:?}");
     }
 }
