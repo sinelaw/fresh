@@ -27,6 +27,7 @@ function rig(modes = new Map()) {
     typed: (e) => (e.key.length === 1 && !e.ctrlKey ? e.key : ""),
     editorKey: (k) => { editorKeys.push(k); },
     textWidth: (t) => t.length * 0.6,
+    picture: (h) => (h === 7 ? "blob:seven" : ""),
   });
   return { runtime, heard, editorKeys };
 }
@@ -75,6 +76,34 @@ test("a kind this client does not draw is refused, with what it was", () => {
   const r = rig();
   assert.throws(() => r.runtime.spec({ kind: "dualList" }), /"dualList" widget is not drawn/);
   assert.throws(() => r.runtime.spec({ kind: "button", label: 3 }), /label is not a string/);
+});
+
+test("a number cell steps with ↑/↓ and takes what is typed, clamped to its bounds; the plugin hears each change", () => {
+  const r = rig();
+  const { p, mem } = pane(r, { kind: "col", children: [{ kind: "number", key: "size", value: 47, min: 6, max: 48, integer: true, label: "Size" }] });
+  assert.equal(p.focus, "size");
+  const field = () => live(mem, "wfield")[0];
+  assert.equal(prop(field(), "value"), "47");
+  press(mem, "Up");
+  press(mem, "Up");
+  assert.equal(prop(field(), "value"), "48");
+  assert.deepEqual(r.heard, [["size", "change", { value: 48 }]], "a step past the bound changes nothing");
+  // Typed and committed: rounded, and kept within the bounds.
+  assert.ok(mem.fire("wfield", "change", { ...blankEvent(), value: "12.4" }));
+  assert.ok(mem.fire("wfield", "change", { ...blankEvent(), value: "2" }));
+  assert.ok(mem.fire("wfield", "change", { ...blankEvent(), value: "" }));
+  assert.deepEqual(r.heard.slice(1), [["size", "change", { value: 12 }], ["size", "change", { value: 6 }]]);
+  assert.equal(prop(field(), "value"), "6");
+});
+
+test("an image is its picture, as wide as its column; without one, its rows blank; a focusable one takes the focus", () => {
+  const r = rig();
+  const { p, mem } = pane(r, { kind: "col", children: [{ kind: "image", key: "page", handle: 7, rows: 20, focusable: true }, { kind: "image", handle: 0, rows: 3 }] });
+  assert.equal(p.focus, "page");
+  const [shown, blank] = live(mem, "wimage");
+  const img = shown.children.map((h) => mem.nodes()[h]).find((n) => n.type === "img");
+  assert.equal(img?.attrs.find((a) => a.key === "src")?.value, "blob:seven");
+  assert.equal(blank.styles.find((x) => x.key === "height")?.value, "calc(3 * var(--w-lh))");
 });
 
 test("Tab rounds the controls, the plugin hearing each move; Enter on a button activates it", () => {

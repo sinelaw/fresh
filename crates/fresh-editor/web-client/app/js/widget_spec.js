@@ -6,8 +6,8 @@
 //
 // The runtime draws the kinds the orchestrator and workboard plugins use
 // (decided 2026-12-04, docs/internal/workspace-server.md "Plugin
-// panels"); the others (dualList, number, popup, component, windowEmbed,
-// image) are refused here.
+// panels"), and the number and image kinds the Export dialog uses; the
+// others (dualList, popup, component, windowEmbed) are refused here.
 
 import { viewOf } from "#plugin-scope";
 
@@ -35,6 +35,13 @@ function text(o, k, dflt) {
 function num(o, k, dflt) {
   const w = field(o, k);
   if (w.kind === "none") return dflt;
+  return w.kind === "number" ? w.value : bad(`${k} is not a number`);
+}
+// A number the builder may leave out (a bound): none, null.
+/** function maybeNum(o: Dict<PluginValue>, k: String) => Number | Null */
+function maybeNum(o, k) {
+  const w = field(o, k);
+  if (w.kind === "none") return null;
   return w.kind === "number" ? w.value : bad(`${k} is not a number`);
 }
 /** function flag(o: Dict<PluginValue>, k: String, dflt: Boolean) => Boolean */
@@ -175,9 +182,18 @@ export function specOf(host, v) {
       placeholder: text(o, "placeholder", ""), rows: num(o, "rows", 1), minRows: num(o, "minRows", 0), maxRows: num(o, "maxRows", 0),
       fieldWidth: num(o, "fieldWidth", 0), fullWidth: flag(o, "fullWidth", false), completions: strings(o, "completions"),
       labelWidth: num(o, "labelWidth", 0), readOnly: flag(o, "readOnly", false), combo: flag(o, "combo", false),
-      markdown: flag(o, "markdown", false),
+      markdown: flag(o, "markdown", false), elide: text(o, "elide", "none"),
     };
   }
+  if (kind === "number") {
+    return {
+      kind: "number", key, value: num(o, "value", 0), min: maybeNum(o, "min"), max: maybeNum(o, "max"), step: num(o, "step", 1),
+      integer: flag(o, "integer", false), percent: flag(o, "percent", false), label: text(o, "label", ""), labelWidth: num(o, "labelWidth", 0),
+    };
+  }
+  // A picture a plugin holds by its handle (`loadImageFile`,
+  // `captureProgramImage`; 0: none yet, its rows left blank).
+  if (kind === "image") return { kind: "image", key, handle: num(o, "handle", 0), rows: num(o, "rows", 1), focusable: flag(o, "focusable", false) };
   if (kind === "board") {
     const columns = items(o, "columns").map((c) => {
       const f = fieldsOf(c, "a board column");

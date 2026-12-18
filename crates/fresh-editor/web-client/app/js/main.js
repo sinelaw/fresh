@@ -365,6 +365,9 @@ async function main() {
     typed: (e) => typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey),
     editorKey: (k) => { keyboard.editorKey(k); },
     textWidth,
+    // A plugin's picture (`loadImageFile`, `captureProgramImage`) by its
+    // handle, as the plugins hold them.
+    picture: (handle) => editorPlugins.pictureUrl(handle),
   });
   // The sidebar's sections the editor's plugins mount (sections.js): drawn
   // after the sidebar's own panels, each a panel of the widget runtime.
@@ -450,6 +453,9 @@ async function main() {
     published: () => app.win.published,
     metrics: () => app.metrics,
     areaBox: () => app.areaBox,
+    highlightsOf: (b, start, end) => app.highlightsOf(b, start, end),
+    themeKey: () => app.themeKey,
+    terminalText: (term) => app.win.terminals.text(term),
     wasm,
     host,
     prompt,

@@ -8260,7 +8260,6 @@ async function markdownExport(): Promise<void> {
     trusted: toolsMayRun(),
     hasDrawn: markdown && exportWanted(parseMarkdown(text)).length > 0,
     listing: !markdown,
-    local: filesAreLocal(),
     typesetter: await hasTypesetter(),
     fonts: (mono) => fontFamilies(mono),
     preview: (options, room) => schedulePreview(options, room),
