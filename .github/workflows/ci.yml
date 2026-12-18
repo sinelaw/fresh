@@ -161,6 +161,35 @@ jobs:
             exit 1
           fi
 
+  # The plugin API as inty declarations (plugins/lib/fresh.d.js), generated
+  # from fresh.d.ts and laid out by `inty fmt`: regenerate it and fail if the
+  # committed copy differs. Then check the built-in plugins written in
+  # annotated JavaScript against it (docs/internal/shared-plugin-code-design.md).
+  plugin-api-inty:
+    name: plugin API inty declarations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      # The revision web-client.yml pins: one checker for both.
+      - name: Install inty
+        run: cargo install --git https://github.com/sinelaw/inty --rev 6d0b39331f41c5fe6e6dcf295f4062eed888b01a --locked inty-cli
+      - name: Regenerate fresh.d.js
+        run: |
+          cargo run -p fresh-editor --features ts --bin generate_plugin_api_inty > crates/fresh-editor/plugins/lib/fresh.d.js
+          inty fmt crates/fresh-editor/plugins/lib/fresh.d.js
+      - name: Check it is up-to-date
+        run: |
+          if ! git diff --exit-code -- crates/fresh-editor/plugins/lib/fresh.d.js; then
+            echo "::error::plugins/lib/fresh.d.js is out of date. Run: ./scripts/gen_schema.sh"
+            exit 1
+          fi
+      - name: Type check the plugins written in JavaScript
+        run: crates/fresh-editor/plugins/check-js.sh
+
   check-no-plugins:
     name: check (no plugins)
     runs-on: ubuntu-latest

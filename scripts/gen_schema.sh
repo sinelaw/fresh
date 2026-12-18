@@ -1,7 +1,9 @@
 #!/bin/bash
 # Run all codegen: JSON schemas, then fresh.d.ts and the plugin API reference,
-# then the web client's wire types
-# (the d.ts reads config-schema.json, so schemas must come first)
+# then the web client's wire types, then fresh.d.ts as inty declarations
+# (the d.ts reads config-schema.json, so schemas must come first; the inty
+# declarations are laid out by inty, https://github.com/sinelaw/inty, which
+# `INTY` names)
 set -e
 cd "$(dirname "$0")/.."
 
@@ -20,3 +22,12 @@ echo "Generated plugins/lib/fresh.d.ts and docs/plugins/api/"
 
 cargo run -q -p fresh-editor --features ts --bin generate_wire_types > crates/fresh-editor/web-client/types/wire.d.js
 echo "Generated web-client/types/wire.d.js"
+
+inty=${INTY:-inty}
+cargo run -q -p fresh-editor --features ts --bin generate_plugin_api_inty > crates/fresh-editor/plugins/lib/fresh.d.js
+if command -v "$inty" >/dev/null; then
+  "$inty" fmt crates/fresh-editor/plugins/lib/fresh.d.js
+  echo "Generated plugins/lib/fresh.d.js"
+else
+  echo "warning: inty not found; plugins/lib/fresh.d.js is not laid out (run: inty fmt crates/fresh-editor/plugins/lib/fresh.d.js)" >&2
+fi
