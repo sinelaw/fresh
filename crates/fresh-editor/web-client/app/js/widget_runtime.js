@@ -271,9 +271,12 @@ export class PluginPanel {
     // How many times a field elided at its head was laid out at a new
     // width (each time, it is scrolled to its end again).
     this.widths = 0;
-    // Each number cell's value, as the user last committed it.
+    // Each number cell's value, as the user last committed it, and the
+    // text being typed into one (its draft), as the editor's cell keeps them.
     /** this.numbers: Map<String, Number> */
     this.numbers = new Map();
+    /** this.drafts: Map<String, String> */
+    this.drafts = new Map();
     // The widgets whose state the user or the plugin's mutations have set:
     // until then, the spec's selection, expansion and text are live.
     /** this.touched: Set<String> */
@@ -986,10 +989,11 @@ export class PluginPanel {
     b.close();
   }
 
-  // A number cell: the page's own number field, in the value's units (a
-  // percent's ×100), stepped by its arrows or typed into; the plugin hears
-  // the value, clamped to its bounds, when it is committed (Enter, leaving
-  // the field, a step), as the editor's cell tells it.
+  // A number cell, as the editor's: its value in its units (a percent's
+  // ×100); the arrows step it; typing opens a draft, which Enter or Tab
+  // commits (parsed, clamped to its bounds; one that doesn't parse leaves
+  // the value as it was) and Esc or leaving the cell gives up. The plugin
+  // hears a value changed, never a draft.
   /** method number(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
   number(b, c, s, id) {
     if (s.kind !== "number") return;
@@ -998,15 +1002,27 @@ export class PluginPanel {
     b.open("div", id, "wnumber");
     this.caption(b, s.label, s.labelWidth);
     b.leaf("input", "field", "wfield" + (this.focus === s.key ? " focused" : ""), "");
-    b.attr("type", "number");
-    b.attr("step", String(s.step * scale));
-    for (const lo of listOf(s.min)) b.attr("min", String(lo * scale));
-    for (const hi of listOf(s.max)) b.attr("max", String(hi * scale));
-    b.prop("value", String(Math.round(value * scale * 1e6) / 1e6));
+    // (A text field: the browser's number field steps and commits by its
+    // own rules.)
+    b.attr("inputmode", "decimal");
+    b.attr("spellcheck", "false");
+    b.prop("value", this.drafts.get(s.key) ?? String(Math.round(value * scale * 1e6) / 1e6));
     if (s.key !== "") this.focusable(b, c, s.key);
-    b.on("change", (e) => { this.setNumber(s, Number(e.value) / scale); });
+    b.on("input", (e) => { this.drafts.set(s.key, e.value); });
+    b.on("blur", (_e) => { if (this.drafts.delete(s.key)) this.redraw(); });
     if (s.percent) b.leaf("span", "unit", "wunit", "%");
     b.close();
+  }
+
+  // Number cell `s`'s draft committed: its value, read in its units (text
+  // that is no number leaves the value as it was).
+  /** method commitNumber(s: WSpec) => Undefined */
+  commitNumber(s) {
+    if (s.kind !== "number") return;
+    const draft = (this.drafts.get(s.key) ?? "").trim();
+    this.drafts.delete(s.key);
+    const v = draft === "" ? NaN : Number(draft) / (s.percent ? 100 : 1);
+    this.setNumber(s, v);
   }
 
   // Number cell `s` set to `v` (none: not a number, the value it had
@@ -1818,17 +1834,33 @@ export class PluginPanel {
       }
       if (s.kind === "dropdown") return this.dropdownKey(k, ch, s.key, s.options);
       if (s.kind === "text") return this.fieldKey(k, ch, s);
-      if (s.kind === "number") {
-        // The arrows step it as the editor's do; the rest is the field's.
-        if (k === "Up" || k === "Down") { this.setNumber(s, (this.numbers.get(s.key) ?? s.value) + (k === "Up" ? s.step : -s.step)); return "took"; }
-        return FIELD_KEYS.has(k) || k === "Enter" || ch !== "" ? "native" : "pass";
-      }
+      if (s.kind === "number") return this.numberKey(k, ch, s);
       if (s.kind === "image") return PAGE_SCROLL_KEYS.includes(k) || k === "Home" || k === "End" || k === "Space" ? "native" : "pass";
       if (s.kind === "list") return this.listKey(k, s);
       if (s.kind === "tree") return this.treeKey(k, s);
       if (s.kind === "board") return this.boardKey(k, s);
     }
     return "pass";
+  }
+
+  // A key to number cell `s`, as the editor's cell takes it. While a draft
+  // is open: Enter commits it, Tab commits it and moves on, Esc gives it
+  // up, the vertical keys are swallowed, the field's keys edit it.
+  // Otherwise ↑/→ step it up and ↓/← down, and typing opens a draft.
+  /** method numberKey(k: String, ch: String, s: WSpec) => String */
+  numberKey(k, ch, s) {
+    if (s.kind !== "number") return "pass";
+    if (this.drafts.has(s.key)) {
+      if (k === "Enter") { this.commitNumber(s); return "took"; }
+      if (k === "Tab" || k === "S-Tab") { this.commitNumber(s); return "pass"; }
+      if (k === "Esc") { this.drafts.delete(s.key); this.redraw(); return "took"; }
+      if (["Up", "Down", "PageUp", "PageDown", "Space"].includes(k)) return "took";
+      return FIELD_KEYS.has(k) || ch !== "" ? "native" : "pass";
+    }
+    const step = k === "Up" || k === "Right" ? 1 : k === "Down" || k === "Left" ? -1 : 0;
+    if (step !== 0) { this.setNumber(s, (this.numbers.get(s.key) ?? s.value) + step * s.step); return "took"; }
+    if (k === "Enter") return "took";
+    return FIELD_KEYS.has(k) || ch !== "" ? "native" : "pass";
   }
 
   // A key to dropdown `key`: closed, ←/→ cycle its choice and Enter,

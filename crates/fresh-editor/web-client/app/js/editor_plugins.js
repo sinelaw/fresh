@@ -759,10 +759,11 @@ export class EditorPlugins {
     // The locale the plugins' strings are in, as the server gave them.
     this.locale = "en";
     // The themes the plugins read (`getThemeData`), by name, as the server
-    // gave them (null: it has none of that name), and each one asked for.
-    /** this.themes: Map<String, PluginValue | Null> */
+    // gave them (as JSON: each read is a copy of its own, which the plugin
+    // may change), and each one being asked for.
+    /** this.themes: Map<String, String> */
     this.themes = new Map();
-    /** this.themeAsks: Map<String, Promise<PluginValue | Null>> */
+    /** this.themeAsks: Map<String, Promise<String | Null>> */
     this.themeAsks = new Map();
     this.homeDir = "";
     // The plugins' namespaced state (`stateGet`): namespace -> key ->
@@ -1127,8 +1128,10 @@ export class EditorPlugins {
     const { plugins, errors, data_dir, home_dir, dock_open, locale } = await rpcIn(first, "plugins.list", { file_launch: ed.fileLaunch() });
     this.dataDir = data_dir;
     this.locale = locale;
-    // The theme shown, read now: a plugin reads it at once.
+    // The theme shown, read now and whenever another is shown: a plugin
+    // reads it at once.
     await this.themeData(ed.themeKey());
+    ed.host.on("theme.changed", () => { void this.themeData(ed.themeKey()); });
     this.homeDir = home_dir;
     this.dockReserved = dock_open;
     for (const e of errors) ed.report(`plugins: ${e}`);
@@ -1154,17 +1157,19 @@ export class EditorPlugins {
     this.fire({ hook: "editor_initialized", args: {} });
   }
 
-  // Theme `name` as the plugins read it (`getThemeData`), asked of the
-  // server once (null: it has none of that name).
-  /** method themeData(name: String) => Promise<PluginValue | Null> */
+  // Theme `name` as the server gives it, as JSON, asked of it once (null:
+  // it has none of that name, or did not answer; asked again next time).
+  /** method themeData(name: String) => Promise<String | Null> */
   themeData(name) {
+    const had = this.themes.get(name);
+    if (had !== undefined) return Promise.resolve(some(had));
     const asked = this.themeAsks.get(name);
     if (asked !== undefined) return asked;
-    /** const ask: Promise<PluginValue | Null> */
+    /** const ask: Promise<String | Null> */
     const ask = rpc("theme.get", { key: name })
-      .then((v) => some(themeDataOf(JSON.stringify(v))))
+      .then((v) => { const text = JSON.stringify(v); this.themes.set(name, text); return some(text); })
       .catch((_e) => none())
-      .then((d) => { this.themes.set(name, d); return d; });
+      .finally(() => { this.themeAsks.delete(name); });
     this.themeAsks.set(name, ask);
     return ask;
   }
@@ -3691,12 +3696,14 @@ export class EditorPlugins {
       // The window's terminals' text, as the editor gives it: each one's
       // scrollback and screen (its emulator here holds both; there is no
       // backing file to read), plain and in its colours.
-      getTerminalScreens: async () => ed.buffers().flatMap((b) => terminalOf(b.source).flatMap((term) =>
-        ed.terminalText(term).map((t) => ({ bufferId: b.id, lines: t.lines, styled: t.styled, file: "", name: b.name })))),
+      // (Unlike the editor's, `lines` hold the scrollback too, as `file`
+      // would.) Another window's: none, as its terminals are not here.
+      getTerminalScreens: async (windowId) => (windowId !== undefined && windowId !== windowOf(ed) ? [] : ed.buffers().flatMap((b) => terminalOf(b.source).flatMap((term) =>
+        ed.terminalText(term).map((t) => ({ bufferId: b.id, lines: t.lines, styled: t.styled, file: "", name: b.name }))))),
       getThemeData: (name) => {
         // (One not read yet is asked for, and is there the next time.)
         const had = this.themes.get(name);
-        if (had !== undefined) return had;
+        if (had !== undefined) return themeDataOf(had);
         void this.themeData(name);
         return null;
       },
@@ -3709,7 +3716,7 @@ export class EditorPlugins {
           /** let runs: {start: Number, end: Number, key: String}[] */
           let runs = [];
           try { runs = (await ed.highlightsOf(b, start, end)).runs; } catch (_e) { return []; }
-          const theme = await this.themeData(ed.themeKey());
+          const theme = listOf(await this.themeData(ed.themeKey())).map(themeDataOf).at(0) ?? null;
           const plain = syntaxStyle(theme, "editor.fg", [212, 212, 212]).color;
           return runs.map((r) => ({ start: r.start, end: r.end, ...syntaxStyle(theme, r.key, plain) }));
         }
