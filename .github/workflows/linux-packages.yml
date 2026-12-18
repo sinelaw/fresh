@@ -300,7 +300,7 @@ jobs:
           # linked library.
           libs=$(ldd /usr/bin/fresh-gui)
           echo "$libs"
-          if grep -q 'not found' <<<"$libs"; then echo "unresolved libraries"; exit 1; fi
+          if echo "$libs" | grep -q 'not found'; then echo "unresolved libraries"; exit 1; fi
           # With no display, `--cmd` subcommands still run in the terminal;
           # its own receipt makes it an update of the fresh-gui package.
           /usr/bin/fresh-gui --version
@@ -432,7 +432,7 @@ jobs:
           # linked library.
           libs=$(ldd /usr/bin/fresh-gui)
           echo "$libs"
-          if grep -q 'not found' <<<"$libs"; then echo "unresolved libraries"; exit 1; fi
+          if echo "$libs" | grep -q 'not found'; then echo "unresolved libraries"; exit 1; fi
           # With no display, `--cmd` subcommands still run in the terminal;
           # its own receipt makes it an update of the fresh-gui package.
           /usr/bin/fresh-gui --version
