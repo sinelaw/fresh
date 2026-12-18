@@ -865,15 +865,13 @@ pub struct Editor {
     /// Should the editor quit?
     should_quit: bool,
 
-    /// Whether the workspace-trust prompt currently on screen was opened
-    /// voluntarily (command palette) rather than as the mandatory open-time
-    /// gate. When `true` its secondary action is "Cancel" (just close); when
-    /// `false` it's "Quit" (exit the editor) and Escape is inert.
-    workspace_trust_prompt_cancellable: bool,
+    /// What wanted to run and was refused for want of a trust decision
+    /// ("git", a language server): why the workspace-trust prompt is up.
+    /// Empty when the prompt was opened from the status bar or the palette.
+    workspace_trust_wanted: Vec<String>,
 
-    /// The marker files/dirs that triggered the workspace-trust prompt (e.g.
-    /// `.envrc`, `.venv`, `App.sln`), captured when the prompt is shown so the
-    /// dialog can tell the user why it appeared.
+    /// The project files in the folder (`.envrc`, `Cargo.toml`, `App.sln`),
+    /// shown on a prompt opened by hand, where nothing asked to run.
     workspace_trust_markers: Vec<String>,
 
     /// Scroll offset (in rows) for the workspace-trust dialog when it's too

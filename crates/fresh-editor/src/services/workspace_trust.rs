@@ -121,17 +121,25 @@ pub struct WorkspaceTrust {
     root: RwLock<Option<PathBuf>>,
     level: AtomicU8,
     /// Whether the level is one a person chose (the trust dialog, a trust
-    /// command, a recorded choice), not one Fresh picked by itself: the
-    /// silent trust of a folder with no project files, or the Restricted
-    /// stand-in while the dialog is up. Tools that run a document's own code
-    /// (Markdown code-block renderers) wait for a chosen trust, since a folder
-    /// of nothing but documents is trusted silently.
+    /// command, a recorded choice), not the Restricted stand-in of a folder
+    /// nobody has decided about yet. An undecided folder is asked about when
+    /// something first needs trust ([`Self::request`]).
     chosen: AtomicBool,
     /// On-disk persistence for *this* project (a per-project file). `None`
     /// for in-memory instances (e.g. tests); when present, [`Self::set_level`]
     /// writes the decision through. Swapped via [`Self::set_store`] when the
     /// working directory changes.
     store: RwLock<Option<TrustStore>>,
+    /// What was refused because nobody has decided about this folder yet
+    /// ("git", a language server's name), oldest first, each once. The
+    /// editor drains it ([`Self::take_requests`]) and asks the trust question
+    /// then: trust is asked for when something needs it, not when a folder
+    /// opens.
+    requests: std::sync::Mutex<Vec<String>>,
+    /// The user put the question off ("Cancel" on the prompt): the folder
+    /// stays undecided and Restricted, and isn't asked about again in this
+    /// session. The status bar's trust button still asks.
+    not_now: AtomicBool,
 }
 
 impl WorkspaceTrust {
@@ -164,26 +172,12 @@ impl WorkspaceTrust {
     /// store itself. See `docs/internal/PER_SESSION_BACKENDS_DESIGN.md`.
     pub fn for_session(root: &Path, trust_state_dir: &Path) -> Arc<Self> {
         let trust = Self::new(Some(root.to_path_buf()), TrustLevel::Restricted);
-        // `set_store` adopts the project's persisted level (or the safe
-        // Restricted default for an undecided project).
-        let store = TrustStore::for_project_dir(trust_state_dir);
-        let decided = store.is_decided();
-        trust.set_store(Some(store));
-        // For an *undecided* project, match the boot session's
-        // `maybe_prompt_workspace_trust` default: a folder with no
-        // executable-content markers (no Cargo.toml/build.rs/package.json/…)
-        // is benign, so start Trusted rather than Restricted. Without this a
-        // freshly-opened session for an ordinary folder would silently block
-        // its own LSP / tooling. Folders *with* executable content stay
-        // Restricted until the user trusts them (via the status-bar pill).
-        // Local on purpose: this runs at session boot, before any remote
-        // authority exists. A remote workspace's markers are scanned later,
-        // through its own filesystem, by the trust prompt.
-        if !decided
-            && executable_content_markers(&crate::model::filesystem::StdFileSystem, root).is_empty()
-        {
-            trust.set_level_transient(TrustLevel::Trusted);
-        }
+        // `set_store` adopts the project's persisted level, or leaves an
+        // undecided project Restricted and undecided: what the folder holds
+        // today says nothing about what it holds after the next `git pull`,
+        // so nothing is trusted on a person's behalf. The question is asked
+        // when something first needs it (see [`Self::take_requests`]).
+        trust.set_store(Some(TrustStore::for_project_dir(trust_state_dir)));
         Arc::new(trust)
     }
 
@@ -197,6 +191,8 @@ impl WorkspaceTrust {
             // replaces it with what was recorded.
             chosen: AtomicBool::new(true),
             store: RwLock::new(store),
+            requests: std::sync::Mutex::new(Vec::new()),
+            not_now: AtomicBool::new(false),
         }
     }
 
@@ -231,25 +227,51 @@ impl WorkspaceTrust {
         self.chosen.store(false, Ordering::Relaxed);
     }
 
-    /// Set and persist a level Fresh picked by itself (a folder with no
-    /// project files is trusted silently): recorded, so the folder isn't asked
-    /// about again, but not [`Self::is_chosen`].
-    pub fn set_level_automatic(&self, level: TrustLevel) {
-        self.level.store(level.as_u8(), Ordering::Relaxed);
-        self.chosen.store(false, Ordering::Relaxed);
-        if let Ok(store) = self.store.read() {
-            if let Some(store) = store.as_ref() {
-                if let Err(e) = store.record_automatic(level) {
-                    tracing::warn!("workspace trust: failed to persist level: {e}");
-                }
+    /// Whether the current level is one a person chose rather than the
+    /// stand-in of an undecided folder (see the `chosen` field).
+    pub fn is_chosen(&self) -> bool {
+        self.chosen.load(Ordering::Relaxed)
+    }
+
+    /// Note that `what` (a program's name) was refused because nobody has
+    /// decided about this folder yet, so the editor asks. Nothing is noted
+    /// once a person has decided, either way: "keep restricted" is an answer.
+    pub fn request(&self, what: &str) {
+        if self.is_chosen()
+            || self.level() != TrustLevel::Restricted
+            || self.not_now.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        if let Ok(mut requests) = self.requests.lock() {
+            if !requests.iter().any(|r| r == what) {
+                requests.push(what.to_string());
             }
         }
     }
 
-    /// Whether the current level is one a person chose rather than one Fresh
-    /// picked by itself (see the `chosen` field).
-    pub fn is_chosen(&self) -> bool {
-        self.chosen.load(Ordering::Relaxed)
+    /// Stop asking in this session: the user put the question off. Refusals
+    /// go on; the folder stays undecided.
+    pub fn not_now(&self) {
+        self.not_now.store(true, Ordering::Relaxed);
+        if let Ok(mut requests) = self.requests.lock() {
+            requests.clear();
+        }
+    }
+
+    /// What was refused for want of a decision since the last call, oldest
+    /// first. Empty once a person has decided.
+    pub fn take_requests(&self) -> Vec<String> {
+        let taken = self
+            .requests
+            .lock()
+            .map(|mut r| std::mem::take(&mut *r))
+            .unwrap_or_default();
+        if self.is_chosen() {
+            Vec::new()
+        } else {
+            taken
+        }
     }
 
     /// Update the workspace root after a working-directory change. Only the
@@ -287,11 +309,42 @@ impl WorkspaceTrust {
             TrustLevel::Blocked => SpawnDecision::Deny(
                 "workspace trust is set to Blocked — no processes may run".to_string(),
             ),
-            TrustLevel::Restricted => self.decide_restricted(command, cwd),
+            TrustLevel::Restricted => {
+                let decision = self.decide_restricted(command, cwd);
+                if matches!(decision, SpawnDecision::Deny(_)) {
+                    self.request(program_name(command));
+                }
+                decision
+            }
         }
     }
 
     fn decide_restricted(&self, command: &str, cwd: Option<&str>) -> SpawnDecision {
+        // git reads the configuration of the repository it runs in, and that
+        // names programs git runs: `core.fsmonitor` and the hooks on `git
+        // status`, filter drivers on `git status` and `git diff`, textconv on
+        // `git blame`, `gpg.program` on `git log`. A repository is the
+        // project's own code, so git runs in one only once it is trusted. A
+        // folder outside any repository gives git nothing of the project's
+        // to run.
+        if is_git(command) {
+            let roots = self.roots.read().ok();
+            let dir = match (cwd, roots.as_ref().and_then(|r| r.first())) {
+                (Some(c), _) if Path::new(c).is_absolute() => Some(PathBuf::from(c)),
+                (Some(c), Some(base)) => Some(base.join(c)),
+                (None, Some(base)) => Some(base.clone()),
+                _ => None,
+            };
+            if dir.is_some_and(|d| in_git_repository(&d)) {
+                return SpawnDecision::Deny(
+                    "workspace trust is Restricted — git runs programs the repository's \
+                     configuration names; trust this folder to run git in it"
+                        .to_string(),
+                );
+            }
+            return SpawnDecision::Allow;
+        }
+
         // A bare command name (no path separator) is resolved by the OS via
         // `$PATH`. Under Restricted no env is activated, so the repo's `bin/`
         // is never on `$PATH` and a bare name resolves to a system/user tool.
@@ -345,6 +398,38 @@ fn looks_like_path(command: &str) -> bool {
     command.contains('/') || command.contains('\\')
 }
 
+/// The program's file name: what the trust prompt says wants to run.
+fn program_name(command: &str) -> &str {
+    command
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(command)
+}
+
+/// Whether `command` runs git: `git`, a path to it, `git.exe` (any case).
+fn is_git(command: &str) -> bool {
+    let name = program_name(command);
+    let name = name
+        .get(name.len().saturating_sub(4)..)
+        .filter(|ext| ext.eq_ignore_ascii_case(".exe"))
+        .map_or(name, |_| &name[..name.len() - 4]);
+    name.eq_ignore_ascii_case("git")
+}
+
+/// Whether git, run in `dir`, would find a repository: `dir` or a folder
+/// above it holds `.git` (a directory, or the file a worktree or submodule
+/// has). A `dir` that can't be read here (a remote host's path, a folder
+/// not made yet) counts as one: whether git finds a repository there can't
+/// be told, so it waits for trust like one.
+fn in_git_repository(dir: &Path) -> bool {
+    if std::fs::metadata(dir).is_err() {
+        return true;
+    }
+    dir.ancestors()
+        .any(|d| std::fs::symlink_metadata(d.join(".git")).is_ok())
+}
+
 /// Resolve `command` to an absolute, lexically-normalized path. Relative
 /// commands resolve against the child's `cwd` when given (else `base`).
 fn resolve_against(command: &str, cwd: Option<&str>, base: &Path) -> PathBuf {
@@ -393,7 +478,9 @@ fn path_is_within(candidate: &Path, root: &Path) -> bool {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct StoredTrust {
     level: TrustLevel,
-    /// Picked by Fresh, not by a person (a folder with no project files).
+    /// Picked by Fresh, not by a person: older versions trusted a folder with
+    /// no project files without asking. Read so such a record counts as no
+    /// decision; never written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     automatic: bool,
 }
@@ -434,11 +521,10 @@ impl TrustStore {
         self.recorded_level().is_some()
     }
 
-    /// Whether the recorded decision is one a person made, not the silent
-    /// trust of a folder with no project files. A file written before this
-    /// was recorded counts as chosen.
+    /// Whether the recorded decision is one a person made. Every decision
+    /// on record is (see [`Self::recorded`]).
     pub fn is_chosen(&self) -> bool {
-        self.recorded().is_some_and(|s| !s.automatic)
+        self.is_decided()
     }
 
     /// The raw recorded level, or `None` if no valid decision is on disk. A
@@ -449,30 +535,33 @@ impl TrustStore {
         self.recorded().map(|s| s.level)
     }
 
+    /// The decision on record. One Fresh once made by itself (it trusted a
+    /// folder with no project files without asking) is not a decision: the
+    /// folder may have gained project files since, so it is asked about like
+    /// any undecided folder.
     fn recorded(&self) -> Option<StoredTrust> {
         let text = std::fs::read_to_string(&self.path).ok()?;
-        serde_json::from_str::<StoredTrust>(&text).ok()
+        serde_json::from_str::<StoredTrust>(&text)
+            .ok()
+            .filter(|s| !s.automatic)
     }
 
     /// Record `level` for this project, written atomically (a pid-tagged temp
     /// file, then rename, so a half-written file is never observed and two
     /// processes don't clobber each other's temp).
     pub fn record(&self, level: TrustLevel) -> io::Result<()> {
-        self.write(level, false)
+        self.write(level)
     }
 
-    /// Record a level Fresh picked by itself (a folder with no project files
-    /// is trusted silently), so it isn't [`Self::is_chosen`].
-    pub fn record_automatic(&self, level: TrustLevel) -> io::Result<()> {
-        self.write(level, true)
-    }
-
-    fn write(&self, level: TrustLevel, automatic: bool) -> io::Result<()> {
+    fn write(&self, level: TrustLevel) -> io::Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(&StoredTrust { level, automatic })
-            .map_err(io::Error::other)?;
+        let json = serde_json::to_string_pretty(&StoredTrust {
+            level,
+            automatic: false,
+        })
+        .map_err(io::Error::other)?;
         let tmp = self
             .path
             .with_extension(format!("json.{}.tmp", std::process::id()));
@@ -796,7 +885,6 @@ mod tests {
     fn restricted_allows_bare_command_names() {
         let t = trust("/home/u/proj", TrustLevel::Restricted);
         // System/user tools resolved via $PATH are fine.
-        assert_eq!(t.decide("git", None), SpawnDecision::Allow);
         assert_eq!(t.decide("rg", Some("/home/u/proj")), SpawnDecision::Allow);
         assert_eq!(t.decide("python3", None), SpawnDecision::Allow);
     }
@@ -1152,34 +1240,121 @@ mod tests {
         assert_eq!(det.snippet, "eval \"$(fnm env)\"");
     }
 
-    /// A level a person chose is "chosen"; one Fresh picked by itself (the
-    /// silent trust of a folder with no project files, or the stand-in while
-    /// the dialog is up) is not, and stays not chosen across a restart.
+    /// A level a person chose is "chosen"; the stand-in of a folder nobody
+    /// has decided about is not.
     #[test]
-    fn a_level_fresh_picks_itself_is_not_chosen() {
+    fn only_a_level_a_person_set_is_chosen() {
         let tmp = tempfile::tempdir().unwrap();
-        let store = TrustStore::for_project_dir(tmp.path());
         let trust = WorkspaceTrust::new(None, TrustLevel::Restricted);
-        trust.set_store(Some(store.clone()));
+        trust.set_store(Some(TrustStore::for_project_dir(tmp.path())));
+        assert_eq!(trust.level(), TrustLevel::Restricted);
+        assert!(!trust.is_chosen(), "an undecided folder");
 
-        trust.set_level_automatic(TrustLevel::Trusted);
-        assert_eq!(trust.level(), TrustLevel::Trusted);
-        assert!(!trust.is_chosen());
-        assert!(store.is_decided(), "an automatic level is still recorded");
-        assert!(!store.is_chosen());
-
-        // Reopened: the recorded level comes back, still not chosen.
-        let reopened = WorkspaceTrust::new(None, TrustLevel::Restricted);
-        reopened.set_store(Some(TrustStore::for_project_dir(tmp.path())));
-        assert_eq!(reopened.level(), TrustLevel::Trusted);
-        assert!(!reopened.is_chosen());
-
-        reopened.set_level(TrustLevel::Trusted);
-        assert!(reopened.is_chosen());
+        trust.set_level(TrustLevel::Trusted);
+        assert!(trust.is_chosen());
         assert!(TrustStore::for_project_dir(tmp.path()).is_chosen());
 
-        reopened.set_level_transient(TrustLevel::Restricted);
-        assert!(!reopened.is_chosen());
+        trust.set_level_transient(TrustLevel::Restricted);
+        assert!(!trust.is_chosen());
+    }
+
+    /// Older versions trusted a folder with no project files without asking,
+    /// and recorded that. The folder may have gained project files since:
+    /// such a record is no decision, and the folder is asked about.
+    #[test]
+    fn trust_fresh_once_gave_by_itself_is_no_decision() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("trust.json"),
+            r#"{ "level": "trusted", "automatic": true }"#,
+        )
+        .unwrap();
+        let store = TrustStore::for_project_dir(tmp.path());
+        assert!(!store.is_decided());
+        assert!(!store.is_chosen());
+        let trust = WorkspaceTrust::new(None, TrustLevel::Restricted);
+        trust.set_store(Some(store));
+        assert_eq!(trust.level(), TrustLevel::Restricted);
+        assert!(!trust.is_chosen());
+    }
+
+    /// `for_session` trusts nothing by itself, however plain the folder.
+    #[test]
+    fn a_new_session_in_an_undecided_plain_folder_is_restricted() {
+        let root = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("notes.md"), "# notes").unwrap();
+        let trust = WorkspaceTrust::for_session(root.path(), state.path());
+        assert_eq!(trust.level(), TrustLevel::Restricted);
+        assert!(!trust.is_chosen());
+    }
+
+    /// A repository's configuration names programs git runs, so under
+    /// Restricted git does not run inside one; outside any repository it
+    /// still does.
+    #[test]
+    fn restricted_runs_git_only_outside_a_repository() {
+        let plain = tempfile::tempdir().unwrap();
+        let t = WorkspaceTrust::new(Some(plain.path().to_path_buf()), TrustLevel::Restricted);
+        assert_eq!(t.decide("git", None), SpawnDecision::Allow);
+
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo.path().join(".git")).unwrap();
+        std::fs::create_dir(repo.path().join("src")).unwrap();
+        let t = WorkspaceTrust::new(Some(repo.path().to_path_buf()), TrustLevel::Restricted);
+        for (cmd, cwd) in [
+            ("git", None),
+            ("git", Some("src")),
+            ("/usr/bin/git", None),
+            ("GIT.EXE", None),
+        ] {
+            assert!(
+                matches!(t.decide(cmd, cwd), SpawnDecision::Deny(_)),
+                "{cmd} {cwd:?} runs in a repository"
+            );
+        }
+        // Not git, and so not the repository's to configure.
+        assert_eq!(t.decide("rg", None), SpawnDecision::Allow);
+        assert_eq!(t.decide("gitk-like", None), SpawnDecision::Allow);
+        // A worktree or submodule: `.git` is a file.
+        let wt = tempfile::tempdir().unwrap();
+        std::fs::write(wt.path().join(".git"), "gitdir: /elsewhere").unwrap();
+        let t = WorkspaceTrust::new(Some(wt.path().to_path_buf()), TrustLevel::Restricted);
+        assert!(matches!(t.decide("git", None), SpawnDecision::Deny(_)));
+
+        let t = WorkspaceTrust::new(Some(repo.path().to_path_buf()), TrustLevel::Trusted);
+        assert_eq!(t.decide("git", None), SpawnDecision::Allow);
+    }
+
+    /// What is refused for want of a decision is noted, once each, for the
+    /// editor to ask about; after a decision nothing is.
+    #[test]
+    fn a_refusal_in_an_undecided_folder_asks_for_trust() {
+        let repo = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo.path().join(".git")).unwrap();
+        let trust = WorkspaceTrust::for_session(repo.path(), state.path());
+        let venv_python = repo.path().join(".venv/bin/python");
+        let venv_python = venv_python.to_str().unwrap();
+
+        assert_eq!(trust.decide("rg", None), SpawnDecision::Allow);
+        assert!(trust.take_requests().is_empty(), "nothing was refused");
+
+        assert!(matches!(trust.decide("git", None), SpawnDecision::Deny(_)));
+        assert!(matches!(trust.decide("git", None), SpawnDecision::Deny(_)));
+        assert!(matches!(
+            trust.decide(venv_python, None),
+            SpawnDecision::Deny(_)
+        ));
+        trust.request("rust-analyzer");
+        assert_eq!(trust.take_requests(), ["git", "python", "rust-analyzer"]);
+        assert!(trust.take_requests().is_empty(), "taken");
+
+        // "Keep restricted" is an answer: refusals go on, the asking stops.
+        trust.set_level(TrustLevel::Restricted);
+        assert!(matches!(trust.decide("git", None), SpawnDecision::Deny(_)));
+        trust.request("rust-analyzer");
+        assert!(trust.take_requests().is_empty());
     }
 
     /// A trust file written before levels were marked as Fresh's own reads

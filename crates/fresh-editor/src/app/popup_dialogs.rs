@@ -1432,137 +1432,83 @@ impl Editor {
         );
     }
 
-    /// Run the workspace-trust decision for a window a running editor just
-    /// switched to because a directory was opened on it — a bare `fresh` typed
-    /// in another folder while the background editor is up, or a nested
-    /// `fresh <dir>` from the embedded terminal. Without this, the new folder
-    /// stayed Restricted without ever asking (#3779), unlike a first launch in
-    /// the same folder. Secondary is Cancel: the other workspaces must survive
-    /// a dismissal. Local only, like the Orchestrator's New Session path:
-    /// a remote window manages trust through its own connect flow.
-    pub fn maybe_prompt_workspace_trust_for_opened_directory(&mut self) {
+    /// Load the trust decision for a window a running editor just switched
+    /// to because a directory was opened on it — a bare `fresh` typed in
+    /// another folder while the background editor is up, or a nested `fresh
+    /// <dir>` from the embedded terminal (#3779). Local only, like the
+    /// Orchestrator's New Session path: a remote window manages trust through
+    /// its own connect flow.
+    pub fn anchor_workspace_trust_for_opened_directory(&mut self) {
         if self
             .authority()
             .filesystem
             .remote_connection_info()
             .is_none()
         {
-            self.maybe_prompt_workspace_trust(true);
+            self.anchor_workspace_trust();
         }
     }
 
-    /// Show the trust prompt if this workspace is undecided and contains
-    /// content whose execution trust matters (env files, project manifests,
-    /// `.sln`/`.csproj`, …). No-op once a decision is recorded or when there's
-    /// nothing to gate. Called from every editor-startup path (in-process run
-    /// and the session server) so the prompt fires regardless of launch mode.
+    /// Point this workspace's trust at the decision recorded for it, and
+    /// adopt it. Called from every path that opens or switches to a
+    /// workspace. Asks nothing: an undecided folder stays Restricted until
+    /// something needs trust, and then the editor asks
+    /// ([`Self::ask_for_workspace_trust_if_needed`]). What a folder holds when
+    /// it opens says nothing about what it holds after the next `git pull`, so
+    /// no folder is trusted, or asked about, for what it looks like.
     ///
-    /// `cancellable` picks the modal's secondary button. The mandatory
-    /// open-time gate (`false`) offers **Quit** — there is nothing else to fall
-    /// back to before a decision is made. Prompts raised by *activating another
-    /// workspace* in an already-running editor (opening/switching an
-    /// Orchestrator session, changing the project) pass `true` so the secondary
-    /// is **Cancel**: dismissing it simply leaves the just-activated workspace
-    /// Restricted rather than tearing down the whole editor — the other open
-    /// sessions must survive.
-    pub fn maybe_prompt_workspace_trust(&mut self, cancellable: bool) {
-        // Phase 1 of the trust+env+devcontainer UX plan (see
-        // `docs/internal/trust-env-devcontainer-ux-plan.md`): when the
-        // workspace is undecided AND has executable content, the core trust
-        // modal is the *single* trust prompt for every kind of marker —
-        // env-shell (`.envrc`/`mise.toml`/`.tool-versions`), project
-        // manifests, devcontainer config, .NET solution/project files. It is
-        // shown with concrete framing: the popup names the *specific* markers
-        // that triggered it (Cargo.toml, build.rs, .envrc, App.sln…) rather
-        // than the abstract "this project can run code on your machine." The
-        // workspace starts Restricted while waiting for the user to choose.
-        //
-        // Previously env-shell folders were carved out here so the
-        // env-manager plugin could surface its own combined "Trust this
-        // folder and activate?" popup — a *second* trust UI for the same
-        // decision, which is exactly the duplication users hit. Now the
-        // plugin no longer asks the trust question: it activates the env as a
-        // *consequence* of trust, driven by the `trust_changed` hook this
-        // editor fires when the level changes (see env-manager.ts). One
-        // decision, one prompt, one place it is recorded.
-        //
-        // Anchor persistence before consulting it, so the gate and the live
-        // handle can never disagree about *which* file records this
-        // workspace's decision. `store_for_workspace` resolves a linked git
-        // worktree to the repo that owns it, so every checkout of one
-        // repository shares a single decision — and `set_store` adopts that
-        // level, which is what makes a worktree open already-trusted instead
-        // of re-asking. Idempotent: re-anchoring the same store is a no-op.
-        //
-        // A decision the user explicitly recorded is always honored — the rest
-        // of this function only runs for undecided projects.
+    /// `store_for_workspace` resolves a linked git worktree to the repo that
+    /// owns it, so every checkout of one repository shares a single decision —
+    /// and `set_store` adopts that level, which is what makes a worktree open
+    /// already-trusted instead of re-asking. Idempotent: re-anchoring the same
+    /// store is a no-op.
+    pub fn anchor_workspace_trust(&mut self) {
         let store = crate::services::workspace_trust::store_for_workspace(
             &self.dir_context,
             self.authority().filesystem.as_ref(),
             self.working_dir(),
         );
-        let decided = store.is_decided();
         self.authority().workspace_trust.set_store(Some(store));
-        if decided {
-            return; // respect a decision the user already recorded
+    }
+
+    /// Ask the trust question when something was refused for want of one
+    /// (git in a repository, a language server, a program inside the
+    /// project), naming what wanted to run. Once per session at most: "Cancel"
+    /// puts it off until the status bar's trust button is used. Waits while a
+    /// prompt or another dialog has the keyboard, so it never lands on top of
+    /// what the user is typing into. Returns whether the screen changed.
+    pub fn ask_for_workspace_trust_if_needed(&mut self) -> bool {
+        let wanted = self.authority().workspace_trust.take_requests();
+        let mut changed = false;
+        for w in wanted {
+            if !self.workspace_trust_wanted.contains(&w) {
+                self.workspace_trust_wanted.push(w);
+                changed = true;
+            }
         }
-
-        let markers = crate::services::workspace_trust::executable_content_markers(
-            &*self.authority().filesystem,
-            self.working_dir(),
-        );
-
-        if markers.is_empty() {
-            // Nothing executable to gate (plain text/docs). Trust silently so
-            // the restricted chip doesn't appear and the user isn't blocked on
-            // a question with no real downside. Persist it, marked as Fresh's
-            // own pick: tools that run a document's code (Markdown code-block
-            // renderers) still wait for the user to trust the folder.
-            self.authority()
-                .workspace_trust
-                .set_level_automatic(crate::services::workspace_trust::TrustLevel::Trusted);
-            return;
+        if self.workspace_trust_wanted.is_empty() {
+            return false;
         }
-
-        // All executable content — including a *bare* `.venv`/`venv` — goes
-        // through the trust decision. A virtualenv is a module-namespace
-        // boundary, NOT a security boundary: activating it runs the repo's
-        // interpreter, which auto-executes any `.pth`/`sitecustomize.py` shipped
-        // inside the venv (a documented malware-drop vector), so its mere
-        // presence must not silently grant trust. "Path-only" still governs how
-        // it *activates* — silently, with no second prompt, once the workspace
-        // is trusted (see env-manager) — it just no longer exempts the folder
-        // from the trust decision itself.
-
-        // Seed Restricted *in memory only* —
-        // `set_level_transient` does not write to disk. The on-disk store
-        // stays undecided until the user picks a concrete option in the
-        // modal. That preserves the contract: cancelling (quit) leaves the
-        // project undecided so the prompt fires again next time, while any
-        // deliberate choice (the modal's three radios) writes the decision
-        // through via `set_level`.
-        self.authority()
-            .workspace_trust
-            .set_level_transient(crate::services::workspace_trust::TrustLevel::Restricted);
-
-        // Secondary button follows the caller: Quit for the mandatory
-        // open-time gate, Cancel for a workspace-activation prompt (where any
-        // concrete option resolves it and Esc just leaves it Restricted).
-        self.show_workspace_trust_popup(cancellable);
+        if self.workspace_trust_on_top() {
+            return changed; // the list it shows grew
+        }
+        if self.is_prompting() || self.global_popups.top().is_some() {
+            return false; // asked once that is closed
+        }
+        self.show_workspace_trust_popup();
+        true
     }
 
     /// Show the workspace-trust prompt: a centered list asking how this
-    /// project's tooling should be treated. Surfaced on opening an
-    /// untrusted project that contains executable content (env files,
-    /// `.csproj`/`.sln`, …). The default-focused choice is the safe
-    /// "Restricted" — dismissing with Escape leaves the project undecided
-    /// (and re-asks next open), while selecting any row records the
-    /// decision so the prompt stops appearing.
-    pub fn show_workspace_trust_popup(&mut self, cancellable: bool) {
+    /// project's tooling should be treated. Surfaced when something needs
+    /// trust in an undecided folder, or from the status bar and the palette.
+    /// The default-focused choice is the safe "Restricted" — dismissing with
+    /// Escape leaves the project undecided, while selecting any row records
+    /// the decision so the prompt stops appearing.
+    pub fn show_workspace_trust_popup(&mut self) {
         use crate::view::popup::{Popup, PopupContent, PopupKind, PopupResolver};
         use ratatui::style::Style;
 
-        self.workspace_trust_prompt_cancellable = cancellable;
         self.workspace_trust_markers = crate::services::workspace_trust::executable_content_markers(
             &*self.authority().filesystem,
             self.working_dir(),
@@ -1666,34 +1612,14 @@ impl Editor {
     /// Keyboard handling for the workspace-trust modal. Returns `Some(Consumed)`
     /// for every key (the modal swallows everything): arrows and the mnemonics
     /// `T`/`K`/`B` move the radio selection (two-step — they don't confirm),
-    /// `Enter`/`O` confirm the current selection, the user's global quit key
-    /// quits the editor, and `Esc` is inert.
+    /// `Enter`/`O` confirm the current selection, and `Esc` puts the question
+    /// off.
     pub(crate) fn handle_workspace_trust_key(
         &mut self,
         event: &crossterm::event::KeyEvent,
     ) -> Option<crate::input::handler::InputResult> {
         use crate::input::handler::InputResult;
-        use crate::input::keybindings::{Action, KeyContext};
         use crossterm::event::KeyCode;
-
-        let cancellable = self.workspace_trust_prompt_cancellable;
-
-        // The mandatory open-time gate (not cancellable) binds its secondary
-        // action to the user's global quit key (default Ctrl+Q) and quits the
-        // editor. A voluntarily-opened prompt (cancellable) does not — Escape
-        // cancels it instead.
-        if !cancellable {
-            let resolved = self
-                .keybindings
-                .read()
-                .ok()
-                .map(|kb| kb.resolve(event, KeyContext::Normal));
-            if matches!(resolved, Some(Action::Quit) | Some(Action::ForceQuit)) {
-                self.hide_popup();
-                self.should_quit = true;
-                return Some(InputResult::Consumed);
-            }
-        }
 
         match event.code {
             KeyCode::Up => self.move_workspace_trust_selection(-1),
@@ -1704,9 +1630,8 @@ impl Editor {
             KeyCode::Enter | KeyCode::Char('o') | KeyCode::Char('O') => {
                 self.confirm_workspace_trust(self.current_workspace_trust_selection());
             }
-            // Escape cancels a voluntarily-opened prompt; on the mandatory gate
-            // it (and every other key) is inert but still consumed (modal).
-            KeyCode::Esc if cancellable => self.hide_popup(),
+            // Every other key is inert but still consumed (modal).
+            KeyCode::Esc => self.decline_workspace_trust(),
             _ => {}
         }
         Some(InputResult::Consumed)
@@ -1743,13 +1668,25 @@ impl Editor {
         }
     }
 
-    /// The prompt's second button: dismiss it, and quit when it is the
-    /// startup gate rather than a palette-invoked prompt.
+    /// The prompt's second button: put the question off. An undecided
+    /// folder stays undecided and Restricted, and isn't asked about again
+    /// this session; one a person decided about keeps that decision.
     pub(crate) fn decline_workspace_trust(&mut self) {
         self.hide_popup();
-        if !self.workspace_trust_prompt_cancellable {
-            self.should_quit = true;
+        let trust = &self.authority().workspace_trust;
+        if !trust.is_chosen() {
+            trust.not_now();
+            if !self.workspace_trust_wanted.is_empty() {
+                self.set_status_message(
+                    fresh_i18n::t!(
+                        "trust.not_now",
+                        programs = self.workspace_trust_wanted.join(", ")
+                    )
+                    .to_string(),
+                );
+            }
         }
+        self.workspace_trust_wanted.clear();
     }
 
     /// Record the trust decision for radio `index` and dismiss the modal.
@@ -1760,6 +1697,7 @@ impl Editor {
             _ => "restricted",
         };
         self.hide_popup();
+        self.workspace_trust_wanted.clear();
         self.handle_workspace_trust_action(key);
     }
 

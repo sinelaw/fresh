@@ -481,7 +481,7 @@ pub mod torn_save_not_changed_on_disk;
 pub mod tree_expansion_owner;
 #[cfg(feature = "plugins")]
 pub mod tree_lateral_landing;
-pub mod trust_activation_cancellable;
+pub mod trust_on_use;
 #[cfg(feature = "plugins")]
 pub mod typst_compose;
 pub mod undo_bulk_edit_after_save;

@@ -8,17 +8,21 @@ A workspace is always in one of three levels, shown by the `{trust}` element at 
 
 | Level | What runs |
 |-------|-----------|
-| **Restricted** (default) | System tools found on `$PATH` (`git`, `ripgrep`, the system `python`). Blocks executables and scripts *inside* the project (`./gradlew`, `.venv/bin/python`, `node_modules/.bin/*`), environment activation, and language servers. |
+| **Restricted** (default) | System tools found on `$PATH` (`ripgrep`, the system `python`), and `git` outside a repository. Blocks `git` inside a repository (a repository's settings can name programs git runs), executables and scripts *inside* the project (`./gradlew`, `.venv/bin/python`, `node_modules/.bin/*`), environment activation, and language servers. |
 | **Trusted** | Everything: language servers, build scripts, tasks, environment activation, and the programs Markdown runs on code blocks. |
 | **Blocked** | Nothing — no system tools, language servers, scripts, or tasks. |
 
-A folder with no executable markers (empty or document-only) is trusted automatically. A folder that *can* execute code opens **Restricted** until you decide.
+Every folder opens **Restricted** until you decide, whatever it contains: what a folder holds when you open it says nothing about what it holds after the next `git pull`. Fresh never trusts a folder on your behalf.
 
-The programs [Markdown](./markdown.md#trusted-folders-only) runs on a document's code blocks (diagrams, math, Lean) are the exception: a document's text can ask them to run code, and a folder of documents is what a downloaded one looks like. They wait until you trust the folder yourself, even when it shows **Trusted** because Fresh trusted it automatically.
+The programs [Markdown](./markdown.md#trusted-folders-only) runs on a document's code blocks (diagrams, math, Lean) wait for the same decision: a document's text can ask them to run code.
 
 ## Granting Trust
 
-When you open a folder containing executable markers (e.g. `.envrc`, `Cargo.toml`, `package.json`), Fresh shows a one-time prompt listing the detected markers, with three choices: **Trust folder & Allow Tooling** (`T`), **Keep Restricted (Default)** (`K`), **Block All Execution** (`B`). Select one with the arrow keys or its letter, then press `Enter` to confirm.
+Opening a folder asks nothing. The first time something needs trust in a folder you haven't decided about — git in a repository, a language server set to start by itself, activating the project's environment, `dotnet restore` — Fresh asks, naming what wants to run (for example *Wants to run: git*). There are three choices: **Trust folder & Allow Tooling** (`T`), **Keep Restricted (Default)** (`K`), **Block All Execution** (`B`). Select one with the arrow keys or its letter, then press `Enter` to confirm. A folder where nothing ever needs trust is never asked about.
+
+**Cancel** (`Esc`) puts the question off: the folder stays Restricted and undecided, and Fresh doesn't ask again until you restart it or open the dialog yourself. **Keep Restricted** is an answer: it is remembered, and Fresh stops asking.
+
+Once you trust a folder, what waited starts: language servers for the files already open, git's status in the status bar, file explorer and gutter, the project's environment.
 
 You can change the level any time:
 
@@ -28,8 +32,10 @@ You can change the level any time:
 The decision is remembered per folder across restarts. Changing the level resets only the active workspace, not the whole editor.
 
 ::: tip
-Plugins can *request* the trust prompt but can never grant trust themselves — only you can.
+Plugins can *ask* for trust (`editor.requestWorkspaceTrust`) but can never grant it themselves — only you can.
 :::
+
+Folders that an earlier version of Fresh trusted automatically (they had no project files when first opened) count as undecided, and are asked about the first time something needs trust.
 
 ## Environments
 

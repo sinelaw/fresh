@@ -1473,6 +1473,14 @@ editor.on("focus_gained", () => {
   return true;
 });
 
+// git doesn't run in a repository until the folder is trusted: the "vs HEAD"
+// references it couldn't read before can be read now.
+editor.on("trust_changed", () => {
+  ensureHeadWatch().catch((e) => editor.error(`live-diff: ${e}`));
+  refreshGitReferences();
+  return true;
+});
+
 // A buffer whose recompute waited for its window catches up when that window
 // becomes active; the rest keep waiting.
 editor.on("active_window_changed", () => {
