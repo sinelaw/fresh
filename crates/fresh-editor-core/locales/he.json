@@ -1762,6 +1762,7 @@
   "tab.new_file": "קובץ חדש",
   "tab.new_terminal": "מסוף חדש",
   "terminal.closed": "המסוף %{id} נסגר",
+  "terminal.clipboard_set": "תוכנית במסוף העתיקה טקסט ללוח",
   "terminal.exited": "המסוף %{id} יצא",
   "terminal.failed_to_open": "פתיחת המסוף נכשלה: %{error}",
   "terminal.local_title": "%{name} (מקומי)",

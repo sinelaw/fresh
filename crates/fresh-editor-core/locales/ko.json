@@ -2197,6 +2197,7 @@
   "tab.new_file": "새 파일",
   "tab.new_terminal": "새 터미널",
   "terminal.closed": "터미널 %{id} 닫힘",
+  "terminal.clipboard_set": "터미널의 프로그램이 텍스트를 클립보드에 복사했습니다",
   "terminal.exited": "터미널 %{id} 종료됨",
   "terminal.failed_to_open": "터미널 열기 실패: %{error}",
   "terminal.local_title": "%{name} (로컬)",

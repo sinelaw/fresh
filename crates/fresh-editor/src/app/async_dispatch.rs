@@ -485,7 +485,17 @@ impl Editor {
                     self.handle_terminal_output(terminal);
                 }
                 AsyncMessage::TerminalClipboardStore { text } => {
-                    self.clipboard.copy(text);
+                    // A program's output, not a keystroke of the user's: what
+                    // a terminal shows (`cat` of a file, a remote session)
+                    // can set it. Never silently: the status bar says so.
+                    if self.config.terminal.clipboard_write {
+                        self.clipboard.copy(text);
+                        self.set_status_message(t!("terminal.clipboard_set").to_string());
+                    } else {
+                        tracing::debug!(
+                            "terminal clipboard write ignored (terminal.clipboard_write is off)"
+                        );
+                    }
                 }
                 AsyncMessage::PathChanged { handle, path, kind } => {
                     self.handle_path_changed(handle, path, kind);

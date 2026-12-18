@@ -2206,6 +2206,7 @@
   "tab.new_file": "Nuevo archivo",
   "tab.new_terminal": "Nuevo terminal",
   "terminal.closed": "Terminal %{id} cerrado",
+  "terminal.clipboard_set": "Un programa del terminal copió texto al portapapeles",
   "terminal.exited": "Terminal %{id} finalizado",
   "terminal.failed_to_open": "Error al abrir terminal: %{error}",
   "terminal.local_title": "%{name} (local)",

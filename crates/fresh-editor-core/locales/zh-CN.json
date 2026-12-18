@@ -2197,6 +2197,7 @@
   "tab.new_file": "新建文件",
   "tab.new_terminal": "新建终端",
   "terminal.closed": "终端 %{id} 已关闭",
+  "terminal.clipboard_set": "终端中的程序已将文本复制到剪贴板",
   "terminal.exited": "终端 %{id} 已退出",
   "terminal.failed_to_open": "打开终端失败：%{error}",
   "terminal.local_title": "%{name}（本地）",
