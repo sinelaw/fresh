@@ -391,7 +391,7 @@ async function compare(leftPath: string, rightPath: string): Promise<boolean> {
   const rightAbs = absolute(rightPath);
   for (const p of [leftAbs, rightAbs]) {
     // (A client that asks a server for it answers asynchronously.)
-    if (!(await editor.fileExists(p))) {
+    if (!(await editor.fileExistsAsync(p))) {
       editor.setStatus(editor.t("status.no_such_file", { path: p }));
       return false;
     }

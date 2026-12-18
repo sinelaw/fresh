@@ -552,14 +552,14 @@ function tourRootDir(manifestPath: string): string | null {
 async function resolveStepPath(manifestPath: string, filePath: string): Promise<string> {
   if (editor.pathIsAbsolute(filePath)) return filePath;
   const manifestRelative = editor.pathJoin(manifestDir(manifestPath), filePath);
-  if (await editor.fileExists(editor.authorityPath(manifestRelative))) return manifestRelative;
+  if (await editor.fileExistsAsync(editor.authorityPath(manifestRelative))) return manifestRelative;
   const root = tourRootDir(manifestPath);
   if (root) {
     const rootRelative = editor.pathJoin(root, filePath);
-    if (await editor.fileExists(editor.authorityPath(rootRelative))) return rootRelative;
+    if (await editor.fileExistsAsync(editor.authorityPath(rootRelative))) return rootRelative;
   }
   const cwdRelative = editor.pathJoin(editor.getCwd(), filePath);
-  if (await editor.fileExists(editor.authorityPath(cwdRelative))) return cwdRelative;
+  if (await editor.fileExistsAsync(editor.authorityPath(cwdRelative))) return cwdRelative;
   return manifestRelative;
 }
 
@@ -676,7 +676,7 @@ function readPersisted(): PersistedTour[] {
 // ============================================================================
 
 async function parseManifest(path: string): Promise<TourManifest | string> {
-  const content = await editor.readFile(editor.authorityPath(path));
+  const content = await editor.readFileAsync(editor.authorityPath(path));
   if (!content) return editor.t("error.read_failed", { path });
   let parsed: unknown;
   try {
@@ -803,7 +803,7 @@ async function findPatternLine(
   file: string,
   pattern: string,
 ): Promise<number | null> {
-  const text = await editor.readFile(
+  const text = await editor.readFileAsync(
     editor.authorityPath(await resolveStepPath(manifestPath, file)),
   );
   if (typeof text !== "string") return null;
@@ -924,7 +924,7 @@ async function openTour(
   lastTourId = t.id;
 
   t.fileMissing = !isContentStep(currentStep(t)) &&
-    !(await editor.fileExists(
+    !(await editor.fileExistsAsync(
       editor.authorityPath(await resolveStepPath(t.manifestPath, currentStep(t).file_path)),
     ));
   renderPanel(t);
@@ -1037,7 +1037,7 @@ async function revealStep(t: TourInstance): Promise<void> {
     return;
   }
   const stepPath = await resolveStepPath(t.manifestPath, step.file_path);
-  t.fileMissing = !(await editor.fileExists(editor.authorityPath(stepPath)));
+  t.fileMissing = !(await editor.fileExistsAsync(editor.authorityPath(stepPath)));
   if (t.fileMissing) {
     // Drop the previous step's highlight. Leaving it up would point at code
     // belonging to a step the user has already moved past, while the panel
@@ -1274,7 +1274,7 @@ interface DiscoveredTour {
 async function collectTourFiles(dir: string, depth: number, out: string[]): Promise<void> {
   let entries: Awaited<ReturnType<typeof editor.readDir>>;
   try {
-    entries = await editor.readDir(editor.authorityPath(dir));
+    entries = await editor.readDirAsync(editor.authorityPath(dir));
   } catch {
     return;
   }
@@ -1299,7 +1299,7 @@ async function discoverTours(): Promise<DiscoveredTour[]> {
   const candidates: string[] = [];
   for (const rel of KNOWN_TOUR_FILES) {
     const p = editor.pathJoin(root, rel);
-    if (await editor.fileExists(editor.authorityPath(p))) candidates.push(p);
+    if (await editor.fileExistsAsync(editor.authorityPath(p))) candidates.push(p);
   }
   for (const rel of KNOWN_TOUR_DIRS) {
     await collectTourFiles(editor.pathJoin(root, rel), 0, candidates);

@@ -2654,6 +2654,88 @@ type TreeNode = {
 	cells?: Array<TableCell>;
 };
 /**
+* One cell of a table row (`TreeNode.cells`).
+*/
+type TableCell = {
+	text: string;
+	/**
+	* The cell's ink (a theme key or colour), e.g. dimmed secondary cells.
+	*/
+	style?: Partial<OverlayOptions>;
+};
+/**
+* One tab of a `Tabs` widget.
+*/
+type TabEntry = {
+	/**
+	* What the tab says.
+	*/
+	label: string;
+	/**
+	* The key that chooses it, as the editor names it (`"Alt+1"`), shown
+	* on the tab after its name.
+	*/
+	hint?: string;
+};
+/**
+* One candidate row in a Text widget's completion popup. `value` is
+* what gets sent back to the plugin as the `completion_accept`
+* payload when the user picks the row. `kind` is an optional
+* presentation hint the renderer reads to style certain rows
+* differently from the rest — e.g. `"history"` rows render with
+* a leading marker glyph + italic so the user can tell at-a-glance
+* that the entry came from their submission history rather than
+* from the live completion source. Without a `kind`, a row is a
+* regular candidate.
+*
+* Serializes from JS either as a bare string (treated as
+* `{ value: <string>, kind: null }` for the legacy
+* `string[]` setCompletions signature) or as a full object.
+*/
+type CompletionItem = {
+	value: string;
+	kind?: string;
+};
+/**
+* One node in a `Tree` widget's flat-list spec. The plugin walks
+* its hierarchy depth-first and emits one `TreeNode` per node;
+* `depth` controls indent, `has_children` controls whether the
+* disclosure glyph (and its hit area) is rendered. The host filters
+* the visible window — descendants of collapsed nodes are skipped.
+*
+* `text` is the pre-rendered row content. The host prepends the
+* indent + disclosure glyph at render time and shifts the entry's
+* inline overlays accordingly; plugins emit `text` (and overlays)
+* in the row's own coordinate space, starting at column 0.
+* One option in a `DualList` widget's universe: a stable `value`
+* (what the plugin stores in `included` / `excluded`) plus the
+* human-readable `label` shown in the columns.
+*/
+type DualListOption = {
+	value: string;
+	label: string;
+};
+/**
+* One column of a table (`Tree.columns`).
+*/
+type TableColumn = {
+	/**
+	* The header row's title over this column. A table whose columns
+	* are all untitled has no header row.
+	*/
+	title: string;
+	/**
+	* Which end of a cell too wide for its column goes: `head` keeps the
+	* tail (a path), `tail` keeps the head (a name). The default keeps the
+	* head.
+	*/
+	elide: Elide;
+	/**
+	* The widest this column grows, in display columns; `0` for no cap.
+	*/
+	maxWidth: number;
+};
+/**
 * One column of a `Board` widget.
 */
 type BoardColumn = {
@@ -7139,9 +7221,9 @@ interface EditorAPI {
 	/**
 	* Get an environment variable
 	* 
-	* The web client answers with a promise of the same value (the
-	* workspace server's environment, where its programs run), so a plugin
-	* that runs there awaits it; awaiting the editor's answer costs nothing.
+	* @deprecated Use `getEnvAsync`: the same answer as a promise, as the web
+	* client gives it too (its environment is the workspace server's, where
+	* its programs run).
 	*/
 	getEnv(name: string): string | null;
 	/**
@@ -7354,12 +7436,11 @@ interface EditorAPI {
 	* Check if a file exists on the path's filesystem (a window's authority,
 	* or the local host for a `LocalPath`).
 	* 
-	* The path may be a file or a directory. Use `fileStat` for more detailed
-	* information.
+	* The path may be a file or a directory. Use `fileStatAsync` for more
+	* detailed information.
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `fileExistsAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	fileExists(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
 	/**
@@ -7369,9 +7450,8 @@ interface EditorAPI {
 	* exist, cannot be read, or is not valid UTF-8, so binary files cannot be
 	* read this way.
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `readFileAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	readFile(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
 	/**
@@ -7379,6 +7459,9 @@ interface EditorAPI {
 	* alphabet, padded): how a plugin takes a binary file, a picture a
 	* program drew, into a document it writes (a `data:` URL in an HTML
 	* export). Returns `null` if the file does not exist or cannot be read.
+	* 
+	* @deprecated Use `readFileBase64Async`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	readFileBase64(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
 	/**
@@ -7388,9 +7471,8 @@ interface EditorAPI {
 	* 
 	* @param content - UTF-8 string to write
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `writeFileAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	writeFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
 	/**
@@ -7404,9 +7486,8 @@ interface EditorAPI {
 	* file which is renamed over the destination, so a reader sees either the
 	* old file or the new one, never a partial one.
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `replaceFileAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	replaceFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
 	/**
@@ -7417,9 +7498,8 @@ interface EditorAPI {
 	* printed, where the user asked for it. Returns false if `base64` is
 	* not base64 or the file cannot be written.
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `replaceFileBase64Async`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	replaceFileBase64(path: string | LocalPath | WindowPath | AuthorityPath, base64: string): boolean;
 	/**
@@ -7437,9 +7517,8 @@ interface EditorAPI {
 	* }
 	* ```
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `readDirAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	readDir(path: string | LocalPath | WindowPath | AuthorityPath): DirEntry[];
 	/**
@@ -7464,9 +7543,8 @@ interface EditorAPI {
 	* path's filesystem. Returns true if the directory was created or already
 	* exists.
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `createDirAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	createDir(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
 	/**
@@ -7475,6 +7553,9 @@ interface EditorAPI {
 	* either publish it with `installScratch` or drop it with
 	* `scratchDiscard`. `label` only makes the directory recognisable to a
 	* human; it does not decide where the directory goes.
+	* 
+	* @deprecated Use `scratchCreateAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	scratchCreate(label: string): string | null;
 	/**
@@ -7485,6 +7566,9 @@ interface EditorAPI {
 	/**
 	* Discard a staging directory. The path is looked up from the token, so
 	* an unknown, forged or already-spent token removes nothing.
+	* 
+	* @deprecated Use `scratchDiscardAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	scratchDiscard(token: string): boolean;
 	/**
@@ -7910,9 +7994,8 @@ interface EditorAPI {
 	* throwing. Otherwise returns `{ isFile, isDir, size, readonly }`, with `size`
 	* in bytes.
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `fileStatAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	fileStat(path: string | LocalPath | WindowPath | AuthorityPath): unknown;
 	/**
@@ -11241,4 +11324,56 @@ interface EditorAPI {
 	createBufferGroup(name: string, mode: string, layout: unknown, options?: {
 		inTabOf?: number;
 	}): Promise<BufferGroupResult>;
+}
+/**
+* The async forms of the file calls. They answer what the sync call
+* answers, as a promise (a failure: rejected). The web client can only
+* answer later, as its files are the workspace server's, so these read the
+* same in both clients; the sync forms are deprecated. (Declared here: the
+* runtime makes them from the sync calls, `ASYNC_FILE_CALLS` in
+* quickjs_backend.rs.)
+*/
+interface EditorAPI {
+	/** `readFile`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	readFileAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<string | null>;
+	/** `readFileBase64`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	readFileBase64Async(path: string | LocalPath | WindowPath | AuthorityPath): Promise<string | null>;
+	/** `fileExists`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	fileExistsAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<boolean>;
+	/** `fileStat`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). Its answer:
+	* `null` when there is no such path. */
+	fileStatAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<{
+		isFile: boolean;
+		isDir: boolean;
+		size: number;
+		readonly: boolean;
+	} | null>;
+	/** `readDir`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	readDirAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<DirEntry[]>;
+	/** `writeFile`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	writeFileAsync(path: string | LocalPath | WindowPath | AuthorityPath, content: string): Promise<boolean>;
+	/** `replaceFile`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	replaceFileAsync(path: string | LocalPath | WindowPath | AuthorityPath, content: string): Promise<boolean>;
+	/** `replaceFileBase64`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	replaceFileBase64Async(path: string | LocalPath | WindowPath | AuthorityPath, base64: string): Promise<boolean>;
+	/** `createDir`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	createDirAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<boolean>;
+	/** `getEnv`, answered as a promise: the form to call, as the web client
+	* answers it so too (its environment is the workspace server's, where its programs run). */
+	getEnvAsync(name: string): Promise<string | null>;
+	/** `scratchCreate`, answered as a promise: the form to call, as the web client
+	* answers it so too (its staging folders are the workspace server's). */
+	scratchCreateAsync(label: string): Promise<string | null>;
+	/** `scratchDiscard`, answered as a promise: the form to call, as the web client
+	* answers it so too (its staging folders are the workspace server's). */
+	scratchDiscardAsync(token: string): Promise<boolean>;
 }

@@ -1,0 +1,717 @@
+# Sharing code between the terminal editor and the web client
+
+Status: design, proof of concept, stages 1–3, and the stage-4 spike
+(branch `claude/shared-plugin-js`, PR #4027). Results: §7 (stage 1), §8
+(stage 2), §9 (stage 3), §10 (stage 4 spike).
+Nothing here is a mass conversion. The proof of concept converts one
+plugin and adds a header generator; everything else is a proposal.
+
+## The question
+
+Fresh has two front ends: the terminal editor (Rust), and the web client
+(`crates/fresh-editor/web-client/`, plain ES modules checked by
+[inty](https://github.com/sinelaw/inty)). Much behaviour exists twice. The
+proposal was to:
+
+- write the built-in plugins (`crates/fresh-editor/plugins/`) in
+  JavaScript annotated for inty, instead of TypeScript;
+- keep TypeScript for external and user plugins;
+- check the JavaScript with inty against a header generated, like
+  `fresh.d.ts`, from `ts_export.rs`;
+- perhaps translate the TypeScript to annotated JavaScript once, by
+  machine.
+
+**Short answer.** The plugins themselves are not duplicated: the same
+plugin source already runs in both front ends. The server compiles it
+with the editor's compiler and ships it in `plugins.list`. The
+duplication is in the hosts, which are written twice:
+
+- the plugin API: about 24k lines of Rust against 4k lines of JS;
+- the widget runtime: about 25k lines of Rust against 2.5k lines of JS;
+- the features that only the web reimplements as client plugins.
+
+Changing the language the plugins are written in removes none of that.
+What does remove it is one generated inty header for the API, used to
+check the web host as well as the plugins, plus moving the widget
+runtime into shared code. The JS conversion of plugins is worth doing
+only as a later, gradual step, if at all. The recommendation and a staged
+plan are at the end.
+
+## 1. Where the two front ends duplicate logic
+
+Line counts are from `wc -l` at the base of this branch.
+
+### 1.1 The plugin API (largest, and the source of drift)
+
+| Side | Files | Lines |
+|---|---|---|
+| Rust: the API object | `fresh-plugin-runtime/src/backend/quickjs_backend.rs` | 16,284 |
+| Rust: the editor's answers | `fresh-editor/src/app/plugin_dispatch.rs` | 7,878 |
+| Rust: API declarations | `fresh-plugin-api-macros/src/lib.rs` (1,629), `fresh-plugin-runtime/src/ts_export.rs` (2,130, with ~550 lines of hand-written TS trailer) | 3,759 |
+| Generated | `plugins/lib/fresh.d.ts` | 11,326 |
+| JS: the API over the web client | `web-client/app/js/editor_plugins.js` | 3,992 |
+| JS: hand-written inty types | `web-client/types/fresh.d.js`: 215 types, including hand copies of `WindowInfo` and `BufferInfo` | 1,800 |
+
+`EditorAPI` in `fresh.d.ts` has about 396 members. The web's `editorFor()`
+object has about 265, and all of them are in `fresh.d.ts`. That leaves **about 132
+members missing on the web**: for example `spawnProcess`, `httpFetch`,
+`openInSystemApp`, `sendLspRequest`, `prompt`, `getNextKey`,
+`defineMacro`, `searchBuffer`, `walkTree`, `loadPlugin`, `addVirtualText`,
+`getUserConfig` and `parseJsonc`. Some members that exist are also
+partly refused inside, such as the kitty image calls and
+`mountFloatingWidget`.
+
+The two hosts also disagree on shape:
+
+- **Sync or async.** `readFile`, `fileExists`, `readDir`, `writeFile`,
+  `createDir` and `replaceFile` are synchronous in `fresh.d.ts`. On the
+  web they (and `fileStat`, `getEnv`) return promises, because the files
+  are the server's. `web-client/app/test/plugin_sources.test.mjs` keeps
+  the plugins portable with a regex: a call whose answer is used must be
+  `await`ed. That works only because `await` on a non-promise is
+  harmless in the terminal.
+- **Nothing checks the web host against the contract.**
+  `plugin_scope.d.js` types `setEditor` as `<E>(PluginScope, E)`, so the
+  API object can have any shape. A wrong signature or a missing method
+  shows up only when a plugin calls it.
+
+### 1.2 Widgets
+
+| Side | Files | Lines |
+|---|---|---|
+| Rust runtime | `fresh-editor-core/src/widgets/**`: 23 kind modules, `render.rs` (6,497), registry, actions | 15,962 |
+| Rust, "widgets as descriptions" | `fresh-editor/src/view/shell/widgets.rs` | 8,967 |
+| TS builders, shared by both | `plugins/lib/widgets.ts` | 1,814 |
+| JS runtime | `web-client/app/js/widget_spec.js` (211), `widget_runtime.js` (2,263) | 2,474 |
+
+The web draws `row`, `col`, `hintBar`, `tabs`, `label`,
+`labeledSection`, `button`, `toggle`, `text`, `list`, `tree`, `dropdown`,
+`radio`, `board`, `divider`, `spacer`, `raw` and `overlay`. It refuses
+`number`, `image`, `dualList`, `popup`, `component` and `windowEmbed`
+(`widget_spec.js:193`), and it has no arm for `table` or `popupList`.
+That is why the Export dialog (`plugins/markdown_compose/export_dialog.ts`)
+cannot mount in the browser.
+
+A third path exists for some panels (stage 4a, `git_grep`): the server
+lays the panel out with the editor's own code over `widget.*` RPC, and the
+client only draws the cells. So the widget runtime is implemented twice,
+and one feature also has a server-side path.
+
+### 1.3 Plugins and client plugins
+
+- **The editor's plugins.** The 22 in `RUNS` (`editor_plugins.js:45`)
+  run unchanged in the browser. This part is already shared.
+- **Client plugins** (`web-client/app/plugins/*.js`, 2,671 lines): `lsp`
+  (821), `explorer` (574), `settings` (442), `search` (412), `themes`
+  (213), `bookmarks` (100) and `keybindings` (87). They run over a
+  web-only host API: `host.js`, `api.js` (389) and `ui.js` (960). The
+  plan (`docs/internal/web-client-plan.md`) deletes each one once an
+  editor plugin in `RUNS` covers its job. Several of them reimplement
+  what is Rust core in the terminal (LSP, the file explorer, settings),
+  not plugins.
+
+### 1.4 Other duplication found
+
+| Area | Terminal | Web |
+|---|---|---|
+| Markdown | pulldown-cmark | `js/prose.js` (268), a separate parser for hovers and markdown `text` widgets |
+| i18n interpolation | `fresh-i18n` | `js/words.js` `interpolate` |
+| Keymap | resolved server-side (`keymap.get`) | `keymap.js` (245), `keyboard.js` (296), plus the client's own bindings in browser storage |
+| Palette, layout, menus | Rust | `palette.js` (627, "as in the editor"), `layout.js` (657), `menu.js`/`menubar.js` (956) |
+| Highlighting | syntect | **shared** through WASM; `hl.js`, `highlight.js` and `grammars.js` (~1,050) are scheduling glue |
+
+### 1.5 What is already shared, and how
+
+- **Through WASM:** `web-client/app/js/wasm.js` loads one module,
+  `crates/fresh-highlight-wasm` (2,462 lines), built by
+  `web-client/build_web_client.rs`. It holds highlighting, markers,
+  grapheme clusters, URI conversion, scroll sync, `entries_normalize`,
+  `config_field`, fuzzy scores, OT rebase, word motion and line editing.
+  These were real duplications, moved one by one.
+- **Through generated declarations:** `web-client/types/wire.d.js` is
+  generated from the server's Rust types by ts-rs, then translated into
+  inty's syntax (`src/workspace_server/protocol/wire_types.rs`, 573
+  lines). CI checks that it is current. That translator is the basis of
+  the proof of concept below.
+- **Plugin source:** one source, compiled once by the editor (or at
+  build time: precompiled plugins), run in both.
+
+## 2. Proof of concept
+
+Everything below is committed on this branch.
+
+1. **`plugins/diff_nav.ts` → `plugins/diff_nav.js`** (git rename). The
+   logic is unchanged. Interfaces became `/** type … */`, function
+   signatures became `/** function f(a: T) => R */`, and each `as` cast
+   became an annotated binding (`/** const hunks: DiffHunk[] | Undefined */`).
+   One small refactor (`changeMessage`) removed a repeated ternary.
+2. **A header generator**, `src/services/plugins/inty_header.rs`, with
+   the binary `generate_plugin_api_inty` (`--features ts`). It reads the
+   generated `fresh.d.ts`, reuses the wire types' TS→inty translator
+   (`wire_types.rs`, extended with function types), and writes inty
+   declarations for the API names given, plus every type they reach. With
+   `--report`, it lists what translated and what did not. The checked-in
+   `plugins/lib/fresh.d.js` was first its output for the 14 API names
+   `diff_nav.js` uses; since stage 1 it is the whole API (§7).
+3. **`plugins/check-js.sh`** runs `inty fmt --check`, then checks
+   `diff_nav.js` against `lib/fresh.d.js`.
+4. **Loading in the terminal editor.** `build.rs` `is_plugin_source` now
+   takes `*.js` (not `*.d.js`) as well as `*.ts`. A plain `.js` plugin
+   with no imports already "compiles" to itself (`compile_plugin`), and
+   `prepare_dir` already scanned `.js`. The test harness's `copy_plugin`
+   learned `.js`.
+5. **Loading in the web client.** The client gets plugins from
+   `plugins.list`, which goes through the same `prepare_source`, so no
+   client change is needed. `plugin_sources.test.mjs` now reads `NAME.js`
+   when it exists.
+
+### Results
+
+- `inty --lib lib/fresh.d.js diff_nav.js` passes (inty at the revision
+  CI pins).
+- **Planted mistakes are caught.** Each of these gives an error with a
+  precise span: a misspelt API method (`setBufferCusor`); a wrong argument
+  type (`String` for a byte offset); a missing null check
+  (`getLineStartPosition` returns `Number | Null`); a misspelt field of
+  the plugin's own type (`hunk.newstart`); a missing `await` (a `Promise`
+  where a `String` is expected).
+- **Terminal:** the `services::plugins::embedded` tests pass, including
+  `every_embedded_plugin_is_precompiled` and
+  `embedded_plugins_load_without_typescript`, and `diff_nav.js` appears
+  in the precompiled table. The new e2e test
+  `tests/e2e/plugins/diff_nav.rs` drives Next/Previous Change over unsaved
+  edits through the command palette, including the wrap, and passes. Its
+  first run failed and found a real conversion bug (see below).
+- **Web:** `e2e/editor-plugins.spec.mjs` already has the test "git_gutter
+  marks the lines changed…; diff_nav steps through them and unsaved edits"
+  ("Change 1/2", then "Change 3/3"). It runs `diff_nav` from
+  `plugins.list`, now `diff_nav.js`, and passes, as does the rest of
+  `editor-plugins.spec.mjs` (26 passed, 1 skipped as before) and
+  `app/test/plugin_sources.test.mjs`.
+- **Coverage of the whole API.** Run over all of `fresh.d.ts`, the
+  generator translates **390 `EditorAPI` members and 134 named types**
+  (after stage 1's fixes; at first 385 and 116), and the whole output
+  type-checks with inty. That needed no change to inty or, apart from
+  declaring missing types, to the API. What is left out, and why:
+
+  | Left out | Why | Fix |
+  |---|---|---|
+  | `ProcessHandle<T> extends PromiseLike<T>`, which takes out `spawnProcess`, `spawnBackgroundProcess`, `spawnHostProcess`, `runOnTarget`, `httpFetch`, `openMachine` and `FreshMachine` | inty has no "thenable": a row can't be `await`ed | inty: treat a row with `then` as awaitable; or the API returns `{result: Promise<T>, kill, processId}` and plugins await `.result` |
+  | `t(key, ...args)`, `pathJoin(...parts)` | no variadic functions | done: an override table gives bounded optional parameters, as `browser.d.js` does for `Element.append` |
+  | `on`/`off(event, handler: (args: HookEventMap[K]) => …)` overloads | indexed access `T[K]`; inty has one signature per name | done (override): `handler` is a type parameter, so a name or a function is taken; the handler's own annotation types its argument. 179 of the 241 `editor.on` calls in the plugins pass a function. |
+  | `searchBuffer` | `Promise<…> & {…}` intersection | the same shape as `ProcessHandle` |
+  | `defineConfigEnum`, the typed `getPluginApi`/`getPluginConfig` overloads | `<E extends string>`, `keyof FreshPluginRegistry`, `<T = unknown>` | inty cannot say them; plugins use the untyped signature. Every dropped overload is listed in the header |
+  | `namespace FreshConfig`, so `getConfig` and `getUserConfig` | ambient namespaces (`FreshConfig.ThemeOptions`) | emit the namespace's types flat (`FreshConfig_ThemeOptions`) |
+  | `HookEventMap.workspace_server_event` | an inline type the translator misreads | translator fix |
+  | `TreeNode`, `WidgetSpec`, `WidgetMutation` (at first) | **`fresh.d.ts` used `TableCell`, `TabEntry`, `CompletionItem`, `DualListOption` and `TableColumn` without declaring them** | fixed in stage 1: a real bug in `ts_export.rs`'s hand-kept type list, which tsc (with `skipLibCheck`) hides; a test now fails on any undeclared type |
+  | `Partial<OverlayOptions>` | mapped type | done: the generator writes out the fields, each optional |
+
+### What inty can't express that TypeScript does
+
+From the conversion and from counting constructs in the code (comments
+and strings stripped) of the 155 non-test plugin sources (103k lines):
+
+| TS construct | Occurrences | In inty |
+|---|---|---|
+| `x as T` casts | ~520, plus 49 `as const`; 55 of them `as unknown`/`as any` (a first count of 1,740 included the word "as" in comments) | No casts. Annotate the binding (`/** const x: T */`) when the value comes from an `unknown`-returning API. That works because the generator makes such results a type parameter: `getViewState: <A>(…) => A`. A cast in the middle of an expression has to be pulled out into a binding. This is the largest manual cost. |
+| `unknown`/`any` annotations | ~90 | A concrete type, `Json`, or a type parameter |
+| Record literal passed as `Record<string, T>` | common (`t()` arguments, option maps) | A record is not a `Dict` unless the binding is annotated `Dict<…>` (found in `diff_nav.js`) |
+| Rest parameters | 13 typed | Bounded optional parameters |
+| `keyof`/`typeof` in types, constrained generics, overloads, `satisfies`, `declare global` (9), declaration merging | ~40 | No form; widen, or write the type out |
+| Thenables (`ProcessHandle`) | API-wide | See above |
+| Indexed access, `HookEventMap[K]` | `editor.on` with a function (179 calls) | No form: the handler is a type parameter, so its argument is typed only by the plugin's own annotation |
+| Optional fields that may be explicitly `undefined` | common in options objects | inty's `x?: T` means the field may be *absent*; passing `x: undefined` is an error (TS allows it unless `exactOptionalPropertyTypes`). Omit the field instead |
+| Optional fields in a union's members | a few API types (`RemoteIndicatorStatePayload`) | an inty bug at the pinned revision (§7): the generator writes them as `x: T \| Undefined`, so a caller passes them |
+| `class … extends` | 2 | inty rejects `extends`/`super` |
+| `?.`/`??` (2,141 uses), spread, generic aliases, class fields | | **supported** at the pinned revision |
+| Tuples (`[number, number]`) | | **supported** (`BufferSavedDiff.byte_ranges`) |
+| Cross-module types (`import type`, 25 uses; 409 imports in all) | | Not tried in the proof of concept. inty checks module graphs and has `inty bundle`, but how a type alias crosses a module boundary must be checked before any multi-file plugin (`orchestrator/`, `markdown_compose/`, `lib/widgets.ts`) is converted |
+
+**A lesson from the first run.** The first conversion annotated
+`getViewState`'s result as `DiffHunk[] | Null` and tested `!== null`. inty
+accepted it, because the generated header turns the API's `unknown` result
+into a type parameter, which is exactly as trusting as a TS `as`. The
+terminal e2e test then failed: an unset key is `undefined` in both hosts
+(the doc comment says so; the type does not). The TS original survived
+only because it tested truthiness. So the widening is as unsound as the
+casts it replaces. The fix belongs in the API: a result that can be
+missing should say `T | undefined` in Rust's declaration, so that both
+headers force the check. Stage 1 should audit the `unknown` results
+(there are a handful) for this.
+
+On ergonomics: inty's errors were precise and its inference filled in
+every local (`const line: Number` and so on). Annotations were needed
+only on types, signatures and casts. `diff_nav.js` has 9 annotation
+comments against the 6 interfaces, signatures and casts of the TS
+original.
+
+## 3. Options
+
+### (a) Status quo
+
+Built-in plugins stay TS. The web host is ported by hand, call by call,
+in stages (`RUNS`).
+
+- **Type safety:** tsc checks the plugins. Nothing checks the web host
+  against the API. The sync/async split is policed by a regex test.
+- **Debian/no-oxc:** works through esbuild at build time
+  (`FRESH_REQUIRE_PRECOMPILED_PLUGINS`). Without oxc, no `.d.ts` is
+  emitted for plugin exports.
+- **Startup:** precompiled plugins: no transpile at run time in default
+  builds.
+- **External plugins:** unchanged.
+- **Headers:** `fresh.d.ts` only. `web-client/types/fresh.d.js` is
+  hand-kept and can drift.
+- **Migration cost:** none. The running cost is that every API method
+  and widget kind is written twice, and the web lags (~132 methods, 6+
+  widget kinds).
+
+### (b) Built-in plugins in inty-annotated JS, with a generated API header
+
+The proposal, as prototyped.
+
+- **Type safety:** comparable to tsc for most code, and stricter in two
+  places: inty has no `any`, and nulls are checked. It is weaker where TS
+  expresses more (table above). Casts become annotated bindings, which
+  is about as unsound as `as`, but visible. One checker (inty) would then
+  serve the web client and the built-ins. tsc stays for user plugins.
+- **Debian/no-oxc:** a single-file `.js` plugin needs no compiler at
+  all, at build or run time. Multi-file plugins still need bundling. That
+  could be `inty bundle`, or native ES modules in QuickJS (it supports
+  them; the runtime bundles today because plugins run as scripts in a
+  shared context). **But oxc or esbuild stays** as long as user plugins
+  are TS, and they are. So (b) removes the compiler only from the
+  built-ins' path, which `precompiled-plugins` already removes at run
+  time.
+- **Startup:** no change in default builds (precompiled already). In
+  builds without precompilation, the built-ins skip the transpile step.
+- **External plugins:** unchanged. They keep `fresh.d.ts`.
+- **Headers:** two headers from one source. `fresh.d.ts` stays what
+  `ts_export.rs` writes. `fresh.d.js` is translated from it (the proof of
+  concept), so overloads and hand-written blocks reach both. CI checks
+  that both are current, as it does for `wire.d.js`. An alternative is
+  for the macro to emit a neutral signature model that both writers
+  consume; that is more work for little gain, since the text translation
+  already covers 390 of about 396 members.
+- **Migration cost:** high. 155 files and 103k lines, about 570 casts
+  to rewrite by hand, plus multi-file plugins that depend on
+  cross-module types (untested). The tests in `plugins/tests/*.test.ts`
+  use `node --experimental-strip-types` and would need to change too.
+- **Translation tooling:** see §5.
+- **What it does not fix:** the API and the widget runtime are still
+  written twice. The web still lacks the same ~132 methods and 6 widget
+  kinds.
+
+### (c) Keep TS, share more runtime code
+
+Shared runtime code can mean two things.
+
+- **(c1) Widget behaviour in one JS module both hosts load.** The
+  terminal's widget runtime is Rust (`fresh-editor-core/src/widgets`,
+  16k lines, with focus, key handling, scrolling, layout and paint).
+  Moving it into JS run by QuickJS would mean rewriting the larger,
+  better-tested half in the weaker host, and putting a JS hop on every
+  key press in the terminal. **Not recommended.**
+- **(c2) The Rust widget runtime compiled to WASM for the web**, as
+  `fresh-highlight-wasm` already does for highlighting, OT, word motion
+  and so on. `fresh-editor-core` is the editor-independent core, so the
+  widgets' layout, state and event handling could be exported. The web
+  would keep only the paint step: cells to DOM, which it already has for
+  the stage-4a server-laid-out panels. All 23 kinds (Export's `number`,
+  `dualList` and `popup` included) would then arrive at once. Risks: the
+  WASM size, the raw-u32 ABI (`wasm.js`) growing a widget surface, and
+  whatever terminal-only dependencies `render.rs` has. A spike should
+  measure both before committing. The server-side variant (`widget.*`
+  RPC, as `git_grep` uses) needs no WASM but costs a round trip per
+  interaction.
+- **Type safety, Debian, startup, external plugins:** unchanged from
+  (a). A WASM module adds build time to the `web` feature only.
+- **Migration cost:** moderate, and it removes code (`widget_runtime.js`,
+  2.3k lines) rather than adding it.
+
+### (d) Hybrid (recommended)
+
+Take from (b) the part that pays off at once: the generated inty header.
+Use it first to check the web host, not the plugins. Take (c2) for
+widgets. Keep converting plugins to JS as an option, judged by measured
+benefit rather than started en masse.
+
+1. **Generate the full `fresh.d.js`** (all 390 members) and check it in,
+   with a CI freshness check. Replace the hand-kept duplicates in
+   `web-client/types/fresh.d.js` (`WindowInfo`, `BufferInfo`, …) with the
+   generated ones.
+2. **Type the web host's API object against it.** Give `editorFor()`'s
+   object the type of the members it implements. The generator's
+   arguments are that list, so the web's coverage lives in one checked
+   place. Every signature mismatch then becomes an inty error. This was
+   tried: a host whose `readFile` returns a promise fails with *expected
+   `String | Null`, found `Promise<String | Null>`*. This turns the
+   biggest source of drift into a compile error.
+3. **Close the sync/async split** in the API itself. Add async file calls
+   in Rust (or make the existing ones async), deprecate the sync forms,
+   and delete `plugin_sources.test.mjs`'s regex. Then plugin code reads
+   the same on both hosts by type, not by convention.
+4. **Widgets through WASM** (c2), behind a spike.
+5. **Built-in plugins in JS: opt-in, small and leaf first,** after inty
+   gains thenables and cross-module types are proven. Convert a plugin
+   when it is touched anyway and is single-file, or when its TS uses
+   nothing in the table above. A plugin is `.ts` or `.js`, not both: `build.rs`
+   refuses two sources for one plugin.
+
+## 4. Generating both headers from `ts_export.rs`
+
+Today:
+
+- `fresh-plugin-api-macros` emits the `JsEditorApi` method signatures as
+  TS strings (`JSEDITORAPI_TS_EDITOR_API`).
+- `ts_export.rs` adds ts-rs declarations for the referenced types (a
+  hand-kept name→type `match`) and a hand-written trailer: `FreshMachine`,
+  `WalkTree*`, typed overloads, and four extra `interface EditorAPI`
+  blocks. It validates and formats the result with oxc, and writes
+  `fresh.d.ts` (`cargo test -p fresh-plugin-runtime write_fresh_dts_file
+  -- --ignored`).
+
+Proposed:
+
+- **`fresh.d.ts` stays the single source.** `generate_plugin_api_inty`
+  reads it and writes `fresh.d.js`. The same text translation already
+  serves the wire types (`wire_types.rs`), and this branch extends that
+  translator with function types instead of starting a second one.
+  Translating the final text means the hand-written blocks and
+  declaration merging are handled once, and a TS-only construct is left
+  out by name instead of being guessed at.
+- **Widenings, each documented in the module.** An `unknown` result
+  becomes a method type parameter (the inty spelling of a cast at the
+  call site). An `unknown` or `Function` parameter becomes a type
+  parameter. A nested `unknown` becomes `Json`. `Partial<X>` is written
+  out. Rest parameters come from a small override table.
+- **Where it runs.** The generator needs only text, so it could also live
+  in `fresh-plugin-runtime` next to `write_fresh_dts` and run in the same
+  ignored test, writing both files at once. On this branch it sits in
+  `fresh-editor` because the translator it reuses lives there. Moving the
+  translator into a small shared module (or `fresh-plugin-runtime`)
+  would put both generators side by side. That also fits Debian:
+  `ts_export` is already left out of no-oxc builds, and the inty header
+  needs no oxc.
+- **CI:** regenerate both and diff, as `web-client.yml` does for
+  `wire.d.js`. Run `plugins/check-js.sh` in the job that already
+  installs inty.
+
+## 5. Translation tooling (for the opt-in conversion)
+
+A one-off `ts2inty` developer tool, not shipped:
+
+1. **Parse with oxc** (already a dependency), keeping comments.
+2. **Declarations:** each `interface` and `type` becomes `/** type … */`,
+   through the same translator as the header (`Ty`).
+3. **Signatures:** a function or method with TS annotations gets
+   `/** function f(a: T) => R */` and loses the inline types. Arrow
+   functions assigned to `const` become `/** const f: (…) => R */`.
+4. **Explicit annotations:** `const x: T = …` becomes an annotated
+   binding.
+5. **Casts:** `const x = e as T` becomes an annotated binding. A cast in
+   the middle of an expression is extracted into a temporary when that
+   is safe, or flagged `// TODO(inty): cast` for a person.
+6. **Strip what is left** with the existing transpiler
+   (`transpile_typescript`) and diff the runtime JS against the original
+   compile output. Equal JS means the conversion changed only types, a
+   cheap and strong check.
+7. **Check with inty.** On success, inty prints the program with every
+   inferred type, which is useful when reviewing. Errors go to a person.
+
+Estimate: about 1–2k lines for the tool. The manual work then scales with
+the ~570 casts, the ~90 `any`/`unknown` annotations and the 179
+`editor.on(event, fn)` handlers, whose argument types must be written
+out, not with the 103k lines.
+
+## 6. Recommendation and staged plan
+
+**Recommendation: option (d).** Generate the inty header now and use it
+to type the web host first. Unify the async file API. Move widgets to
+shared Rust through WASM after a spike. Convert built-in plugins to JS
+only opportunistically. A mass conversion would cost the most and remove
+none of the duplication the question is about. Its gains (no compiler for
+built-ins, one checker) are real but small next to the host work, because
+precompiled plugins already avoid run-time compiling and user plugins keep
+TS anyway.
+
+| Stage | Work | Removes | Size |
+|---|---|---|---|
+| 0 (this branch) | Generator, `diff_nav.js`, `.js` built-ins load, `check-js.sh` | – | done |
+| 1 (done, §7) | Full `fresh.d.js` + CI freshness check and `check-js.sh` (in the `wire-types` job); the undeclared types in `ts_export.rs`; the web typecheck reads the generated header; still open: "missing" in `unknown` results (`getViewState`: `unknown \| undefined`), and moving the translator to a shared module | 9 hand-kept API types in `web-client/types/fresh.d.js`, and the drift they hid | S |
+| 2 (done, §8) | Type `editorFor()` against the generated `EditorAPI` subset, listed in `web-client/types/editor_api.members` | drift in signatures; the ~132-method gap becomes a visible, checked list | M |
+| 3 (done, §9) | `…Async` forms of the file calls on both hosts; the sync forms deprecated; the built-ins' awaited calls moved over | the divergence for plugins that call the async forms; `plugin_sources.test.mjs` now asks for them | M |
+| 4 (spike done, §10) | Spike: `fresh-editor-core` widgets in WASM (size, ABI, what in `render.rs` is terminal-only); then port, kind by kind, behind the same `WSpec` | `widget_runtime.js`; the refused kinds, so Export mounts in the browser | L |
+| 5 | inty: thenables (`ProcessHandle`), proven cross-module types; the generator handles namespaces | the remaining 11 untranslated members | M (inty) |
+| 6 | Optional: convert single-file built-ins when they are touched; `ts2inty` if more than a handful | per-plugin TS compile for built-ins | per plugin |
+
+Not recommended: moving the terminal's widget runtime into JS (c1), and a
+mass TS→JS conversion before stages 1–5.
+
+## 7. Stage 1: what was done, and what it showed
+
+Done on this branch:
+
+- **The whole API as inty declarations.** `plugins/lib/fresh.d.js` is
+  generated from `fresh.d.ts` (`scripts/gen_schema.sh`, laid out by
+  `inty fmt` rather than copying its layout rules). Its head comment
+  lists every declaration left out and why, overloads that were not kept
+  included, so a change to what inty can say shows up in review. CI's
+  `wire-types` job regenerates it with the same `ts` build it already
+  makes, fails if it differs from the committed copy, and runs
+  `plugins/check-js.sh`.
+- **The web client is checked against it.** `web-client/typecheck.sh`
+  loads the generated header. Nine hand-kept copies in
+  `web-client/types/fresh.d.js` are deleted (`BufferInfo`, `WindowInfo`,
+  `GrepMatch`, `SearchHandle`, `SearchTake`, `ReplaceResult`,
+  `PromptSuggestion`, `PaneDescription`, `WorkspaceDescription`). `Json`
+  is declared once, in the generated header; `wire.d.js` no longer
+  declares it.
+- **`fresh.d.ts` declares what it uses.** Five types were missing
+  (`TableCell`, `TabEntry`, `CompletionItem`, `DualListOption`,
+  `TableColumn`); tsc hid it. A test (`inty_header`'s
+  `fresh_d_ts_declares_what_it_refers_to`) now fails on any.
+
+What it showed:
+
+1. **The hand-kept copies had drifted from the API, and the web host
+   with them.** Once the web typecheck read the real types:
+   - the web's `SearchTake` lacked `totalSeen`, which the API promises
+     (`beginSearch(...).take()`); the web host now counts it;
+   - the web's `WindowInfo` lacked `shared_worktree`. (A window on no
+     other machine has no `remote` in either client: the editor leaves
+     the field out, `skip_serializing_if`, and so does the web.)
+
+   No plugin used `totalSeen` yet, so no test caught it. This is the drift
+   stage 2 aims to stop for the whole API object.
+2. **Duplicate generated types conflict.** Two declarations of the same
+   recursive alias (`Json` in both `wire.d.js` and the header) are two
+   types to inty, even with identical text. Each type must be declared
+   once. Ten more types are generated into both files from the same Rust
+   (`CompareResult`, `DirEntry`, …); they don't conflict today because
+   they are not recursive, but one source per type is the safe rule.
+   Generating both files from one pass is a stage-1 follow-up.
+3. **inty limitations met, with workarounds in the generator:**
+   - *Optional fields in a union's members.* `{kind: "b", label: String
+     | Null} | {kind: "c", label: String | Null} | {kind: "d", error?:
+     String}` does not unify with itself, nor does `{kind: "a", l?:
+     String} | {kind: "b", l?: String}`. Inside a union, optional fields
+     are written `x: T | Undefined`. This is worth reporting upstream.
+   - *`x?: T` is "may be absent", not "may be `undefined`".* Code that
+     passes `x: undefined` must omit the field.
+   - *No widening through generic callbacks.* A record built in a
+     `.map(...)` callback gets the callback's narrower field types
+     (`Undefined | RemoteBackendInfo`) and then fails against the
+     declared `RemoteBackendInfo | Null | Undefined`. Building it where
+     the type is known (pushing into an annotated array, returning from
+     an annotated function) works.
+4. **An independent review of the generator** (a second agent, given the
+   code but not the conclusions) found two real bugs, both now fixed:
+   - optional fields had been made required (`x: T | Undefined`), so an
+     options object leaving a field out was rejected;
+   - an overload that did not translate was dropped without being listed,
+     which silently lost `editor.on(event, handler)`.
+
+   It also corrected this doc's cast count, which was 3× too high, and
+   pointed out that the real blockers for a conversion were missing: the
+   function-handler `on`, and the optional fields. Smaller fixes from the
+   review: a translator panic that is not one of the parser's refusals is
+   now reported as a translator error, not as "TypeScript it does not
+   read"; a block declaration ends at its `}`, anything else at its `;`;
+   `build.rs` refuses a plugin with both `x.ts` and `x.js`; the CI steps
+   joined the existing `ts` build instead of adding a cold one.
+5. **Cost.** The header is about 1,300 lines; regenerating it takes the
+   `ts` build CI already makes, plus installing inty there (about a
+   minute; cached by rust-cache afterwards).
+
+## 8. Stage 2: the web client's API object is checked
+
+`editorFor`'s object (`web-client/app/js/editor_plugins.js`) is annotated
+`WebEditorAPI`. `generate_plugin_api_inty --host-subset` writes that type
+into `web-client/types/editor_api.d.js` from `fresh.d.ts` and
+`web-client/types/editor_api.members`, a list of the members the client
+implements. inty's records are closed, so the list and the object must
+match exactly: a member missing from either side is an error, and so is a
+signature that drifted. The CI job that regenerates the header also
+regenerates this file and runs the web typecheck, so an API change the
+client doesn't follow fails there.
+
+**The host view.** A member is written as a host receives it. What a
+plugin passes that is more than a primitive (a record, a list of records,
+a function) is the client's opaque `PluginValue`, which it reads
+defensively (`viewOf`), because plugin code is not trusted to follow its
+types. What the client gives back is exactly the API's type. Without this
+rule, about a fifth of the members fail only because the client reads its
+inputs defensively, which is a deliberate choice and not drift.
+
+**Results**, for 268 members, by how much the type check really covers
+(measured after a second review; inty fills a member's type parameters in
+from the implementation rather than holding them, so a generic member's
+result is not checked):
+
+| | Members | What is checked |
+|---|---|---|
+| Fully | 186 | every parameter and the result |
+| Host view, `PluginValue` in | 10 | primitives and the result; structured inputs are opaque by design |
+| Generic in the API (`getViewState`, `getMarker`, …) | 25 | the non-generic parameters; not the result |
+| By hand, with a reason | 31 | the hand type only, which nothing ties to the API: eight async file calls, `getEnv` and the two `scratch*` (stage 3); seven `defineConfig*` that answer the setting untyped; members the header leaves out (`runOnTarget`, `spawn*`, `openMachine`, `getConfig`); real divergences (below) |
+| `unchecked`, with the first error | 16 | that the member exists and takes no more parameters than the API |
+
+So "checked" means fully for about 70% of the members, and partly for
+another 13%. Three more limits:
+
+- **Optional parameters.** A parameter that becomes optional in the API is
+  not caught: inty accepts `(a, b) => b.length` for `(a: Number, b?:
+  String)`.
+- **Hidden drift is made visible, not checked.** For the 57 members not
+  checked as the API declares them (`PluginValue` in, unchecked, by hand),
+  `editor_api.d.js` ends with the API's own signature of each, as
+  comments. An API change to one of them changes the generated file, so
+  CI's "is it current" check fails and the change reaches a reviewer.
+  That is true even though the type check can't see it. A change inside
+  a named record (a field added to `WidgetPanelOptions`) shows in
+  `fresh.d.js`, not there.
+- **The members list is strict.** A duplicate, a mode combined with a hand
+  type, or a hand or unchecked line with no `// why` is an error.
+
+**Drift and bugs it surfaced**, beyond stage 1's:
+
+- `authorityPath`/`localPath` answer the bare path on the web, not the
+  API's tagged `{kind, value}`. A plugin that reads `.value` would break
+  in the browser.
+- `off` answers a boolean on the web and nothing in the editor.
+  `spawnHostProcess` takes no `stderrTo` on the web.
+- `getBufferSavedDiff`'s annotation said `Number[][]`; it now says the
+  API's pairs, built where the pair type is known. The answer itself was
+  already pairs at runtime.
+- `scratchCreate`/`scratchDiscard` are async on the web and immediate in
+  the editor: by-hand lines, with the file calls in stage 3.
+- `saveSetting`'s defensive `typeof path !== "string"` is now "always
+  false" to inty (a warning), because the host view keeps primitives
+  typed. It still guards against untyped plugins at runtime.
+- `createTerminal()` with no options would throw on the web: it reads
+  `opts.windowId` unguarded, while the API makes `opts` optional. It is
+  `unchecked`, because inty rejects the fix (below). It is still to be
+  fixed.
+
+**inty limitations met here** (worth reporting upstream with the
+reproductions):
+
+- `{}` is not accepted as a record whose fields are all optional (`/**
+  const o: {a?: Number} */ const o = {}` fails with a misleading
+  "function that may be called without this argument").
+- An arrow parameter can't be made optional, by a default value or
+  otherwise, to match an API's `opts?`.
+- A union of *named* records with optional fields can still trip the
+  union bug of §7. The generator rewrites only records written inside a
+  union, and none of the named kind are in the API today.
+- Union fields don't widen through a generic callback (stage 1) or an
+  untyped RPC answer: `(await rpcIn(...)).text` unifies with the
+  `catch` branch's `null` and becomes `Null`. Binding the value with an
+  annotation first fixes it.
+
+**How the list was made.** A script ran inty, found the member at the
+first error, and moved it from host view to `exact` to `unchecked`, about
+70 runs at 2.5 s each. The cases a mode couldn't fix were fixed by hand,
+either in the client code or with a reasoned line. A member's line should
+only ever move toward checked: from `unchecked` or by-hand to host view or
+`exact`, as the client's code is fixed.
+
+## 9. Stage 3: async file calls (done: async variants, sync deprecated)
+
+The terminal's `readFile`, `readFileBase64`, `fileExists`, `fileStat`,
+`readDir`, `writeFile`, `replaceFile`, `replaceFileBase64`, `createDir`,
+`getEnv`, `scratchCreate` and `scratchDiscard` answer at once. The web's
+answer later, because the files are the server's. Three ways out were
+weighed: make the existing calls async (breaks user plugins that don't
+`await`), add async variants and deprecate the sync ones, or leave the
+divergence. The maintainer chose the second.
+
+What changed:
+
+- **The API.** Each call has an `…Async` form (`readFileAsync`, …)
+  declared in `fresh.d.ts`. The terminal's runtime makes them from the
+  sync calls (`ASYNC_FILE_CALLS` in `quickjs_backend.rs`): the same work,
+  answered as a resolved promise, with a throw turned into a rejection.
+  The sync forms are `@deprecated` in their docs, which editors show
+  struck through, and keep working.
+- **A contract bug the async forms don't inherit.** The terminal's sync
+  calls answer "none" as `undefined` (rquickjs's `Option::None`), though
+  `fresh.d.ts` declares `null` and the web answers `null`. The async forms
+  answer `null`. The sync forms are left as they are: they are deprecated,
+  and a user plugin may test for `undefined`.
+- **`fileStatAsync` is typed.** The sync `fileStat` is declared
+  `unknown`; its async form declares the documented `{isFile, isDir,
+  size, readonly} | null`.
+- **The built-in plugins.** Every call site that already awaited a sync
+  call (85), plus the fire-and-forget `scratchDiscard`s and the bug below,
+  now calls the async form: 95 calls in 22 files, with the same behaviour.
+  The other 73 are in terminal-only plugins, or are statements whose answer
+  is unused. They stay on the deprecated forms until each plugin is
+  touched, because moving them means making their functions async.
+- **The web client.** It implements the twelve `…Async` members, checked
+  with the API's exact types (`exact` in `editor_api.members`). The
+  deprecated sync names stay as by-hand lines.
+  `app/test/plugin_sources.test.mjs` now requires the `…Async` form
+  wherever a plugin it runs uses the answer, and covers all twelve calls
+  where it had covered six. Widening it found a real web bug:
+  `orchestrator/ssh.ts` took `scratchCreate`'s answer without awaiting it,
+  which on the web is a promise, not a token. It now awaits
+  `scratchCreateAsync`.
+
+## 10. Stage 4 spike: the widget runtime in WebAssembly
+
+The question: can `fresh-editor-core`'s widgets (16k lines, all 23
+kinds) be built for `wasm32-unknown-unknown` and loaded by the web client,
+as `fresh-highlight-wasm` is?
+
+Findings:
+
+1. **A browser build was planned before, but it has decayed.**
+   `fresh-editor-core` and `fresh-editor` both have a `wasm` feature
+   ("crossterm event types are pure Rust data structures"). Neither
+   builds now: `cargo check -p fresh-editor-core --no-default-features
+   --features wasm --target wasm32-unknown-unknown` fails in crossterm.
+   Nothing in CI builds it.
+2. **crossterm 0.29 does not compile for `wasm32-unknown-unknown`** at
+   all: not with default features, not with none, not with only
+   `events` (tried in a scratch crate). Its terminal and cursor modules
+   have no wasm `sys`.
+3. **The widgets' dependence on crossterm is small.** There are 14
+   references in 10 kind files, all `KeyCode`/`KeyModifiers`/`KeyEvent`,
+   plus `keys/mod.rs` (the core `Key` type wraps crossterm's `KeyCode`
+   and `KeyModifiers`).
+4. **Rendering is already portable.** The widgets draw through ratatui's
+   core (`ratatui::style`, buffers), with no terminal backend, which
+   builds for wasm.
+5. **Other blockers** are modules the widgets reach that are gated on
+   `runtime`: `counters`, `markdown`, `primitives::{text_key,
+   visual_layout, grammar}` and `recovery_types`. The
+   `--no-default-features` build also fails natively (it needs `libc`
+   too), so that configuration is unmaintained.
+
+The path, in order:
+
+- **(i) A key-types shim** in `fresh-editor-core::keys`: crossterm's
+  `KeyCode`/`KeyModifiers`/`KeyEvent` re-exported on native targets, and
+  the same enums and bitflags defined on `wasm32`. Native code is
+  unchanged.
+- **(ii) Re-gate** the modules above on `any(runtime, wasm)` where they
+  are pure, and add `cargo check --target wasm32-unknown-unknown -p
+  fresh-editor-core --no-default-features --features wasm` to CI so it
+  stays building.
+- **(iii) Export a widget surface** from a `fresh-widgets-wasm` crate:
+  `mount(spec)`, `key(event)`, `mouse(event)`, `layout(width) → cells`,
+  `take_events()`. Use the same JSON spec the plugins send, and the
+  cell output the stage-4a server-laid-out panels already draw.
+  `wasm.js`'s raw u32 ABI becomes JSON in and out for this module.
+- **(iv) Measure** the module's size against `fresh_highlight_wasm.wasm`
+  before switching any kind over. Then move the refused kinds first
+  (`number`, `dualList`, `popup`; these let Export mount) and retire
+  `widget_runtime.js` kind by kind.
+
+Estimate: (i)–(ii) are a few hundred lines of mechanical change, all in
+`fresh-editor-core`; (iii) is the real work. None of it was started
+here: it changes the editor core, and it should go in its own PR after
+this one.
+
