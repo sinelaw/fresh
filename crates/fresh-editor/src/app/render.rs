@@ -2438,6 +2438,7 @@ impl Editor {
                         read_only: false,
                         markdown: false,
                         combo: false,
+                        elide: Default::default(),
                         key: None,
                     }),
                     suffix: vec![

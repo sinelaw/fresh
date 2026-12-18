@@ -2560,10 +2560,22 @@ impl<M: 'static> Desc<M> {
                 |o| *o = LayerRender::from_props(l),
             ),
             // A host leaf is opaque to the library: it owns its own state and
-            // there are no props to push into it.
-            Desc::Host(h) => match obj {
-                Some(_) => None,
-                None => Some(h.make()),
+            // there are no props to push into it. A plain host's one prop is
+            // its id, which is what the painter is asked to paint: a
+            // description that names another host in the same place (a panel
+            // whose picture or embedded window changed) must say so.
+            Desc::Host(h) => match (obj, h) {
+                (Some(o), HostSpec::Plain(id)) => {
+                    if let Some(p) = o
+                        .as_any_mut()
+                        .downcast_mut::<crate::render::object::PlainHost>()
+                    {
+                        p.id = *id;
+                    }
+                    None
+                }
+                (Some(_), HostSpec::Leaf(_)) => None,
+                (None, _) => Some(h.make()),
             },
             // The builder is a new closure over new state every build, so a
             // description change has to re-run it even when the constraints are

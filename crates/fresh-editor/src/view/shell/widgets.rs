@@ -282,6 +282,26 @@ pub struct Ctx<'a> {
 pub struct Projections {
     keep: bool,
     trees: std::cell::RefCell<std::collections::HashMap<String, Projection>>,
+    /// Each `Scroll`'s window handle, by the scroll's key: kept across
+    /// frames for the same reason, since an anchor binds to its element
+    /// when mounted. See [`Projections::scroll_window`].
+    scrolls: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<ScrollWindow>>>,
+}
+
+/// A `Scroll`'s handle on its window, and the focused key it last brought
+/// into view.
+#[derive(Default)]
+pub struct ScrollWindow {
+    pub anchor: std::rc::Rc<fresh_ui::behavior::anchor::Anchor>,
+    pub followed: std::cell::RefCell<String>,
+}
+
+/// The widget keyed `key` in `spec`, itself or a descendant.
+fn keyed_spec<'s>(spec: &'s WidgetSpec, key: &str) -> Option<&'s WidgetSpec> {
+    if spec.key() == Some(key) {
+        return Some(spec);
+    }
+    spec.children().find_map(|c| keyed_spec(c, key))
 }
 
 impl std::fmt::Debug for Projections {
@@ -305,8 +325,22 @@ impl Projections {
     pub fn kept() -> Self {
         Projections {
             keep: true,
-            trees: Default::default(),
+            ..Default::default()
         }
+    }
+
+    /// The window handle of the `Scroll` keyed `key` (unkeyed: `""`), the
+    /// same one each frame while the panel is mounted. A surface that keeps
+    /// nothing gets a new one, and its scroll windows do not follow focus.
+    pub fn scroll_window(&self, key: &str) -> std::rc::Rc<ScrollWindow> {
+        if !self.keep {
+            return std::rc::Rc::new(ScrollWindow::default());
+        }
+        self.scrolls
+            .borrow_mut()
+            .entry(key.to_string())
+            .or_default()
+            .clone()
     }
 
     /// Drop the projections of trees `spec` no longer has. A tree leaves a
@@ -523,6 +557,10 @@ fn bar_ink() -> String {
     pair("ui.scrollbar_thumb_fg", "ui.scrollbar_track_fg")
 }
 
+/// The colour of the bar down a focused picture's side
+/// (`WidgetSpec::Image`): the accent the dialogs' keys and checks wear.
+const IMAGE_FOCUS_BAR: &str = crate::widgets::render::KEY_HELP_KEY_FG;
+
 /// Whether every node of this spec is a variant this module describes.
 ///
 /// A panel is described or painted, never half of each — a `Row` of migrated
@@ -559,7 +597,8 @@ fn spec_state_key(spec: &WidgetSpec) -> Option<fresh_ui::Key> {
     match spec {
         WidgetSpec::Text { key, .. }
         | WidgetSpec::List { key, .. }
-        | WidgetSpec::Tree { key, .. } => state_key(key),
+        | WidgetSpec::Tree { key, .. }
+        | WidgetSpec::Scroll { key, .. } => state_key(key),
         _ => None,
     }
 }
@@ -2328,6 +2367,49 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 false => c,
             }
         }
+        // **A column in a window.** The children are laid out one column
+        // short of the width, and the bar's column is kept whether or not it
+        // is drawn: rows are built to a width before layout says whether
+        // they overflow, so a gutter that came with the bar would cut the
+        // last cell off every row at the moment it appeared.
+        //
+        // The window takes the rows its container leaves, which is why it
+        // needs a container with rows to leave (`fill`); in a panel that
+        // hugs its rows it hugs its own, and never scrolls.
+        //
+        // **The keyboard takes the window with it.** Focus is the runtime's
+        // (`focus_key`), so the window is told when it moves onto one of its
+        // controls — once per move, through the anchor the panel keeps for
+        // it (`Projections::scroll_window`): a reveal every frame would pull
+        // the window back each time the wheel moved it.
+        WidgetSpec::Scroll { children, key } => {
+            let inner = width.saturating_sub(1).max(1);
+            let kids = children
+                .iter()
+                .map(|c| node_in(c, inner, cx, site.down()))
+                .collect::<Vec<_>>();
+            let window = cx.projections.scroll_window(key.as_deref().unwrap_or(""));
+            if window.followed.replace(cx.focus_key.clone()) != cx.focus_key
+                && !cx.focus_key.is_empty()
+            {
+                if let Some(target) = children
+                    .iter()
+                    .find_map(|c| keyed_spec(c, &cx.focus_key))
+                    .and_then(node_key_of)
+                {
+                    window.anchor.reveal_key(target);
+                }
+            }
+            let port = fresh_ui::viewport(col().children(kids))
+                .anchor_to(window.anchor.clone())
+                .scrollbar_gutter()
+                .scrollbar_theme(bar_ink());
+            let port = match cx.fill {
+                true => port.h(Sizing::Flex(1)),
+                false => port,
+            };
+            keyed(port, spec_state_key(spec))
+        }
         // `flex` fills the container's remainder *on its own axis*. A fixed
         // spacer is `cols` blank cells in a row and **one blank line** in a
         // column, however wide it says it is: `kinds::spacer` pushes exactly
@@ -2713,6 +2795,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                     true => cx.is_focused(key),
                     false => *focused,
                 };
+            let mut extra: Vec<TextPropertyEntry> = Vec::new();
             let (mut entry, chip) = match label_first {
                 true => crate::widgets::render_toggle_form(
                     *checked,
@@ -2725,7 +2808,10 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                     cx.marker_gutter,
                 ),
                 false => {
-                    let e = crate::widgets::render_toggle(
+                    // A label wider than its column wraps under itself
+                    // (`render_toggle_rows`); the first row is the toggle's
+                    // and the rest follow it, each answering the same press.
+                    let mut rows = crate::widgets::render_toggle_rows(
                         *checked,
                         label,
                         is_focused,
@@ -2733,10 +2819,13 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                         *label_width,
                         width as u32,
                     );
-                    let mut e = e;
+                    let mut e = rows.remove(0);
                     if let Some(m) = mnemonic {
-                        crate::widgets::apply_mnemonic(&mut e, label, m, is_focused);
+                        if rows.is_empty() {
+                            crate::widgets::apply_mnemonic(&mut e, label, m, is_focused);
+                        }
                     }
+                    extra = rows;
                     let end = e.text.len();
                     (e, (0, end))
                 }
@@ -2746,33 +2835,59 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             // focus is not.
             // A disabled toggle is drawn dimmed and answers nothing.
             if *disabled {
-                let mut style = entry.style.clone().unwrap_or_default();
-                style.fg = Some(fresh_core::api::OverlayColorSpec::theme_key(
-                    "ui.menu_disabled_fg",
-                ));
-                entry.style = Some(style);
-                entry.inline_overlays.clear();
-                return entry_row(&entry, &cx.surface);
+                let dim = |e: &mut TextPropertyEntry| {
+                    let mut style = e.style.clone().unwrap_or_default();
+                    style.fg = Some(fresh_core::api::OverlayColorSpec::theme_key(
+                        "ui.menu_disabled_fg",
+                    ));
+                    e.style = Some(style);
+                    e.inline_overlays.clear();
+                };
+                dim(&mut entry);
+                let first = entry_row(&entry, &cx.surface);
+                if extra.is_empty() {
+                    return first;
+                }
+                let mut nodes = vec![first];
+                for mut e in extra {
+                    dim(&mut e);
+                    nodes.push(entry_row(&e, &cx.surface));
+                }
+                return col().children(nodes);
             }
-            if cx.is_hovered(key) && !is_focused {
+            let hovered = cx.is_hovered(key) && !is_focused;
+            if hovered {
                 crate::widgets::apply_hover_band(&mut entry);
             }
-            entry_row_hit(
-                &entry,
-                chip,
-                cx.slot,
-                &cx.surface,
-                crate::widgets::WidgetEvent {
-                    row_target: false,
-                    context_click: false,
-                    drag_source: false,
-                    widget_key: key.unwrap_or("").to_string(),
-                    widget_kind: "toggle",
-                    payload: serde_json::json!({ "checked": !checked }),
-                    event_type: "toggle",
-                    owner_key: None,
-                },
-            )
+            let event = crate::widgets::WidgetEvent {
+                row_target: false,
+                context_click: false,
+                drag_source: false,
+                widget_key: key.unwrap_or("").to_string(),
+                widget_kind: "toggle",
+                payload: serde_json::json!({ "checked": !checked }),
+                event_type: "toggle",
+                owner_key: None,
+            };
+            let first = entry_row_hit(&entry, chip, cx.slot, &cx.surface, event.clone());
+            if extra.is_empty() {
+                return first;
+            }
+            let mut nodes = vec![first];
+            for mut e in extra {
+                if hovered {
+                    crate::widgets::apply_hover_band(&mut e);
+                }
+                let end = e.text.len();
+                nodes.push(entry_row_hit(
+                    &e,
+                    (0, end),
+                    cx.slot,
+                    &cx.surface,
+                    event.clone(),
+                ));
+            }
+            col().children(nodes)
         }
         // **One row, one hit per option.** The runtime told the options
         // apart by comparing a clicked byte against a range per option;
@@ -2794,7 +2909,9 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 false => *focused,
             };
             let selected = rd::resolve(options, *selected_index, key, cx.states);
-            let mut rendered = crate::widgets::render_radio(
+            // A radio wider than its column wraps its options onto further
+            // rows (`render_radio_rows`), each option still its own hit.
+            let rows = crate::widgets::render_radio_rows(
                 options,
                 selected,
                 label,
@@ -2804,31 +2921,40 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 cx.marker_gutter,
                 width as u32,
             );
-            if cx.is_hovered(key) && !is_focused {
-                crate::widgets::apply_hover_band(&mut rendered.entry);
-            }
+            let hovered = cx.is_hovered(key) && !is_focused;
             let widget_key = key.unwrap_or("").to_string();
-            let hits: Vec<_> = rendered
-                .option_ranges
-                .iter()
-                .enumerate()
-                .map(|(index, range)| {
-                    (
-                        *range,
-                        crate::widgets::WidgetEvent {
-                            row_target: false,
-                            context_click: false,
-                            drag_source: false,
-                            widget_key: widget_key.clone(),
-                            widget_kind: "radio",
-                            payload: serde_json::json!({ "index": index }),
-                            event_type: "radio_select",
-                            owner_key: None,
-                        },
-                    )
+            let mut nodes: Vec<Node<UiMsg>> = rows
+                .into_iter()
+                .map(|mut r| {
+                    if hovered {
+                        crate::widgets::apply_hover_band(&mut r.entry);
+                    }
+                    let hits: Vec<_> = r
+                        .options
+                        .iter()
+                        .map(|(index, range)| {
+                            (
+                                *range,
+                                crate::widgets::WidgetEvent {
+                                    row_target: false,
+                                    context_click: false,
+                                    drag_source: false,
+                                    widget_key: widget_key.clone(),
+                                    widget_kind: "radio",
+                                    payload: serde_json::json!({ "index": index }),
+                                    event_type: "radio_select",
+                                    owner_key: None,
+                                },
+                            )
+                        })
+                        .collect();
+                    entry_row_hits(&r.entry, cx.slot, &cx.surface, &hits)
                 })
                 .collect();
-            entry_row_hits(&rendered.entry, cx.slot, &cx.surface, &hits)
+            match nodes.len() {
+                1 => nodes.remove(0),
+                _ => col().children(nodes),
+            }
         }
         // **The first interactive variant, and the seam the rest ride.**
         //
@@ -4017,6 +4143,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             // whatever it says.
             markdown: _,
             combo,
+            elide,
             key,
         } if *rows <= 1 => {
             use crate::widgets::kinds::text as tx;
@@ -4047,6 +4174,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             let label_s = label.clone();
             let placeholder_s = placeholder.clone();
             let key_s = key.map(|k| k.to_string());
+            let keep_end = *elide == fresh_core::api::Elide::Head;
             let (fw, mvc, fullw, bc, sel, lw, la, gutter) = (
                 *field_width,
                 *max_visible_chars,
@@ -4074,6 +4202,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                     key_s.as_deref(),
                     gutter,
                     w32,
+                    keep_end,
                 )
             };
             // Measured once, before the builder moves into the window: the
@@ -4432,6 +4561,54 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             window_id, rows, ..
         } => fresh_ui::host(super::frame::embed_host_id(window_id))
             .h(Sizing::Cells((*rows).min(u16::MAX as u32) as u16)),
+        // A picture: a leaf as tall as the spec says, which the host painter
+        // draws the picture into — the same leaf shape as an embed.
+        //
+        // **It starts where the panel's text does.** A panel that keeps a
+        // focus-marker gutter opens every row two columns in, so the
+        // picture's leaf does too: placed at the column's edge, it started
+        // left of the heading above it, under the column beside it.
+        //
+        // **Focused, a bar runs down its gutter.** The `▸` marker a control
+        // has on its row would mark one row of a picture, which a window
+        // can scroll away; a bar down the picture's side shows on every row
+        // that shows. Without a gutter it runs down the picture's first
+        // column.
+        WidgetSpec::Image {
+            handle, rows, key, ..
+        } => {
+            let h = Sizing::Cells((*rows).min(u16::MAX as u32) as u16);
+            let leaf = fresh_ui::host(super::frame::image_host_id(*handle)).h(h);
+            let focused = cx.is_focused(key.as_deref())
+                && crate::widgets::kinds::focusable_key(spec).is_some();
+            // A filled column, not a glyph: a block glyph leaves a gap
+            // between rows in a terminal whose lines are spaced.
+            let bar = || {
+                row().w(Sizing::Cells(1)).h(h).theme(
+                    cx.surface
+                        .clone()
+                        .with_bg(Paint::key(IMAGE_FOCUS_BAR))
+                        .to_string(),
+                )
+            };
+            match (cx.marker_gutter, focused) {
+                (true, _) => {
+                    let gutter = crate::primitives::display_width::str_width(
+                        crate::widgets::render::focus_gutter_prefix(false, true),
+                    ) as u16;
+                    let side = match focused {
+                        true => row()
+                            .w(Sizing::Cells(gutter))
+                            .h(h)
+                            .children([bar(), row().w(Sizing::Flex(1)).h(h)]),
+                        false => row().w(Sizing::Cells(gutter)).h(h),
+                    };
+                    row().h(h).children([side, leaf.w(Sizing::Flex(1))])
+                }
+                (false, true) => row().h(h).children([bar(), leaf.w(Sizing::Flex(1))]),
+                (false, false) => leaf,
+            }
+        }
         // **Unreachable, and the attribute is the proof**: the arms above are
         // exhaustive over `WidgetSpec`, which is what lets a card list build
         // its items through `node_in` without asking whether they are
@@ -5483,6 +5660,19 @@ fn row_pieces(
         cuts.push(*b);
     }
     cuts.extend(caret);
+    // **A right-to-left row's field keeps its own order around the caret.**
+    // The caret cuts the row into pieces, each a paragraph of its own laid
+    // out in a mirrored row: the field's tail — its padding and its `]` —
+    // went left of its value and turned round. The field is an isolate
+    // (`render_text_input`), so the pieces inside it go in a row of their
+    // own, laid out in the value's direction, as the isolate reads them.
+    let isolate = caret
+        .filter(|_| fresh_core::bidi::ui_rtl())
+        .and_then(|c| caret_isolate(&entry.text, c));
+    if let Some((range, _)) = &isolate {
+        cuts.push(range.start);
+        cuts.push(range.end);
+    }
     let runs = entry_runs(entry, &cuts, surface);
     // Group consecutive runs by which hit covers them. A byte covered by two
     // ranges takes the first that names it, which is the order the collector
@@ -5535,14 +5725,25 @@ fn row_pieces(
             });
         };
     let mut end = 0usize;
+    // Which of `kids` are the isolate's: `iso_kids.0..iso_kids.1`.
+    let mut iso_kids: (Option<usize>, Option<usize>) = (None, None);
     for (at, run) in runs {
         let of = owner(&at);
+        let iso_edge = isolate
+            .as_ref()
+            .filter(|(r, _)| at.start == r.start || at.start == r.end);
         // The caret sits *between* two runs, so the group before it has to
         // close whether or not the hit changes there.
-        if of != group_of || caret == Some(at.start) {
+        if of != group_of || caret == Some(at.start) || iso_edge.is_some() {
             flush(&mut kids, &mut group, group_of, group_at);
             group_of = of;
             group_at = at.start;
+        }
+        if let Some((r, _)) = iso_edge {
+            match at.start == r.start {
+                true => iso_kids.0 = Some(kids.len()),
+                false => iso_kids.1 = Some(kids.len()),
+            }
         }
         if caret == Some(at.start) {
             kids.push(marker());
@@ -5555,6 +5756,14 @@ fn row_pieces(
     // end, which no run starts at.
     if caret.is_some_and(|c| c >= end) {
         kids.push(marker());
+    }
+    if let (Some((_, rtl)), (Some(from), to)) = (&isolate, iso_kids) {
+        let to = to.unwrap_or(kids.len()).max(from);
+        let inner: Vec<Node<UiMsg>> = kids.drain(from..to).collect();
+        kids.insert(
+            from,
+            row().h(Sizing::Cells(1)).direction(*rtl).children(inner),
+        );
     }
     // **A row-wide hit has to be stated past the row's text.**
     //
@@ -5597,6 +5806,24 @@ fn row_pieces(
         Some(ink) => r.theme(ink.to_string()),
         None => r,
     }
+}
+
+/// The first-strong isolate (FSI … PDI) of a row that holds the caret at
+/// byte `caret`, and whether its text reads right to left: what
+/// [`row_pieces`] lays out as a row of its own in a right-to-left UI.
+/// `None` for a row with no such isolate, or a caret outside it.
+fn caret_isolate(text: &str, caret: usize) -> Option<(std::ops::Range<usize>, bool)> {
+    let start = text.find('\u{2068}')?;
+    let body = start + '\u{2068}'.len_utf8();
+    let end = text[body..]
+        .find('\u{2069}')
+        .map_or(text.len(), |e| body + e);
+    let range = start..(end + '\u{2069}'.len_utf8()).min(text.len());
+    if caret < body || caret > end {
+        return None;
+    }
+    let rtl = fresh_core::bidi::first_strong_rtl(&text[body..end]).unwrap_or(false);
+    Some((range, rtl))
 }
 
 /// The styled pieces of an entry, each with the byte range it covers.
@@ -5748,6 +5975,27 @@ pub(crate) mod tests {
 
     const WIDTH: u16 = 40;
 
+    /// A focused field's caret cuts its row in pieces; right to left the
+    /// field's own pieces are found by its isolate, in its value's
+    /// direction, so they stay in their order around the caret.
+    #[test]
+    fn a_caret_isolate_is_the_field_that_holds_the_caret() {
+        let row = "שמירה אל: \u{2068}[/tmp/a.html  ]\u{2069}";
+        let fsi = row.find('\u{2068}').unwrap();
+        let pdi_end = row.len();
+        let open = fsi + 3;
+        assert_eq!(caret_isolate(row, open + 5), Some((fsi..pdi_end, false)));
+        assert_eq!(caret_isolate(row, 2), None, "the caret in the label");
+        let hebrew = "שם: \u{2068}[קובץ.html]\u{2069}";
+        let fsi = hebrew.find('\u{2068}').unwrap();
+        assert_eq!(
+            caret_isolate(hebrew, fsi + 4).map(|(_, rtl)| rtl),
+            Some(true),
+            "a Hebrew name reads right to left"
+        );
+        assert_eq!(caret_isolate("Name: [x]", 7), None, "no isolate");
+    }
+
     fn no_state() -> &'static std::collections::HashMap<String, crate::widgets::WidgetInstanceState>
     {
         use std::sync::OnceLock;
@@ -5788,6 +6036,276 @@ pub(crate) mod tests {
     /// the display list, in paint order.
     fn tree_rows(spec: &WidgetSpec) -> Vec<String> {
         tree_text(spec, &cx())
+    }
+
+    /// The export dialog's shape: a form column and a preview column, in a
+    /// panel that keeps the focus-marker gutter, with a style radio and a
+    /// toggle too wide for their column.
+    fn two_columns() -> WidgetSpec {
+        serde_json::from_value(serde_json::json!({
+            "kind": "row", "wrap": false, "justifyEnd": false, "children": [
+                {"kind": "spacer", "cols": 2, "flex": false},
+                {"kind": "col", "children": [
+                    {"kind": "radio", "options": ["Book", "Article", "Modern", "Magazine", "Terminal"],
+                     "selectedIndex": 0, "label": "Style", "focused": false, "labelWidth": 12, "key": "style"},
+                    {"kind": "toggle", "checked": true, "label": "Draw diagrams, formulas and music with their programs",
+                     "focused": false, "indeterminate": false, "labelFirst": false, "labelWidth": 12, "key": "draw"}
+                ]},
+                {"kind": "spacer", "cols": 3, "flex": false},
+                {"kind": "col", "children": [
+                    {"kind": "divider", "ch": "─", "title": "Preview"},
+                    {"kind": "image", "handle": 7, "rows": 3}
+                ]},
+                {"kind": "spacer", "cols": 2, "flex": false}
+            ]
+        }))
+        .unwrap()
+    }
+
+    /// Every painted text item of a frame, with where it is.
+    fn placed(spec: &WidgetSpec, w: u16, cx: &Ctx<'_>) -> Vec<(fresh_ui::Rect, String)> {
+        let mut ui: Ui<UiMsg> = Ui::new();
+        ui.frame(node(spec, w, cx), Size::new(w, 24));
+        ui.spec()
+            .in_flow()
+            .iter()
+            .filter_map(|i| match &i.draw {
+                fresh_ui::Draw::Lines(l) => Some((i.rect, l.concat())),
+                fresh_ui::Draw::Host(_) => Some((i.rect, "<picture>".to_string())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn gutter_cx() -> Ctx<'static> {
+        Ctx {
+            marker_gutter: true,
+            label_align: fresh_core::api::LabelAlign::Right,
+            ..cx()
+        }
+    }
+
+    /// **A picture starts at its heading's column.** A panel with a
+    /// focus-marker gutter opens its rows two columns in; the picture's leaf
+    /// was placed at the column's edge, two columns left of its heading,
+    /// over the end of the form column beside it.
+    #[test]
+    fn a_picture_starts_where_its_heading_does() {
+        for w in [76u16, 99] {
+            let items = placed(&two_columns(), w, &gutter_cx());
+            let heading = items
+                .iter()
+                .find(|(_, t)| t.starts_with("Preview"))
+                .unwrap()
+                .0;
+            let picture = items.iter().find(|(_, t)| t == "<picture>").unwrap().0;
+            assert_eq!(picture.x, heading.x, "at {w} columns");
+        }
+    }
+
+    /// **A radio too wide for its column wraps, and a long toggle label
+    /// wraps under itself** — nothing is drawn past the column. Squeezed
+    /// onto one row, the last options lost their names and their markers
+    /// were drawn on top of each other; the label ran on under the preview.
+    #[test]
+    fn a_form_column_wraps_rather_than_overflowing() {
+        let w = 76u16;
+        let items = placed(&two_columns(), w, &gutter_cx());
+        let heading = items
+            .iter()
+            .find(|(_, t)| t.starts_with("Preview"))
+            .unwrap()
+            .0;
+        // The form column's right edge: the gap before the preview's.
+        let form_end = heading.x - 2 - 3;
+        for (r, t) in &items {
+            if r.x < form_end {
+                assert!(
+                    r.x + i32::from(r.w) <= form_end,
+                    "{t:?} at {r:?} runs past the form column (ends at {form_end})"
+                );
+            }
+        }
+        for name in ["Book", "Article", "Modern", "Magazine", "Terminal"] {
+            let cell = items.iter().find(|(_, t)| t.ends_with(name));
+            assert!(cell.is_some(), "{name} is drawn, with its marker");
+        }
+        let text: String = items
+            .iter()
+            .map(|(_, t)| t.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            text.contains("their programs"),
+            "the label's end is drawn: {text}"
+        );
+    }
+
+    /// A form of `n` toggles keyed `t0`… in a scroll window, and a footer
+    /// row under it — the export dialog's body and buttons.
+    fn scrolled_form(n: usize) -> WidgetSpec {
+        let toggles: Vec<serde_json::Value> = (0..n)
+            .map(|i| {
+                serde_json::json!({"kind": "toggle", "checked": false, "label": format!("option {i}"),
+                    "focused": false, "indeterminate": false, "labelFirst": false, "labelWidth": 0,
+                    "key": format!("t{i}")})
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "kind": "col", "children": [
+                {"kind": "scroll", "key": "form", "children": toggles},
+                {"kind": "button", "label": "Export", "key": "run"}
+            ]
+        }))
+        .unwrap()
+    }
+
+    /// One frame of `spec` at `w` × `h`, laid out a second time so a reveal
+    /// the first queued is applied; its text items and whether a scrollbar
+    /// was drawn.
+    fn framed(
+        spec: &WidgetSpec,
+        w: u16,
+        h: u16,
+        cx: &Ctx<'_>,
+    ) -> (Vec<(fresh_ui::Rect, String)>, bool) {
+        let mut ui: Ui<UiMsg> = Ui::new();
+        ui.frame(node(spec, w, cx), Size::new(w, h));
+        ui.frame(node(spec, w, cx), Size::new(w, h));
+        let items = ui.spec().in_flow();
+        let bar = items
+            .iter()
+            .any(|i| matches!(i.draw, fresh_ui::Draw::Scrollbar { .. }));
+        let text = items
+            .iter()
+            .filter_map(|i| match &i.draw {
+                fresh_ui::Draw::Lines(l) => Some((i.rect, l.concat())),
+                _ => None,
+            })
+            .filter(|(r, _)| r.y >= 0 && r.y < i32::from(h))
+            .collect();
+        (text, bar)
+    }
+
+    /// **What does not fit scrolls, and what follows stays put.** A form
+    /// taller than its panel, in a panel with rows to fill, is a window with
+    /// a bar; the button under it is on the panel's last row rather than
+    /// pushed below it.
+    #[test]
+    fn a_scroll_window_keeps_what_follows_on_screen() {
+        let cx = Ctx { fill: true, ..cx() };
+        let (items, bar) = framed(&scrolled_form(20), 30, 8, &cx);
+        assert!(bar, "a scrollbar is drawn: {items:?}");
+        let run = items
+            .iter()
+            .find(|(_, t)| t.contains("Export"))
+            .expect("the button is drawn");
+        assert_eq!(run.0.y, 7, "the button is on the last row: {items:?}");
+        assert!(
+            items.iter().any(|(_, t)| t.contains("option 0")),
+            "the window starts at the top"
+        );
+        assert!(
+            !items.iter().any(|(_, t)| t.contains("option 19")),
+            "the last option is scrolled out"
+        );
+    }
+
+    /// **The keyboard takes the window with it.** Focus on a control below
+    /// the window brings it into view.
+    #[test]
+    fn a_scroll_window_follows_focus() {
+        let kept = Projections::kept();
+        let cx = Ctx {
+            fill: true,
+            focus_key: "t18".into(),
+            projections: &kept,
+            ..cx()
+        };
+        let (items, _) = framed(&scrolled_form(20), 30, 8, &cx);
+        let focused = items.iter().find(|(_, t)| t.contains("option 18"));
+        assert!(
+            focused.is_some_and(|(r, _)| r.y < 7),
+            "the focused option is in the window: {items:?}"
+        );
+    }
+
+    /// **A picture in a scrolled window is handed the part that shows.** A
+    /// page taller than its window, scrolled down (here by focus on what
+    /// follows it): its painter gets the rectangle it was laid out at, which
+    /// starts above the window, and the part of it inside the window, so it
+    /// draws the rows scrolled to rather than its top squeezed in.
+    #[test]
+    fn a_scrolled_picture_is_painted_from_where_it_was_laid_out() {
+        let spec: WidgetSpec = serde_json::from_value(serde_json::json!({
+            "kind": "scroll", "key": "preview", "children": [
+                {"kind": "image", "handle": 7, "rows": 20},
+                {"kind": "toggle", "checked": false, "label": "below", "focused": false,
+                    "indeterminate": false, "labelFirst": false, "labelWidth": 0, "key": "below"}
+            ]
+        }))
+        .unwrap();
+        let kept = Projections::kept();
+        let cx = Ctx {
+            fill: true,
+            focus_key: "below".into(),
+            projections: &kept,
+            ..cx()
+        };
+        let mut ui: Ui<UiMsg> = Ui::new();
+        ui.frame(node(&spec, 30, &cx), Size::new(30, 8));
+        ui.frame(node(&spec, 30, &cx), Size::new(30, 8));
+        #[derive(Default)]
+        struct Seen(Vec<(fresh_ui::Rect, ratatui::layout::Rect)>);
+        impl super::super::fold::HostPainter for Seen {
+            fn paint_host(
+                &mut self,
+                _: super::super::frame::HostTarget,
+                _: ratatui::layout::Rect,
+                _: &mut ratatui::buffer::Buffer,
+            ) {
+                panic!("a picture is painted through paint_host_in");
+            }
+            fn paint_host_in(
+                &mut self,
+                _: super::super::frame::HostTarget,
+                laid: fresh_ui::Rect,
+                area: ratatui::layout::Rect,
+                _: &mut ratatui::buffer::Buffer,
+            ) {
+                self.0.push((laid, area));
+            }
+        }
+        struct Plain;
+        impl super::super::fold::Palette for Plain {
+            fn style(&self, _: &fresh_ui::ThemeKey) -> ratatui::style::Style {
+                ratatui::style::Style::default()
+            }
+        }
+        let mut seen = Seen::default();
+        let area = ratatui::layout::Rect::new(0, 0, 30, 8);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        super::super::fold::fold(ui.spec(), &mut buf, &Plain, &mut seen);
+        let [(rect, shown)] = seen.0[..] else {
+            panic!("one picture painted: {:?}", seen.0);
+        };
+        assert_eq!(rect.h, 20, "laid out whole: {rect:?} {shown:?}");
+        assert!(shown.height < 20 && shown.height > 0, "{shown:?}");
+        assert!(rect.y < 0, "it starts above the window: {rect:?}");
+        assert_eq!(
+            i32::from(shown.y + shown.height),
+            rect.y + i32::from(rect.h),
+            "scrolled down, the page's foot shows: {rect:?} {shown:?}"
+        );
+    }
+
+    /// **In a panel as tall as its rows, a scroll is just a column.**
+    #[test]
+    fn a_scroll_window_without_rows_to_fill_hugs_its_children() {
+        let (items, bar) = framed(&scrolled_form(5), 30, 24, &cx());
+        assert!(!bar, "nothing to scroll: {items:?}");
+        let run = items.iter().find(|(_, t)| t.contains("Export")).unwrap();
+        assert_eq!(run.0.y, 5, "the button follows the five options: {items:?}");
     }
 
     fn raw(text: &str) -> TextPropertyEntry {
@@ -6421,6 +6939,7 @@ pub(crate) mod tests {
             type_ahead: false,
         };
         let multiline = |rows: u32| WidgetSpec::Text {
+            elide: Default::default(),
             value: "a\nb\nc".into(),
             cursor_byte: -1,
             focused: false,
@@ -6482,6 +7001,26 @@ pub(crate) mod tests {
                 .iter()
                 .any(|i| matches!(i.draw, fresh_ui::Draw::Host(_))),
             "a window embed describes a host leaf for the fold to hand a rect"
+        );
+
+        // A picture is the same kind of leaf, as tall as it says, naming the
+        // picture its painter draws.
+        let picture = WidgetSpec::Image {
+            handle: 7,
+            rows: 4,
+            key: None,
+            focusable: false,
+        };
+        let mut ui: Ui<UiMsg> = Ui::new();
+        ui.frame(node(&picture, WIDTH, &cx()), Size::new(WIDTH, 24));
+        let host = ui.spec().in_flow().iter().find_map(|i| match i.draw {
+            fresh_ui::Draw::Host(id) => Some((id, i.rect.h)),
+            _ => None,
+        });
+        assert_eq!(
+            host.map(|(id, h)| (super::super::frame::HostTarget::from_host_id(id), h)),
+            Some((Some(super::super::frame::HostTarget::Image(7)), 4)),
+            "a picture describes a host leaf naming its handle, its rows tall"
         );
     }
 
@@ -8388,6 +8927,7 @@ pub(crate) mod tests {
 
     fn text_field(value: &str, cursor: i32, focused: bool) -> WidgetSpec {
         WidgetSpec::Text {
+            elide: Default::default(),
             value: value.into(),
             cursor_byte: cursor,
             focused,
@@ -8810,6 +9350,7 @@ pub(crate) mod tests {
 
     fn text_area(value: &str, cursor: i32, rows: u32, label: &str) -> WidgetSpec {
         WidgetSpec::Text {
+            elide: Default::default(),
             value: value.into(),
             cursor_byte: cursor,
             focused: false,
@@ -8846,6 +9387,7 @@ pub(crate) mod tests {
     #[test]
     fn a_keyed_interactive_widget_is_on_the_focus_ring() {
         let field = WidgetSpec::Text {
+            elide: Default::default(),
             value: "hi".into(),
             cursor_byte: -1,
             focused: false,

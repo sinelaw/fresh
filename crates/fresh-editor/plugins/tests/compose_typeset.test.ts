@@ -1,0 +1,288 @@
+/** The editor's own page layout for the export (`markdown_compose/typeset/`),
+ * against a stand-in for the editor's measuring: every character half an em
+ * wide, words broken at spaces, Hebrew letters right to left. */
+import { drawKey, parseMarkdown, type PageOptions } from "../markdown_compose/export.ts";
+import { fill } from "../markdown_compose/typeset/flow.ts";
+import { typesetDocument } from "../markdown_compose/typeset/index.ts";
+import { columnWidths } from "../markdown_compose/typeset/tables.ts";
+import type { FlowLine } from "../markdown_compose/typeset/draw.ts";
+
+let failures = 0;
+function eq(actual: unknown, expected: unknown, name: string): void {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) {
+    console.log(`FAIL ${name}\n  got      ${a}\n  expected ${e}`);
+    failures++;
+  } else {
+    console.log(`ok   ${name}`);
+  }
+}
+function ok(cond: boolean, name: string): void {
+  eq(cond, true, name);
+}
+
+const HEBREW = /[\u0590-\u05FF]/;
+const ADVANCE = 0.5;
+
+/** Measures as the editor would, roughly: one face, every character half
+ * an em; a segment a word and the spaces after it; a word of six letters
+ * or more in a paragraph that asks may be hyphenated in its middle. */
+async function fakeMeasure(req: TypesetMeasureRequest): Promise<TypesetMeasureResult> {
+  const paragraphs = req.paragraphs.map((p): TypesetMeasuredParagraph => {
+    const rtl = p.dir === "rtl" || (p.dir !== "ltr" && HEBREW.test(p.spans.map((s) => s.text).join("").replace(/[^\p{L}]/gu, "").charAt(0)));
+    const segments: TypesetSegment[] = [];
+    let cur: TypesetSegment = { runs: [], space: 0, spaceLevel: rtl ? 1 : 0, hyphens: [], hard: false };
+    const flush = (hard: boolean) => {
+      cur.hard = hard;
+      if (cur.runs.length > 0 || hard || cur.space > 0) segments.push(cur);
+      cur = { runs: [], space: 0, spaceLevel: rtl ? 1 : 0, hyphens: [], hard: false };
+    };
+    p.spans.forEach((span, si) => {
+      for (const ch of span.text) {
+        if (ch === "\n") {
+          flush(true);
+          continue;
+        }
+        if (ch === " ") {
+          cur.space += 0.25;
+          continue;
+        }
+        const level = HEBREW.test(ch) ? 1 : rtl && !/[\p{L}\p{N}]/u.test(ch) ? 1 : rtl ? 2 : 0;
+        if (cur.space > 0) {
+          // A space between two words of one direction is theirs (the
+          // bidirectional algorithm's rule N1); else the paragraph's.
+          const before = cur.runs[cur.runs.length - 1]?.level;
+          if (before === level) cur.spaceLevel = level;
+          flush(false);
+        }
+        let run = cur.runs[cur.runs.length - 1];
+        if (!run || run.span !== si || run.level !== level) {
+          run = { font: 0, span: si, level, text: "", glyphs: [], hyphen: [1, 0.3] };
+          cur.runs.push(run);
+        }
+        run.glyphs.push([ch.codePointAt(0)!, ADVANCE, 0, 0, run.text.length]);
+        run.text += ch;
+      }
+    });
+    flush(false);
+    if (p.hyphenate) {
+      for (const seg of segments) {
+        seg.runs.forEach((run, ri) => {
+          if (run.level === 0 && /^[a-z]{6,}$/.test(run.text)) seg.hyphens.push([ri, Math.floor(run.text.length / 2)]);
+        });
+      }
+    }
+    // Right-to-left runs' glyphs are drawn last letter first.
+    for (const seg of segments) for (const run of seg.runs) if (run.level % 2 === 1) run.glyphs.reverse();
+    return { rtl, segments };
+  });
+  return {
+    paragraphs,
+    fonts: [{ name: "Fake", ascent: 0.8, descent: -0.2, capHeight: 0.7, xHeight: 0.5, monospace: true }],
+    images: (req.images ?? []).map(() => ({ width: 200, height: 100 })),
+  };
+}
+
+const opts = (o: Partial<PageOptions> = {}): PageOptions => ({ title: "t", drawings: new Map(), images: new Map(), ...o });
+const glyphTexts = (page: TypesetPage) =>
+  page.items.filter((i): i is Extract<TypesetItem, { t: "glyphs" }> => i.t === "glyphs");
+/** Each baseline's text, top to bottom, its runs left to right. */
+function linesOf(page: TypesetPage): string[] {
+  const rows = new Map<number, { x: number; s: string }[]>();
+  for (const g of glyphTexts(page)) {
+    const y = Math.round(g.y * 10) / 10;
+    const s = g.glyphs.map((x) => String.fromCodePoint(x[0])).join("");
+    if (!rows.has(y)) rows.set(y, []);
+    rows.get(y)!.push({ x: g.x, s });
+  }
+  return [...rows.entries()].sort((a, b) => a[0] - b[0]).map(([, r]) => r.sort((a, b) => a.x - b.x).map((p) => p.s).join(" "));
+}
+
+const words = (n: number) => Array.from({ length: n }, (_, i) => ["alpha", "beta", "gamma", "delta"][i % 4]).join(" ");
+
+// ---------------------------------------------------------------- columns of a table
+
+eq(columnWidths([10, 20], [5, 5], 100, false), [10, 20], "a table with room keeps its columns' widths");
+eq(columnWidths([10, 30], [5, 5], 80, true), [20, 60], "a table across the page shares the room out");
+eq(columnWidths([50, 50], [10, 30], 60, false).map(Math.round), [23, 37], "without room, a column keeps its widest word and a share");
+
+// ---------------------------------------------------------------- columns and pages
+
+const line = (h: number, canBreak = true, before = 0): FlowLine => ({ h, before, canBreak, items: [] });
+{
+  const ls = [line(10), line(10), line(10), line(10, false), line(10)];
+  const f = fill(ls, 0, ls.length, 35, 2, true);
+  eq(f.cols, [[0, 1], [2, 3, 4]], "a column ends before a line that may begin one, not after a heading");
+  const g = fill([line(10), line(10), line(10, false), line(10)], 0, 4, 25, 1, true);
+  eq(g.next, 1, "lines that keep together go on together; the column ends before them");
+  eq(fill([line(50)], 0, 1, 20, 1, false).next, 0, "a line too tall for what is left of a page waits for the next");
+  eq(fill([line(50)], 0, 1, 20, 1, true).next, 1, "on an empty page, it goes in anyway");
+  eq(fill([line(10), line(10, true, 8)], 0, 2, 100, 1, true).heights, [28], "the space before a line counts, except at a column's top");
+}
+
+// ---------------------------------------------------------------- whole documents
+
+const run = async () => {
+  // A justified paragraph fills its lines to the column's width.
+  {
+    const req = await typesetDocument(parseMarkdown(words(1200)), opts({ style: "article" }), fakeMeasure);
+    ok(req.pages.length >= 2, "a long paragraph runs on to a second page");
+    const page = req.pages[0];
+    const rows = new Map<number, Extract<TypesetItem, { t: "glyphs" }>[]>();
+    for (const g of glyphTexts(page)) rows.set(g.y, [...(rows.get(g.y) ?? []), g]);
+    const spans = [...rows.values()].filter((r) => r.length > 1).map((r) => {
+      const last = r.reduce((a, b) => (a.x > b.x ? a : b));
+      return Math.round(last.x + last.glyphs.reduce((s, g) => s + g[1], 0) * last.size - Math.min(...r.map((g) => g.x)));
+    });
+    ok(spans.length > 10 && new Set(spans.slice(0, -1)).size === 1, "every justified line but the last is as wide as the others");
+    const folio = linesOf(page).pop();
+    eq(folio, "1", "the page's number at its foot");
+  }
+
+  // Hyphens: a word broken across lines ends in a hyphen that copies as one.
+  {
+    const req = await typesetDocument(parseMarkdown("internationalization ".repeat(60)), opts({ style: "magazine", lang: "en" }), fakeMeasure);
+    const hy = req.pages.flatMap((p) => glyphTexts(p)).filter((g) => g.text === "-");
+    ok(hy.length > 0, "a justified page hyphenates");
+    ok(hy.every((g) => g.glyphs.length === 1 && g.glyphs[0][0] === 1), "a hyphen is the run's hyphen glyph, its text \"-\"");
+    const heads = req.pages.flatMap((p) => glyphTexts(p)).filter((g) => g.end !== undefined);
+    ok(heads.length > 0 && heads.every((g) => g.end === 10), "a word's first half copies only as far as the hyphen");
+  }
+
+  // Headings: an anchor, an outline entry, and links to them.
+  {
+    const md = "# One\n\nSee [two](#two-parts).\n\n## Two parts\n\ntext\n\n[out](https://example.com) [here](other.md)";
+    const req = await typesetDocument(parseMarkdown(md), opts({ style: "modern" }), fakeMeasure);
+    const items = req.pages[0].items;
+    eq(items.filter((i) => i.t === "anchor").map((i) => (i as { name: string }).name), ["one", "two-parts"], "each heading has the HTML page's anchor");
+    eq(req.outline!.map((o) => [o.title, o.level, o.page]), [["One", 1, 0], ["Two parts", 2, 0]], "the outline lists the headings");
+    eq(items.filter((i) => i.t === "link").map((i) => (i as { href: string }).href), ["#two-parts", "https://example.com"],
+      "links go to a heading or a URL; a path beside the document has none");
+  }
+
+  // The magazine: two columns, its headline across them.
+  {
+    const md = `---\ntitle: Paper\n---\n\n# Head\n\n${words(150)}\n\n${words(150)}`;
+    const req = await typesetDocument(parseMarkdown(md), opts({ style: "magazine", meta: { title: "Paper" } }), fakeMeasure);
+    const page = req.pages[0];
+    const xs = new Set(glyphTexts(page).filter((g) => g.size < 10).map((g) => Math.round(g.x / 100)));
+    ok(xs.size >= 2, "the text runs in two columns");
+    const head = glyphTexts(page).find((g) => g.glyphs.map((x) => String.fromCodePoint(x[0])).join("") === "Head")!;
+    ok(head.size > 15, "the section's heading is set large");
+    const rule = page.items.find((i) => i.t === "rect" && i.w < 1 && i.h > 50);
+    ok(rule !== undefined, "a rule between the columns");
+    eq(req.title, "Paper", "the PDF is titled from the front matter");
+  }
+
+  // Right to left: lines read from the right, a Hebrew word's letters reversed.
+  {
+    const req = await typesetDocument(parseMarkdown("שלום עולם abc"), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const g = glyphTexts(req.pages[0]).filter((x) => x.size > 9);
+    const shalom = g.find((x) => x.text === "שלום")!;
+    const abc = g.find((x) => x.text === "abc")!;
+    ok(shalom.x > abc.x, "the first word of a right-to-left line is at its right");
+    eq(String.fromCodePoint(shalom.glyphs[0][0]), "ם", "a right-to-left word's glyphs are drawn from its last letter");
+  }
+
+  // A list in a right-to-left document: an item in English still sits
+  // beside its bullet, on the right, as the Hebrew one does.
+  {
+    const req = await typesetDocument(parseMarkdown("- שלום\n- abc"), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const g = glyphTexts(req.pages[0]).filter((x) => x.size > 9);
+    const bullets = g.filter((x) => x.text === "\u2022").sort((a, b) => a.y - b.y);
+    const shalom = g.find((x) => x.text === "שלום")!;
+    const abc = g.find((x) => x.text === "abc")!;
+    const end = (x: { x: number; size: number; glyphs: unknown[] }) => x.x + x.glyphs.length * ADVANCE * x.size;
+    eq(bullets.length, 2, "both items have their bullets");
+    ok(bullets[1].x > abc.x, "the English item's bullet is at its right");
+    eq(Math.round(end(abc)), Math.round(end(shalom)), "it ends where the Hebrew item ends, beside its bullet");
+  }
+
+  // Words of English in a right-to-left paragraph: read left to right,
+  // in their order, on a line of their own as among Hebrew words.
+  {
+    const req = await typesetDocument(parseMarkdown("- third item in English\n\nשלום big world עולם"), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const rows = linesOf(req.pages[0]).filter((r) => r !== "");
+    ok(rows.includes("third item in English •"), "an English item of a right-to-left list keeps its words' order");
+    ok(rows.includes("םלוע big world םולש"), "so do English words among Hebrew ones");
+    // A Hebrew paragraph run on in English: its later lines, all English,
+    // read in order.
+    const long = await typesetDocument(parseMarkdown(`שלום ${words(60)}`), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const later = linesOf(long.pages[0]).filter((r) => r !== "").slice(1, -1);
+    ok(later.length > 0 && later.every((r) => words(60).includes(r)), "a right-to-left paragraph's lines all in English keep its words' order");
+  }
+
+  // A paragraph's direction is its letters' (as the HTML page has it), not
+  // its first letter's: an English sentence with a Hebrew word first reads
+  // left to right in a right-to-left document, and the other way about.
+  {
+    const req = await typesetDocument(parseMarkdown("שלום means hello in Hebrew\n\nFresh הוא עורך טקסט נהדר"), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const rows = linesOf(req.pages[0]).filter((r) => r !== "");
+    ok(rows.includes("םולש means hello in Hebrew"), "a mostly English paragraph reads left to right");
+    ok(rows.includes("רדהנ טסקט ךרוע אוה Fresh"), "a mostly Hebrew one right to left");
+  }
+
+  // A right-to-left word too long for a line: cut from its first letter.
+  {
+    const word = "אבגדהוזחטיכלמנסעפצקרשת".repeat(12);
+    const req = await typesetDocument(parseMarkdown(word), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const pieces = glyphTexts(req.pages[0]).filter((x) => x.size > 9).sort((a, b) => a.y - b.y);
+    // Each piece drawn last letter first: read back, it is the word in order.
+    const read = pieces.map((p) => p.glyphs.map((x) => String.fromCodePoint(x[0])).reverse().join(""));
+    ok(pieces.length > 1, "the word is cut over lines");
+    eq(read.join(""), word, "its first line has its start, and each piece reads on from the last");
+  }
+
+  // Lists, quotes, tables and code.
+  {
+    const md = "- one\n- two\n\n1. first\n\n> quoted\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\ncode\n  indented\n```";
+    const req = await typesetDocument(parseMarkdown(md), opts({ style: "modern" }), fakeMeasure);
+    const rows = linesOf(req.pages[0]);
+    ok(rows.includes("• one") && rows.includes("1. first"), "items under their bullets and numbers");
+    ok(rows.includes("quoted"), "a quote's text");
+    ok(rows.includes("A B") && rows.includes("1 2"), "a table's cells side by side, its head in capitals");
+    const code = glyphTexts(req.pages[0]).filter((x) => x.text === "indented")[0];
+    const first = glyphTexts(req.pages[0]).filter((x) => x.text === "code")[0];
+    ok(code.x > first.x, "code keeps its indentation");
+    ok(req.pages[0].items.some((i) => i.t === "rect" && i.h > 10 && i.w > 100), "code is shaded");
+  }
+
+  // The terminal style: one face, framed code, a rule under the title.
+  {
+    const md = "```\nx = 1\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+    const req = await typesetDocument(parseMarkdown(md), opts({ style: "terminal", columns: 40, meta: { title: "T" } }), fakeMeasure);
+    const rows = linesOf(req.pages[0]);
+    ok(rows.some((r) => r.startsWith("┌") && r.endsWith("┐")), "code is framed in box-drawing lines");
+    ok(rows.some((r) => r.startsWith("─")), "the title block is ruled off");
+    ok(rows.some((r) => r.includes("┬")), "a table is drawn in box-drawing lines");
+  }
+
+  // Pictures: images and drawings, scaled to the column.
+  {
+    const md = "![a](pic.png)\n\n```lilypond\nc d e\n```";
+    const blocks = parseMarkdown(md);
+    const code = blocks[1] as { lang: string; source: string };
+    const drawings = new Map([[drawKey(code.lang, code.source, false), { kind: "picture" as const, src: "data:image/png;base64,AA", width: 4000, height: 400 }]]);
+    const images = new Map([["pic.png", "data:image/png;base64,BB"]]);
+    const req = await typesetDocument(blocks, opts({ style: "article", drawings, images }), fakeMeasure);
+    const pics = req.pages[0].items.filter((i): i is Extract<TypesetItem, { t: "image" }> => i.t === "image");
+    eq(pics.length, 2, "an image and a drawing on the page");
+    eq(req.images!.length, 2, "both sent along to be drawn");
+    eq([Math.round(pics[0].w), Math.round(pics[0].h)], [150, 75], "an image at its size, a pixel ¾ of a point");
+    ok(pics[1].w < 400 && Math.abs(pics[1].w / pics[1].h - 10) < 0.01, "a wide drawing made to fit the column, its shape kept");
+  }
+
+  // A listing: lines numbered in a gutter.
+  {
+    const req = await typesetDocument([{ t: "listing", source: "a\nb\n", spans: [], numbered: true }], opts({ style: "book" }), fakeMeasure);
+    eq(linesOf(req.pages[0]).slice(0, 2), ["1 a", "2 b"], "a listing's lines under their numbers");
+  }
+
+  if (failures > 0) {
+    console.log(`${failures} failure(s)`);
+    process.exit(1);
+  }
+};
+
+run();

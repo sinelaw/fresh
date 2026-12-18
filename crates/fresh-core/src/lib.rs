@@ -211,6 +211,7 @@ pub mod smart_home;
 // client's.
 pub mod status_text;
 pub mod text_property;
+pub mod typeset;
 /// The editor's word motions over a window of text (Ctrl+Left/Right, word
 /// end, vi's `e`, the word at a position): here so the web client's
 /// WebAssembly module moves by words as the editor does.

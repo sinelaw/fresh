@@ -256,6 +256,31 @@ impl ImageDraw {
         )
     }
 
+    /// A whole placement made at most `cols` wide: one wider is scaled down
+    /// to `cols`, its height following, so all of it shows rather than its
+    /// left part. Its rows are those its image takes at that width.
+    pub fn narrowed(&self, cols: u16) -> ImageDraw {
+        let cols = cols.max(1);
+        if self.grid.0 <= cols || !self.is_whole() {
+            return self.clone();
+        }
+        let (cw, ch) = (
+            u64::from(self.laid_out_cell.0.max(1)),
+            u64::from(self.laid_out_cell.1.max(1)),
+        );
+        let (w, h) = (u64::from(self.src[2].max(1)), u64::from(self.src[3]));
+        let rows = (u64::from(cols) * cw * h)
+            .div_ceil(w)
+            .div_ceil(ch)
+            .clamp(1, u64::from(u16::MAX)) as u16;
+        let mut out = self.clone();
+        out.grid = (cols, rows);
+        out.part = [0, 0, cols, rows];
+        out.fit = Fit::Width;
+        out.offset = (0, 0);
+        out
+    }
+
     /// Whether this is the whole placement.
     pub fn is_whole(&self) -> bool {
         self.part == [0, 0, self.grid.0, self.grid.1]
@@ -406,6 +431,34 @@ impl Fit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placement_too_wide_is_narrowed_whole() {
+        // 1000x1500 px laid out in 32x20 cells of 13x30: too wide for 31.
+        let draw = ImageDraw {
+            image: Arc::new(ImageData::new(100, 1000, 1500, vec![0; 8])),
+            placement: 1,
+            grid: (32, 20),
+            src: [0, 0, 1000, 1500],
+            part: [0, 0, 32, 20],
+            at: (0, 0),
+            z: 0,
+            offset: (0, 0),
+            fit: Fit::Width,
+            placeholder: false,
+            laid_out_cell: (13, 30),
+        };
+        let n = draw.narrowed(31);
+        // 31 x 13 = 403 px wide, so 604.5 px tall: 21 rows.
+        assert_eq!(
+            (n.grid, n.part, n.fit),
+            ((31, 21), [0, 0, 31, 21], Fit::Width)
+        );
+        // 20 columns: 260 x 390 px, 13 rows.
+        assert_eq!(draw.narrowed(20).grid, (20, 13));
+        // One that fits is as it was.
+        assert_eq!(draw.narrowed(40).grid, (32, 20));
+    }
 
     #[test]
     fn an_image_is_charged_for_the_pixels_it_decodes_to() {

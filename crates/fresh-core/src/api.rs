@@ -163,6 +163,9 @@ pub struct TerminalScreen {
     /// The screen's lines, top to bottom, as plain text: rows a wrap
     /// continues are joined into one
     pub lines: Vec<String>,
+    /// The same lines in their colors: styles as SGR escape codes, as the
+    /// backing file holds its lines
+    pub styled: Vec<String>,
     /// The terminal's backing file (in `getTerminalDir()`), or "" when it
     /// has none. A checkpoint leaves the screen there too, after the
     /// scrollback, until the next one replaces it.
@@ -2985,6 +2988,20 @@ pub enum WidgetSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
+    /// **A column that scrolls**: children stacked top-to-bottom in a window
+    /// that takes the height its parent leaves it, with a scrollbar when they
+    /// are taller than that. The wheel scrolls it, and a control inside it
+    /// that the keyboard focuses is brought into view.
+    ///
+    /// It needs a height to fill: a panel mounted to its full height (the
+    /// floating panel's `fill`), or a parent column of fixed height. In a
+    /// panel that grows with its rows it is as tall as its children, and
+    /// never scrolls.
+    Scroll {
+        children: Vec<WidgetSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
     /// Keyboard-hint footer (one row, comma-separated `<keys> <label>` items).
     HintBar {
         entries: Vec<HintEntry>,
@@ -3826,6 +3843,14 @@ pub enum WidgetSpec {
         /// under it. Defaults to `false`.
         #[serde(default)]
         combo: bool,
+        /// Which end of a single-line value too long for its field an
+        /// unfocused field shows. `head` keeps the value's end and marks the
+        /// cut at its start (`…/doc/notes.html`): for a path, whose last
+        /// component is the part worth seeing. Otherwise the field shows the
+        /// value's start. A focused field's window follows its caret either
+        /// way.
+        #[serde(default)]
+        elide: Elide,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
@@ -3915,6 +3940,33 @@ pub enum WidgetSpec {
         rows: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
+    },
+    /// A picture, by the handle `loadImageFile` or `captureProgramImage`
+    /// gave for it, drawn by the means the terminal has (kitty graphics,
+    /// sixel, or half blocks in any terminal and in the GUI and web
+    /// frontends), as pictures in buffers are.
+    ///
+    /// `rows` is the height the widget takes; the picture is drawn from
+    /// its top, centred across the width the parent gives it, and cropped
+    /// to the rectangle. A handle that names no picture (released, or not
+    /// loaded yet) leaves the rectangle blank, so a plugin can lay out the
+    /// space before its picture is ready. Never a hit.
+    ///
+    /// With a `key` and `focusable`, Tab stops on it: a bar beside it marks
+    /// it focused, and in a `Scroll` window the arrows, Page Up/Down and
+    /// Home/End scroll that window over it (a picture taller than its
+    /// window, read by moving down it).
+    Image {
+        /// The picture's handle.
+        #[ts(type = "number")]
+        handle: u64,
+        /// Number of rows the widget occupies.
+        rows: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        /// A Tab stop (with a `key`). Defaults to false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        focusable: bool,
     },
     /// One row of static text — the hint under a field, a status line,
     /// a read-only summary. Not focusable, never a hit. `style` colours
@@ -4069,6 +4121,7 @@ impl WidgetSpec {
         let k = match self {
             WidgetSpec::Button { key, .. }
             | WidgetSpec::Col { key, .. }
+            | WidgetSpec::Scroll { key, .. }
             | WidgetSpec::Component { key, .. }
             | WidgetSpec::Divider { key, .. }
             | WidgetSpec::Dropdown { key, .. }
@@ -4088,7 +4141,8 @@ impl WidgetSpec {
             | WidgetSpec::Toggle { key, .. }
             | WidgetSpec::Tree { key, .. }
             | WidgetSpec::Board { key, .. }
-            | WidgetSpec::WindowEmbed { key, .. } => key,
+            | WidgetSpec::WindowEmbed { key, .. }
+            | WidgetSpec::Image { key, .. } => key,
             #[allow(unreachable_patterns)]
             _ => &None,
         };
@@ -4148,9 +4202,9 @@ impl WidgetSpec {
 
     pub fn children(&self) -> Box<dyn Iterator<Item = &WidgetSpec> + '_> {
         match self {
-            WidgetSpec::Row { children, .. } | WidgetSpec::Col { children, .. } => {
-                Box::new(children.iter())
-            }
+            WidgetSpec::Row { children, .. }
+            | WidgetSpec::Col { children, .. }
+            | WidgetSpec::Scroll { children, .. } => Box::new(children.iter()),
             WidgetSpec::LabeledSection { child, .. }
             | WidgetSpec::Overlay { child, .. }
             | WidgetSpec::Component { child, .. }
@@ -4165,9 +4219,9 @@ impl WidgetSpec {
     /// can recurse generically.
     pub fn children_mut(&mut self) -> Box<dyn Iterator<Item = &mut WidgetSpec> + '_> {
         match self {
-            WidgetSpec::Row { children, .. } | WidgetSpec::Col { children, .. } => {
-                Box::new(children.iter_mut())
-            }
+            WidgetSpec::Row { children, .. }
+            | WidgetSpec::Col { children, .. }
+            | WidgetSpec::Scroll { children, .. } => Box::new(children.iter_mut()),
             WidgetSpec::LabeledSection { child, .. }
             | WidgetSpec::Overlay { child, .. }
             | WidgetSpec::Component { child, .. }
@@ -6864,6 +6918,28 @@ pub enum PluginCommand {
         payload: JsonValue,
         callback_id: JsCallbackId,
     },
+
+    /// Shape paragraphs and tell where their lines may break, for a page the
+    /// plugin lays out (`typesetMeasure`). `request` is a
+    /// `TypesetMeasureRequest`; resolves with a `TypesetMeasureResult`.
+    TypesetMeasure {
+        #[ts(type = "unknown")]
+        request: JsonValue,
+        callback_id: JsCallbackId,
+    },
+
+    /// Write laid-out pages as a PDF, or draw one as a picture
+    /// (`typesetRender`). `request` is a `TypesetRenderRequest`; resolves
+    /// with a `TypesetRenderResult`.
+    TypesetRender {
+        #[ts(type = "unknown")]
+        request: JsonValue,
+        callback_id: JsCallbackId,
+    },
+
+    /// The font families the typesetter can use, and the folder of Fresh's
+    /// own fonts (`typesetFonts`); resolves with a `TypesetFontList`.
+    TypesetFonts { callback_id: JsCallbackId },
 
     /// Close a machine opened by `openMachine`. Idempotent. `callback_id` is
     /// `None` when the runtime closes handles an unloaded plugin left behind.

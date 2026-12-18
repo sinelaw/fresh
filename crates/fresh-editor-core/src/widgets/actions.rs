@@ -48,6 +48,13 @@ fn leaf_key_matches(spec: &WidgetSpec, target: &str) -> bool {
         | WidgetSpec::Number { key: Some(k), .. }
         | WidgetSpec::Radio { key: Some(k), .. }
         | WidgetSpec::DualList { key: Some(k), .. } => k == target,
+        // A picture is a leaf only where it takes focus: the keys that scroll
+        // its window over it are dispatched on it.
+        WidgetSpec::Image {
+            key: Some(k),
+            focusable: true,
+            ..
+        } => k == target,
         _ => false,
     }
 }
@@ -373,6 +380,18 @@ mod tests {
             focused: false,
             key: Some(k.into()),
         }
+    }
+
+    #[test]
+    fn find_widget_by_key_finds_a_picture_only_where_it_takes_focus() {
+        let picture = |focusable| WidgetSpec::Image {
+            handle: 1,
+            rows: 3,
+            key: Some("p".into()),
+            focusable,
+        };
+        assert!(find_widget_by_key(&picture(true), "p").is_some());
+        assert!(find_widget_by_key(&picture(false), "p").is_none());
     }
 
     #[test]

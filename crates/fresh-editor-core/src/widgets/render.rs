@@ -1237,6 +1237,27 @@ pub fn render_toggle(
     label_width: u32,
     panel_width: u32,
 ) -> TextPropertyEntry {
+    toggle_entry(
+        checked,
+        label,
+        focused,
+        marker_gutter,
+        label_width,
+        panel_width,
+        fresh_core::bidi::ui_rtl(),
+    )
+}
+
+/// [`render_toggle`] for a UI that runs right to left (`rtl`) or not.
+fn toggle_entry(
+    checked: bool,
+    label: &str,
+    focused: bool,
+    marker_gutter: bool,
+    label_width: u32,
+    panel_width: u32,
+    rtl: bool,
+) -> TextPropertyEntry {
     let glyph = if checked { "[v]" } else { "[ ]" };
     // When the panel reserves the focus-marker gutter, every toggle
     // leads with a two-column gutter — `▸ ` when focused, two spaces
@@ -1252,11 +1273,25 @@ pub fn render_toggle(
         crate::primitives::display_width::str_width(marker),
         panel_width,
     );
-    let mut text = String::with_capacity(marker.len() + indent + glyph.len() + 1 + label.len());
+    // Right to left the row is a right-to-left paragraph whatever its
+    // label's script (the RLM), and the chip a left-to-right isolate: its
+    // `v` is a strong left-to-right letter, which would otherwise make a
+    // checked toggle's row read left to right and lay out backwards.
+    let (dir, lri, pdi) = if rtl {
+        ("\u{200F}", "\u{2066}", "\u{2069}")
+    } else {
+        ("", "", "")
+    };
+    let mut text = String::with_capacity(
+        marker.len() + indent + dir.len() + lri.len() + glyph.len() + pdi.len() + 1 + label.len(),
+    );
     text.push_str(marker);
     text.extend(std::iter::repeat_n(' ', indent));
+    text.push_str(dir);
+    text.push_str(lri);
     let glyph_start = text.len();
     text.push_str(glyph);
+    text.push_str(pdi);
     text.push(' ');
     text.push_str(label);
 
@@ -1976,6 +2011,231 @@ pub fn render_radio(
         },
         option_ranges,
     }
+}
+
+/// One row of a radio laid out by [`render_radio_rows`]: its text, and each
+/// option on it with the byte range of its `(•) name` cell.
+pub struct RadioRow {
+    pub entry: TextPropertyEntry,
+    /// `(option index, byte range)` for each option on this row.
+    pub options: Vec<(usize, (usize, usize))>,
+}
+
+/// A `Radio` laid out to `panel_width`: [`render_radio`]'s row when it
+/// fits; otherwise its options wrapped onto further rows, each opening at
+/// the field column, under the first option.
+///
+/// **Every option keeps its marker and its name.** Squeezed onto one row,
+/// a radio wider than its column lost the names of the options at its end
+/// and drew their markers on top of each other, so those options could be
+/// neither read nor clicked. Wrapping keeps each `( ) name` whole and on
+/// screen; only a column too narrow for the label and one option falls
+/// back to the squeezed row.
+#[allow(clippy::too_many_arguments)]
+pub fn render_radio_rows(
+    options: &[String],
+    selected_index: i32,
+    label: &str,
+    focused: bool,
+    label_width: u32,
+    label_align: LabelAlign,
+    marker_gutter: bool,
+    panel_width: u32,
+) -> Vec<RadioRow> {
+    use crate::primitives::display_width::str_width;
+    let one = || {
+        let r = render_radio(
+            options,
+            selected_index,
+            label,
+            focused,
+            label_width,
+            label_align,
+            marker_gutter,
+            panel_width,
+        );
+        vec![RadioRow {
+            entry: r.entry,
+            options: r.option_ranges.into_iter().enumerate().collect(),
+        }]
+    };
+    let width = panel_width as usize;
+    let gutter = focus_gutter_prefix(focused, marker_gutter);
+    let mut head = gutter.to_string();
+    if !label.is_empty() {
+        let w = form_label_width(label_width, str_width(gutter), RADIO_CELL_COLS, panel_width);
+        head.push_str(&pad_label(label, w, label_align));
+        head.push_str(": ");
+    }
+    let head_w = str_width(&head);
+    let cell_w = |opt: &str| RADIO_CELL_COLS + 1 + str_width(opt);
+    let widest = options.iter().map(|o| cell_w(o)).max().unwrap_or(0);
+    let all: usize = options.iter().map(|o| cell_w(o)).sum::<usize>()
+        + RADIO_GAP.len() * options.len().saturating_sub(1);
+    if width == 0 || head_w + all <= width || head_w + widest > width {
+        return one();
+    }
+    // Options to each row, greedily, at least one a row.
+    let mut lines: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut used = head_w;
+    for (i, opt) in options.iter().enumerate() {
+        let line = lines.last_mut().expect("a row");
+        let need = cell_w(opt) + if line.is_empty() { 0 } else { RADIO_GAP.len() };
+        if !line.is_empty() && used + need > width {
+            lines.push(vec![i]);
+            used = head_w + cell_w(opt);
+        } else {
+            line.push(i);
+            used += need;
+        }
+    }
+    let indent = " ".repeat(head_w);
+    lines
+        .iter()
+        .enumerate()
+        .map(|(row, line)| {
+            let mut text = match row {
+                0 => head.clone(),
+                _ => indent.clone(),
+            };
+            let mut overlays = Vec::new();
+            let mut ranges = Vec::with_capacity(line.len());
+            for (n, &i) in line.iter().enumerate() {
+                if n > 0 {
+                    text.push_str(RADIO_GAP);
+                }
+                let start = text.len();
+                let on = i as i32 == selected_index;
+                text.push_str(if on { "(\u{2022})" } else { "( )" });
+                let glyph_end = text.len();
+                text.push(' ');
+                text.push_str(&options[i]);
+                ranges.push((i, (start, text.len())));
+                if on {
+                    overlays.push(InlineOverlay {
+                        start,
+                        end: glyph_end,
+                        style: OverlayOptions {
+                            fg: Some(OverlayColorSpec::theme_key(KEY_TOGGLE_ON_FG)),
+                            bold: true,
+                            ..Default::default()
+                        },
+                        properties: Default::default(),
+                        unit: OffsetUnit::Byte,
+                    });
+                }
+            }
+            if focused {
+                overlays.push(InlineOverlay {
+                    start: focus_band_start(&text),
+                    end: text.len(),
+                    style: OverlayOptions {
+                        fg: Some(OverlayColorSpec::theme_key(KEY_FOCUSED_FG)),
+                        bg: Some(OverlayColorSpec::theme_key(KEY_FOCUSED_BG)),
+                        bold: true,
+                        ..Default::default()
+                    },
+                    properties: Default::default(),
+                    unit: OffsetUnit::Byte,
+                });
+            }
+            if row == 0 {
+                hug_focus_marker(&mut text);
+            }
+            RadioRow {
+                entry: TextPropertyEntry {
+                    text,
+                    properties: Default::default(),
+                    style: None,
+                    inline_overlays: overlays,
+                    segments: Vec::new(),
+                    pad_to_chars: None,
+                    truncate_to_chars: None,
+                    trailing: Vec::new(),
+                },
+                options: ranges,
+            }
+        })
+        .collect()
+}
+
+/// A chip-first `Toggle` laid out to `panel_width`: [`render_toggle`]'s
+/// row when it fits; otherwise its label wrapped under itself, each further
+/// row opening where the label does. A label cut at the column's edge lost
+/// its end, and one drawn past it ran on under whatever stood beside it.
+pub fn render_toggle_rows(
+    checked: bool,
+    label: &str,
+    focused: bool,
+    marker_gutter: bool,
+    label_width: u32,
+    panel_width: u32,
+) -> Vec<TextPropertyEntry> {
+    use crate::primitives::display_width::str_width;
+    let first = render_toggle(
+        checked,
+        label,
+        focused,
+        marker_gutter,
+        label_width,
+        panel_width,
+    );
+    let width = panel_width as usize;
+    if width == 0 || str_width(&first.text) <= width || !first.text.ends_with(label) {
+        return vec![first];
+    }
+    // Everything before the label: the gutter, the indent and the chip.
+    let head = str_width(&first.text[..first.text.len() - label.len()]);
+    // A label with less room than this reads better cut than one word a row.
+    const MIN_ROOM: usize = 12;
+    if head + MIN_ROOM > width {
+        return vec![first];
+    }
+    let lines: Vec<String> = crate::markdown::wrap_text_line(label, width - head)
+        .into_iter()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let Some((top, rest)) = lines.split_first() else {
+        return vec![first];
+    };
+    let mut rows = vec![render_toggle(
+        checked,
+        top,
+        focused,
+        marker_gutter,
+        label_width,
+        panel_width,
+    )];
+    for line in rest {
+        let text = format!("{}{}", " ".repeat(head), line);
+        let mut overlays = Vec::new();
+        if focused {
+            overlays.push(InlineOverlay {
+                start: head,
+                end: text.len(),
+                style: OverlayOptions {
+                    fg: Some(OverlayColorSpec::theme_key(KEY_FOCUSED_FG)),
+                    bg: Some(OverlayColorSpec::theme_key(KEY_FOCUSED_BG)),
+                    bold: true,
+                    ..Default::default()
+                },
+                properties: Default::default(),
+                unit: OffsetUnit::Byte,
+            });
+        }
+        rows.push(TextPropertyEntry {
+            text,
+            properties: Default::default(),
+            style: None,
+            inline_overlays: overlays,
+            segments: Vec::new(),
+            pad_to_chars: None,
+            truncate_to_chars: None,
+            trailing: Vec::new(),
+        });
+    }
+    rows
 }
 
 /// Clamp a `Number` value to its optional `[min, max]` bounds.
@@ -3818,6 +4078,36 @@ pub fn render_text_input(
     field_width: u32,
     scroll_chars: u32,
 ) -> RenderedTextInput {
+    render_text_input_elided(
+        value,
+        cursor_byte,
+        selection,
+        focused,
+        label,
+        placeholder,
+        max_visible_chars,
+        field_width,
+        scroll_chars,
+        false,
+    )
+}
+
+/// [`render_text_input`], where `keep_end` says an unfocused value too long
+/// for its field shows its end (`…/doc/notes.html`) rather than its start:
+/// the `Text` spec's `elide: "head"`, for a path.
+#[allow(clippy::too_many_arguments)]
+pub fn render_text_input_elided(
+    value: &str,
+    cursor_byte: i32,
+    selection: Option<(usize, usize)>,
+    focused: bool,
+    label: &str,
+    placeholder: Option<&str>,
+    max_visible_chars: u32,
+    field_width: u32,
+    scroll_chars: u32,
+    keep_end: bool,
+) -> RenderedTextInput {
     use crate::primitives::display_width::str_width;
     // Placeholder visibility: the value-empty state, regardless of
     // focus. The placeholder remains in the field until the user
@@ -3956,6 +4246,8 @@ pub fn render_text_input(
                     let room = target.saturating_sub(1 + usize::from(shown < n));
                     start = back(shown, room).min(caret);
                 }
+            } else if keep_end {
+                start = last_start;
             }
             start = cluster_start_at(start.min(last_start));
             let budget = target.saturating_sub(usize::from(start > 0));
@@ -4008,10 +4300,20 @@ pub fn render_text_input(
     };
 
     // Compose the final text: optional label, `[`, inner, `]`.
+    //
+    // Right to left the field is an isolate taking its value's own
+    // direction (FSI … PDI), so a path or a URL reads as it is typed: in
+    // the row of a right-to-left label its leading `/` took the label's
+    // direction and was drawn at the far end. The marks take no column, and
+    // every offset below is read after they are pushed.
+    let rtl = fresh_core::bidi::ui_rtl();
     let mut text = String::new();
     if !label.is_empty() {
         text.push_str(label);
         text.push(' ');
+    }
+    if rtl {
+        text.push('\u{2068}');
     }
     let bracket_open_byte = text.len();
     text.push('[');
@@ -4020,6 +4322,9 @@ pub fn render_text_input(
     let inner_byte_end = text.len();
     text.push(']');
     let bracket_close_byte = text.len();
+    if rtl {
+        text.push('\u{2069}');
+    }
 
     let mut overlays = Vec::new();
 
@@ -4617,6 +4922,110 @@ pub mod tests {
 
     use super::*;
 
+    /// **A radio too wide for its row wraps between options**, each option's
+    /// marker with its name, the later rows under the first option, and no
+    /// row wider than the room. Squeezed onto one row, the options past the
+    /// edge lost their names and kept their markers.
+    #[test]
+    fn a_radio_wraps_between_its_options() {
+        let opts: Vec<String> = ["Book", "Article", "Modern", "Magazine", "Terminal"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let rows = render_radio_rows(&opts, 3, "Style", false, 8, LabelAlign::Right, true, 34);
+        assert!(rows.len() > 1, "five options don't fit in 34 columns");
+        let head = str_width(&rows[0].entry.text[..rows[0].options[0].1 .0]);
+        for r in &rows {
+            assert!(
+                str_width(&r.entry.text) <= 34,
+                "{:?} is wider than 34",
+                r.entry.text
+            );
+        }
+        let mut seen = Vec::new();
+        for r in &rows {
+            for (i, (a, b)) in &r.options {
+                assert!(str_width(&r.entry.text[..*a]) >= head, "past the label");
+                let shown = &r.entry.text[*a..*b];
+                let marker = if *i == 3 { "(\u{2022}) " } else { "( ) " };
+                assert_eq!(
+                    shown,
+                    format!("{marker}{}", opts[*i]),
+                    "option {i} with its marker"
+                );
+                seen.push(*i);
+            }
+        }
+        assert_eq!(seen, vec![0, 1, 2, 3, 4], "every option, once, in order");
+        for r in &rows[1..] {
+            assert_eq!(
+                str_width(&r.entry.text[..r.options[0].1 .0]),
+                head,
+                "under the first option"
+            );
+        }
+        // Room for one row is one row, as before.
+        assert_eq!(
+            render_radio_rows(&opts, 0, "Style", false, 8, LabelAlign::Right, true, 80).len(),
+            1
+        );
+    }
+
+    /// **A toggle's long label wraps under itself**, past the chip.
+    #[test]
+    fn a_toggle_label_wraps_under_itself() {
+        let rows = render_toggle_rows(
+            true,
+            "Draw diagrams, formulas and music with their programs",
+            false,
+            true,
+            0,
+            30,
+        );
+        assert!(rows.len() > 1);
+        let head = str_width("  [v] ");
+        assert!(rows[0].text.starts_with("  [v] Draw"), "{:?}", rows[0].text);
+        for r in &rows {
+            assert!(str_width(&r.text) <= 30, "{:?} is wider than 30", r.text);
+        }
+        for r in &rows[1..] {
+            assert_eq!(
+                r.text.len() - r.text.trim_start().len(),
+                head,
+                "{:?} starts under the label",
+                r.text
+            );
+        }
+        let words: Vec<&str> = rows
+            .iter()
+            .flat_map(|r| r.text.split_whitespace())
+            .collect();
+        assert_eq!(
+            words.join(" "),
+            "[v] Draw diagrams, formulas and music with their programs"
+        );
+    }
+
+    /// **A path keeps its end**: a value too long for its field, with
+    /// `keep_end`, shows the file's name, and without it its start.
+    #[test]
+    fn a_long_path_shows_its_end() {
+        let path = "/home/someone/projects/writing/doc/field-notes.html";
+        let tail = render_text_input_elided(path, -1, None, false, "", None, 20, 20, 0, true);
+        let text = &tail.entry.text;
+        assert!(text.contains("\u{2026}"), "elided: {text:?}");
+        assert!(
+            text.contains("field-notes.html"),
+            "the name is shown: {text:?}"
+        );
+        let head = render_text_input_elided(path, -1, None, false, "", None, 20, 20, 0, false);
+        assert!(
+            head.entry.text.contains("/home/"),
+            "the start is shown: {:?}",
+            head.entry.text
+        );
+    }
+
     /// **A completion row is budgeted in columns, and a CJK candidate has
     /// more columns than characters.** The budget was compared against
     /// `chars().len()` and the padding computed from `chars().count()`, so a
@@ -5048,6 +5457,18 @@ pub mod tests {
         assert_eq!(entry.inline_overlays.len(), 1);
         assert_eq!(entry.inline_overlays[0].start, 0);
         assert_eq!(entry.inline_overlays[0].end, 3);
+    }
+
+    /// Right to left a checked toggle's `v` must not set its row's
+    /// direction: the row is a right-to-left paragraph (the RLM) and the
+    /// chip an isolate, so the chip stays at the start, on the right, and
+    /// still reads `[v]`. The glyph's colour still covers the glyph.
+    #[test]
+    fn toggle_right_to_left_isolates_its_chip() {
+        let entry = toggle_entry(true, "הטמעה", false, false, 0, 40, true);
+        assert_eq!(entry.text, "\u{200F}\u{2066}[v]\u{2069} הטמעה");
+        let o = &entry.inline_overlays[0];
+        assert_eq!(&entry.text[o.start..o.end], "[v]");
     }
 
     #[test]
@@ -6104,6 +6525,7 @@ pub mod tests {
         key: Option<&str>,
     ) -> WidgetSpec {
         WidgetSpec::Text {
+            elide: Default::default(),
             sel_start: -1,
             sel_end: -1,
             block_caret: false,
@@ -6186,6 +6608,7 @@ pub mod tests {
         key: Option<&str>,
     ) -> WidgetSpec {
         WidgetSpec::Text {
+            elide: Default::default(),
             sel_start: -1,
             sel_end: -1,
             block_caret: false,

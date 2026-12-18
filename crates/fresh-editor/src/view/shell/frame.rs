@@ -74,6 +74,9 @@ pub enum HostTarget {
     /// folds it the way the frame folds the active window's
     /// (`shell_host::paint_embed`, design §3.7.8).
     Embed(u32),
+    /// A picture in a plugin panel (`WidgetSpec::Image`), by its handle:
+    /// the painter draws what `buffer_images` keeps for it.
+    Image(u64),
     /// One band of the overlay prompt's card, by which band. The preview
     /// band is the card's one host — a buffer the text pipeline renders into
     /// the band's rectangle, or another window's grid as an embed paints it.
@@ -96,6 +99,14 @@ const CARD_TAG: u64 = 1 << 34;
 /// The `HostId` a pane's content leaf carries.
 pub fn pane_host_id(id: crate::model::event::LeafId) -> HostId {
     HostId(PANE_TAG | id.0 .0 as u64)
+}
+
+/// The same, for a panel's pictures, by handle.
+const IMAGE_TAG: u64 = 1 << 35;
+
+/// The `HostId` a panel's picture carries.
+pub fn image_host_id(handle: u64) -> HostId {
+    HostId(IMAGE_TAG | (handle & (IMAGE_TAG - 1)))
 }
 
 /// The `HostId` an embedded editor window carries.
@@ -126,6 +137,9 @@ impl HostTarget {
     /// Which leaf this id names, or `None` when it names none — which is
     /// the fold's assertion, not a case to handle.
     pub fn from_host_id(id: HostId) -> Option<HostTarget> {
+        if id.0 & IMAGE_TAG != 0 {
+            return Some(HostTarget::Image(id.0 & (IMAGE_TAG - 1)));
+        }
         if id.0 & CARD_TAG != 0 {
             return super::overlay_prompt::CardRegion::from_id(id.0 & (CARD_TAG - 1))
                 .map(HostTarget::Card);

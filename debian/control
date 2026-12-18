@@ -39,6 +39,7 @@ Build-Depends:
  librust-dirs-6+default-dev,
  librust-encoding-rs-0.8+default-dev,
  librust-flate2-1+default-dev,
+ librust-fontdb-0.23+default-dev,
  librust-futures-util-0.3+default-dev,
  librust-globset-0.4+default-dev,
  librust-ignore-0.4-dev,

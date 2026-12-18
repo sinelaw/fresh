@@ -203,6 +203,7 @@ pub fn setting_control_to_widget_aligned(
             read_only: false,
             markdown: false,
             combo: false,
+            elide: Default::default(),
             key,
         },
         // The included set is the model's; which column the keyboard
@@ -395,6 +396,7 @@ pub fn setting_control_to_widget_aligned(
                     read_only: false,
                     markdown: false,
                     combo: false,
+                    elide: Default::default(),
                     key,
                 },
             ];
@@ -476,6 +478,7 @@ fn text_list_row(field_key: &str, row: Option<usize>, value: &str) -> WidgetSpec
             read_only: false,
             markdown: false,
             combo: false,
+            elide: Default::default(),
             key: Some(SettingControl::text_list_row_key(field_key, row)),
         },
     ];

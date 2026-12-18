@@ -2530,6 +2530,10 @@ export class EditorPlugins {
       readFile: (path) => inOrderIn(this, plugin, "readFile", async (win) => {
         try { return (await rpcIn(win, "fs.read", { path })).text; } catch (_e) { return null; }
       }),
+      // A file's bytes, as base64 (`fs.read_bytes` answers them so).
+      readFileBase64: (path) => inOrderIn(this, plugin, "readFileBase64", async (win) => {
+        try { return (await rpcIn(win, "fs.read_bytes", { path })).data64; } catch (_e) { return null; }
+      }),
       fileExists: (path) => inOrderIn(this, plugin, "fileExists", async (win) => {
         try { return (await rpcIn(win, "fs.stat", { path })).exists === true; } catch (_e) { return false; }
       }),
@@ -2788,6 +2792,10 @@ export class EditorPlugins {
       replaceFile: (path, content) => inOrderIn(this, plugin, "replaceFile", async (win) => {
         try { return (await rpcIn(win, "plugin.replace_file", { path, text: content })).ok; } catch (e) { logged(plugin, "replaceFile", e); return false; }
       }),
+      // A binary file's bytes, as base64 (`plugin.replace_file` takes them so).
+      replaceFileBase64: (path, data64) => inOrderIn(this, plugin, "replaceFileBase64", async (win) => {
+        try { return (await rpcIn(win, "plugin.replace_file", { path, data64 })).ok; } catch (e) { logged(plugin, "replaceFileBase64", e); return false; }
+      }),
       // A process on this computer (the server's), whatever host the
       // workspace is on, as the editor runs it (`proc.run` with `host`),
       // started after the plugin's commands still being applied (a file it
@@ -2884,6 +2892,13 @@ export class EditorPlugins {
             return { handle, cols: r.cols, rows: r.rows };
           });
       },
+      // A page a plugin lays out, measured and written in the server's
+      // fonts, as the editor does it in its own (`typeset.measure`,
+      // `typeset.render`); a preview's picture is written on the server's
+      // computer, where `loadImageFile` reads it.
+      typesetMeasure: (request) => rpcIn(windowOf(ed), "typeset.measure", { request }),
+      typesetRender: (request) => rpcIn(windowOf(ed), "typeset.render", { request }),
+      typesetFonts: () => rpcIn(windowOf(ed), "typeset.fonts", {}),
       // As the editor shows one: blank virtual lines under the line at
       // `position` (one fewer when it covers the line's own row, at least
       // one), first among the line's lines below, and the picture over

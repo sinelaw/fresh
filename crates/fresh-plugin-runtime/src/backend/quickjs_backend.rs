@@ -3252,6 +3252,21 @@ impl JsEditorApi {
             .and_then(|bytes| String::from_utf8(bytes).ok())
     }
 
+    /// Read a file's bytes from the path's filesystem, as base64 (standard
+    /// alphabet, padded): how a plugin takes a binary file, a picture a
+    /// program drew, into a document it writes (a `data:` URL in an HTML
+    /// export). Returns `null` if the file does not exist or cannot be read.
+    pub fn read_file_base64(
+        &self,
+        #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
+        path: fresh_core::api::PluginPath,
+    ) -> Option<String> {
+        use base64::Engine as _;
+        self.fs_for(&path)
+            .read_file(Path::new(path.as_str()))
+            .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
     /// Write file contents to a NEW file on the path's filesystem. Parent
     /// directories are created as needed. Returns false if the path already
     /// exists — use `replaceFile` to replace a file deliberately.
@@ -3292,6 +3307,31 @@ impl JsEditorApi {
     ) -> bool {
         self.fs_for(&path)
             .replace_file(Path::new(path.as_str()), content.as_bytes())
+    }
+
+    /// Replace a file with bytes given as base64 (standard alphabet,
+    /// padded), as `replaceFile` does with text: atomically, so a reader
+    /// sees the old file or the new one. How a plugin puts a binary file it
+    /// made in a directory of its own (`scratchCreate`), a PDF a program
+    /// printed, where the user asked for it. Returns false if `base64` is
+    /// not base64 or the file cannot be written.
+    ///
+    /// The web client answers with a promise of the same value (its files
+    /// are the workspace server's), so a plugin that runs there awaits it;
+    /// awaiting the editor's answer costs nothing.
+    pub fn replace_file_base64(
+        &self,
+        #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
+        path: fresh_core::api::PluginPath,
+        base64: String,
+    ) -> bool {
+        use base64::Engine as _;
+        match base64::engine::general_purpose::STANDARD.decode(base64.as_bytes()) {
+            Ok(bytes) => self
+                .fs_for(&path)
+                .replace_file(Path::new(path.as_str()), &bytes),
+            Err(_) => false,
+        }
     }
 
     /// Read directory contents (returns array of {name, is_file, is_dir})
@@ -3408,7 +3448,7 @@ impl JsEditorApi {
     }
 
     /// Publish a staging directory as the installed package `<kind>/<name>`,
-    /// where `kind` is one of `plugin`, `theme`, `language` or `bundle`. Any
+    /// where `kind` is one of `plugin`, `theme`, `language`, `bundle` or `font`. Any
     /// existing install under that name is moved aside, the new package is put
     /// in its place, and only then does the old one go to the system trash, so an
     /// upgrade is recoverable. If the new package cannot be put in place, the old
@@ -9642,6 +9682,87 @@ impl JsEditorApi {
         id
     }
 
+    /// Shape paragraphs of styled text in this computer's fonts, for a page
+    /// the plugin lays out itself (async): each paragraph cut where its
+    /// lines may break, each piece shaped into glyphs (in the first of its
+    /// style's families that has them, else another installed font that
+    /// has), with the white space after it, its direction level, and where
+    /// its words may be hyphenated. The paragraph's runs name their fonts
+    /// by index into `fonts`, which `typesetRender` draws with; with
+    /// `images`, their sizes in pixels too.
+    ///
+    /// The fonts are listed on the first call, off the editor's thread.
+    /// Rejects in a build without the typesetter (`typesetFonts` says
+    /// whether there is one).
+    /// @param request - The styles, paragraphs and images to measure
+    #[plugin_api(
+        async_promise,
+        js_name = "typesetMeasure",
+        ts_return = "TypesetMeasureResult"
+    )]
+    #[qjs(rename = "_typesetMeasureStart")]
+    pub fn typeset_measure_start<'js>(
+        &self,
+        ctx: fresh_js::Ctx<'js>,
+        #[plugin_api(ts_type = "TypesetMeasureRequest")] request: fresh_js::Value<'js>,
+    ) -> fresh_js::Result<u64> {
+        let request = js_to_json(&ctx, request);
+        let id = self.alloc_request_id();
+        let _ = self.command_sender.send(PluginCommand::TypesetMeasure {
+            request,
+            callback_id: JsCallbackId::new(id),
+        });
+        Ok(id)
+    }
+
+    /// Write pages laid out with `typesetMeasure`'s runs (async): as a PDF,
+    /// returned base64 (with `pdf`), its fonts embedded with only the glyphs
+    /// used, its text copying out as it reads, its links, outline, title and
+    /// language; and with `preview`, one page drawn as a PNG to a file on
+    /// this computer, from the same items, for a preview.
+    ///
+    /// Rejects when a page names no font `typesetMeasure` gave, and in a
+    /// build without the typesetter.
+    ///
+    /// @param request - The pages, and what to make of them
+    #[plugin_api(
+        async_promise,
+        js_name = "typesetRender",
+        ts_return = "TypesetRenderResult"
+    )]
+    #[qjs(rename = "_typesetRenderStart")]
+    pub fn typeset_render_start<'js>(
+        &self,
+        ctx: fresh_js::Ctx<'js>,
+        #[plugin_api(ts_type = "TypesetRenderRequest")] request: fresh_js::Value<'js>,
+    ) -> fresh_js::Result<u64> {
+        let request = js_to_json(&ctx, request);
+        let id = self.alloc_request_id();
+        let _ = self.command_sender.send(PluginCommand::TypesetRender {
+            request,
+            callback_id: JsCallbackId::new(id),
+        });
+        Ok(id)
+    }
+
+    /// The font families the typesetter can set text in (async): those
+    /// installed on this computer and those in Fresh's own font folder
+    /// (`dir`, in the config folder), by name, sorted. A font file put
+    /// there, or a `font` package installed (`installScratch(token,
+    /// "font", name, "")`, which lands in `dir/packages/<name>`), is found
+    /// on the next call. `typesetter` is false in a build without the
+    /// typesetter (no families then, and `typesetMeasure` and
+    /// `typesetRender` reject).
+    #[plugin_api(async_promise, js_name = "typesetFonts", ts_return = "TypesetFontList")]
+    #[qjs(rename = "_typesetFontsStart")]
+    pub fn typeset_fonts_start(&self) -> u64 {
+        let id = self.alloc_request_id();
+        let _ = self.command_sender.send(PluginCommand::TypesetFonts {
+            callback_id: JsCallbackId::new(id),
+        });
+        id
+    }
+
     /// Replace the bytes `start..end` of a buffer with `text`, as one edit
     /// and one undo step (async). Resolves `true` once applied; `false`,
     /// leaving the buffer as it was, when it is read-only or binary or the
@@ -15209,6 +15330,54 @@ mod tests {
                 let result: bool = global.get("_exists").unwrap();
                 assert!(result);
             });
+    }
+
+    #[test]
+    fn test_api_replace_file_base64_round_trips_bytes() {
+        let (mut backend, _rx) = create_test_backend();
+        let dir = std::env::temp_dir().join(format!(
+            "fresh-replace-b64-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("out.bin");
+        std::fs::write(&file, b"old").unwrap();
+        let path = file.to_string_lossy().replace('\\', "/");
+
+        backend
+            .execute_js(
+                &format!(
+                    r#"
+            const editor = getEditor();
+            // Bytes that are not UTF-8: 0x00 0xFF 0x10 0x80.
+            globalThis._wrote = editor.replaceFileBase64("{path}", "AP8QgA==");
+            globalThis._back = editor.readFileBase64("{path}");
+            globalThis._bad = editor.replaceFileBase64("{path}", "not base64!");
+        "#
+                ),
+                "test.js",
+            )
+            .unwrap();
+
+        backend
+            .plugin_contexts
+            .borrow()
+            .get("test")
+            .unwrap()
+            .clone()
+            .with(|ctx| {
+                let global = ctx.globals();
+                assert!(global.get::<_, bool>("_wrote").unwrap());
+                assert_eq!(global.get::<_, String>("_back").unwrap(), "AP8QgA==");
+                assert!(!global.get::<_, bool>("_bad").unwrap());
+            });
+        // What was not base64 left the file as it was.
+        assert_eq!(std::fs::read(&file).unwrap(), vec![0x00, 0xff, 0x10, 0x80]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

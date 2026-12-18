@@ -282,6 +282,104 @@ Any program that prints its drawing as text works, in colour too. The colours a 
 
 A picture's pixels are drawn one for one at your terminal's cell size, so a drawing made for a larger font looks larger. Size a tool's output (a TeX `-r` resolution, Typst `--ppi`, Graphviz `-Gdpi`) to the text around it.
 
+## Exporting
+
+**Export…** (command palette, or **File → Export...**) writes the document as an HTML page or a PDF. The dialog has the options on the left and, on the right, a picture of the page as it will come out. The picture is drawn with kitty graphics, sixel or half blocks, whichever your terminal shows, and is drawn again as you change the options.
+
+| Option | What it does |
+|---|---|
+| Format | **HTML** writes one page, its styles and pictures inside it. **PDF** writes the document typeset for printed pages (see below). |
+| Save to | The file to write. It starts as the document's own name with the format's extension. |
+| Style | Four typeset designs, or the terminal's layout (see [Export styles](#export-styles)). |
+| Text font, Code font (Font) | A font family installed on this computer or downloaded for the styles (suggested as you type), or the style's own when left empty. The Terminal style uses one font. |
+| Size (px) | The text's size. |
+| Colors | **Light page**: dark ink on white. **Editor theme**: the theme's text and background colours, and its heading colours. |
+| Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too. |
+| Put images in the file | The document's images (`![…](…)`) are put in the page, so the one file is the whole export. Off: an HTML page links to them. A PDF always has its images in it. |
+| Open the file when done | Opens the export in the program your system opens it with. |
+
+Your choices are kept for the next export. Ctrl+Enter or Alt+Enter exports from any field (some terminals, tmux among them, send Ctrl+Enter as a plain Enter; Alt+Enter gets through).
+
+Any other buffer is exported too, as a listing under its name, in the chosen style and with the same preview:
+
+| Buffer | Listing |
+|---|---|
+| A program's source | Line numbers, and the syntax colours the editor shows. On a light page a dark theme's colours are darkened until they read. |
+| Plain text, a log | The text as written, in one monospace font. |
+| A terminal | Its scrollback and screen in the colours the programs printed, made to read on the page. Saved in the working folder. |
+
+In every listing, indentation is kept and a line too long for the page wraps under its own start. The export is named after the whole file name (`main.py.pdf`), so exporting `index.html` as HTML never writes over it.
+
+### Export styles
+
+| Style | The page |
+|---|---|
+| **Book** | An old-style serif (EB Garamond, else Palatino or a font like it), justified and hyphenated, with paragraphs indented rather than spaced. Headings are in small capitals, a drop capital follows each chapter heading, quotations are in italic, and the title is at the top of each printed page after the first. |
+| **Article** | The look of a LaTeX article: Latin Modern (Computer Modern), justified, with bold headings and tables ruled at the top and bottom only. |
+| **Modern** | A sans serif (Inter, else the system's), ragged right, with bold, tight headings marked by an accent bar, and shaded code blocks labelled with their language. |
+| **Magazine** | Two justified columns under a thin rule, a heavy grotesque for the headline and for each top-level section's head across both columns, a lead paragraph opened by a drop capital, and quotations set as pull quotes. |
+| **Terminal** | The page as compose mode shows it: one monospace font at one size, at the compose width, with code blocks and tables framed in box-drawing lines. A page too wide for the printed page is printed smaller, to fit. |
+
+The typeset styles share one stylesheet for the page's structure: spacing, lists, tables, pictures, page breaks and page numbers. Each adds only its type. A style uses the first of its fonts that is installed. A text font you choose replaces the style's font, headings included.
+
+A document that starts with YAML front matter gets a title block from it:
+
+```yaml
+---
+title: Field Notes
+subtitle: On drawing music and mathematics in plain text
+author: A. Writer        # or a list: [A. Writer, B. Writer]
+date: December 2026
+lang: en
+dir: ltr                 # or rtl; usually left out
+---
+```
+
+`title` names the page; without it, the document's first top-level heading does, or else its file name. `lang` is the language words are hyphenated by, and it is the editor's language when not given.
+
+A document in Hebrew, Arabic or another language written right to left is exported as a right-to-left page. The page's direction comes from `dir` in the front matter, or else from `lang`, or else from the letters most of the text is written in; code, links' addresses and formulas are not counted. On a right-to-left page:
+- **Layout:** the page is mirrored. Lists, quotations, drop capitals, columns and page numbers move to the other side.
+- **Mixed text:** a paragraph, heading, list item or table cell written the other way, such as an English paragraph on a Hebrew page, reads its own way. A list item stays beside its bullet or number, on the page's side.
+- **Code:** it still reads left to right.
+- **Arabic script:** drop capitals and letter spacing are left out, because they would break the joined letters apart.
+- **Language:** without a `lang`, the page is in Hebrew or Arabic, as its letters say. It is in the editor's language instead when that language uses the same script, such as Persian for an Arabic-script page.
+- **Fonts:** each style lists Hebrew and Arabic fonts after its own, such as Noto Serif Hebrew or Frank Ruehl for the serifs, and Noto Sans Hebrew or Rubik for the sans. The first installed one is used.
+
+To change the style of an HTML page, give a CSS file as the `export_css` setting (in Settings under *Plugins → markdown_compose*). A path that isn't absolute is read from the document's folder. The file is added after the style's own rules, so it needs to hold only what it changes:
+
+```css
+body.book h1 { color: #5a1a1a; }   /* or body.article, body.modern, body.terminal */
+main { max-width: 30em; }
+```
+
+A PDF keeps the style's own design.
+
+A block is drawn for the page by its language's first tool that writes a picture or prints text, whatever your terminal can show: a tool that requires `pixels` is used too. A formula is drawn by the `latex` language's picture tools (TeX, by default), and failing those by the `math` language's tools. Display math (`$$ … $$`, `\[ … \]`) must close on its first line, or on a later line before a blank line. An opener that never closes is text, such as `\[TODO\]` at the start of a line or `$$100 a month`. Pictures are drawn in ink on paper, or in the theme's colours with **Editor theme**.
+
+A PDF is typeset by the editor itself, with no other program: the same five styles, laid out for the printed page. Paragraphs are broken into lines the way TeX breaks them, justified and hyphenated in the styles that are, and a page never starts with a paragraph's last line or ends with its first. Headings stay with what follows them, Magazine's columns are balanced, and right-to-left pages are mirrored. Fonts come from the ones installed on this computer and those downloaded for the styles (below), with a fallback for any letter the font lacks. They are embedded in the PDF, which has the headings as bookmarks, its links, and the title and author from the front matter.
+
+The dialog's preview is drawn the same way, for either format: an HTML page is shown as its first printed page. The page is as wide as the preview's column; what doesn't fit below scrolls into view with the mouse wheel, or with the keyboard: Tab to the page (a bar beside it shows it has focus), then the arrow keys, Page Up/Down, Home and End.
+
+The typesetter is the `pdf-export` build feature, on in Fresh's own builds. A build without it, such as Debian's package (some of the typesetter's libraries aren't packaged there), exports HTML only: the dialog says so when PDF is chosen and there is no preview. Its HTML pages link to their fonts as any build's do.
+
+### Fonts for the styles
+
+Each style names its fonts best first, and the page is set in the first one installed. When a style's own font is missing, the dialog names it under the Page options, with a **Download fonts** button:
+
+| Style | Its fonts |
+|---|---|
+| Book | EB Garamond |
+| Article | CMU Serif, and CMU Typewriter Text for code (Latin Modern, when installed, comes first) |
+| Modern | Inter |
+| Magazine | Source Serif 4, and Inter for headings |
+| Terminal | none: it uses your monospace font |
+
+A Hebrew or Arabic document is also offered the style's font for its script: Noto Serif Hebrew or Noto Naskh Arabic with the serif styles, and Noto Sans Hebrew or Noto Sans Arabic with the sans. A text or code font you typed that isn't installed is looked up on Fontsource first, and offered when it is there under an open license; one that isn't, or that Fontsource has under another name, is named as not installed, with no button to press. Typing a font's name is the one time the dialog asks Fontsource anything (a few kilobytes: whether it has the family); font files are downloaded only when you press the button.
+
+The fonts come from [Fontsource](https://fontsource.org), which serves the Google Fonts and other open-licensed families through the jsDelivr CDN. Only a family under the SIL Open Font License or the Apache License is taken, because both allow a font to be embedded in a PDF and shared with it. Each family is downloaded with its license and kept in Fresh's config folder, in `fonts/packages/<family>/` (`~/.config/fresh` on Linux). The preview is drawn again in the new font straight away. Fonts you copy into the `fonts/` folder yourself are used too.
+
+An HTML page links to its fonts rather than carrying them: for each of the style's fonts, the script fonts a Hebrew or Arabic document needs, and a font you typed, the page links to [Fontsource](https://fontsource.org)'s stylesheet for it on jsDelivr, at each weight and slant the style uses. A stylesheet gives each script's font file with the characters it covers, so a reader's browser fetches only the files for the characters on the page. So the page stays small, and reads in the same fonts on any computer that is online. Offline, or for a font Fontsource doesn't have (one of your computer's own), the page's style names the font and its fallbacks, and the reader sees their own. Exporting fetches nothing: the links are worked out from the style. A reader's browser fetches the stylesheets and fonts from jsDelivr, which then sees that the page was opened.
+
 ## Typst
 
 Compose mode, dual mode and the contents panel read Typst documents (`.typ`) too, with the same commands and settings as Markdown. Compose lays out what Typst writes as markup:

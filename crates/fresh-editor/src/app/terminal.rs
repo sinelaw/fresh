@@ -2308,6 +2308,7 @@ impl Window {
                 Some(fresh_core::api::TerminalScreen {
                     buffer_id: buffer_id.0 as u64,
                     lines: state.screen_lines(),
+                    styled: state.screen_styled_lines(),
                     file: self
                         .terminal_backing_files
                         .get(&info.terminal_id)

@@ -40,6 +40,17 @@ awaiting the editor's answer costs nothing.
 readFile(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
 ```
 
+### `readFileBase64`
+
+Read a file's bytes from the path's filesystem, as base64 (standard
+alphabet, padded): how a plugin takes a binary file, a picture a
+program drew, into a document it writes (a `data:` URL in an HTML
+export). Returns `null` if the file does not exist or cannot be read.
+
+```typescript
+readFileBase64(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
+```
+
 ### `writeFile`
 
 Write file contents to a NEW file on the path's filesystem. Parent
@@ -77,6 +88,23 @@ awaiting the editor's answer costs nothing.
 
 ```typescript
 replaceFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
+```
+
+### `replaceFileBase64`
+
+Replace a file with bytes given as base64 (standard alphabet,
+padded), as `replaceFile` does with text: atomically, so a reader
+sees the old file or the new one. How a plugin puts a binary file it
+made in a directory of its own (`scratchCreate`), a PDF a program
+printed, where the user asked for it. Returns false if `base64` is
+not base64 or the file cannot be written.
+
+The web client answers with a promise of the same value (its files
+are the workspace server's), so a plugin that runs there awaits it;
+awaiting the editor's answer costs nothing.
+
+```typescript
+replaceFileBase64(path: string | LocalPath | WindowPath | AuthorityPath, base64: string): boolean;
 ```
 
 ### `readDir`
@@ -480,7 +508,7 @@ scratchDiscard(token: string): boolean;
 ### `installScratch`
 
 Publish a staging directory as the installed package `<kind>/<name>`,
-where `kind` is one of `plugin`, `theme`, `language` or `bundle`. Any
+where `kind` is one of `plugin`, `theme`, `language`, `bundle` or `font`. Any
 existing install under that name is moved aside, the new package is put
 in its place, and only then does the old one go to the system trash, so an
 upgrade is recoverable. If the new package cannot be put in place, the old

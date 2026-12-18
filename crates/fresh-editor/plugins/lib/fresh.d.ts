@@ -102,6 +102,224 @@ interface MouseClickHookArgs {
 */
 interface FreshPluginRegistry {}
 /**
+* A face a paragraph's text is set in: the first of `families` that is
+* installed, at `weight` (400 regular, 700 bold) and slant; characters it
+* has no glyph for in the next family that has, then in any installed
+* font that has. `features` are OpenType features on for it, by tag
+* (`"smcp"` for small capitals).
+*/
+type TypesetStyle = {
+	families: Array<string>;
+	weight?: number;
+	italic?: boolean;
+	features?: Array<string>;
+};
+/**
+* Text in one of the request's styles.
+*/
+type TypesetSpan = {
+	text: string;
+	style: string;
+};
+/**
+* A paragraph to measure: its spans, its language (a two-letter code:
+* which words hyphenate, and where), its direction (`"ltr"`, `"rtl"`, or
+* `""` for its first strong letter's), and whether its words are
+* hyphenated at all.
+*/
+type TypesetParagraph = {
+	spans: Array<TypesetSpan>;
+	lang?: string;
+	dir?: string;
+	hyphenate?: boolean;
+};
+/**
+* `typesetMeasure`'s request: the styles its paragraphs name, the
+* paragraphs, and images whose size in pixels is wanted (`data:` URLs or
+* files on this computer).
+*/
+type TypesetMeasureRequest = {
+	styles: Record<string, TypesetStyle>;
+	paragraphs: Array<TypesetParagraph>;
+	images?: Array<string>;
+};
+/**
+* A shaped piece of a paragraph: one font, one direction level, one span
+* (`span`, its index in the paragraph). `glyphs` are in the order they are
+* drawn, left to right. `hyphen` is the hyphen's glyph in this font and its
+* advance (ems).
+*/
+type TypesetRun = {
+	font: number;
+	span: number;
+	level: number;
+	text: string;
+	glyphs: Array<[number, number, number, number, number]>;
+	hyphen: [number, number];
+};
+/**
+* What lies between two places a line may break: its runs, the white space
+* after it (its advance in ems of the last run's font, 0 for none, and its
+* direction level), where it may be hyphenated (a run's index and a byte in
+* that run's text), and whether a line must break after it.
+*/
+type TypesetSegment = {
+	runs: Array<TypesetRun>;
+	space: number;
+	spaceLevel: number;
+	hyphens: Array<[number, number]>;
+	hard: boolean;
+};
+/**
+* A measured paragraph: whether it reads right to left, and its segments.
+*/
+type TypesetMeasuredParagraph = {
+	rtl: boolean;
+	segments: Array<TypesetSegment>;
+};
+/**
+* A font a run is set in, by its index: its name, and its ascent, descent
+* (negative), capital and lower-case heights, in ems; and whether its
+* glyphs are all as wide.
+*/
+type TypesetFont = {
+	name: string;
+	ascent: number;
+	descent: number;
+	capHeight: number;
+	xHeight: number;
+	monospace: boolean;
+};
+/**
+* An image's size in pixels.
+*/
+type TypesetImageSize = {
+	width: number;
+	height: number;
+};
+/**
+* `typesetMeasure`'s answer: the paragraphs measured, every font a run
+* names so far, and each image's size (`null`: it could not be read).
+*/
+type TypesetMeasureResult = {
+	paragraphs: Array<TypesetMeasuredParagraph>;
+	fonts: Array<TypesetFont>;
+	images: Array<TypesetImageSize | null>;
+};
+/**
+* Something drawn on a page.
+*/
+type TypesetItem = {
+	"t": "glyphs";
+	font: number;
+	size: number;
+	x: number;
+	y: number;
+	color: string;
+	text: string;
+	end?: number;
+	glyphs: Array<[number, number, number, number, number]>;
+} | {
+	"t": "rect";
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	color: string;
+} | {
+	"t": "image";
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	image: number;
+} | {
+	"t": "link";
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+	href: string;
+} | {
+	"t": "anchor";
+	name: string;
+	y: number;
+};
+/**
+* A page: its size, and what is drawn on it, in order.
+*/
+type TypesetPage = {
+	width: number;
+	height: number;
+	items: Array<TypesetItem>;
+};
+/**
+* An entry of the PDF's outline (its bookmarks): a heading's text, its
+* level (1 the top), and where it is (a page, counted from 0, and `y`
+* down it).
+*/
+type TypesetOutlineEntry = {
+	title: string;
+	level: number;
+	page: number;
+	y: number;
+};
+/**
+* A picture of one page for the preview: page `page` (from 0), `width`
+* pixels wide, written as a PNG to `path` on this computer.
+*/
+type TypesetPreview = {
+	page: number;
+	width: number;
+	path: string;
+};
+/**
+* `typesetRender`'s request: the pages; whether to write them as a PDF;
+* a picture of one; the PDF's title, author and language, and outline;
+* and the images `image` items name, by index (`data:` URLs or files on
+* this computer).
+*/
+type TypesetRenderRequest = {
+	pages: Array<TypesetPage>;
+	pdf?: boolean;
+	preview?: TypesetPreview;
+	title?: string;
+	author?: string;
+	lang?: string;
+	outline?: Array<TypesetOutlineEntry>;
+	images?: Array<string>;
+};
+/**
+* `typesetRender`'s answer: the PDF, base64 (with `pdf`), and the number
+* of pages.
+*/
+type TypesetRenderResult = {
+	pdf?: string;
+	pages: number;
+};
+/**
+* A font family the typesetter can set text in.
+*/
+type TypesetFamily = {
+	name: string;
+	/**
+	* Its faces are fixed-width.
+	*/
+	monospace: boolean;
+};
+/**
+* `typesetFonts`'s answer: the families installed, by name, and the
+* folder of Fresh's own fonts (fonts put there are found as installed
+* ones are, on the next call); and whether this build has the typesetter
+* at all (without it, a page can't be measured or rendered: no PDF, no
+* preview).
+*/
+type TypesetFontList = {
+	families: Array<TypesetFamily>;
+	dir: string;
+	typesetter: boolean;
+};
+/**
 * A window's id: the durable identity (`ws-…`) of its workspace — a
 * project-rooted unit of editor state (file tree, language servers,
 * splits, buffers) the user switches between as a whole. It is unique
@@ -1713,6 +1931,11 @@ type TerminalScreen = {
 	*/
 	lines: Array<string>;
 	/**
+	* The same lines in their colors: styles as SGR escape codes, as the
+	* backing file holds its lines
+	*/
+	styled: Array<string>;
+	/**
 	* The terminal's backing file (in `getTerminalDir()`), or "" when it
 	* has none. A checkpoint leaves the screen there too, after the
 	* scrollback, until the next one replaces it.
@@ -2540,6 +2763,10 @@ type WidgetSpec = {
 	children: Array<WidgetSpec>;
 	key?: string | null;
 } | {
+	"kind": "scroll";
+	children: Array<WidgetSpec>;
+	key?: string | null;
+} | {
 	"kind": "hintBar";
 	entries: Array<HintEntry>;
 	key?: string | null;
@@ -3222,6 +3449,15 @@ type WidgetSpec = {
 	* under it. Defaults to `false`.
 	*/
 	combo: boolean;
+	/**
+	* Which end of a single-line value too long for its field an
+	* unfocused field shows. `head` keeps the value's end and marks the
+	* cut at its start (`…/doc/notes.html`): for a path, whose last
+	* component is the part worth seeing. Otherwise the field shows the
+	* value's start. A focused field's window follows its caret either
+	* way.
+	*/
+	elide: Elide;
 	key?: string | null;
 } | {
 	"kind": "labeledSection";
@@ -3281,6 +3517,21 @@ type WidgetSpec = {
 	*/
 	rows: number;
 	key?: string | null;
+} | {
+	"kind": "image";
+	/**
+	* The picture's handle.
+	*/
+	handle: number;
+	/**
+	* Number of rows the widget occupies.
+	*/
+	rows: number;
+	key?: string | null;
+	/**
+	* A Tab stop (with a `key`). Defaults to false.
+	*/
+	focusable?: boolean;
 } | {
 	"kind": "label";
 	text: string;
@@ -7124,6 +7375,13 @@ interface EditorAPI {
 	*/
 	readFile(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
 	/**
+	* Read a file's bytes from the path's filesystem, as base64 (standard
+	* alphabet, padded): how a plugin takes a binary file, a picture a
+	* program drew, into a document it writes (a `data:` URL in an HTML
+	* export). Returns `null` if the file does not exist or cannot be read.
+	*/
+	readFileBase64(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
+	/**
 	* Write file contents to a NEW file on the path's filesystem. Parent
 	* directories are created as needed. Returns false if the path already
 	* exists — use `replaceFile` to replace a file deliberately.
@@ -7151,6 +7409,19 @@ interface EditorAPI {
 	* awaiting the editor's answer costs nothing.
 	*/
 	replaceFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
+	/**
+	* Replace a file with bytes given as base64 (standard alphabet,
+	* padded), as `replaceFile` does with text: atomically, so a reader
+	* sees the old file or the new one. How a plugin puts a binary file it
+	* made in a directory of its own (`scratchCreate`), a PDF a program
+	* printed, where the user asked for it. Returns false if `base64` is
+	* not base64 or the file cannot be written.
+	* 
+	* The web client answers with a promise of the same value (its files
+	* are the workspace server's), so a plugin that runs there awaits it;
+	* awaiting the editor's answer costs nothing.
+	*/
+	replaceFileBase64(path: string | LocalPath | WindowPath | AuthorityPath, base64: string): boolean;
 	/**
 	* Read directory contents (returns array of {name, is_file, is_dir})
 	* 
@@ -7218,7 +7489,7 @@ interface EditorAPI {
 	scratchDiscard(token: string): boolean;
 	/**
 	* Publish a staging directory as the installed package `<kind>/<name>`,
-	* where `kind` is one of `plugin`, `theme`, `language` or `bundle`. Any
+	* where `kind` is one of `plugin`, `theme`, `language`, `bundle` or `font`. Any
 	* existing install under that name is moved aside, the new package is put
 	* in its place, and only then does the old one go to the system trash, so an
 	* upgrade is recoverable. If the new package cannot be put in place, the old
@@ -9755,6 +10026,46 @@ interface EditorAPI {
 	* Rejects when either buffer is binary or in large-file mode.
 	*/
 	compareBuffers(leftId: number, rightId: number): Promise<CompareResult>;
+	/**
+	* Shape paragraphs of styled text in this computer's fonts, for a page
+	* the plugin lays out itself (async): each paragraph cut where its
+	* lines may break, each piece shaped into glyphs (in the first of its
+	* style's families that has them, else another installed font that
+	* has), with the white space after it, its direction level, and where
+	* its words may be hyphenated. The paragraph's runs name their fonts
+	* by index into `fonts`, which `typesetRender` draws with; with
+	* `images`, their sizes in pixels too.
+	* 
+	* The fonts are listed on the first call, off the editor's thread.
+	* Rejects in a build without the typesetter (`typesetFonts` says
+	* whether there is one).
+	* @param request - The styles, paragraphs and images to measure
+	*/
+	typesetMeasure(request: TypesetMeasureRequest): Promise<TypesetMeasureResult>;
+	/**
+	* Write pages laid out with `typesetMeasure`'s runs (async): as a PDF,
+	* returned base64 (with `pdf`), its fonts embedded with only the glyphs
+	* used, its text copying out as it reads, its links, outline, title and
+	* language; and with `preview`, one page drawn as a PNG to a file on
+	* this computer, from the same items, for a preview.
+	* 
+	* Rejects when a page names no font `typesetMeasure` gave, and in a
+	* build without the typesetter.
+	* 
+	* @param request - The pages, and what to make of them
+	*/
+	typesetRender(request: TypesetRenderRequest): Promise<TypesetRenderResult>;
+	/**
+	* The font families the typesetter can set text in (async): those
+	* installed on this computer and those in Fresh's own font folder
+	* (`dir`, in the config folder), by name, sorted. A font file put
+	* there, or a `font` package installed (`installScratch(token,
+	* "font", name, "")`, which lands in `dir/packages/<name>`), is found
+	* on the next call. `typesetter` is false in a build without the
+	* typesetter (no families then, and `typesetMeasure` and
+	* `typesetRender` reject).
+	*/
+	typesetFonts(): Promise<TypesetFontList>;
 	/**
 	* Replace the bytes `start..end` of a buffer with `text`, as one edit
 	* and one undo step (async). Resolves `true` once applied; `false`,

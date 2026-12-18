@@ -58,6 +58,7 @@ other docs assume.
 | [web-client-plan.md](web-client-plan.md) | The plan the thick web client was built to: each feature ported (run, native, or skipped). |
 | [rtl-bidi-support-design.md](rtl-bidi-support-design.md) | **PLANNED.** Research and design for right-to-left (Hebrew, then Arabic) support across buffers, input, chrome and every backend: today's state per layer, why Fresh must do bidi itself (terminal explicit mode, disabling the GUI backend's row bidi), the shared visual-line primitive, the buffer pipeline and `fresh-ui` mirroring changes, Arabic shaping via presentation forms, a test plan, phases and open decisions. |
 | [widget-controls-own-interaction.md](widget-controls-own-interaction.md) | The rules that make the shared widget controls own their interaction: the focused control answers a key before the plugin's mode (with declared dialog-wide shortcuts as the exception), the host owns focus and pop-up state, one shared pop-up, the text area's caret visibility, spatial arrow navigation, and sizes from layout — with the plugin workarounds each rule deleted. |
+| [export-without-external-tools.md](export-without-external-tools.md) | Why Markdown export makes its own PDFs: the external programs the export ran, the options weighed (Typst in the host, a Rust HTML engine, pdfium, our own layout), measurements, and what was built — the plugin's layout engine over the host's shaping, PDF writing and preview rasterising. |
 
 ### Extensibility & environment
 | Doc | What it covers |

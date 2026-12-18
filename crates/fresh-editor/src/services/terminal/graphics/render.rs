@@ -318,18 +318,29 @@ pub fn sixel(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
             return None;
         }
         let (ox, oy) = (f64::from(c0 * cw), f64::from(r0 * ch));
-        // Palette index per pixel, `None` for transparent.
-        let mut index = vec![None; width as usize * height as usize];
+        let mut sampled = vec![None; width as usize * full as usize];
         for y in 0..full {
             for x in 0..width {
                 let (fx, fy) = (ox + f64::from(x), oy + f64::from(y));
                 let p = fit.sample(&img, fx, fy, fx + 1.0, fy + 1.0, false);
                 if p[3] >= 128 {
-                    index[(y * width + x) as usize] = Some(quantize(p, x, y));
+                    sampled[(y * width + x) as usize] = Some([p[0], p[1], p[2]]);
                 }
             }
         }
-        Some(encode_sixel(width, height, &index))
+        let exact = flat_colors(&sampled);
+        // Palette index per pixel, `None` for transparent.
+        let mut index = vec![None; width as usize * height as usize];
+        for y in 0..full {
+            for x in 0..width {
+                let i = (y * width + x) as usize;
+                index[i] = sampled[i].map(|c| match exact.iter().position(|e| *e == c) {
+                    Some(n) => EXACT_BASE + n as u8,
+                    None => quantize([c[0], c[1], c[2], 255], x, y),
+                });
+            }
+        }
+        Some(encode_sixel(width, height, &index, &exact))
     })
 }
 
@@ -359,6 +370,45 @@ pub fn pixels(draw: &ImageDraw, cell: (u16, u16)) -> Option<Arc<Vec<u8>>> {
     })
 }
 
+/// The first of the registers past the 6×7×6 cube, which hold the
+/// picture's own [`flat_colors`].
+const EXACT_BASE: u8 = 252;
+
+/// **The colors a picture is flat in**, each given a register of its own:
+/// the most common ones the cube has no entry for, up to the four registers
+/// past it, each covering at least a hundredth of the picture.
+///
+/// The cube can only dither a color between its entries, and on a flat
+/// area that is a checkerboard: a dark theme's page (`#1e1e1e` lies between
+/// two of the cube's greys) was drawn as a two-color mesh. A page is mostly
+/// a few such colors — its ground, a code block's, a table's stripe — so
+/// these are drawn exactly, and only what is left (pictures, gradients,
+/// anti-aliased edges) is dithered.
+fn flat_colors(pixels: &[Option<[u8; 3]>]) -> Vec<[u8; 3]> {
+    let mut counts: std::collections::HashMap<[u8; 3], usize> = std::collections::HashMap::new();
+    for c in pixels.iter().flatten() {
+        *counts.entry(*c).or_default() += 1;
+    }
+    let least = (pixels.len() / 100).max(1);
+    let mut common: Vec<([u8; 3], usize)> = counts
+        .into_iter()
+        .filter(|(c, n)| *n >= least && !in_cube(*c))
+        .collect();
+    // Most common first; ties by color, so the palette doesn't depend on a
+    // hash map's order.
+    common.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    common.into_iter().take(4).map(|(c, _)| c).collect()
+}
+
+/// Whether the cube has an entry of exactly this color.
+fn in_cube(c: [u8; 3]) -> bool {
+    let on = |v: u8, steps: u32| {
+        let level = (u32::from(v) * (steps - 1) + 127) / 255;
+        level * 255 / (steps - 1) == u32::from(v) && (level * 255).is_multiple_of(steps - 1)
+    };
+    on(c[0], 6) && on(c[1], 7) && on(c[2], 6)
+}
+
 /// A color to the 6×7×6 palette (252 registers), with a little ordered
 /// dither so gradients don't band.
 fn quantize(p: [u8; 4], x: u32, y: u32) -> u8 {
@@ -378,8 +428,9 @@ fn palette_rgb(i: u8) -> (u32, u32, u32) {
 }
 
 /// Sixel data for a `width` × `height` (a multiple of 6) image of palette
-/// indices, transparent where `None`.
-fn encode_sixel(width: u32, height: u32, index: &[Option<u8>]) -> Vec<u8> {
+/// indices, transparent where `None`: the cube's, and from [`EXACT_BASE`]
+/// on, the `exact` colors.
+fn encode_sixel(width: u32, height: u32, index: &[Option<u8>], exact: &[[u8; 3]]) -> Vec<u8> {
     let mut out = Vec::new();
     // P2 = 1: pixels not drawn keep what's beneath.
     out.extend_from_slice(format!("\x1bP0;1;0q\"1;1;{width};{height}").as_bytes());
@@ -388,7 +439,15 @@ fn encode_sixel(width: u32, height: u32, index: &[Option<u8>]) -> Vec<u8> {
         used[i as usize] = true;
     }
     for (i, _) in used.iter().enumerate().filter(|(_, u)| **u) {
-        let (r, g, b) = palette_rgb(i as u8);
+        let (r, g, b) = match (i as u8).checked_sub(EXACT_BASE) {
+            // Sixel colors are percentages: the nearest one.
+            Some(n) => {
+                let pct = |v: u8| (u32::from(v) * 100 + 127) / 255;
+                let c = exact[n as usize];
+                (pct(c[0]), pct(c[1]), pct(c[2]))
+            }
+            None => palette_rgb(i as u8),
+        };
         out.extend_from_slice(format!("#{i};2;{r};{g};{b}").as_bytes());
     }
     let w = width as usize;
@@ -603,6 +662,40 @@ mod tests {
         assert_eq!(text.matches("#251!10~-").count(), 3, "{text}");
         assert!(text.contains("#251!10B-"), "{text}");
         assert!(text.ends_with("\x1b\\"));
+    }
+
+    /// **A flat dark page is one color in sixel**, not the cube's two
+    /// nearest greys dithered into a checkerboard.
+    #[test]
+    fn a_flat_color_the_cube_lacks_is_drawn_exactly() {
+        let draw = whole(solid(12, 12, [30, 30, 30, 255]), 1, 1);
+        let six = sixel(&draw, (12, 12)).unwrap();
+        let text = String::from_utf8_lossy(&six);
+        // One register, its own: 30/255 is 12%.
+        assert!(text.contains("#252;2;12;12;12"), "{text}");
+        assert_eq!(text.matches(";2;").count(), 1, "one color defined: {text}");
+        assert_eq!(
+            text.matches("#252!12~-").count(),
+            2,
+            "every band in it: {text}"
+        );
+    }
+
+    /// What is left of the picture is still dithered on the cube: a
+    /// color covering less than a hundredth of it gets no register.
+    #[test]
+    fn only_the_common_colors_get_registers() {
+        let mut px = vec![None; 1000];
+        for p in px.iter_mut().take(995) {
+            *p = Some([30, 30, 30]);
+        }
+        for p in px.iter_mut().skip(995) {
+            *p = Some([200, 10, 10]);
+        }
+        assert_eq!(flat_colors(&px), vec![[30, 30, 30]]);
+        // White and black are the cube's own.
+        assert!(in_cube([255, 255, 255]) && in_cube([0, 0, 0]));
+        assert!(!in_cube([30, 30, 30]));
     }
 
     #[test]

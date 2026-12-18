@@ -338,6 +338,8 @@ body {
 /* Columns side by side start at the top. */
 .wrow > .wcol { align-self: flex-start; }
 .wcol { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 0; }
+/* A `scroll`: the rows its container leaves, and a bar past them. */
+.wcol.wscroll { flex: 1 1 auto; overflow-y: auto; }
 .float-dock .wcol { gap: 4px; }
 .wcol > .wspacer { min-height: var(--w-lh); }
 .wspacer { flex: 0 0 auto; }

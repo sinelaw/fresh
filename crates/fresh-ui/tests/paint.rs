@@ -412,6 +412,82 @@ fn a_hanging_wrap_indents_every_row_after_the_first() {
     );
 }
 
+/// **Right to left a window's content mirrors beside its scrollbar.**
+///
+/// The bar keeps the window's right edge, and the content is measured a
+/// column narrower for it; mirroring the content across the window's whole
+/// width pushed it a column right, under the bar — which painted over the
+/// content's last column, a focused picture's focus bar in a Hebrew UI.
+#[test]
+fn a_right_to_left_window_keeps_its_content_clear_of_its_scrollbar() {
+    let mut ui: Ui<()> = Ui::new();
+    let rows: Vec<Node<()>> = (0..100).map(|_| text("x".repeat(40))).collect();
+    let spec = ui.frame(
+        viewport(col().children(rows)).scrollbar().direction(true),
+        FRAME,
+    );
+    let visible: Vec<_> = spec.visible().collect();
+    let bar = visible
+        .iter()
+        .find(|i| matches!(i.draw, Draw::Scrollbar { .. }))
+        .expect("a scrollbar");
+    assert_eq!(
+        bar.rect.x,
+        FRAME.w as i32 - 1,
+        "the bar is at the right edge"
+    );
+    for line in visible.iter().filter(|i| matches!(i.draw, Draw::Lines(_))) {
+        assert_eq!(
+            (line.rect.x, line.rect.right()),
+            (0, bar.rect.x),
+            "a row runs from the left edge to the bar"
+        );
+    }
+}
+
+/// **Right to left a hanging indent is on the right**, the start side.
+///
+/// A right-to-left row is start-aligned on the right, so painting the
+/// indent's spaces left of the text, as left to right does, pushed every
+/// continuation row's text against the right edge, past the first row's —
+/// into the label column of a form, in a Hebrew UI.
+#[test]
+fn a_right_to_left_hanging_wrap_indents_on_the_right() {
+    let mut ui: Ui<()> = Ui::new();
+    let entry = "    אבג דהו זחט יכל מנס עפצ קרש תאב";
+    let spec = ui.frame(
+        text(entry)
+            .wrap_hanging()
+            .w(Sizing::Cells(20))
+            .direction(true),
+        Size::new(20, 6),
+    );
+    // Where each row's letters are, from the items' own positions.
+    let mut spans: std::collections::BTreeMap<i32, (i32, i32)> = Default::default();
+    for it in &spec.items {
+        if let Draw::Lines(lines) = &it.draw {
+            for (i, line) in lines.iter().enumerate() {
+                for (c, ch) in line.chars().enumerate() {
+                    if ch != ' ' {
+                        let x = it.rect.x + c as i32;
+                        let e = spans.entry(it.rect.y + i as i32).or_insert((x, x));
+                        e.0 = e.0.min(x);
+                        e.1 = e.1.max(x);
+                    }
+                }
+            }
+        }
+    }
+    let rows: Vec<(i32, i32)> = spans.into_values().collect();
+    assert!(rows.len() > 1, "the entry wraps: {rows:?}");
+    for (i, &(_, right)) in rows.iter().enumerate() {
+        assert_eq!(
+            right, 15,
+            "row {i} ends four cells in from the right edge, under the first: {rows:?}"
+        );
+    }
+}
+
 /// **Wrapping is not allowed to normalise the text it wraps.**
 ///
 /// `split(' ')` yields an empty piece per space, and skipping empties quietly
@@ -1218,4 +1294,31 @@ fn a_named_class_replaces_the_inherited_one() {
             "`{class}` names no theme and still paints its own box"
         );
     }
+}
+
+/// A host leaf described again in the same place with another id paints
+/// as the new one: the id is what the application's painter is asked to
+/// draw (a panel's picture, an embedded window), so a retained leaf that
+/// kept its first id would go on painting what the description no longer
+/// names.
+#[test]
+fn a_host_described_with_another_id_paints_as_that_id() {
+    let mut ui: Ui<()> = Ui::new();
+    let frame = |id: u64| {
+        col().children([
+            text("caption").h(Sizing::Cells(1)),
+            fresh_ui::host(id).h(Sizing::Cells(3)),
+        ])
+    };
+    let hosts = |spec: &fresh_ui::LayoutSpec| {
+        spec.items
+            .iter()
+            .filter_map(|i| match i.draw {
+                Draw::Host(h) => Some(h.0),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hosts(ui.frame(frame(7), FRAME)), vec![7]);
+    assert_eq!(hosts(ui.frame(frame(8), FRAME)), vec![8]);
 }

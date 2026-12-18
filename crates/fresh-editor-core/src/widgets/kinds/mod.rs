@@ -24,6 +24,7 @@ mod divider;
 pub mod dropdown;
 pub mod dual_list;
 mod hint_bar;
+mod image;
 mod label;
 pub mod list;
 pub mod number;
@@ -468,6 +469,7 @@ pub fn behavior(spec: &WidgetSpec) -> &'static dyn WidgetImpl {
         WidgetSpec::Toggle { .. } => &toggle::Toggle,
         WidgetSpec::Button { .. } => &button::Button,
         WidgetSpec::WindowEmbed { .. } => &window_embed::WindowEmbed,
+        WidgetSpec::Image { .. } => &image::Image,
         WidgetSpec::Number { .. } => &number::Number,
         WidgetSpec::Dropdown { .. } => &dropdown::Dropdown,
         WidgetSpec::Radio { .. } => &radio::Radio,
@@ -478,6 +480,7 @@ pub fn behavior(spec: &WidgetSpec) -> &'static dyn WidgetImpl {
         WidgetSpec::Text { .. } => &text::Text,
         WidgetSpec::Row { .. } => &containers::Row,
         WidgetSpec::Col { .. } => &containers::Col,
+        WidgetSpec::Scroll { .. } => &containers::Scroll,
         WidgetSpec::LabeledSection { .. } => &containers::LabeledSection,
         WidgetSpec::Overlay { .. } => &containers::Overlay,
         WidgetSpec::Component { .. } => &component::Component,

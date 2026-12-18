@@ -1,0 +1,297 @@
+/** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
+import {
+  displayWidth, drawKey, drawRequests, frontMatter, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
+  ansiListing, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, terminalExportName, textDirection, type Drawing,
+} from "../markdown_compose/export.ts";
+
+let failures = 0;
+function eq(actual: unknown, expected: unknown, name: string): void {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) {
+    console.log(`FAIL ${name}\n  got      ${a}\n  expected ${e}`);
+    failures++;
+  } else {
+    console.log(`ok   ${name}`);
+  }
+}
+function has(haystack: string, needle: string, name: string): void {
+  if (!haystack.includes(needle)) {
+    console.log(`FAIL ${name}\n  ${JSON.stringify(needle)} not in\n  ${JSON.stringify(haystack)}`);
+    failures++;
+  } else {
+    console.log(`ok   ${name}`);
+  }
+}
+
+/** The page's body, for a document, with these drawings and images. */
+function body(md: string, drawings: Map<string, Drawing> = new Map(), images: Map<string, string> = new Map()): string {
+  const html = renderHtml(parseMarkdown(md), { title: "t", drawings, images });
+  return html.slice(html.indexOf("<main>") + 7, html.indexOf("</main>") - 1);
+}
+
+// Inline markup.
+eq(body("a *b* **c** ***d*** ~~e~~ `f`"),
+  "<p>a <em>b</em> <strong>c</strong> <em><strong>d</strong></em> <del>e</del> <code>f</code></p>", "emphasis and code");
+eq(body("snake_case_name and *a **b** c*"), "<p>snake_case_name and <em>a <strong>b</strong> c</em></p>", "intraword _ and nesting");
+eq(body("2 * 3 * 4"), "<p>2 * 3 * 4</p>", "a lone * is text");
+eq(body("[x](http://a.b \"T\") <https://c.d> see https://e.f."),
+  `<p><a href="http://a.b" title="T">x</a> <a href="https://c.d">https://c.d</a> see <a href="https://e.f">https://e.f</a>.</p>`,
+  "links");
+eq(body("[x][r]\n\n[r]: /u"), `<p><a href="/u">x</a></p>`, "a reference link");
+eq(body("a<b & c &amp; <kbd>K</kbd>"), "<p>a&lt;b &amp; c &amp; <kbd>K</kbd></p>", "escaping, entities, inline html");
+eq(body("line  \nnext\\\nlast"), "<p>line<br>\nnext<br>\nlast</p>", "hard breaks");
+eq(body("\\*not\\* em"), "<p>*not* em</p>", "escapes");
+eq(body("[bad](javascript:alert(1))"), `<p><a href="#">bad</a></p>`, "no script links");
+eq(parseInline("costs $5 and $10"), [{ t: "text", v: "costs $5 and $10" }], "dollars are not math");
+eq(parseInline("$x^2$ and \\(y\\)"),
+  [{ t: "math", v: "x^2", display: false }, { t: "text", v: " and " }, { t: "math", v: "y", display: false }], "inline math");
+
+// Blocks.
+eq(body("# One #\n\nTwo\n===\n\n## One"), `<h1 id="one">One</h1>\n<h1 id="two">Two</h1>\n<h2 id="one-1">One</h2>`, "headings and anchors");
+eq(body("- a\n- b\n  - c\n\n1. x\n2. y"),
+  "<ul>\n<li>a</li>\n<li>b\n<ul>\n<li>c</li>\n</ul></li>\n</ul>\n<ol>\n<li>x</li>\n<li>y</li>\n</ol>", "lists, nested");
+eq(body("- a\n\n- b"), "<ul class=\"loose\">\n<li><p>a</p></li>\n<li><p>b</p></li>\n</ul>", "a loose list");
+eq(body("3. c\n4. d"), `<ol start="3">\n<li>c</li>\n<li>d</li>\n</ol>`, "an ordered list's start");
+eq(body("- [x] done\n- [ ] todo"),
+  `<ul>\n<li class="task"><input type="checkbox" disabled checked> done</li>\n<li class="task"><input type="checkbox" disabled> todo</li>\n</ul>`,
+  "task lists");
+eq(body("> quoted\nlazy\n\n> - item"), "<blockquote>\n<p>quoted\nlazy</p>\n</blockquote>\n<blockquote>\n<ul>\n<li>item</li>\n</ul>\n</blockquote>", "block quotes");
+eq(body("| a | b |\n|:--|--:|\n| 1 | `x|y` |"),
+  `<table>\n<thead>\n<tr><th style="text-align:left">a</th><th style="text-align:right">b</th></tr>\n</thead>\n<tbody>\n<tr><td style="text-align:left">1</td><td style="text-align:right"><code>x|y</code></td></tr>\n</tbody>\n</table>`,
+  "tables");
+eq(body("```rust\nfn main() {}\n```\n\n    indented"),
+  `<pre data-lang="rust"><code class="language-rust">fn main() {}</code></pre>\n<pre><code>indented</code></pre>`, "code");
+eq(body("---\ntitle: x\n---\n\ntext\n\n***"), "<p>text</p>\n<hr>", "front matter left out; rules");
+eq(body("<div>\n*raw*\n</div>"), "<div>\n*raw*\n</div>", "html blocks as written");
+
+// Drawings: what is asked for, and where it goes.
+const doc = "Euler: $e^{i\\pi}+1=0$.\n\n$$\n\\int_0^1 x\\,dx\n$$\n\n```lilypond\n{ c' d' e' }\n```\n\n```mermaid\ngraph TD\n```\n\n```rust\nfn x() {}\n```\n\n![cat](cat.png)";
+const blocks = parseMarkdown(doc);
+const reqs = drawRequests(blocks, (lang) => lang !== "rust");
+eq(reqs.map((r) => [r.lang, r.source, r.inline]), [
+  ["math", "e^{i\\pi}+1=0", true],
+  ["math", "\\int_0^1 x\\,dx", false],
+  ["lilypond", "{ c' d' e' }", false],
+  ["mermaid", "graph TD", false],
+], "drawings asked for, in order, each language a program draws");
+eq(imageSources(blocks), ["cat.png"], "images");
+const pic = (src: string): Drawing => ({ kind: "picture", src, width: 100, height: 20 });
+const drawings = new Map<string, Drawing>([
+  [drawKey("math", "e^{i\\pi}+1=0", true), pic("data:image/png;base64,AA")],
+  [drawKey("math", "\\int_0^1 x\\,dx", false), pic("data:image/png;base64,BB")],
+  [drawKey("lilypond", "{ c' d' e' }", false), pic("data:image/png;base64,CC")],
+  [drawKey("mermaid", "graph TD", false), { kind: "text", text: "┌─┐\n└─┘" }],
+]);
+const page = body(doc, drawings, new Map([["cat.png", "data:image/png;base64,DD"]]));
+has(page, `<img class="math" src="data:image/png;base64,AA" alt="e^{i\\pi}+1=0" width="100" height="20">`, "inline math as a picture");
+has(page, `<div class="math display"><img class="math" src="data:image/png;base64,BB"`, "display math as a picture");
+has(page, `<figure class="drawing" data-lang="lilypond"><img class="drawing" src="data:image/png;base64,CC"`, "music as a picture");
+has(page, `<pre class="drawing" data-lang="mermaid">┌─┐\n└─┘</pre>`, "a text drawing");
+has(page, `<code class="language-rust">fn x() {}</code>`, "code no program draws stays code");
+has(page, `<p class="figure"><img src="data:image/png;base64,DD" alt="cat"></p>`, "an image put in the page");
+has(body("```tikz\n\\draw (0,0);\n```"), `<code class="language-tikz">\\draw (0,0);</code>`, "a block not drawn stays code");
+has(body("$$x$$"), `<pre class="math"><code>x</code></pre>`, "a formula not drawn, as written");
+
+// The terminal style: the compose view's page.
+function termPage(md: string, columns = 40): string {
+  return renderHtml(parseMarkdown(md), {
+    title: "t", drawings: new Map(), images: new Map(), style: "terminal", columns,
+    fonts: { text: "", code: "Iosevka", size: 16 },
+  });
+}
+function termBody(md: string, columns = 40): string {
+  const html = termPage(md, columns);
+  return html.slice(html.indexOf("<main>") + 7, html.indexOf("</main>") - 1);
+}
+has(termBody("| a | bb |\n|---|---:|\n| 1 | 2 |"), `<pre class="table">`, "terminal: a table drawn in lines");
+has(termBody("| a | bb |\n|---|---:|\n| 1 | 2 |"), `<span class="rail">│</span> 1 <span class="rail">│</span>  2 <span class="rail">│</span>`,
+  "terminal: a table's cells aligned");
+has(termBody("```rust\nfn x() {}\n```"), `<span class="rail">│</span>`, "terminal: code framed");
+has(termBody("```rust\nfn x() {}\n```"), "┌", "terminal: a frame's top");
+has(termBody("---"), `<div class="rule">${"─".repeat(38)}</div>`, "terminal: a rule across the page");
+has(termBody("3. c\n4. d"), `style="counter-reset: item 2"`, "terminal: an ordered list's start");
+has(termBody("- a\n- [x] b"), `<li class="task"><span class="box">[x]</span> b</li>`, "terminal: a task's box");
+has(termPage("x"), `font-family: "Iosevka", `, "terminal: the chosen font first");
+has(termPage("x"), "width: 40ch", "terminal: the compose width");
+has(termPage("x"), `@media print { body { font-size: ${printSize(16, 40)}px; }`, "terminal: the printed size");
+eq(printSize(16, 40), 16, "a narrow page prints at its size");
+eq(printSize(16, 80) < 14, true, "a wide page prints smaller, to fit");
+eq(termPage("x").includes("var(--"), false, "no CSS variables left");
+
+// The typeset designs: one base, each design only its type.
+eq(frontMatter("---\ntitle: \"A: B\"\nauthor:\n  - Ann\n  - name: Bo\ndate: 2026\nlang: de\n---\n# x"),
+  { title: "A: B", author: "Ann, Bo", date: "2026", lang: "de" }, "front matter: title, authors, date, language");
+eq(frontMatter("---\nauthors: [Ann, Bo]\n---"), { author: "Ann, Bo" }, "front matter: a list of authors");
+eq(frontMatter("# no front matter"), {}, "no front matter");
+eq(parseMarkdown("---\ntitle: T\n---\nbody").length, 1, "front matter is not the document's text");
+for (const style of ["book", "article", "modern", "magazine", "document", "terminal"] as const) {
+  const page = renderHtml(parseMarkdown("# H\n\ntext"), {
+    title: "t", drawings: new Map(), images: new Map(), style, lang: "en",
+    meta: { title: "My \"Title\"", author: "Ann" }, extraCss: "h1 { color: var(--mine); }",
+  });
+  eq(/var\(--(?!mine)/.test(page), false, `${style}: every variable filled in`);
+  has(page, `<html lang="en">`, `${style}: the page's language`);
+  has(page, `<header class="title-block">\n<h1 class="title">My &quot;Title&quot;</h1>`, `${style}: the title block`);
+  has(page, `<p class="author">Ann</p>`, `${style}: the author`);
+  has(page, "/* export_css */\nh1 { color: var(--mine); }", `${style}: the user's sheet last, as written`);
+}
+has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "terminal", columns: 20, meta: { title: "T" } }),
+  `<h1 class="title">T</h1>\n<div class="rule">${"─".repeat(18)}</div>\n</header>`, "the terminal style's title block, ruled off");
+has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "book" }), `<body class="book">`, "a book's page");
+{
+  const page = renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "magazine" });
+  has(page, `<body class="magazine">`, "a magazine's page");
+  has(page, "main { column-count: 2;", "a magazine's page: two columns");
+  has(page, "header.title-block, h1 { column-span: all;", "a magazine's page: the title and sections span both");
+}
+has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "book", meta: { title: "A \"B\"" } }),
+  `content: "A \\"B\\""`, "the running title, as a CSS string");
+has(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), style: "book", fonts: { text: "Georgia", code: "", size: 16 } }),
+  `font-family: "Georgia", "EB Garamond"`, "a chosen face before the design's");
+eq(renderHtml([], { title: "t", drawings: new Map(), images: new Map(), lang: "en\"><x" }).includes("<html>"), true,
+  "a language that is not one is left out");
+
+// Display math that never closes is text, not the rest of the document.
+eq(parseMarkdown("\\[TODO\\] write the intro\n\nSecond paragraph.\n\n# Heading").map((b) => b.t), ["para", "para", "heading"],
+  "a line opening with an escaped bracket is text");
+eq(parseMarkdown("$$100 is what it costs.\n\nNext").map((b) => b.t), ["para", "para"], "a price is text");
+eq(parseMarkdown("Price list:\n$$ signs everywhere\n\nNext").map((b) => b.t), ["para", "para"],
+  "an unclosed $$ does not interrupt a paragraph");
+eq(parseMarkdown("Text\n$$\nx\n$$\n\nmore").map((b) => b.t), ["para", "math", "para"], "display math closed lines later");
+eq(parseMarkdown("$$ x\ny $$").map((b) => b.t === "math" ? b.source : b.t), ["x\ny"], "display math opened and closed mid-line");
+
+// What a document says cannot break out of where it is put.
+{
+  const page = renderHtml(parseMarkdown("# Closing `</style>` early\n\ntext"), {
+    title: "Closing </style><b>x</b> early", drawings: new Map(), images: new Map(), style: "book",
+  });
+  eq(page.split("</style>").length, 2, "a running title never closes the page's style");
+  has(page, `content: "Closing \\3C /style>\\3C b>x\\3C /b> early"`, "the running title, its < escaped");
+  has(renderHtml(parseMarkdown("[x](<java\tscript:alert(1)>)"), { title: "t", drawings: new Map(), images: new Map() }),
+    `<a href="#">x</a>`, "a script link with a tab in its scheme is dropped");
+}
+
+// The local file an image names.
+eq(imageSourcePath("img/fig%201.png"), "img/fig 1.png", "a relative path, decoded");
+eq(imageSourcePath("C:/pics/a.png"), "C:/pics/a.png", "a Windows path is a path, not a URL");
+eq(imageSourcePath("C:\\pics\\a.png"), "C:\\pics\\a.png", "a Windows path with backslashes");
+eq(imageSourcePath("file:///home/u/a%20b.png"), "/home/u/a b.png", "a file: URL's path");
+eq(imageSourcePath("file:///C:/pics/a.png"), "C:/pics/a.png", "a file: URL of a Windows drive");
+eq(imageSourcePath("https://example.com/a.png"), null, "a web address is not a local file");
+eq(imageSourcePath("data:image/png;base64,AAAA"), null, "a data: URL is not a local file");
+
+// Front matter: YAML's comments are not values.
+eq(frontMatter("---\nauthor: A. Writer        # or a list: [A, B]\ndir: rtl   # right to left\nlang: en # x\n" +
+  "title: \"Hash # inside\" # and a comment\ndate: #2026\n---"),
+  { title: "Hash # inside", author: "A. Writer", lang: "en", dir: "rtl" }, "front matter: comments left out");
+eq(frontMatter("---\nauthors:\n  - Ann # first\n  - Bo\n---"), { author: "Ann, Bo" }, "front matter: a list item's comment");
+
+// A terminal's columns: points and vowel marks take none.
+eq(displayWidth("שָׁלוֹם"), 4, "pointed Hebrew: a column a letter");
+eq(displayWidth("مَرْحَبًا"), 5, "vocalised Arabic: a column a letter");
+eq(displayWidth("e\u0301"), 1, "an accent over a letter");
+
+// Right-to-left documents.
+{
+  const code = Array.from({ length: 10 }, (_, k) => `const value${k} = computeSomethingLong(${k});`).join("\n");
+  eq(readingOrder(`שלום עולם, זו פסקה קצרה.\n\n\`\`\`js\n${code}\n\`\`\`\n\nועוד שורה.\n`, {}, "en").dir, "rtl",
+    "a long code block is not counted as the document's text");
+  eq(readingOrder("Short English text.\n\n~~~~\nשלום שלום שלום שלום שלום\n~~~\nשלום שלום שלום שלום שלום שלום\n~~~~\n", {}, "en").dir,
+    "ltr", "a fence closes only on one as long, of the same character");
+}
+eq(textDirection("שלום עולם, hello"), "rtl", "mostly Hebrew reads right to left");
+eq(textDirection("Fresh הוא עורך טקסט"), "rtl", "a Hebrew sentence that opens with an English name");
+eq(textDirection("hello, שלום"), "ltr", "mostly English reads left to right");
+eq(textDirection("123 — !"), null, "no letters, no direction");
+eq(textDirection("abcd שלום"), null, "as many each way: the page's");
+eq(readingOrder("# כותרת\n\nזו פסקה בעברית עם `some_code()` ו-[קישור](https://example.com/long/english/path).\n", {}, "en"),
+  { dir: "rtl", joined: false, lang: "he" }, "a Hebrew document: right to left, in Hebrew");
+eq(readingOrder("# مرحبا\n\nهذه فقرة بالعربية.\n\n```rust\nfn main() { println!(\"a long english line of code\"); }\n```\n", {}, "en"),
+  { dir: "rtl", joined: true, lang: "ar" }, "an Arabic document: right to left, letters joined; code is not counted");
+eq(readingOrder("این یک متن فارسی است.", {}, "fa-IR"), { dir: "rtl", joined: true, lang: "fa-IR" },
+  "the editor's language when it is written in the document's script");
+eq(readingOrder("Plain English text.", {}, "he"), { dir: "ltr", joined: false, lang: undefined },
+  "an English document is not in the editor's Hebrew");
+eq(readingOrder("Plain English text.", { dir: "rtl" }, "en").dir, "rtl", "the front matter's dir");
+eq(readingOrder("Plain English text.", { lang: "yi" }, "en"), { dir: "rtl", joined: false, lang: "yi" },
+  "the front matter's language says the direction");
+eq(mirrorCss("ul { padding-left: 1.5em; } p { float: left; text-align: start; margin: 0 0.5em 0 calc(-1 * 2em); }"),
+  "ul { padding-right: 1.5em; } p { float: right; text-align: start; margin: 0 calc(-1 * 2em) 0 0.5em; }",
+  "a sheet mirrored: sides, values and four-sided margins");
+eq(mirrorCss("@page { @bottom-right { content: counter(page); } } a { border-radius: 1px 2px 3px 4px; padding: 1em 2em; }"),
+  "@page { @bottom-left { content: counter(page); } } a { border-radius: 2px 1px 4px 3px; padding: 1em 2em; }",
+  "page-margin boxes and corners mirrored; two-sided values kept");
+{
+  const opts = { title: "t", drawings: new Map<string, Drawing>(), images: new Map<string, string>(), lang: "he", dir: "rtl" as const };
+  const page = renderHtml(parseMarkdown("# כותרת\n\nפסקה בעברית.\n\nAn English paragraph.\n\n- פריט\n- an item\n\n```\ncode\n```"),
+    { ...opts, style: "book" });
+  has(page, `<html lang="he" dir="rtl">`, "a right-to-left page");
+  has(page, `<p>פסקה בעברית.</p>`, "a block that reads the page's way has no dir of its own");
+  has(page, `<p dir="ltr">An English paragraph.</p>`, "an English paragraph on a Hebrew page reads left to right");
+  has(page, `<li><bdi dir="ltr">an item</bdi></li>`, "an English item too, beside its bullet on the right");
+  has(renderHtml(parseMarkdown("- פריט\n\n- an item."), { ...opts, style: "book" }), `<li><p><bdi dir="ltr">an item.</bdi></p></li>`,
+    "a loose list's English item too");
+  has(page, "ul, ol { padding-right: 1.5em; }", "the sheet mirrored: a list's indent on the right");
+  has(page, "code, pre, kbd, samp { direction: ltr;", "code reads left to right");
+  eq(page.includes("letter-spacing: normal !important"), false, "Hebrew's letters do not join: the design is kept");
+  has(renderHtml(parseMarkdown("مرحبا"), { ...opts, lang: "ar", joined: true, style: "book" }),
+    "*::first-letter { float: none !important;", "Arabic: no drop capital");
+  has(renderHtml(parseMarkdown("שלום"), { ...opts, style: "terminal" }), `<html lang="he" dir="rtl">`, "a right-to-left terminal page");
+}
+
+// A PNG's size and resolution.
+// 1×1 PNG with pHYs 9449 px/m (240 dpi).
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAACTpAAAk6QFQJOf4AAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
+const info = pngInfo(png);
+eq(info && [info.width, info.height, Math.round(info.dpi ?? 0)], [1, 1, 240], "a PNG's size and resolution");
+eq(pngInfo("R0lGODlh"), null, "not a PNG");
+
+// A file that isn't Markdown: a listing.
+{
+  const listing = (source: string, spans: { start: number; end: number; color: string; bold?: boolean }[], numbered: boolean, style?: "book" | "magazine" | "terminal") =>
+    renderHtml([{ t: "listing", source, spans, numbered }], { title: "x.py", drawings: new Map(), images: new Map(), style });
+  const src = "def f(x):\n    return x < 1\n\nprint(f(2))\n";
+  const page = listing(src, [{ start: 0, end: 3, color: "AF00DB", bold: true }, { start: 14, end: 20, color: "098658" }], true);
+  has(page, `<pre class="listing numbered"><code><span class="line"><span class="ln" data-n="1"></span><span style="color:#AF00DB;font-weight:bold">def</span> f(x):</span>`,
+    "a listing: line 1 numbered, its keyword in its color");
+  has(page, `<span class="line"><span class="ln" data-n="2"></span>    <span style="color:#098658">return</span> x &lt; 1</span>`, "a line escaped, its indent kept");
+  has(page, `<span class="line"><span class="ln" data-n="3"></span> </span>`, "an empty line keeps its height");
+  eq((page.match(/class="line"/g) ?? []).length, 4, "the last newline opens no line");
+  has(page, `<body class="article listing">`, "the page knows it is a listing");
+  has(listing(src, [], true, "magazine"), "body.listing main { column-count: 1;", "a listing is one column in the magazine");
+  const span = listing("ab\ncd", [{ start: 1, end: 4, color: "112233" }], false);
+  has(span, `<span class="line">a<span style="color:#112233">b</span></span><span class="line"><span style="color:#112233">c</span>d</span>`,
+    "a span across lines is closed and opened again");
+  eq(listing("x", [{ start: 0, end: 1, color: "red;}" }], false).includes("red;"), false, "a color that isn't six hex digits is dropped");
+  has(listing("plain text", [], false), `<pre class="listing"><code><span class="line">plain text</span></code></pre>`, "plain text: no numbers");
+  has(listing("ls", [], false, "terminal"), `<pre class="listing">`, "the terminal style lists too");
+  eq(spansFromBytes("aé€😀z", [{ start: 1, end: 3 }, { start: 3, end: 6 }, { start: 6, end: 10 }, { start: 10, end: 11 }]),
+    [{ start: 1, end: 2 }, { start: 2, end: 3 }, { start: 3, end: 5 }, { start: 5, end: 6 }], "byte offsets as string indices");
+  eq(spansFromBytes("ab", [{ start: 1, end: 99 }]), [{ start: 1, end: 2 }], "past the end: the end");
+  eq(ansiListing("a\x1b[1;32mok\x1b[0m b"), { source: "aok b", spans: [{ start: 1, end: 3, color: "0DBC79", bold: true }] },
+    "a terminal's green bold word");
+  eq(ansiListing("\x1b[38;5;196mR\x1b[38;2;1;2;3mG\x1b[39mx\x1b[38;5;244mg").spans.map((x) => x.color), ["FF0000", "010203", "808080"],
+    "256 colors and 24-bit colors");
+  eq(ansiListing("\x1b]0;title\x07$ ls\x1b[K\r\n\x1b[2Jdone\x07").source, "$ ls\ndone", "titles, cursor moves and controls dropped");
+  eq(ansiListing("\x1b[1mB\x1b[22mn").spans, [{ start: 0, end: 1, color: "", bold: true }], "bold alone keeps the page's color");
+  has(renderHtml([{ t: "listing", ...ansiListing("\x1b[1mB"), numbered: false }], { title: "t", drawings: new Map(), images: new Map() }),
+    `<span style="font-weight:bold">B</span>`, "a bold run without a color");
+  eq(readableOn("000080", "FFFFFF"), "000080", "a color that reads is kept");
+  const pale = readableOn("DCDCAA", "FFFFFF");
+  eq(pale !== "DCDCAA" && parseInt(pale.slice(0, 2), 16) < 0x90, true, "a dark theme's pale yellow is darkened for paper");
+  const dim = readableOn("101060", "1E1E1E");
+  eq(parseInt(dim.slice(4, 6), 16) > 0x60, true, "a dark color is lightened for a dark page");
+}
+
+// A terminal's export: named for its program, titled with its tab's label.
+eq(terminalExportName("bash \u2014 root@vm: /tmp/demo"), { name: "bash", title: "bash", subtitle: "root@vm: /tmp/demo" },
+  "a terminal's program names its export, the rest is its subtitle");
+eq(terminalExportName("claude"), { name: "claude", title: "claude" }, "a label with no dash is the whole name");
+eq(terminalExportName("a/b: c"), { name: "a_b_ c", title: "a/b: c" }, "what a file name can't hold is replaced");
+eq(terminalExportName(""), { name: "terminal", title: "terminal" }, "an unnamed terminal is \"terminal\"");
+
+if (failures > 0) {
+  console.log(`${failures} failed`);
+  process.exit(1);
+}

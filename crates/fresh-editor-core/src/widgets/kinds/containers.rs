@@ -1,6 +1,6 @@
-//! Layout containers — `Row`, `Col`, `LabeledSection`, `Overlay`.
+//! Layout containers — `Row`, `Col`, `Scroll`, `LabeledSection`, `Overlay`.
 //!
-//! These four kinds compose other widgets rather than painting content of
+//! These five kinds compose other widgets rather than painting content of
 //! their own; what is left here is the width rule a `Row` shares with the
 //! description ([`allocate_row_child_widths`]).
 
@@ -21,6 +21,16 @@ pub struct Col;
 impl WidgetImpl for Col {
     fn box_meta(&self, _spec: &WidgetSpec) -> super::BoxMeta {
         super::BoxMeta::plain("col")
+    }
+}
+
+/// A `Col` in a window that scrolls; the window is the description's
+/// (`view::shell::widgets`), and to every walker it is a column.
+pub struct Scroll;
+
+impl WidgetImpl for Scroll {
+    fn box_meta(&self, _spec: &WidgetSpec) -> super::BoxMeta {
+        super::BoxMeta::plain("scroll")
     }
 }
 
@@ -95,10 +105,12 @@ pub fn predicts_block(spec: &WidgetSpec) -> bool {
             children.first().map(predicts_block).unwrap_or(false)
         }
         WidgetSpec::LabeledSection { .. } => true,
+        WidgetSpec::Scroll { .. } => true,
         WidgetSpec::Tree { .. } => true,
         WidgetSpec::List { .. } => true,
         WidgetSpec::Text { rows, .. } => *rows > 1,
         WidgetSpec::WindowEmbed { rows, .. } => *rows > 1,
+        WidgetSpec::Image { rows, .. } => *rows > 1,
         WidgetSpec::Raw { entries, .. } => entries.len() > 1,
         WidgetSpec::Row { children, .. } => children.iter().any(predicts_block),
         _ => false,

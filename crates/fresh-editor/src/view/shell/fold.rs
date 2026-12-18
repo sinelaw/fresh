@@ -66,6 +66,21 @@ pub trait ProvenanceSink {
 pub trait HostPainter {
     /// Paint `region` into `rect`.
     fn paint_host(&mut self, target: HostTarget, rect: Rect, buf: &mut Buffer);
+
+    /// Paint `region`, laid out at `laid` (in the layout's cells, which
+    /// can start above or left of the screen), into `area`: the part of it
+    /// the frame shows (a leaf in a scrolled window can start above it). A
+    /// host that is the same whatever part is shown paints `area`.
+    fn paint_host_in(
+        &mut self,
+        target: HostTarget,
+        laid: fresh_ui::Rect,
+        area: Rect,
+        buf: &mut Buffer,
+    ) {
+        let _ = laid;
+        self.paint_host(target, area, buf);
+    }
 }
 
 /// Resolve a theme key to a concrete style. `fresh-ui` says only *where*
@@ -398,7 +413,7 @@ pub fn fold_band(
                     // Clipped to the frame, so a host never paints outside it.
                     let area = intersect(rect, clip);
                     if area.width > 0 && area.height > 0 {
-                        host.paint_host(target, area, buf);
+                        host.paint_host_in(target, item.rect, area, buf);
                     }
                 }
             }
@@ -698,6 +713,9 @@ mod tests {
                 // The card's preview band, for the same reason.
                 HostTarget::Card(_) => {
                     fill(buf, rect, '%', Style::default(), rect);
+                }
+                HostTarget::Image(_) => {
+                    fill(buf, rect, '&', Style::default(), rect);
                 }
             }
         }
