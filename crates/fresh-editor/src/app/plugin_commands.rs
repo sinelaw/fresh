@@ -452,6 +452,7 @@ impl Editor {
                 virtual_text_id,
                 pad_to_column,
                 compose_only,
+                crate::view::virtual_text::MarkerGravity::Right,
             );
         }
     }
