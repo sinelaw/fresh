@@ -278,14 +278,17 @@ const innerHeight;
  *   isUnderline: () => Number,
  *   isInverse: () => Number,
  * } */
-// A line of its buffer: its columns, and a column's cell (read into the
+// A line of its buffer: its columns, whether it continues the row above
+// (a wrap), and a column's cell (read into the
 // cell given, when one is: one object for a whole line's).
 /** type XtermLine = {
  *   length: Number,
+ *   isWrapped: Boolean,
  *   getCell: (Number, XtermCell | Undefined) => XtermCell | Undefined,
  * } */
-// Its active buffer: the first row on screen, and its lines.
-/** type XtermBuffer = {viewportY: Number, getLine: (Number) => XtermLine | Undefined} */
+// Its active buffer: the first row on screen, its rows (the scrollback's,
+// then the screen's), and its lines.
+/** type XtermBuffer = {viewportY: Number, length: Number, getLine: (Number) => XtermLine | Undefined} */
 /** type Xterm<E, K> = {
  *   options: XtermOptions,
  *   cols: Number,
