@@ -64,6 +64,21 @@ impl Editor {
             #[cfg(feature = "plugins")]
             self.refresh_active_window_lsp_for_env();
         }
+        // Language servers set to start by themselves were held back while
+        // the folder was untrusted (and asked for this): start them for the
+        // files already open.
+        if level == TrustLevel::Trusted {
+            let mut languages: Vec<String> = self
+                .buffers()
+                .iter()
+                .map(|(_, state)| state.language.clone())
+                .collect();
+            languages.sort();
+            languages.dedup();
+            for language in languages {
+                self.reopen_buffers_for_language(&language);
+            }
+        }
         let msg = match level {
             TrustLevel::Trusted => t!("trust.now_trusted"),
             TrustLevel::Restricted => t!("trust.now_restricted"),
@@ -182,7 +197,7 @@ impl Editor {
             }
             Action::WorkspaceTrustPrompt => {
                 // Voluntarily-opened: cancellable (Esc / Cancel just closes).
-                self.show_workspace_trust_popup(true);
+                self.show_workspace_trust_popup();
             }
             Action::Save => {
                 // Check if buffer has a file path - if not, redirect to SaveAs

@@ -187,13 +187,17 @@ Trust is a mandatory `Arc<WorkspaceTrust>` on every spawner — no `Option`, no 
 
 `TrustStore` is one small `trust.json` per project, inside the user's data dir at `<data_dir>/workspaces/<encoded-path>/` — **never inside the repo** (a repo must not vouch for itself), one file per project so concurrent `fresh` processes never contend. Writes are atomic (pid-tagged temp + rename). A corrupt file reads as "undecided" rather than crashing. `is_decided()` (recorded?) is distinct from `level()` (always concrete; undecided ⇒ Restricted) and drives whether to prompt.
 
-`WorkspaceTrust::for_session` mints a per-session handle adopting the project's recorded level — so trusting one project never raises the live level another open session is gated against (the shared "remember this folder" registry is the per-project store itself). For an *undecided* folder with no executable-content markers it starts **Trusted** (a plain text/docs folder shouldn't block its own tooling); folders *with* markers stay Restricted until the user decides.
+`WorkspaceTrust::for_session` mints a per-session handle adopting the project's recorded level — so trusting one project never raises the live level another open session is gated against (the shared "remember this folder" registry is the per-project store itself). An *undecided* folder starts **Restricted**, whatever it contains: what a folder holds at open says nothing about what it holds after the next `git pull`, so nothing is trusted on the user's behalf. (Earlier versions trusted a folder with no markers silently and recorded it with `automatic: true`; such a record now reads as undecided.)
 
-### 5.4 The open-time prompt (implemented; supersedes a stale doc banner)
+### 5.4 Asking on use (implemented)
 
-`Editor::maybe_prompt_workspace_trust` is the single open-time trust prompt for every marker kind (env-shell, project manifests, devcontainer, .NET). It fires only for *undecided* projects, and only when `executable_content_markers` finds markers; an unmarked folder is silently trusted and persisted (no restricted chip, no question with no downside). The prompt is rendered by a bespoke security modal (radio group + descriptions, scrollable, "Quit" as the mandatory secondary at startup vs "Cancel" from the palette; no undecided outcome).
+Trust is asked for when something needs it, not when a folder opens. Opening a workspace only adopts its recorded decision (`Editor::anchor_workspace_trust`). When something is refused for want of a decision, it is noted on the trust handle (`WorkspaceTrust::request`): any `decide` denial under Restricted (git in a repository, a program inside the project), a language server set to auto-start (`LspManager::try_spawn`), and plugins via `editor.requestWorkspaceTrust` (env-manager activation, C# `dotnet restore`). At the end of each async pass `Editor::ask_for_workspace_trust_if_needed` drains the notes and shows the security modal naming what wanted to run, unless a prompt or another dialog has the keyboard. The modal's secondary is always **Cancel**: it puts the question off for the session (`WorkspaceTrust::not_now`), leaving the folder undecided. A recorded decision, Restricted included, stops the asking.
 
-> Note: the sandbox design doc carries a "WIP: prompt disabled, defaults to Trusted" banner. That banner is **stale** — the code above shows the Phase-1 prompt is active and marker-gated. `executable_content_markers` lists env markers (from the single `default_env_detectors` list so trust and env activation can't disagree), project manifests whose LSP runs project code at load, devcontainer config, and `.sln`/`.csproj`/`.fsproj`. Detection is passive (a shallow scan; it never runs anything).
+Under Restricted, git runs only outside a repository: a repository's configuration names programs git runs (`core.fsmonitor` and hooks on `git status`, filter drivers, textconv on `git blame`, `gpg.program` on `git log`), and it is the project's own code. A cwd that can't be read locally (a remote host's path) counts as a repository.
+
+On trust, held-back work restarts: language servers for open buffers (`reopen_buffers_for_language`), and the `trust_changed` hook re-runs git plugins (status bar, explorer, live diff), env-manager and C# restores.
+
+`executable_content_markers` still lists env markers, project manifests, devcontainer config and `.sln`/`.csproj`/`.fsproj`; it now only explains a prompt opened by hand ("Detected: …").
 
 ### 5.5 What trust does *not* yet do
 
@@ -251,7 +255,7 @@ The shipped-code gap analysis confirms the architectural divergences are **inten
 | Path translation for container LSP URIs | Implemented |
 | Workspace Trust (3 levels, choke-point gate, per-project store) | Implemented |
 | Per-session trust + env (`SessionScope`, `for_session`) | Implemented |
-| Open-time trust prompt (marker-gated, single prompt) | Implemented |
+| Trust asked on use (single prompt, names what wants to run) | Implemented |
 | Live env provider + delta capture (local/SSH) | Implemented |
 | `set_session_connection` single-window swap | Implemented — the production attach path |
 | Live multi-session / warm background sessions / per-window keepalive | Planned |
@@ -280,5 +284,5 @@ This doc consolidates the as-built picture from the following design notes. Seve
 - The remote-filesystem-optimization note — proposal; the delta-patch / server-side-walk / streaming pieces it weighs are **implemented** in `RemoteFileSystem`, though the doc itself reads aspirational.
 - The async-remote-file-explorer design — the concrete async/timeout fix design; the bounded channel timeout + non-blocking explorer are **implemented**.
 - The uniform-env-activation design — "design + in-progress" but core **shipped & validated** for Local/SSH; Docker/Kube unit-tested, **not e2e-validated**.
-- The workspace-trust-sandbox design — **design proposal** for the Sandboxed level; its "prompt disabled / defaults to Trusted" status banner is **stale** (the marker-gated open-time prompt is active).
+- The workspace-trust-sandbox design — **design proposal** for the Sandboxed level; its "prompt disabled / defaults to Trusted" status banner is **stale** (trust is asked on use, see §5.4).
 - The trust/env/devcontainer UX plan — Phase-1 plugin/prompt UX **done**; queue-and-drain, per-marker hashing, clickable chips, action-log panel **Phase 2 / planned**.

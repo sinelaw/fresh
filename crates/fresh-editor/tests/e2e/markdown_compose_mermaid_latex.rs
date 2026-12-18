@@ -727,8 +727,8 @@ printf 'RESULT 42\n'"#,
     }
 
     /// No tool runs until the user trusts the folder themselves: a block's
-    /// text is the document's to write. A folder Fresh trusted by itself (no
-    /// project files) isn't enough — the block is code, and one popup, in
+    /// text is the document's to write. In a folder nobody has decided about
+    /// the block is code, and one popup, in
     /// the bottom right corner, names the tool with a button that opens
     /// Workspace Trust — and choosing to trust it draws the block.
     #[test]
@@ -739,7 +739,7 @@ printf 'RESULT 42\n'"#,
         h.editor()
             .authority()
             .workspace_trust
-            .set_level_automatic(fresh::services::workspace_trust::TrustLevel::Trusted);
+            .set_level_transient(fresh::services::workspace_trust::TrustLevel::Restricted);
         run(&mut h, "Markdown: Toggle Compose");
         let notice = "Not run until you trust this folder.";
         h.wait_until(|h| {

@@ -524,6 +524,10 @@ fn teleport_setup() -> (tempfile::TempDir, PathBuf, EditorTestHarness) {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(160, 40, Config::default(), root.clone())
             .unwrap();
+    // A teleported copy is a worktree of this repository and runs git
+    // there; it inherits the repository's trust, recorded here as for
+    // someone who already trusted their repository.
+    h.trust_folder(&root);
     h.render().unwrap();
     open_dock(&mut h);
     h.wait_until(|h| h.screen_to_string().contains(TITLE))

@@ -1894,6 +1894,11 @@ impl Editor {
             PluginCommand::ExecuteAction { action_name } => {
                 self.without_macro_recording(|editor| editor.handle_execute_action(action_name));
             }
+            // Asked at the end of this pass, with whatever else was refused
+            // (`ask_for_workspace_trust_if_needed`).
+            PluginCommand::RequestWorkspaceTrust { program } => {
+                self.authority().workspace_trust.request(&program);
+            }
             PluginCommand::CompleteCommand {
                 request_id,
                 ok,
