@@ -172,7 +172,7 @@ fn workspace_trust_keys_beat_open_prompt() {
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     harness.render().unwrap();
-    harness.editor_mut().maybe_prompt_workspace_trust(true);
+    harness.editor_mut().show_workspace_trust_popup();
     harness.render().unwrap();
     harness
         .wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))

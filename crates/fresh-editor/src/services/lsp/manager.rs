@@ -952,6 +952,16 @@ impl LspManager {
                  (trust the folder to enable language servers)",
                 language
             );
+            // A server set to start by itself wanted to: if nobody has
+            // decided about this folder yet, that is the moment to ask.
+            if let (Some(trust), Some(server)) = (
+                self.workspace_trust.as_ref(),
+                self.config
+                    .get(language)
+                    .and_then(|cs| cs.iter().find(|c| c.enabled && c.auto_start)),
+            ) {
+                trust.request(&server.display_name());
+            }
             return LspSpawnResult::NotAutoStart;
         }
 
@@ -2382,6 +2392,43 @@ mod tests {
         // must no longer short-circuit to Disabled).
         manager.set_globally_enabled(true);
         assert_ne!(manager.try_spawn("rust", None), LspSpawnResult::Disabled);
+    }
+
+    /// In a folder nobody has decided about, a server set to start by itself
+    /// is held back and asks for trust, by name; one that isn't asks nothing
+    /// (it wasn't going to run).
+    #[test]
+    fn a_held_back_autostart_server_asks_for_trust() {
+        use crate::services::workspace_trust::{TrustLevel, TrustStore, WorkspaceTrust};
+        let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let trust = std::sync::Arc::new(WorkspaceTrust::new(None, TrustLevel::Restricted));
+        trust.set_store(Some(TrustStore::for_project_dir(state.path())));
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
+        manager.set_runtime(rt.clone(), AsyncBridge::new());
+        manager.set_workspace_trust(trust.clone());
+        let server = |auto_start| LspServerConfig {
+            enabled: true,
+            command: "/opt/ra/rust-analyzer".to_string(),
+            args: Some(vec![]),
+            process_limits: crate::services::process_limits::ProcessLimits::unlimited(),
+            auto_start,
+            initialization_options: None,
+            env: Default::default(),
+            language_id_overrides: Default::default(),
+            name: None,
+            only_features: None,
+            except_features: None,
+            root_markers: Default::default(),
+        };
+
+        manager.set_language_config("python".to_string(), server(false));
+        assert_eq!(manager.try_spawn("python", None), LspSpawnResult::NotAutoStart);
+        assert!(trust.take_requests().is_empty());
+
+        manager.set_language_config("rust".to_string(), server(true));
+        assert_eq!(manager.try_spawn("rust", None), LspSpawnResult::NotAutoStart);
+        assert_eq!(trust.take_requests(), ["rust-analyzer"]);
     }
 
     #[test]

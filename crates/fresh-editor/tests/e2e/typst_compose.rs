@@ -292,7 +292,7 @@ fn typst_figures_wait_until_the_user_trusts_the_folder() {
     h.editor()
         .authority()
         .workspace_trust
-        .set_level_automatic(fresh::services::workspace_trust::TrustLevel::Trusted);
+        .set_level_transient(fresh::services::workspace_trust::TrustLevel::Restricted);
     compose(
         &mut h,
         &root,

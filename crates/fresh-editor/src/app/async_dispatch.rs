@@ -719,6 +719,10 @@ impl Editor {
             self.mark_plugin_snapshot_dirty();
         }
 
+        // Something this pass ran (or tried to) was refused for want of a
+        // trust decision: ask now, while the user can see what wanted to run.
+        let asked = self.ask_for_workspace_trust_if_needed();
+
         // Trigger render if any async messages, plugin commands were processed, or plugin requested render
         //
         // A non-empty backlog also counts: the frame budget deferred work, and
@@ -737,6 +741,7 @@ impl Editor {
             || backlogged
             || macro_replay_moved
             || held_keys_ran
+            || asked
     }
 
     /// Whether the plugin command frame budget left work for the next tick.

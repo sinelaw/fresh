@@ -883,7 +883,7 @@ impl Editor {
             last_interaction_hook: None,
             clipboard: crate::services::clipboard::Clipboard::new(),
             should_quit: false,
-            workspace_trust_prompt_cancellable: false,
+            workspace_trust_wanted: Vec::new(),
             workspace_trust_markers: Vec::new(),
             should_detach: false,
             adopting_recovery: false,

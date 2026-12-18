@@ -163,8 +163,8 @@ function findProjectRoot(startPath: string): string | null {
  * (the project path), which the path-based gate never inspects. So the plugin
  * that initiates the side effect enforces the policy — exactly as env-manager
  * gates activation. When the workspace isn't trusted we record the project in
- * `pendingRestores` and return; the `trust_changed` hook re-drives it once the
- * user trusts the folder.
+ * `pendingRestores`, ask core to ask for trust, and return; the
+ * `trust_changed` hook re-drives it once the user trusts the folder.
  */
 async function restoreProject(projectPath: string): Promise<void> {
   if (!isTrusted()) {
@@ -172,6 +172,8 @@ async function restoreProject(projectPath: string): Promise<void> {
     editor.debug(
       `csharp_support: workspace not trusted, deferring dotnet restore for ${projectPath}`
     );
+    // Core asks, if nobody has decided about this folder yet.
+    editor.requestWorkspaceTrust("dotnet restore");
     return;
   }
 

@@ -981,10 +981,9 @@ impl Workspace {
         }
         Ok(match op {
             msg::WorkspaceTrust::OP => {
-                // The project's trust, kept where the editor keeps it. A
-                // folder Fresh trusted by itself is recorded again as the
-                // person's choice: what waits for one (Markdown code-block
-                // tools) may run now.
+                // The project's trust, kept where the editor keeps it, recorded
+                // as the person's choice: what waits for one (Markdown
+                // code-block tools) may run now.
                 let was_trusted = self.trusted();
                 if !was_trusted || !self.trust().is_chosen() {
                     self.trust()
@@ -3367,24 +3366,29 @@ mod tests {
         );
     }
 
-    /// A folder Fresh trusted by itself (no project files) is trusted but
-    /// not chosen; `workspace.trust` records it as the person's choice, and
-    /// `workspace.hello` says which, as the web client's plugins ask.
+    /// A folder nobody has decided about opens Restricted and not chosen,
+    /// however plain it is; `workspace.trust` records the person's choice,
+    /// and `workspace.hello` says which, as the web client's plugins ask.
     #[test]
-    fn trusting_a_folder_fresh_trusted_by_itself_makes_it_chosen() {
-        let (_dir, orch, s) = app(false);
+    fn an_undecided_folder_is_untrusted_until_a_person_trusts_it() {
+        let (_dir, orch, s) = app(true);
+        // As a workspace with no recorded decision stands.
         s.trust()
-            .set_level_automatic(crate::services::workspace_trust::TrustLevel::Trusted);
+            .set_level_transient(crate::services::workspace_trust::TrustLevel::Restricted);
         let hello = s.hello();
         assert_eq!(
             (hello["trusted"].clone(), hello["trust_level"].clone()),
-            (json!(true), json!("trusted"))
+            (json!(false), json!("restricted"))
         );
         assert_eq!(hello["trust_chosen"], false);
 
         let (c, _rx) = client(&orch);
         orch.ask(&c, "workspace.trust", &json!({})).unwrap();
-        assert_eq!(s.hello()["trust_chosen"], true);
+        let hello = s.hello();
+        assert_eq!(
+            (hello["trusted"].clone(), hello["trust_chosen"].clone()),
+            (json!(true), json!(true))
+        );
     }
 
     #[test]

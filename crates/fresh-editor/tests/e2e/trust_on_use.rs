@@ -1,0 +1,183 @@
+//! Workspace Trust is asked for when something needs it, not when a folder
+//! opens.
+//!
+//! What a folder holds when it opens says nothing about what it holds after
+//! the next `git pull`, so no folder is trusted, or asked about, for what it
+//! looks like. An undecided folder is Restricted; the first time something is
+//! refused for want of a decision (git in a repository, a language server, a
+//! program inside the project), the prompt asks, naming what wanted to run.
+//! "Cancel" puts the question off for the session.
+
+use crate::common::harness::EditorTestHarness;
+use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::services::workspace_trust::{TrustLevel, TrustStore};
+
+const WIDTH: u16 = 120;
+const HEIGHT: u16 = 40;
+
+/// The harness's project as a git repository with project files that nobody
+/// has decided about: a real per-project trust store, nothing recorded.
+fn undecided_repository() -> EditorTestHarness {
+    let mut harness = EditorTestHarness::with_temp_project(WIDTH, HEIGHT).unwrap();
+    let dir = harness.editor().working_dir().to_path_buf();
+    std::fs::create_dir(dir.join(".git")).unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    let store_path = harness.editor().dir_context().project_state_dir(&dir);
+    harness
+        .editor()
+        .authority()
+        .workspace_trust
+        .set_store(Some(TrustStore::for_project_dir(&store_path)));
+    harness.editor_mut().anchor_workspace_trust();
+    harness.render().unwrap();
+    harness
+}
+
+/// Run `git status` the way every git feature does: through the window's
+/// process spawner, which Workspace Trust gates. Whether git ran.
+fn run_git(harness: &EditorTestHarness) -> bool {
+    let spawner = harness.editor().authority().process_spawner.clone();
+    let cwd = harness
+        .editor()
+        .working_dir()
+        .to_string_lossy()
+        .into_owned();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(spawner.spawn("git".into(), vec!["status".into()], Some(cwd)))
+        .is_ok()
+}
+
+#[test]
+fn opening_a_folder_with_project_files_asks_nothing() {
+    let mut harness = undecided_repository();
+    for _ in 0..5 {
+        harness.render().unwrap();
+    }
+    let screen = harness.screen_to_string();
+    assert!(
+        !screen.contains("SECURITY WARNING"),
+        "nothing needed trust yet.\nScreen:\n{screen}"
+    );
+    assert_eq!(
+        harness.editor().authority().workspace_trust.level(),
+        TrustLevel::Restricted
+    );
+}
+
+#[test]
+fn git_in_an_undecided_repository_asks_naming_git() {
+    let mut harness = undecided_repository();
+    assert!(!run_git(&harness), "git waits for trust in a repository");
+
+    harness
+        .wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
+        .expect("a refusal for want of a decision asks");
+    let screen = harness.screen_to_string();
+    assert!(
+        screen.contains("Wants to run: git"),
+        "the prompt names what wanted to run.\nScreen:\n{screen}"
+    );
+    assert!(screen.contains("Cancel"), "Screen:\n{screen}");
+    assert!(
+        !screen.contains("Quit"),
+        "putting the question off never quits the editor.\nScreen:\n{screen}"
+    );
+}
+
+#[test]
+fn cancel_puts_the_question_off_for_the_session() {
+    let mut harness = undecided_repository();
+    assert!(!run_git(&harness));
+    harness
+        .wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
+        .unwrap();
+
+    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| {
+            h.get_status_bar()
+                .contains("Folder not trusted for now: git stays off")
+        })
+        .expect("cancelling says what stays off");
+    assert!(!harness.screen_to_string().contains("SECURITY WARNING"));
+    let trust = &harness.editor().authority().workspace_trust;
+    assert!(!trust.is_chosen(), "the folder stays undecided");
+
+    // Refused again, not asked again.
+    assert!(!run_git(&harness));
+    for _ in 0..5 {
+        harness.render().unwrap();
+    }
+    let screen = harness.screen_to_string();
+    assert!(
+        !screen.contains("SECURITY WARNING"),
+        "put off for the session.\nScreen:\n{screen}"
+    );
+}
+
+#[test]
+fn trusting_the_folder_from_the_prompt_lets_git_run() {
+    let mut harness = undecided_repository();
+    assert!(!run_git(&harness));
+    harness
+        .wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
+        .unwrap();
+
+    harness
+        .send_key(KeyCode::Char('t'), KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| !h.screen_to_string().contains("SECURITY WARNING"))
+        .unwrap();
+    let trust = &harness.editor().authority().workspace_trust;
+    assert_eq!(trust.level(), TrustLevel::Trusted);
+    assert!(trust.is_chosen());
+    // It runs (and reports the empty `.git` as no repository: what matters
+    // is that it was started).
+    assert!(run_git(&harness), "git runs once the folder is trusted");
+}
+
+#[test]
+fn git_outside_a_repository_runs_and_asks_nothing() {
+    let mut harness = EditorTestHarness::with_temp_project(WIDTH, HEIGHT).unwrap();
+    let dir = harness.editor().working_dir().to_path_buf();
+    // Not a repository, here or above (a temp dir).
+    if dir.ancestors().any(|d| d.join(".git").exists()) {
+        eprintln!("the temp dir is inside a git repository: skipped");
+        return;
+    }
+    let store_path = harness.editor().dir_context().project_state_dir(&dir);
+    harness
+        .editor()
+        .authority()
+        .workspace_trust
+        .set_store(Some(TrustStore::for_project_dir(&store_path)));
+    let spawner = harness.editor().authority().process_spawner.clone();
+    let ran = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(spawner.spawn(
+            "git".into(),
+            vec!["--version".into()],
+            Some(dir.to_string_lossy().into_owned()),
+        ));
+    if ran
+        .as_ref()
+        .is_err_and(|e| !e.to_string().contains("trust"))
+    {
+        eprintln!("git is not available: skipped");
+        return;
+    }
+    assert!(ran.is_ok(), "{ran:?}");
+    for _ in 0..5 {
+        harness.render().unwrap();
+    }
+    assert!(!harness.screen_to_string().contains("SECURITY WARNING"));
+}
