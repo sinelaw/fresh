@@ -44,6 +44,7 @@ pub mod devcontainer_usability_repros;
 pub mod diagnostics_panel_bugs;
 pub mod diagnostics_panel_jump;
 pub mod diff_cursor;
+pub mod diff_nav;
 pub mod env_manager;
 pub mod file_explorer_slots;
 pub mod find_file;
