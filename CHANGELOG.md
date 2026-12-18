@@ -9,20 +9,21 @@ For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
 ### Features
 
 * **Right-to-left text (Hebrew, Arabic)** - mixed-direction lines are reordered and Arabic letters joined, in buffers and the integrated terminal; a right-to-left locale mirrors the UI; document direction can be set per file from View > Bidirectional Text. New Hebrew and Arabic UI translations. See [Right-to-Left Text](https://getfresh.dev/docs/features/right-to-left) (#3997, #4003, #4006)
-* **Compose mode for Typst documents** (#3976, #3977)
-* **Markdown code blocks drawn as pictures** - built-in TeX, TikZ and Typst renderers, LilyPond and ABC scores that highlight the note under the cursor, falling back to text when a terminal can't show images; a corner popup names missing programs and links to their install pages; Up/Down step into a picture block's source (#3964, #3972, #3973, #3990, #3998, #4008, #4012)
+* **Markdown and Typst compose: code blocks drawn as pictures** (#3964, #3972, #3973, #3990, #4012, #4016)
+  * Compose mode now opens Typst documents too (#3976, #3977)
+  * Built-in TeX, TikZ and Typst renderers, and LilyPond and ABC scores that highlight the note under the cursor; text is shown where a terminal can't draw images
+  * Pictures can be turned off by a setting, or per document with **Markdown: Toggle Pictures**
+  * A corner popup names missing programs, with install help that suggests a command for your platform (#3998, #4008, #4015)
+  * Code-block tools only run in a trusted folder (#3984)
 * **Export to HTML or PDF (experimental)** - File → Export writes a Markdown document, source code or a terminal's scrollback as an HTML page or PDF, with diagrams and formulas drawn, several page styles and a live preview; PDFs are typeset by Fresh itself. See [Exporting](https://getfresh.dev/docs/features/markdown#exporting) (#4019)
-* **Markdown pictures can be turned off**, by a setting or per document with Markdown: Toggle Pictures (#4016)
-* **Renderer install help suggests an install command** for this platform, typed into a local terminal for you to run (#4015)
-* **Plugin API additions** - an image widget, scrolling columns, binary file read/write, text typesetting, and `editor.getRenderedRows()` (#3969, #4019)
-* **Lean 4 support** - syntax highlighting, the `lake serve` language server, and proof checks for Lean code blocks in Markdown (#3982, #3984)
-* **Markdown code-block tools only run in a trusted folder** (#3984)
+* **Lean 4 support** - syntax highlighting, the `lake serve` language server, and proof checks for Lean code blocks in compose mode (#3982, #3984)
 * **Themes can auto-hide scrollbars and split dividers**, turn off the `~` past end of file, and extend the gutter to the bottom of the pane (#3975)
 * **Pane maximize and close buttons are spaced apart and themeable** (#3929, reported by @hossamdash; #3992)
 * **Settings: a Reset button on each changed setting** replaces the footer's Reset (#3978)
 * **Ctrl+Right-Click is a rebindable mouse binding**, so plugins' `mouse_click` hooks receive it when it's unbound (#3932, reported by @milanpanic2; #3994)
 * **`--locale` is remembered** for later starts (#4006)
 * **More plugins translated** - dashboard, flash, k8s-workspace, rust-lsp and workboard (#3997)
+* **Plugin API additions** - an image widget, scrolling columns, binary file read/write, text typesetting, and `editor.getRenderedRows()` (#3969, #4019)
 
 ### Bug Fixes
 
