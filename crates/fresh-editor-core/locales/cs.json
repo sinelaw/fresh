@@ -513,6 +513,7 @@
   "clipboard.pasted": "Vloženo",
   "clipboard.pasting": "Vkládání…",
   "clipboard.yanked": "Vytaženo %{count} znaků",
+  "popup.link_not_opened": "%{url} se neotevře: z vyskakovacího okna se otevírají jen webové odkazy (http, https) a mailto",
   "cmd.add_cursor_above": "Přidat kurzor výše",
   "cmd.add_cursor_above_desc": "Přidat kurzor na řádek výše",
   "cmd.add_cursor_below": "Přidat kurzor níže",

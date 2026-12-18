@@ -491,6 +491,7 @@
   "clipboard.pasted": "הודבק",
   "clipboard.pasting": "הדבקה…",
   "clipboard.yanked": "הועתקו %{count} תווים",
+  "popup.link_not_opened": "%{url} לא נפתח: מחלון קופץ נפתחים רק קישורי אינטרנט (http, https) וקישורי mailto",
   "calibration.abort": "ביטול",
   "calibration.aborted": "הכיול בוטל",
   "calibration.group": "קבוצה",

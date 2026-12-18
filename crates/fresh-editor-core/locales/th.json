@@ -513,6 +513,7 @@
   "clipboard.pasted": "วางแล้ว",
   "clipboard.pasting": "กำลังวาง…",
   "clipboard.yanked": "ดึงแล้ว %{count} ตัวอักษร",
+  "popup.link_not_opened": "ไม่เปิด %{url}: จากป๊อปอัปจะเปิดได้เฉพาะลิงก์เว็บ (http, https) และ mailto",
   "cmd.add_cursor_above": "เพิ่มเคอร์เซอร์ด้านบน",
   "cmd.add_cursor_above_desc": "เพิ่มเคอร์เซอร์ในบรรทัดด้านบน",
   "cmd.add_cursor_below": "เพิ่มเคอร์เซอร์ด้านล่าง",
