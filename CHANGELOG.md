@@ -1,6 +1,6 @@
 # Release Notes
 
-## 0.5.12
+## 0.5.13
 
 For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
 
