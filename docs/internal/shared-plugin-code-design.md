@@ -1,7 +1,8 @@
 # Sharing code between the terminal editor and the web client
 
-Status: design, proof of concept and stage 1 (branch `claude/shared-plugin-js`,
-PR #4027). Stage 1's results are in §7.
+Status: design, proof of concept, stages 1 and 2, and the stage-4 spike
+(branch `claude/shared-plugin-js`, PR #4027). Results: §7 (stage 1), §8
+(stage 2), §9 (stage 3: a decision to make), §10 (stage 4 spike).
 Nothing here is a mass conversion. The proof of concept converts one
 plugin and adds a header generator; everything else is a proposal.
 
@@ -438,9 +439,9 @@ TS anyway.
 |---|---|---|---|
 | 0 (this branch) | Generator, `diff_nav.js`, `.js` built-ins load, `check-js.sh` | – | done |
 | 1 (done, §7) | Full `fresh.d.js` + CI freshness check and `check-js.sh` (in the `wire-types` job); the undeclared types in `ts_export.rs`; the web typecheck reads the generated header; still open: "missing" in `unknown` results (`getViewState`: `unknown \| undefined`), and moving the translator to a shared module | 9 hand-kept API types in `web-client/types/fresh.d.js`, and the drift they hid | S |
-| 2 | Type `editorFor()` against the generated `EditorAPI` subset; generate the subset list from it | drift in signatures; the ~132-method gap becomes a visible, checked list | M |
+| 2 (done, §8) | Type `editorFor()` against the generated `EditorAPI` subset, listed in `web-client/types/editor_api.members` | drift in signatures; the ~132-method gap becomes a visible, checked list | M |
 | 3 | Async file API on both hosts; deprecate the sync forms | `plugin_sources.test.mjs`'s regex, and the divergence | M |
-| 4 | Spike: `fresh-editor-core` widgets in WASM (size, ABI, what in `render.rs` is terminal-only); then port, kind by kind, behind the same `WSpec` | `widget_runtime.js`; the refused kinds, so Export mounts in the browser | L |
+| 4 (spike done, §10) | Spike: `fresh-editor-core` widgets in WASM (size, ABI, what in `render.rs` is terminal-only); then port, kind by kind, behind the same `WSpec` | `widget_runtime.js`; the refused kinds, so Export mounts in the browser | L |
 | 5 | inty: thenables (`ProcessHandle`), proven cross-module types; the generator handles namespaces | the remaining 11 untranslated members | M (inty) |
 | 6 | Optional: convert single-file built-ins when they are touched; `ts2inty` if more than a handful | per-plugin TS compile for built-ins | per plugin |
 
@@ -522,4 +523,149 @@ What it showed:
 5. **Cost.** The header is about 1,300 lines; regenerating it takes the
    `ts` build CI already makes, plus installing inty there (about a
    minute; cached by rust-cache afterwards).
+
+## 8. Stage 2: the web client's API object is checked
+
+`editorFor`'s object (`web-client/app/js/editor_plugins.js`) is annotated
+`WebEditorAPI`. `generate_plugin_api_inty --host-subset` writes that type
+into `web-client/types/editor_api.d.js` from `fresh.d.ts` and
+`web-client/types/editor_api.members`, a list of the members the client
+implements. inty's records are closed, so the list and the object must
+match exactly: a member missing from either side is an error, and so is a
+signature that drifted. The CI job that regenerates the header also
+regenerates this file and runs the web typecheck, so an API change the
+client doesn't follow fails there.
+
+**The host view.** A member is written as a host receives it. What a
+plugin passes that is more than a primitive (a record, a list of records,
+a function) is the client's opaque `PluginValue`, which it reads
+defensively (`viewOf`), because plugin code is not trusted to follow its
+types. What the client gives back is exactly the API's type. Without this
+rule, about a fifth of the members fail only because the client reads its
+inputs defensively, which is a deliberate choice and not drift.
+
+**Results**, for 268 members:
+
+| | Members | |
+|---|---|---|
+| Checked, host view | 207 | |
+| Checked, the API's own types (`exact`) | 13 | the client takes these as typed |
+| By hand, with a reason | 30 | ten async file calls (stage 3); seven `defineConfig*` that answer the setting untyped; members the header leaves out (`runOnTarget`, `spawn*`, `openMachine`, `getConfig`); real divergences (below) |
+| `unchecked`, with the first error | 18 | mostly members that pass a plugin's value straight on (`addOverlay`, `createVirtualBuffer*`, `setPanelContent`), where host view and exact both fail |
+
+**Drift and bugs it surfaced**, beyond stage 1's:
+
+- `authorityPath`/`localPath` answer the bare path on the web, not the
+  API's tagged `{kind, value}`. A plugin that reads `.value` would break
+  in the browser.
+- `off` answers a boolean on the web and nothing in the editor.
+  `spawnHostProcess` takes no `stderrTo` on the web.
+- `getBufferSavedDiff` answered `Number[][]`; it now answers the API's
+  pairs (fixed).
+- `createTerminal()` with no options would throw on the web: it reads
+  `opts.windowId` unguarded, while the API makes `opts` optional. It is
+  `unchecked`, because inty rejects the fix (below).
+
+**inty limitations met here** (worth reporting upstream with the
+reproductions):
+
+- `{}` is not accepted as a record whose fields are all optional (`/**
+  const o: {a?: Number} */ const o = {}` fails with a misleading
+  "function that may be called without this argument").
+- An arrow parameter can't be made optional, by a default value or
+  otherwise, to match an API's `opts?`.
+- Union fields don't widen through a generic callback (stage 1) or an
+  untyped RPC answer: `(await rpcIn(...)).text` unifies with the
+  `catch` branch's `null` and becomes `Null`. Binding the value with an
+  annotation first fixes it.
+
+**How the list was made.** A script ran inty, found the member at the
+first error, and moved it from host view to `exact` to `unchecked`, about
+70 runs at 2.5 s each. The cases a mode couldn't fix were fixed by hand,
+either in the client code or with a reasoned line. A member's line should
+only ever move toward checked: from `unchecked` or by-hand to host view or
+`exact`, as the client's code is fixed.
+
+## 9. Stage 3: async file calls — a decision to make
+
+The terminal's `readFile`, `fileExists`, `readDir`, `writeFile`,
+`createDir`, `replaceFile`, `fileStat` and `getEnv` (and the base64 pair)
+are synchronous. The web's are async, because the files are the
+server's. The built-in plugins await them (`plugin_sources.test.mjs`
+enforces it), which is harmless in the terminal. Stage 2 records the
+divergence as ten by-hand lines.
+
+Closing it changes the public plugin API, so it is a decision for the
+maintainer, not a refactor:
+
+- **(a) Make the existing calls return promises in the terminal too.**
+  This is the cleanest end state, and the built-ins need no change. But
+  every user plugin that uses a result without `await`
+  (`editor.readFile(p).split(...)`) breaks, and `fresh.d.ts` would tell
+  their tsc so.
+- **(b) Add async variants and deprecate the sync ones.** There is no
+  `…Async` naming in the API today, so this needs a name scheme
+  (`readFileAsync`, or a `files` namespace). The built-ins move to it,
+  user plugins keep working, and the sync forms go later.
+- **(c) Keep both as they are.** The by-hand lines and the regex test
+  stay, and the divergence stays visible and checked.
+
+Recommendation: (b), with the by-hand lines then becoming plain members
+and the regex test going away. Not started, pending that decision.
+
+## 10. Stage 4 spike: the widget runtime in WebAssembly
+
+The question: can `fresh-editor-core`'s widgets (16k lines, all 23
+kinds) be built for `wasm32-unknown-unknown` and loaded by the web client,
+as `fresh-highlight-wasm` is?
+
+Findings:
+
+1. **A browser build was planned before, but it has decayed.**
+   `fresh-editor-core` and `fresh-editor` both have a `wasm` feature
+   ("crossterm event types are pure Rust data structures"). Neither
+   builds now: `cargo check -p fresh-editor-core --no-default-features
+   --features wasm --target wasm32-unknown-unknown` fails in crossterm.
+   Nothing in CI builds it.
+2. **crossterm 0.29 does not compile for `wasm32-unknown-unknown`** at
+   all: not with default features, not with none, not with only
+   `events` (tried in a scratch crate). Its terminal and cursor modules
+   have no wasm `sys`.
+3. **The widgets' dependence on crossterm is small.** There are 14
+   references in 10 kind files, all `KeyCode`/`KeyModifiers`/`KeyEvent`,
+   plus `keys/mod.rs` (the core `Key` type wraps crossterm's `KeyCode`
+   and `KeyModifiers`).
+4. **Rendering is already portable.** The widgets draw through ratatui's
+   core (`ratatui::style`, buffers), with no terminal backend, which
+   builds for wasm.
+5. **Other blockers** are modules the widgets reach that are gated on
+   `runtime`: `counters`, `markdown`, `primitives::{text_key,
+   visual_layout, grammar}` and `recovery_types`. The
+   `--no-default-features` build also fails natively (it needs `libc`
+   too), so that configuration is unmaintained.
+
+The path, in order:
+
+- **(i) A key-types shim** in `fresh-editor-core::keys`: crossterm's
+  `KeyCode`/`KeyModifiers`/`KeyEvent` re-exported on native targets, and
+  the same enums and bitflags defined on `wasm32`. Native code is
+  unchanged.
+- **(ii) Re-gate** the modules above on `any(runtime, wasm)` where they
+  are pure, and add `cargo check --target wasm32-unknown-unknown -p
+  fresh-editor-core --no-default-features --features wasm` to CI so it
+  stays building.
+- **(iii) Export a widget surface** from a `fresh-widgets-wasm` crate:
+  `mount(spec)`, `key(event)`, `mouse(event)`, `layout(width) → cells`,
+  `take_events()`. Use the same JSON spec the plugins send, and the
+  cell output the stage-4a server-laid-out panels already draw.
+  `wasm.js`'s raw u32 ABI becomes JSON in and out for this module.
+- **(iv) Measure** the module's size against `fresh_highlight_wasm.wasm`
+  before switching any kind over. Then move the refused kinds first
+  (`number`, `dualList`, `popup`; these let Export mount) and retire
+  `widget_runtime.js` kind by kind.
+
+Estimate: (i)–(ii) are a few hundred lines of mechanical change, all in
+`fresh-editor-core`; (iii) is the real work. None of it was started
+here: it changes the editor core, and it should go in its own PR after
+this one.
 
