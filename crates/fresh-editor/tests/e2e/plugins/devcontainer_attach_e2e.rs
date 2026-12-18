@@ -18,6 +18,7 @@
 
 #![cfg(feature = "plugins")]
 
+use crate::common::git_test_helper::GitTestRepo;
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::model::filesystem::Canonical;
@@ -231,6 +232,108 @@ fn attach_via_fake_devcontainer_lands_container_authority() {
 /// stays out of the way; the actual TempDir cleanup is owned by the
 /// caller's `_workspace_temp`.
 fn drop_workspace_temp(_workspace: &Path) {}
+
+fn attach_and_open_note(
+    workspace: &Path,
+    remote: &Path,
+    note: &Path,
+    strict_cwd: bool,
+) -> anyhow::Result<EditorTestHarness> {
+    let mut harness = EditorTestHarness::create(
+        160,
+        40,
+        HarnessOptions::new()
+            .with_working_dir(workspace.canonical()?)
+            .with_fake_devcontainer(),
+    )?;
+    let env = harness.fake_devcontainer_env();
+    env.set_env("FAKE_DC_CONTAINER_ID", "abcdef123456");
+    env.set_env("FAKE_DC_REMOTE_WORKSPACE", remote);
+    if strict_cwd {
+        env.set_env("FAKE_DC_STRICT_CWD", "1");
+    }
+
+    harness.run_palette_command("Dev Container: Attach")?;
+    harness.wait_until(|h| h.get_status_bar().contains("Container:abcdef123456"))?;
+
+    // Attach leaves the build log active. Resolve the repo from a project file.
+    harness.send_key(KeyCode::Char('o'), KeyModifiers::CONTROL)?;
+    harness.wait_for_prompt()?;
+    harness.type_text(&note.to_string_lossy())?;
+    harness.send_key(KeyCode::Enter, KeyModifiers::NONE)?;
+    harness.wait_until(|h| h.screen_to_string().contains("edited text"))?;
+    Ok(harness)
+}
+
+/// Git runs inside the container, where the project is mounted at /workspace.
+/// Review the change from the index to the working tree after attaching.
+#[test]
+fn review_diff_with_different_host_and_container_paths() -> anyhow::Result<()> {
+    fresh::i18n::set_locale("en");
+    let repo = GitTestRepo::new();
+    repo.create_file(".git/info/exclude", "/plugins/\n/.devcontainer/\n");
+    repo.create_file(
+        ".devcontainer/devcontainer.json",
+        r#"{ "image": "ubuntu:24.04", "workspaceFolder": "/workspace" }"#,
+    );
+    let plugins = repo.path.join("plugins");
+    copy_plugin_lib(&plugins);
+    copy_plugin(&plugins, "devcontainer");
+    copy_plugin(&plugins, "audit_mode");
+
+    let note = repo.create_file("src/note.txt", "indexed text\n");
+    repo.stage_file("src/note.txt");
+    repo.modify_file("src/note.txt", "edited text\n");
+
+    let mut harness = attach_and_open_note(&repo.path, Path::new("/workspace"), &note, true)?;
+    harness.run_palette_command("Review Diff")?;
+    // The toolbar appears before the diff stream has finished loading.
+    harness.wait_until(|h| {
+        let screen = h.screen_to_string();
+        screen.contains("next hunk") && !screen.contains("Generating Review")
+    })?;
+    let screen = harness.screen_to_string();
+    assert!(
+        screen.contains("-indexed text") && screen.contains("+edited text"),
+        "Review Diff should show the unstaged change inside /workspace.\n{screen}"
+    );
+    Ok(())
+}
+
+/// Use a second real directory as the container's POSIX workspace. Git must
+/// reject a host file argument and return a root different from the editor's.
+#[cfg(unix)]
+#[test]
+fn git_decorations_with_different_host_and_container_paths() -> anyhow::Result<()> {
+    let (_host, workspace) = set_up_workspace();
+    for name in ["git_gutter", "live_diff", "git_explorer"] {
+        copy_plugin(&workspace.join("plugins"), name);
+    }
+    let remote = GitTestRepo::new();
+    remote.create_file("note.txt", "ORIGINAL CONTENT FROM HEAD\n");
+    remote.stage_file("note.txt");
+    remote.git_commit("Initial note");
+    remote.modify_file("note.txt", "edited text\n");
+    let note = workspace.join("note.txt");
+    fs::copy(remote.path.join("note.txt"), &note)?;
+
+    let mut harness = attach_and_open_note(&workspace, &remote.path.canonical()?, &note, false)?;
+    harness.wait_until(|h| {
+        h.screen_to_string()
+            .lines()
+            .any(|line| line.starts_with('│') && line.contains("edited text"))
+    })?;
+    harness.run_palette_command("Live Diff: vs HEAD")?;
+    harness.wait_until(|h| h.screen_to_string().contains("ORIGINAL CONTENT FROM HEAD"))?;
+
+    harness.send_key(KeyCode::Char('e'), KeyModifiers::CONTROL)?;
+    harness.wait_until(|h| {
+        h.screen_to_string()
+            .lines()
+            .any(|line| line.contains("note.txt") && line.contains('M'))
+    })?;
+    Ok(())
+}
 
 /// `userEnvProbe` capture is plumbed through to the docker spawner,
 /// so subsequent `docker exec` invocations carry the captured env via

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::process::Command;
 
+use super::PathTranslation;
 use crate::services::process_hidden::HideWindow;
 use crate::services::remote::{
     resolve_program, HostGroup, LongRunningSpawner, ProcessSpawner, RawSpawnResult, SpawnError,
@@ -34,6 +35,7 @@ pub(crate) struct DockerExecSpawner {
     container_id: String,
     user: Option<String>,
     workspace: Option<String>,
+    path_translation: Option<PathTranslation>,
     base_env: Vec<(String, String)>,
     trust: Arc<WorkspaceTrust>,
 }
@@ -43,6 +45,7 @@ impl DockerExecSpawner {
         container_id: String,
         user: Option<String>,
         workspace: Option<String>,
+        path_translation: Option<PathTranslation>,
         base_env: Vec<(String, String)>,
         trust: Arc<WorkspaceTrust>,
     ) -> Self {
@@ -50,6 +53,7 @@ impl DockerExecSpawner {
             container_id,
             user,
             workspace,
+            path_translation,
             base_env,
             trust,
         }
@@ -69,6 +73,7 @@ impl DockerExecSpawner {
             container_id,
             user,
             workspace,
+            None,
             Vec::new(),
             Arc::new(WorkspaceTrust::permissive()),
         )
@@ -105,7 +110,13 @@ impl DockerExecSpawner {
             docker_args.push("-u".into());
             docker_args.push(user.clone());
         }
-        let chosen_cwd: Option<String> = cwd
+        // Editor buffers supply host directories. The default workspace
+        // already names a directory inside the container.
+        let translated_cwd =
+            cwd.and_then(|path| self.path_translation.as_ref()?.host_to_remote(path));
+        let chosen_cwd = translated_cwd
+            .as_deref()
+            .or(cwd)
             .map(|p| p.to_string_lossy().into_owned())
             .or_else(|| self.workspace.clone());
         if let Some(dir) = chosen_cwd {
@@ -293,7 +304,14 @@ impl DockerLongRunningSpawner {
         trust: Arc<WorkspaceTrust>,
     ) -> Self {
         Self {
-            inner: DockerExecSpawner::with_env(container_id, user, workspace, base_env, trust),
+            inner: DockerExecSpawner::with_env(
+                container_id,
+                user,
+                workspace,
+                None,
+                base_env,
+                trust,
+            ),
         }
     }
 
@@ -455,6 +473,35 @@ mod tests {
     }
 
     #[test]
+    fn build_exec_args_translates_only_host_workspace_cwds() {
+        use fresh_editor_core::model::host_path::PathStyle;
+
+        // The default is already a container path. Translating it would yield /work/app/app.
+        let sp = DockerExecSpawner::with_env(
+            "abc".into(),
+            None,
+            Some("/work/app".into()),
+            Some(PathTranslation {
+                host_root: "/work".into(),
+                host_style: PathStyle::Posix,
+                remote_root: "/work/app".into(),
+                remote_style: PathStyle::Posix,
+            }),
+            Vec::new(),
+            Arc::new(WorkspaceTrust::permissive()),
+        );
+        for (cwd, expected) in [
+            (Some("/work"), "/work/app"),
+            (Some("/work/src/lib"), "/work/app/src/lib"),
+            (Some("/work-other/src"), "/work-other/src"),
+            (None, "/work/app"),
+        ] {
+            let args = sp.build_exec_args("pwd", &[], cwd.map(Path::new), false, &[]);
+            assert_eq!(&args[1..3], &["-w", expected], "cwd = {cwd:?}");
+        }
+    }
+
+    #[test]
     fn build_exec_args_base_env_lands_before_container_id() {
         // `userEnvProbe`-captured PATH (and any other env the plugin
         // hands the spawner constructor) must reach the in-container
@@ -462,6 +509,7 @@ mod tests {
         // id; anything after is treated as the command/args.
         let sp = DockerExecSpawner::with_env(
             "abc".into(),
+            None,
             None,
             None,
             vec![
@@ -503,6 +551,7 @@ mod tests {
         // last-flag-wins semantics.
         let sp = DockerExecSpawner::with_env(
             "abc".into(),
+            None,
             None,
             None,
             vec![("PATH".into(), "/base".into())],
