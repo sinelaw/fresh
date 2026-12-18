@@ -2423,11 +2423,17 @@ mod tests {
         };
 
         manager.set_language_config("python".to_string(), server(false));
-        assert_eq!(manager.try_spawn("python", None), LspSpawnResult::NotAutoStart);
+        assert_eq!(
+            manager.try_spawn("python", None),
+            LspSpawnResult::NotAutoStart
+        );
         assert!(trust.take_requests().is_empty());
 
         manager.set_language_config("rust".to_string(), server(true));
-        assert_eq!(manager.try_spawn("rust", None), LspSpawnResult::NotAutoStart);
+        assert_eq!(
+            manager.try_spawn("rust", None),
+            LspSpawnResult::NotAutoStart
+        );
         assert_eq!(trust.take_requests(), ["rust-analyzer"]);
     }
 
