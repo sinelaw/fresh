@@ -190,7 +190,9 @@ export function cellSgr(cell) {
 
 // Rows of cells as lines of text, plain and in their colours: a row a wrap
 // continues joined to the one before, the blank end of each line left off.
-/** function screenText(rows: {wrapped: Boolean, cells: {text: String, sgr: String}[]}[]) => {lines: String[], styled: String[]} */
+/** function screenText(
+ *   rows: {wrapped: Boolean, cells: {text: String, sgr: String}[]}[],
+ * ) => {lines: String[], styled: String[]} */
 export function screenText(rows) {
   /** const lines: {text: String, sgr: String}[][] */
   const lines = [];
