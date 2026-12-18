@@ -24,7 +24,9 @@ jobs:
       publishing: ${{ steps.version.outputs.publishing }}
       is_prerelease: ${{ steps.version.outputs.is_prerelease }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
       - name: Extract version info
         id: version
         run: |
@@ -67,12 +69,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install Nix
-        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31
+        uses: cachix/install-nix-action@v31.11.1
         with:
           nix_path: nixpkgs=channel:nixos-unstable
 
@@ -119,13 +122,15 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       # rust-toolchain.toml overrides the targets parameter above, so we need to explicitly add it
@@ -253,7 +258,7 @@ jobs:
           Set-Content -Path "$ARCHIVE_NAME.zip.sha256" -Encoding ascii -NoNewline -Value "$hash  $ARCHIVE_NAME.zip`n"
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v6.0.0
         with:
           name: artifacts-${{ matrix.target }}
           path: |
@@ -265,28 +270,24 @@ jobs:
     needs: plan
     if: ${{ needs.plan.outputs.publishing == 'true' }}
     uses: ./.github/workflows/freebsd-builds.yml
-    secrets: inherit
 
   # Build musl static binaries (with plugins)
   build-musl:
     needs: plan
     if: ${{ needs.plan.outputs.publishing == 'true' }}
     uses: ./.github/workflows/musl-builds.yml
-    secrets: inherit
 
   # Build the minimal-size static binary (min-size profile, trimmed features)
   build-min-size:
     needs: plan
     if: ${{ needs.plan.outputs.publishing == 'true' }}
     uses: ./.github/workflows/min-size-build.yml
-    secrets: inherit
 
   # Build Linux packages (.deb, .rpm) - builds from source, can run in parallel
   build-linux-packages:
     needs: [plan]
     if: ${{ needs.plan.outputs.publishing == 'true' }}
     uses: ./.github/workflows/linux-packages.yml
-    secrets: inherit
 
   # The Debian-archive build (debian/): built on debian:testing from
   # Debian's own crates, QuickJS and esbuild, so it installs on Debian
@@ -307,7 +308,6 @@ jobs:
     uses: ./.github/workflows/flatpak-build.yml
     with:
       version: ${{ needs.plan.outputs.version }}
-    secrets: inherit
 
   # Build GUI variants (native window)
   build-gui:
@@ -316,7 +316,6 @@ jobs:
     uses: ./.github/workflows/gui-builds.yml
     with:
       version: ${{ needs.plan.outputs.version }}
-    secrets: inherit
 
   # Build AppImage
   build-appimage:
@@ -325,7 +324,6 @@ jobs:
     uses: ./.github/workflows/appimage-build.yml
     with:
       version: ${{ needs.plan.outputs.version }}
-    secrets: inherit
 
   # Build npm package
   build-npm-package:
@@ -335,15 +333,17 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v6.5.0
         with:
           node-version: '24.x'
 
       - name: Download all build artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v7.0.0
         with:
           pattern: artifacts-*
           path: artifacts/
@@ -371,7 +371,7 @@ jobs:
           cd ..
 
       - name: Upload npm package artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v6.0.0
         with:
           name: artifacts-npm-package
           path: fresh-editor-npm-package.tar.gz
@@ -384,10 +384,12 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Download artifacts for checksums
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v7.0.0
         with:
           pattern: artifacts-*
           path: artifacts/
@@ -510,7 +512,7 @@ jobs:
           cat fresh-gui.rb
 
       - name: Upload Homebrew formula and cask
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v6.0.0
         with:
           name: artifacts-homebrew-formula
           path: |
@@ -550,10 +552,12 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       TAG: ${{ needs.plan.outputs.tag }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v7.0.0
         with:
           pattern: artifacts-*
           path: artifacts/
@@ -687,7 +691,7 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
 
@@ -703,7 +707,7 @@ jobs:
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.plan.outputs.publishing == 'true' }}
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
 
@@ -725,7 +729,7 @@ jobs:
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.plan.outputs.publishing == 'true' }}
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
 
@@ -757,7 +761,9 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ needs.plan.outputs.tag }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Mark it the latest release
         run: |
@@ -802,7 +808,9 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Say on the release that it failed validation
         run: python3 scripts/validation-notice.py add "$TAG" "$RUN_URL"
@@ -817,12 +825,12 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - name: Download Homebrew formula
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v7.0.0
         with:
           name: artifacts-homebrew-formula
           path: formula/
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
         with:
           repository: sinelaw/homebrew-fresh
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -887,14 +895,18 @@ jobs:
     uses: ./.github/workflows/aur-publish.yml
     with:
       version: ${{ needs.plan.outputs.version }}
-    secrets: inherit
+    secrets:
+      AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+      AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
 
   # Publish to crates.io
   publish-cargo:
     needs: [plan, promote]
     if: ${{ !cancelled() && needs.promote.result == 'success' && needs.plan.outputs.publishing == 'true' }}
     uses: ./.github/workflows/cargo-publish.yml
-    secrets: inherit
+    secrets:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   # Publish to winget-pkgs
   publish-winget:
@@ -903,4 +915,5 @@ jobs:
     uses: ./.github/workflows/winget-publish.yml
     with:
       version: ${{ needs.plan.outputs.version }}
-    secrets: inherit
+    secrets:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
