@@ -96,10 +96,150 @@ struct Api {
     failed: Vec<(String, String)>,
 }
 
-/// The declarations for `roots`: global functions by name (`getEditor`),
-/// `EditorAPI` members as `editor.NAME`, and every named type they reach.
-/// With no roots, everything that translates.
-pub fn declarations(dts: &str, roots: &[String]) -> Header {
+/// The plugin API as a host implements it: `type NAME = {…}` with one
+/// field per member `members` lists, for the web client's API object
+/// (`web-client/types/editor_api.members` → `editor_api.d.js`).
+///
+/// A member is written in the host's view of its API signature: what a
+/// plugin passes in that is more than a primitive (a record, a list of
+/// records, a function) is the host's opaque `PluginValue`, which the host
+/// reads defensively (`viewOf`), as plugin code is not trusted to follow
+/// its types; what the host gives back is exactly the API's type. A line
+/// `name: <inty type>  // why` gives a member's type by hand instead: a
+/// known divergence (or one the header leaves out), seen in review; a line
+/// `name exact` keeps the API's own parameter types, for a member whose
+/// host takes them as typed, and `name unchecked` leaves a member not
+/// checked yet (any types, the API's arity), its comment saying what
+/// failed.
+/// Blank lines and `//` lines are comments. Fails on a member the API does
+/// not have, so the list can't name what the editor doesn't offer.
+pub fn host_subset(dts: &str, name: &str, members: &str) -> Result<String, String> {
+    let api = prepared(dts);
+    let mut out = format!(
+        "// The plugin API as the web client implements it: generated from\n\
+         // plugins/lib/fresh.d.ts and types/editor_api.members by\n\
+         //   cargo run -p fresh-editor --features ts --bin generate_plugin_api_inty -- \\\n\
+         //     --host-subset crates/fresh-editor/web-client/types/editor_api.members\n\
+         // (src/services/plugins/inty_header.rs). Do not edit: change the list or\n\
+         // the API (CI checks it is current). What a plugin passes in that is more\n\
+         // than a primitive is a `PluginValue`; what the client gives back is\n\
+         // the API's type.\n\n/** type {name} = {{\n"
+    );
+    let mut errors = Vec::new();
+    for line in members.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        let line = line.split(" //").next().unwrap_or(line).trim();
+        let (member, by_hand) = match line.split_once(':') {
+            Some((m, ty)) => (m.trim(), Some(ty.trim().to_string())),
+            None => (line, None),
+        };
+        // `name exact`: the API's own parameter types, which this host
+        // takes as typed rather than as `PluginValue`.
+        let (member, exact) = match member.strip_suffix(" exact") {
+            Some(m) => (m.trim(), true),
+            None => (member, false),
+        };
+        // `name unchecked`: not checked yet (its comment says what failed):
+        // only its parameters' names are the API's, each of any type, as is
+        // its result.
+        let (member, unchecked) = match member.strip_suffix(" unchecked") {
+            Some(m) => (m.trim(), true),
+            None => (member, false),
+        };
+        if let (true, Some(m)) = (unchecked, api.editor.get(member)) {
+            if let Ty::Func(params, _) = &m.ty {
+                let names: Vec<String> = (0..params.len()).map(|i| format!("P{i}")).collect();
+                let ps: Vec<String> = params
+                    .iter()
+                    .zip(&names)
+                    // Required, so any implementation fits (inty holds one
+                    // that needs an argument to an optional one).
+                    .map(|((n, _, _), t)| format!("{n}: {t}"))
+                    .collect();
+                let mut gens = names.clone();
+                gens.push("R".into());
+                out.push_str(&format!(
+                    " *   {member}: <{}>({}) => R,\n",
+                    gens.join(", "),
+                    ps.join(", ")
+                ));
+                continue;
+            }
+        }
+        match (by_hand, api.editor.get(member)) {
+            (Some(ty), _) => out.push_str(&format!(" *   {member}: {ty},\n")),
+            (None, Some(m)) => {
+                let mark = if m.optional { "?" } else { "" };
+                let host = Member {
+                    generics: m.generics.clone(),
+                    ty: if exact {
+                        m.ty.clone()
+                    } else {
+                        host_view(&m.ty, &api.types)
+                    },
+                    optional: m.optional,
+                };
+                out.push_str(&format!(" *   {member}{mark}: {},\n", host.write()));
+            }
+            (None, None) => errors.push(format!(
+                "`{member}` is not in the plugin API's inty declarations: give its type by hand, with why"
+            )),
+        }
+    }
+    out.push_str(" * } */\n");
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// A member's signature as a host receives it (see [`host_subset`]).
+fn host_view(ty: &Ty, types: &BTreeMap<String, (Vec<String>, Ty)>) -> Ty {
+    match ty {
+        Ty::Func(params, result) => Ty::Func(
+            params
+                .iter()
+                .map(|(n, opt, t)| {
+                    let t = if is_structured(t, types, 0) {
+                        Ty::Named("PluginValue".into(), Vec::new())
+                    } else {
+                        t.clone()
+                    };
+                    (n.clone(), *opt, t)
+                })
+                .collect(),
+            result.clone(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Whether a value of `ty` is more than a primitive (or a list of them, or
+/// a union of them with `Null`/`Undefined`): a record, a map, a function.
+fn is_structured(ty: &Ty, types: &BTreeMap<String, (Vec<String>, Ty)>, depth: usize) -> bool {
+    if depth > 16 {
+        return true;
+    }
+    match ty {
+        Ty::Prim("Json") => true,
+        Ty::Prim(_) | Ty::Literal(_) => false,
+        Ty::Array(t) => is_structured(t, types, depth + 1),
+        Ty::Union(ms) => ms.iter().any(|m| is_structured(m, types, depth + 1)),
+        Ty::Named(n, _) => match types.get(n) {
+            Some((_, t)) => is_structured(t, types, depth + 1),
+            // A type parameter (`unknown` widened): anything is taken.
+            None => false,
+        },
+        Ty::Object(_) | Ty::Dict(_) | Ty::Tuple(_) | Ty::Func(..) => true,
+    }
+}
+
+/// `fresh.d.ts` read, overridden, and made what inty can say: what both
+/// the header and the host's view are written from.
+fn prepared(dts: &str) -> Api {
     let mut api = read(dts);
     // Only members the file declares (and could not be translated as is).
     for (name, ts) in OVERRIDES {
@@ -115,6 +255,14 @@ pub fn declarations(dts: &str, roots: &[String]) -> Header {
     expand_partial(&mut api);
     union_optionals_as_undefined(&mut api);
     drop_dangling(&mut api);
+    api
+}
+
+/// The declarations for `roots`: global functions by name (`getEditor`),
+/// `EditorAPI` members as `editor.NAME`, and every named type they reach.
+/// With no roots, everything that translates.
+pub fn declarations(dts: &str, roots: &[String]) -> Header {
+    let api = prepared(dts);
     let all = roots.is_empty();
     let wanted_global = |n: &str| all || roots.iter().any(|r| r == n);
     let wanted_member = |n: &str| all || roots.iter().any(|r| r == &format!("editor.{n}"));
@@ -817,5 +965,30 @@ interface EditorAPI {
             .filter(|(_, why)| brief(why).starts_with("translator error"))
             .collect();
         assert!(bugs.is_empty(), "{bugs:?}");
+    }
+
+    #[test]
+    fn a_host_implements_the_api_in_its_own_view() {
+        let members = "// a comment\n\
+                       getDiff\n\
+                       setStyle exact\n\
+                       getViewState unchecked  // not yet\n\
+                       t: (key: String) => String  // takes no arguments\n";
+        let out = host_subset(DTS, "Host", members).unwrap();
+        let body = &out[out.find("/** type Host").unwrap()..];
+        assert_eq!(
+            body,
+            "/** type Host = {\n \
+             *   getDiff: (bufferId: Number) => Diff | Null,\n \
+             *   setStyle: (style: {fg?: String, bold?: Boolean}, cb?: (ok: Boolean) => Undefined) => Boolean,\n \
+             *   getViewState: <P0, P1, R>(bufferId: P0, key: P1) => R,\n \
+             *   t: (key: String) => String,\n \
+             * } */\n"
+        );
+        // In the host's view, a record a plugin passes is a `PluginValue`.
+        let out = host_subset(DTS, "Host", "setStyle\n").unwrap();
+        assert!(out.contains("setStyle: (style: PluginValue, cb?: PluginValue) => Boolean"));
+        // A member the API doesn't have must be given by hand.
+        assert!(host_subset(DTS, "Host", "nope\n").is_err());
     }
 }

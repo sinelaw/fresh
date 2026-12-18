@@ -1,7 +1,9 @@
 //! Print the plugin API as inty declarations (`plugins/lib/fresh.d.js`),
 //! from `plugins/lib/fresh.d.ts`, for the API names given (`getEditor`,
 //! `editor.setStatus`, ...; none: everything that translates). `--report`
-//! prints instead what translated and what did not. See
+//! prints instead what translated and what did not. `--host-subset FILE`
+//! prints the API as the web client implements it (`web-client/types/
+//! editor_api.d.js` from `editor_api.members`). See
 //! `fresh::services::plugins::inty_header`.
 
 fn main() {
@@ -13,6 +15,19 @@ fn main() {
     // The translator refuses what inty cannot say by panicking; each is
     // reported below, by name, instead.
     std::panic::set_hook(Box::new(|_| {}));
+    // `--host-subset FILE`: the API as the web client implements it.
+    if let Some(i) = args.iter().position(|a| a == "--host-subset") {
+        let file = args.get(i + 1).expect("--host-subset FILE");
+        let members = std::fs::read_to_string(file).expect("read the members file");
+        match fresh::services::plugins::inty_header::host_subset(&dts, "WebEditorAPI", &members) {
+            Ok(text) => print!("{text}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let header = fresh::services::plugins::inty_header::declarations(&dts, &args);
     if report {
         println!(

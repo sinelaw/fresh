@@ -168,16 +168,22 @@ jobs:
       # The revision web-client.yml pins: one checker for both.
       - name: Install inty
         run: cargo install --git https://github.com/sinelaw/inty --rev 6d0b39331f41c5fe6e6dcf295f4062eed888b01a --locked inty-cli
-      - name: Regenerate fresh.d.js
+      - name: Regenerate fresh.d.js and editor_api.d.js
         run: |
           cargo run -p fresh-editor --features ts --bin generate_plugin_api_inty > crates/fresh-editor/plugins/lib/fresh.d.js
-          inty fmt crates/fresh-editor/plugins/lib/fresh.d.js
-      - name: Check it is up-to-date
+          cargo run -p fresh-editor --features ts --bin generate_plugin_api_inty -- --host-subset crates/fresh-editor/web-client/types/editor_api.members > crates/fresh-editor/web-client/types/editor_api.d.js
+          inty fmt crates/fresh-editor/plugins/lib/fresh.d.js crates/fresh-editor/web-client/types/editor_api.d.js
+      - name: Check they are up-to-date
         run: |
-          if ! git diff --exit-code -- crates/fresh-editor/plugins/lib/fresh.d.js; then
-            echo "::error::plugins/lib/fresh.d.js is out of date. Run: ./scripts/gen_schema.sh"
+          if ! git diff --exit-code -- crates/fresh-editor/plugins/lib/fresh.d.js crates/fresh-editor/web-client/types/editor_api.d.js; then
+            echo "::error::plugins/lib/fresh.d.js or web-client/types/editor_api.d.js is out of date. Run: ./scripts/gen_schema.sh"
             exit 1
           fi
+      # The web client against the API as generated now: an API change its
+      # host does not follow fails here, not only in web-client.yml (which
+      # runs on the client's own changes).
+      - name: Type check the web client
+        run: crates/fresh-editor/web-client/typecheck.sh
       - name: Type check the plugins written in JavaScript
         run: crates/fresh-editor/plugins/check-js.sh
 
