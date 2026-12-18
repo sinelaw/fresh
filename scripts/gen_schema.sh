@@ -31,7 +31,13 @@ if command -v "$inty" >/dev/null; then
   "$inty" fmt "$tmp"
   mv "$tmp" crates/fresh-editor/plugins/lib/fresh.d.js
   echo "Generated plugins/lib/fresh.d.js"
+  tmp=$(mktemp --suffix=.d.js)
+  cargo run -q -p fresh-editor --features ts --bin generate_plugin_api_inty -- \
+    --host-subset crates/fresh-editor/web-client/types/editor_api.members > "$tmp"
+  "$inty" fmt "$tmp"
+  mv "$tmp" crates/fresh-editor/web-client/types/editor_api.d.js
+  echo "Generated web-client/types/editor_api.d.js"
 else
-  echo "warning: inty not found, so plugins/lib/fresh.d.js was not regenerated." >&2
+  echo "warning: inty not found, so plugins/lib/fresh.d.js and web-client/types/editor_api.d.js were not regenerated." >&2
   echo "  Install it (the revision .github/workflows/ci.yml pins), or set INTY." >&2
 fi
