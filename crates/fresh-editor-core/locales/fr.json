@@ -513,6 +513,7 @@
   "clipboard.pasted": "Collé",
   "clipboard.pasting": "Collage…",
   "clipboard.yanked": "%{count} caractères copiés",
+  "popup.link_not_opened": "%{url} n'est pas ouvert : depuis une fenêtre contextuelle, seuls les liens web (http, https) et mailto s'ouvrent",
   "cmd.add_cursor_above": "Ajouter un curseur au-dessus",
   "cmd.add_cursor_above_desc": "Ajouter un curseur sur la ligne au-dessus",
   "cmd.add_cursor_below": "Ajouter un curseur en dessous",

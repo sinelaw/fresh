@@ -513,6 +513,7 @@
   "clipboard.pasted": "已粘贴",
   "clipboard.pasting": "正在粘贴…",
   "clipboard.yanked": "已拉取",
+  "popup.link_not_opened": "不打开 %{url}：弹出窗口中只能打开网页链接（http、https）和 mailto 链接",
   "cmd.add_cursor_above": "在上方添加光标",
   "cmd.add_cursor_above_desc": "在上一行添加光标",
   "cmd.add_cursor_below": "在下方添加光标",

@@ -490,6 +490,7 @@
   "clipboard.pasted": "Pasted",
   "clipboard.pasting": "Pasting…",
   "clipboard.yanked": "Yanked %{count} chars",
+  "popup.link_not_opened": "Not opening %{url}: only web (http, https) and mailto links open from a popup",
   "calibration.abort": "Abort",
   "calibration.aborted": "Calibration aborted",
   "calibration.group": "Group",

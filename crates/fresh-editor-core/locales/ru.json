@@ -513,6 +513,7 @@
   "clipboard.pasted": "Вставлено",
   "clipboard.pasting": "Вставка…",
   "clipboard.yanked": "Скопировано %{count} символов",
+  "popup.link_not_opened": "%{url} не открывается: из всплывающего окна открываются только веб-ссылки (http, https) и mailto",
   "cmd.add_cursor_above": "Добавить курсор выше",
   "cmd.add_cursor_above_desc": "Добавить курсор на строку выше",
   "cmd.add_cursor_below": "Добавить курсор ниже",

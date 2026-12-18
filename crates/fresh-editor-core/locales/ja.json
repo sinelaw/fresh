@@ -513,6 +513,7 @@
   "clipboard.pasted": "貼り付けました",
   "clipboard.pasting": "貼り付け中…",
   "clipboard.yanked": "%{count} 文字ヤンクしました",
+  "popup.link_not_opened": "%{url} は開きません: ポップアップから開けるのは Web リンク (http、https) と mailto リンクだけです",
   "cmd.add_cursor_above": "カーソルを上に追加",
   "cmd.add_cursor_above_desc": "上の行にカーソルを追加します",
   "cmd.add_cursor_below": "カーソルを下に追加",

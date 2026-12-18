@@ -345,6 +345,7 @@ pub mod per_session_authority;
 pub mod picker_saves_only_changed_key;
 #[cfg(feature = "plugins")]
 pub mod plugins;
+pub mod popup_link_open;
 pub mod popup_selection;
 pub mod position_history;
 pub mod position_history_bugs;

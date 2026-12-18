@@ -490,6 +490,7 @@
   "clipboard.pasted": "تم اللصق",
   "clipboard.pasting": "جارٍ اللصق…",
   "clipboard.yanked": "تم نسخ الأحرف: %{count}",
+  "popup.link_not_opened": "لن يُفتح %{url}: لا تُفتح من النافذة المنبثقة إلا روابط الويب (http و https) وروابط mailto",
   "calibration.abort": "إيقاف",
   "calibration.aborted": "تم إيقاف المعايرة",
   "calibration.group": "المجموعة",
