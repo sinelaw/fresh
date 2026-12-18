@@ -20,7 +20,7 @@ export async function typesetPdf(blocks: Block[], opts: PageOptions, out: string
     const req = await typesetDocument(blocks, opts, (r) => editor.typesetMeasure(r));
     const res = await editor.typesetRender({ ...req, pdf: true });
     if (!res.pdf) return "the typesetter wrote no PDF";
-    return (await editor.replaceFileBase64(out, res.pdf)) ? null : `cannot write ${out}`;
+    return (await editor.replaceFileBase64Async(out, res.pdf)) ? null : `cannot write ${out}`;
   } catch (e) {
     return reason(e);
   }

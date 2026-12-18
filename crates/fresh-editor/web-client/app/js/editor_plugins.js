@@ -2601,7 +2601,12 @@ export class EditorPlugins {
       getDataDir: () => this.dataDir,
       getHomeDir: () => this.homeDir,
       // The server's environment, where this client's programs run.
-      getEnv: (name) => inOrder(this, plugin, "getEnv", async () => (await rpc("env.get", { name })).value),
+      // (Unset: `null`, as the editor's `getEnvAsync` answers it.)
+      getEnv: (name) => inOrder(this, plugin, "getEnv", async () => {
+        /** const value: String | Null | Undefined */
+        const value = (await rpc("env.get", { name })).value;
+        return value === undefined ? null : value;
+      }),
       // The host the workspace is on, as the editor's window names it.
       getAuthorityLabel: () => ed.authorityLabel(),
       // The window's Workspace Trust, as the editor's snapshot gives it.
@@ -4025,6 +4030,22 @@ export class EditorPlugins {
         w.stop();
         return true;
       },
+      // ---------------------------------------------------------- the async file calls
+      // The forms the editor's plugins call (`readFileAsync`, …): the same
+      // answers as the calls above, which are promises here (the files are
+      // the server's); the editor's sync forms are deprecated.
+      readFileAsync: (path) => api.readFile(path),
+      readFileBase64Async: (path) => api.readFileBase64(path),
+      fileExistsAsync: (path) => api.fileExists(path),
+      fileStatAsync: (path) => api.fileStat(path),
+      readDirAsync: (path) => api.readDir(path),
+      writeFileAsync: (path, content) => api.writeFile(path, content),
+      replaceFileAsync: (path, content) => api.replaceFile(path, content),
+      replaceFileBase64Async: (path, data64) => api.replaceFileBase64(path, data64),
+      createDirAsync: (path) => api.createDir(path),
+      getEnvAsync: (name) => api.getEnv(name),
+      scratchCreateAsync: (label) => api.scratchCreate(label),
+      scratchDiscardAsync: (token) => api.scratchDiscard(token),
     };
     return api;
   }

@@ -13,12 +13,11 @@ Read and write files, work with paths, watch for changes, read the environment, 
 Check if a file exists on the path's filesystem (a window's authority,
 or the local host for a `LocalPath`).
 
-The path may be a file or a directory. Use `fileStat` for more detailed
-information.
+The path may be a file or a directory. Use `fileStatAsync` for more
+detailed information.
 
-The web client answers with a promise of the same value (its files
-are the workspace server's), so a plugin that runs there awaits it;
-awaiting the editor's answer costs nothing.
+@deprecated Use `fileExistsAsync`: the same answer as a promise, as the web
+client gives it too (its files are the workspace server's).
 
 ```typescript
 fileExists(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
@@ -32,9 +31,8 @@ The file is read as a UTF-8 string. Returns `null` if the file does not
 exist, cannot be read, or is not valid UTF-8, so binary files cannot be
 read this way.
 
-The web client answers with a promise of the same value (its files
-are the workspace server's), so a plugin that runs there awaits it;
-awaiting the editor's answer costs nothing.
+@deprecated Use `readFileAsync`: the same answer as a promise, as the web
+client gives it too (its files are the workspace server's).
 
 ```typescript
 readFile(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
@@ -47,6 +45,9 @@ alphabet, padded): how a plugin takes a binary file, a picture a
 program drew, into a document it writes (a `data:` URL in an HTML
 export). Returns `null` if the file does not exist or cannot be read.
 
+@deprecated Use `readFileBase64Async`: the same answer as a promise, as the web
+client gives it too (its files are the workspace server's).
+
 ```typescript
 readFileBase64(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
 ```
@@ -58,9 +59,8 @@ directories are created as needed. Returns false if the path already
 exists — use `replaceFile` to replace a file deliberately.
 
 
-The web client answers with a promise of the same value (its files
-are the workspace server's), so a plugin that runs there awaits it;
-awaiting the editor's answer costs nothing.
+@deprecated Use `writeFileAsync`: the same answer as a promise, as the web
+client gives it too (its files are the workspace server's).
 
 ```typescript
 writeFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
@@ -82,9 +82,8 @@ user asked for again. The write is atomic: the content goes to a temp
 file which is renamed over the destination, so a reader sees either the
 old file or the new one, never a partial one.
 
-The web client answers with a promise of the same value (its files
-are the workspace server's), so a plugin that runs there awaits it;
-awaiting the editor's answer costs nothing.
+@deprecated Use `replaceFileAsync`: the same answer as a promise, as the web
+client gives it too (its files are the workspace server's).
 
 ```typescript
 replaceFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
@@ -99,9 +98,8 @@ made in a directory of its own (`scratchCreate`), a PDF a program
 printed, where the user asked for it. Returns false if `base64` is
 not base64 or the file cannot be written.
 
-The web client answers with a promise of the same value (its files
-are the workspace server's), so a plugin that runs there awaits it;
-awaiting the editor's answer costs nothing.
+@deprecated Use `replaceFileBase64Async`: the same answer as a promise, as the web
+client gives it too (its files are the workspace server's).
 
 ```typescript
 replaceFileBase64(path: string | LocalPath | WindowPath | AuthorityPath, base64: string): boolean;
@@ -123,9 +121,8 @@ for (const e of entries) {
 }
 ```
 
-The web client answers with a promise of the same value (its files
-are the workspace server's), so a plugin that runs there awaits it;
-awaiting the editor's answer costs nothing.
+@deprecated Use `readDirAsync`: the same answer as a promise, as the web
+client gives it too (its files are the workspace server's).
 
 ```typescript
 readDir(path: string | LocalPath | WindowPath | AuthorityPath): DirEntry[];
@@ -159,9 +156,8 @@ Create a directory (and all parent directories) recursively on the
 path's filesystem. Returns true if the directory was created or already
 exists.
 
-The web client answers with a promise of the same value (its files
-are the workspace server's), so a plugin that runs there awaits it;
-awaiting the editor's answer costs nothing.
+@deprecated Use `createDirAsync`: the same answer as a promise, as the web
+client gives it too (its files are the workspace server's).
 
 ```typescript
 createDir(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
@@ -175,9 +171,8 @@ Follows symlinks. Returns `null` for a path that does not exist rather than
 throwing. Otherwise returns `{ isFile, isDir, size, readonly }`, with `size`
 in bytes.
 
-The web client answers with a promise of the same value (its files
-are the workspace server's), so a plugin that runs there awaits it;
-awaiting the editor's answer costs nothing.
+@deprecated Use `fileStatAsync`: the same answer as a promise, as the web
+client gives it too (its files are the workspace server's).
 
 ```typescript
 fileStat(path: string | LocalPath | WindowPath | AuthorityPath): unknown;
@@ -205,6 +200,93 @@ openInSystemApp(path: string | LocalPath | WindowPath | AuthorityPath): Promise<
 | Parameter | Description |
 |-----------|-------------|
 | `path` | The file: a `WindowPath` (as a file explorer or tab menu item's handler receives), an absolute `LocalPath`, or a path of the active window, relative to its folder or absolute |
+
+### `readFileAsync`
+
+`readFile`, answered as a promise: the form to call, as the web client
+answers it so too (its files are the workspace server's).
+
+```typescript
+readFileAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<string | null>;
+```
+
+### `readFileBase64Async`
+
+`readFileBase64`, answered as a promise: the form to call, as the web client
+answers it so too (its files are the workspace server's).
+
+```typescript
+readFileBase64Async(path: string | LocalPath | WindowPath | AuthorityPath): Promise<string | null>;
+```
+
+### `fileExistsAsync`
+
+`fileExists`, answered as a promise: the form to call, as the web client
+answers it so too (its files are the workspace server's).
+
+```typescript
+fileExistsAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<boolean>;
+```
+
+### `fileStatAsync`
+
+`fileStat`, answered as a promise: the form to call, as the web client
+answers it so too (its files are the workspace server's). Its answer:
+`null` when there is no such path.
+
+```typescript
+fileStatAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<{
+  isFile: boolean;
+  isDir: boolean;
+  size: number;
+  readonly: boolean;
+} | null>;
+```
+
+### `readDirAsync`
+
+`readDir`, answered as a promise: the form to call, as the web client
+answers it so too (its files are the workspace server's).
+
+```typescript
+readDirAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<DirEntry[]>;
+```
+
+### `writeFileAsync`
+
+`writeFile`, answered as a promise: the form to call, as the web client
+answers it so too (its files are the workspace server's).
+
+```typescript
+writeFileAsync(path: string | LocalPath | WindowPath | AuthorityPath, content: string): Promise<boolean>;
+```
+
+### `replaceFileAsync`
+
+`replaceFile`, answered as a promise: the form to call, as the web client
+answers it so too (its files are the workspace server's).
+
+```typescript
+replaceFileAsync(path: string | LocalPath | WindowPath | AuthorityPath, content: string): Promise<boolean>;
+```
+
+### `replaceFileBase64Async`
+
+`replaceFileBase64`, answered as a promise: the form to call, as the web client
+answers it so too (its files are the workspace server's).
+
+```typescript
+replaceFileBase64Async(path: string | LocalPath | WindowPath | AuthorityPath, base64: string): Promise<boolean>;
+```
+
+### `createDirAsync`
+
+`createDir`, answered as a promise: the form to call, as the web client
+answers it so too (its files are the workspace server's).
+
+```typescript
+createDirAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<boolean>;
+```
 
 ## Paths
 
@@ -377,9 +459,9 @@ unwatchPath(handle: number): boolean;
 
 Get an environment variable
 
-The web client answers with a promise of the same value (the
-workspace server's environment, where its programs run), so a plugin
-that runs there awaits it; awaiting the editor's answer costs nothing.
+@deprecated Use `getEnvAsync`: the same answer as a promise, as the web
+client gives it too (its environment is the workspace server's, where
+its programs run).
 
 ```typescript
 getEnv(name: string): string | null;
@@ -458,6 +540,15 @@ Deactivate the environment — spawns return to the inherited env.
 clearEnv(): void;
 ```
 
+### `getEnvAsync`
+
+`getEnv`, answered as a promise: the form to call, as the web client
+answers it so too (its environment is the workspace server's, where its programs run).
+
+```typescript
+getEnvAsync(name: string): Promise<string | null>;
+```
+
 ## Plugin Storage
 
 Plugins can't delete, move or overwrite a path they name. There is no
@@ -483,6 +574,9 @@ either publish it with `installScratch` or drop it with
 `scratchDiscard`. `label` only makes the directory recognisable to a
 human; it does not decide where the directory goes.
 
+@deprecated Use `scratchCreateAsync`: the same answer as a promise, as the web
+client gives it too (its files are the workspace server's).
+
 ```typescript
 scratchCreate(label: string): string | null;
 ```
@@ -500,6 +594,9 @@ scratchPath(token: string): string | null;
 
 Discard a staging directory. The path is looked up from the token, so
 an unknown, forged or already-spent token removes nothing.
+
+@deprecated Use `scratchDiscardAsync`: the same answer as a promise, as the web
+client gives it too (its files are the workspace server's).
 
 ```typescript
 scratchDiscard(token: string): boolean;
@@ -671,6 +768,24 @@ The state is per plugin, as written by `setWindowState`.
 
 ```typescript
 getWindowState(key: string): unknown;
+```
+
+### `scratchCreateAsync`
+
+`scratchCreate`, answered as a promise: the form to call, as the web client
+answers it so too (its staging folders are the workspace server's).
+
+```typescript
+scratchCreateAsync(label: string): Promise<string | null>;
+```
+
+### `scratchDiscardAsync`
+
+`scratchDiscard`, answered as a promise: the form to call, as the web client
+answers it so too (its staging folders are the workspace server's).
+
+```typescript
+scratchDiscardAsync(token: string): Promise<boolean>;
 ```
 
 ## Remote & Authority

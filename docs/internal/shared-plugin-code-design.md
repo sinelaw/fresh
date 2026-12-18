@@ -1,8 +1,8 @@
 # Sharing code between the terminal editor and the web client
 
-Status: design, proof of concept, stages 1 and 2, and the stage-4 spike
+Status: design, proof of concept, stages 1–3, and the stage-4 spike
 (branch `claude/shared-plugin-js`, PR #4027). Results: §7 (stage 1), §8
-(stage 2), §9 (stage 3: a decision to make), §10 (stage 4 spike).
+(stage 2), §9 (stage 3), §10 (stage 4 spike).
 Nothing here is a mass conversion. The proof of concept converts one
 plugin and adds a header generator; everything else is a proposal.
 
@@ -440,7 +440,7 @@ TS anyway.
 | 0 (this branch) | Generator, `diff_nav.js`, `.js` built-ins load, `check-js.sh` | – | done |
 | 1 (done, §7) | Full `fresh.d.js` + CI freshness check and `check-js.sh` (in the `wire-types` job); the undeclared types in `ts_export.rs`; the web typecheck reads the generated header; still open: "missing" in `unknown` results (`getViewState`: `unknown \| undefined`), and moving the translator to a shared module | 9 hand-kept API types in `web-client/types/fresh.d.js`, and the drift they hid | S |
 | 2 (done, §8) | Type `editorFor()` against the generated `EditorAPI` subset, listed in `web-client/types/editor_api.members` | drift in signatures; the ~132-method gap becomes a visible, checked list | M |
-| 3 | Async file API on both hosts; deprecate the sync forms | `plugin_sources.test.mjs`'s regex, and the divergence | M |
+| 3 (done, §9) | `…Async` forms of the file calls on both hosts; the sync forms deprecated; the built-ins' awaited calls moved over | the divergence for plugins that call the async forms; `plugin_sources.test.mjs` now asks for them | M |
 | 4 (spike done, §10) | Spike: `fresh-editor-core` widgets in WASM (size, ABI, what in `render.rs` is terminal-only); then port, kind by kind, behind the same `WSpec` | `widget_runtime.js`; the refused kinds, so Export mounts in the browser | L |
 | 5 | inty: thenables (`ProcessHandle`), proven cross-module types; the generator handles namespaces | the remaining 11 untranslated members | M (inty) |
 | 6 | Optional: convert single-file built-ins when they are touched; `ts2inty` if more than a handful | per-plugin TS compile for built-ins | per plugin |
@@ -617,32 +617,47 @@ either in the client code or with a reasoned line. A member's line should
 only ever move toward checked: from `unchecked` or by-hand to host view or
 `exact`, as the client's code is fixed.
 
-## 9. Stage 3: async file calls — a decision to make
+## 9. Stage 3: async file calls (done: async variants, sync deprecated)
 
-The terminal's `readFile`, `fileExists`, `readDir`, `writeFile`,
-`createDir`, `replaceFile` and `fileStat` (and the base64 pair), and
-`getEnv`, `scratchCreate` and `scratchDiscard`, are synchronous. The web's are async, because the files are the
-server's. The built-in plugins await them (`plugin_sources.test.mjs`
-enforces it), which is harmless in the terminal. Stage 2 records the
-divergence as eleven by-hand lines.
+The terminal's `readFile`, `readFileBase64`, `fileExists`, `fileStat`,
+`readDir`, `writeFile`, `replaceFile`, `replaceFileBase64`, `createDir`,
+`getEnv`, `scratchCreate` and `scratchDiscard` answer at once. The web's
+answer later, because the files are the server's. Three ways out were
+weighed: make the existing calls async (breaks user plugins that don't
+`await`), add async variants and deprecate the sync ones, or leave the
+divergence. The maintainer chose the second.
 
-Closing it changes the public plugin API, so it is a decision for the
-maintainer, not a refactor:
+What changed:
 
-- **(a) Make the existing calls return promises in the terminal too.**
-  This is the cleanest end state, and the built-ins need no change. But
-  every user plugin that uses a result without `await`
-  (`editor.readFile(p).split(...)`) breaks, and `fresh.d.ts` would tell
-  their tsc so.
-- **(b) Add async variants and deprecate the sync ones.** There is no
-  `…Async` naming in the API today, so this needs a name scheme
-  (`readFileAsync`, or a `files` namespace). The built-ins move to it,
-  user plugins keep working, and the sync forms go later.
-- **(c) Keep both as they are.** The by-hand lines and the regex test
-  stay, and the divergence stays visible and checked.
-
-Recommendation: (b), with the by-hand lines then becoming plain members
-and the regex test going away. Not started, pending that decision.
+- **The API.** Each call has an `…Async` form (`readFileAsync`, …)
+  declared in `fresh.d.ts`. The terminal's runtime makes them from the
+  sync calls (`ASYNC_FILE_CALLS` in `quickjs_backend.rs`): the same work,
+  answered as a resolved promise, with a throw turned into a rejection.
+  The sync forms are `@deprecated` in their docs, which editors show
+  struck through, and keep working.
+- **A contract bug the async forms don't inherit.** The terminal's sync
+  calls answer "none" as `undefined` (rquickjs's `Option::None`), though
+  `fresh.d.ts` declares `null` and the web answers `null`. The async forms
+  answer `null`. The sync forms are left as they are: they are deprecated,
+  and a user plugin may test for `undefined`.
+- **`fileStatAsync` is typed.** The sync `fileStat` is declared
+  `unknown`; its async form declares the documented `{isFile, isDir,
+  size, readonly} | null`.
+- **The built-in plugins.** Every call site that already awaited a sync
+  call (85), plus the fire-and-forget `scratchDiscard`s and the bug below,
+  now calls the async form: 95 calls in 22 files, with the same behaviour.
+  The other 73 are in terminal-only plugins, or are statements whose answer
+  is unused. They stay on the deprecated forms until each plugin is
+  touched, because moving them means making their functions async.
+- **The web client.** It implements the twelve `…Async` members, checked
+  with the API's exact types (`exact` in `editor_api.members`). The
+  deprecated sync names stay as by-hand lines.
+  `app/test/plugin_sources.test.mjs` now requires the `…Async` form
+  wherever a plugin it runs uses the answer, and covers all twelve calls
+  where it had covered six. Widening it found a real web bug:
+  `orchestrator/ssh.ts` took `scratchCreate`'s answer without awaiting it,
+  which on the web is a promise, not a token. It now awaits
+  `scratchCreateAsync`.
 
 ## 10. Stage 4 spike: the widget runtime in WebAssembly
 

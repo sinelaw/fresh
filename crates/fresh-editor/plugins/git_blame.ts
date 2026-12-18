@@ -314,7 +314,7 @@ async function fetchFileContent(repo: GitRepo, filePath: string, commit: string 
 
   // Get current file content using editor API (cross-platform)
   try {
-    return await editor.readFile(editor.authorityPath(filePath)) ?? "";
+    return await editor.readFileAsync(editor.authorityPath(filePath)) ?? "";
   } catch {
     return "";
   }
