@@ -2467,6 +2467,31 @@ impl EditorTestHarness {
         );
     }
 
+    /// Record that a person trusted the folder at `root`, as the trust
+    /// dialog's "Trust" does. A window opened on `root` (or on a worktree
+    /// of it) after this call starts Trusted, so programs that need trust,
+    /// such as git, run there without the editor asking. Call it before
+    /// the window is created: a window reads the record when it opens.
+    pub fn trust_folder(&self, root: &Path) {
+        // Keyed as the editor keys a window's root: resolved through links
+        // (macOS's `/var` → `/private/var`), also for a folder not made yet.
+        let root = fresh::model::filesystem::canonical_path(root).unwrap_or_else(|_| {
+            match (root.parent(), root.file_name()) {
+                (Some(parent), Some(name)) => fresh::model::filesystem::canonical_path(parent)
+                    .map(|p| p.join(name))
+                    .unwrap_or_else(|_| root.to_path_buf()),
+                _ => root.to_path_buf(),
+            }
+        });
+        fresh::services::workspace_trust::store_for_workspace(
+            self.editor.dir_context(),
+            &StdFileSystem,
+            &root,
+        )
+        .record(fresh::services::workspace_trust::TrustLevel::Trusted)
+        .expect("record folder trust");
+    }
+
     /// Access the editor directly (for advanced testing)
     pub fn editor(&self) -> &Editor {
         &self.editor

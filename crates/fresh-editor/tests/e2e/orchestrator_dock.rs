@@ -459,6 +459,7 @@ fn next_window_keeps_dock_order_stable_and_highlight_correct() {
     for name in ["projB", "projC", "projD", "projE"] {
         let dir = parent.join(name);
         fs::create_dir(&dir).unwrap();
+        h.trust_folder(&dir);
         h.editor_mut().create_window_at(dir, name.to_string());
         labels.push(name.to_string());
     }
@@ -665,6 +666,7 @@ fn active_session_card_is_a_seamless_tab_and_follows_focus() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, card_config(), root_a.clone())
             .unwrap();
+    h.trust_folder(&root_b);
     h.editor_mut()
         .create_window_at(root_b.clone(), "zzz_project".to_string());
     h.render().unwrap();
@@ -1341,6 +1343,7 @@ fn click_un_dive_switches_to_clicked_session() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, Default::default(), root.clone())
             .unwrap();
+    h.trust_folder(&root.join("wt-beta"));
     h.editor_mut()
         .create_window_at(root.join("wt-beta"), "beta".to_string());
     h.render().unwrap();
@@ -1427,6 +1430,7 @@ fn click_on_focused_dock_row_dives_focus_into_session() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, Default::default(), root.clone())
             .unwrap();
+    h.trust_folder(&root.join("wt-beta"));
     h.editor_mut()
         .create_window_at(root.join("wt-beta"), "beta".to_string());
     h.render().unwrap();
@@ -1502,6 +1506,7 @@ fn dock_initial_sort_is_lex_stable_not_current_first() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, Default::default(), root_a.clone())
             .unwrap();
+    h.trust_folder(&root_b);
     let zzz_id = h
         .editor_mut()
         .create_window_at(root_b.clone(), "zzz_project".to_string());
@@ -1612,6 +1617,9 @@ fn dock_new_session_in_uncommitted_repo_surfaces_real_git_error() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, Default::default(), root.clone())
             .unwrap();
+    // The new session's window is rooted in the repository and runs git
+    // there; trusted, as for someone who already trusted their repository.
+    h.trust_folder(&root);
     h.render().unwrap();
     open_dock(&mut h);
 
@@ -1703,8 +1711,10 @@ fn dock_filter_survives_diving_into_a_filtered_workspace() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, Default::default(), root.clone())
             .unwrap();
+    h.trust_folder(&root.join("wt-beta"));
     h.editor_mut()
         .create_window_at(root.join("wt-beta"), "beta".to_string());
+    h.trust_folder(&root.join("wt-gamma"));
     h.editor_mut()
         .create_window_at(root.join("wt-gamma"), "gamma".to_string());
     h.render().unwrap();
@@ -2931,6 +2941,7 @@ fn dock_card_git_line_right_aligned_to_card_border() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, card_config(), root.clone())
             .unwrap();
+    h.trust_folder(&other);
     h.editor_mut()
         .create_window_at(other.clone(), "zzz_other".to_string());
     h.render().unwrap();
@@ -3276,6 +3287,7 @@ fn dock_git_summary_survives_transient_probe_failure() {
     // Witness session: a second committed repo, used only to prove a re-probe
     // cycle actually ran (it shares the wall-clock TTL with the target).
     let (_tmp_b, root_b) = setup_committed_project("witness");
+    h.trust_folder(&root_b);
     h.editor_mut()
         .create_window_at(root_b.clone(), "witness".to_string());
 
@@ -3334,6 +3346,7 @@ fn dock_card_starts_the_branch_at_the_left_edge_and_ends_after_it() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, card_config(), root.clone())
             .unwrap();
+    h.trust_folder(&beta_root);
     h.editor_mut()
         .create_window_at(beta_root.clone(), "beta".to_string());
     h.render().unwrap();
@@ -3426,6 +3439,7 @@ fn dock_card_shows_the_project_when_the_branch_just_repeats_the_name() {
         EditorTestHarness::with_config_and_working_dir(120, 32, card_config(), root.clone())
             .unwrap();
     // The workspace is named exactly after the branch it sits on.
+    h.trust_folder(&twin_root);
     h.editor_mut()
         .create_window_at(twin_root.clone(), "feature-x".to_string());
     h.render().unwrap();
@@ -4337,8 +4351,10 @@ fn dock_enter_after_arrowing_focuses_the_active_window() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, Default::default(), root.clone())
             .unwrap();
+    h.trust_folder(&root.join("wt-beta"));
     h.editor_mut()
         .create_window_at(root.join("wt-beta"), "beta".to_string());
+    h.trust_folder(&root.join("wt-gamma"));
     h.editor_mut()
         .create_window_at(root.join("wt-gamma"), "gamma".to_string());
     h.render().unwrap();
