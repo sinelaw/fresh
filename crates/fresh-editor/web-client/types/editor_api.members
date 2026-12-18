@@ -65,7 +65,7 @@ compositePrevHunk
 copyToClipboard
 createBufferGroup exact
 createCompositeBuffer exact
-createDir: (path: String) => Promise<Boolean>  // async: the files are the server's (stage 3 makes the editor's async too)
+createDir: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<Boolean>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
 createMarker
 createPreparingWindow exact
 createScrollSyncGroup
@@ -100,9 +100,9 @@ error
 executeAction
 executeActions exact
 exportPluginApi
-fileExists: (path: String) => Promise<Boolean>  // async: the files are the server's (stage 3 makes the editor's async too)
+fileExists: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<Boolean>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
 fileLaunch
-fileStat: <A>(path: String) => Promise<A>  // async: the files are the server's (stage 3 makes the editor's async too)
+fileStat: <A>(path: String | LocalPath | WindowPath | AuthorityPath) => Promise<A>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
 fileUriToPath
 findBufferByPath
 floatingPanelControl
@@ -127,7 +127,7 @@ getCursorLine
 getCursorPosition
 getCwd
 getDataDir
-getEnv: (name: String) => Promise<String | Null>  // async: the files are the server's (stage 3 makes the editor's async too)
+getEnv: (name: String) => Promise<String | Null>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
 getGlobalState
 getGlobalStateKeys
 getHomeDir
@@ -175,9 +175,9 @@ placeProgramImage
 pluginName
 previewFileInSplit
 queryMarkers
-readDir: (path: String) => Promise<DirEntry[]>  // async: the files are the server's (stage 3 makes the editor's async too)
-readFile: (path: String) => Promise<String | Null>  // async: the files are the server's (stage 3 makes the editor's async too)
-readFileBase64: (path: String) => Promise<String | Null>  // async: the files are the server's (stage 3 makes the editor's async too)
+readDir: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<DirEntry[]>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+readFile: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<String | Null>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+readFileBase64: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<String | Null>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
 refreshBufferFromDisk
 refreshDiffBaseline
 refreshLines
@@ -189,8 +189,8 @@ releaseNotes
 releaseProgramImage
 removeScrollSyncGroup
 removeVirtualTextsByPrefix
-replaceFile: (path: String, content: String) => Promise<Boolean>  // async: the files are the server's (stage 3 makes the editor's async too)
-replaceFileBase64: (path: String, base64: String) => Promise<Boolean>  // async: the files are the server's (stage 3 makes the editor's async too)
+replaceFile: (path: String | LocalPath | WindowPath | AuthorityPath, content: String) => Promise<Boolean>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+replaceFileBase64: (path: String | LocalPath | WindowPath | AuthorityPath, base64: String) => Promise<Boolean>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
 replaceInFile exact
 replaceRange
 saveSetting
@@ -279,7 +279,7 @@ widgetMutate
 workspaceServer: <A, B>(op: String, args: A) => Promise<B>  // passes the request to the server as given; its answer is the server's (rpc is untyped)
 workspaceTrustChosen
 workspaceTrustLevel
-writeFile: (path: String, content: String) => Promise<Boolean>  // async: the files are the server's (stage 3 makes the editor's async too)
+writeFile: (path: String | LocalPath | WindowPath | AuthorityPath, content: String) => Promise<Boolean>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
 writeProcessStdin
 defineConfigEnum: (name: String, options: PluginValue) => PluginValue  // answers the setting's value as the server has it, untyped: the client does not check it against the option's type
 getConfig: () => PluginValue  // the editor's configuration as the plugin's own value: FreshConfig is left out of the header (a namespace)
@@ -287,3 +287,15 @@ openMachine: <A, B>(spec: A) => Promise<B>  // refuses: this client opens no mac
 runOnTarget: <R>(program: String, args?: String[], cwd?: String, stdoutTo?: String) => R  // answers a thenable handle; ProcessHandle is left out of the header (inty has no thenable), so its result is unchecked
 spawnBackgroundProcess: <R>(command: String, args: String[], cwd?: String, stdin?: Boolean) => R  // answers a thenable handle; ProcessHandle is left out of the header (inty has no thenable), so its result is unchecked
 spawnHostProcess: <R>(command: String, args: String[], cwd?: String) => R  // answers a thenable handle; ProcessHandle is left out of the header (inty has no thenable), so its result is unchecked; takes no `stderrTo`
+readFileAsync exact
+readFileBase64Async exact
+fileExistsAsync exact
+fileStatAsync exact
+readDirAsync exact
+writeFileAsync exact
+replaceFileAsync exact
+replaceFileBase64Async exact
+createDirAsync exact
+getEnvAsync exact
+scratchCreateAsync exact
+scratchDiscardAsync exact

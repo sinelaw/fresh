@@ -1109,7 +1109,7 @@ async function specForNewWorkspace(options: NewWorkspaceOptions): Promise<Create
   // the filesystem, so a human sees a wrong path immediately; a caller passing
   // `path` by hand does not, and the create would otherwise "succeed" into a
   // workspace rooted at a directory that isn't there.
-  if (requestedPath && !(await editor.fileExists(editor.localPath(requestedPath)))) {
+  if (requestedPath && !(await editor.fileExistsAsync(editor.localPath(requestedPath)))) {
     throw new Error(`project path does not exist: ${requestedPath}`);
   }
   const local = buildLocalSpec({

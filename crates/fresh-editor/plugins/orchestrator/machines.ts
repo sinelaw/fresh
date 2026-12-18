@@ -144,9 +144,9 @@ export function loadMachines(mx: Machines): Machine[] {
 // the list is read again after.
 export async function importLegacyMachines(mx: Machines): Promise<void> {
   if (editor.stateGet(MACHINES_NS, MACHINES_IMPORTED_KEY)) return;
-  for (const e of await editor.readDir(editor.localPath(machinesDir()))) {
+  for (const e of await editor.readDirAsync(editor.localPath(machinesDir()))) {
     if (!e.is_file || !e.name.endsWith(".json") || e.name.startsWith(".")) continue;
-    const raw = await editor.readFile(editor.localPath(editor.pathJoin(machinesDir(), e.name)));
+    const raw = await editor.readFileAsync(editor.localPath(editor.pathJoin(machinesDir(), e.name)));
     if (!raw) continue;
     const m = parseMachine(raw);
     if (m && isSafeMachineId(m.id) && `${m.id}.json` === e.name) {

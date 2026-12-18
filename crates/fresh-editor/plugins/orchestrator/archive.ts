@@ -21,7 +21,7 @@ function archiveManifestPath(repoRoot: string): string {
 
 export async function loadArchiveManifest(repoRoot: string): Promise<ArchiveManifest> {
   const path = archiveManifestPath(repoRoot);
-  const raw = await editor.readFile(editor.localPath(path));
+  const raw = await editor.readFileAsync(editor.localPath(path));
   if (!raw) return { version: 1, sessions: [] };
   try {
     const parsed = JSON.parse(raw);
@@ -41,8 +41,8 @@ export async function loadArchiveManifest(repoRoot: string): Promise<ArchiveMani
 export async function saveArchiveManifest(repoRoot: string, m: ArchiveManifest): Promise<boolean> {
   const path = archiveManifestPath(repoRoot);
   const dir = editor.pathDirname(path);
-  if (!(await editor.createDir(editor.localPath(dir)))) return false;
-  return await editor.replaceFile(editor.localPath(path), JSON.stringify(m, null, 2));
+  if (!(await editor.createDirAsync(editor.localPath(dir)))) return false;
+  return await editor.replaceFileAsync(editor.localPath(path), JSON.stringify(m, null, 2));
 }
 
 /// Every archive manifest on this machine, paired with the entries it holds.
@@ -57,7 +57,7 @@ export async function scanArchiveManifests(): Promise<{ slug: string; manifest: 
   const out: { slug: string; manifest: ArchiveManifest }[] = [];
   let entries: DirEntry[];
   try {
-    entries = await editor.readDir(editor.localPath(base));
+    entries = await editor.readDirAsync(editor.localPath(base));
   } catch (_) {
     return out;
   }
@@ -70,7 +70,7 @@ export async function scanArchiveManifests(): Promise<{ slug: string; manifest: 
     // graveyard), not a per-repo state directory.
     if (!e.is_dir || e.name.startsWith(".")) continue;
     const path = editor.pathJoin(base, e.name, "archived.json");
-    const raw = await editor.readFile(editor.localPath(path));
+    const raw = await editor.readFileAsync(editor.localPath(path));
     if (!raw) continue;
     try {
       const parsed = JSON.parse(raw);
@@ -92,7 +92,7 @@ export async function scanArchiveManifests(): Promise<{ slug: string; manifest: 
 /// gone, which unarchive cannot act on anyway.
 export async function archivedRepoRoot(e: ArchivedSession): Promise<string | null> {
   if (e.repo_root) return e.repo_root;
-  if (!(await editor.fileExists(editor.localPath(e.root)))) return null;
+  if (!(await editor.fileExistsAsync(editor.localPath(e.root)))) return null;
   return await resolveCanonicalRepoRoot(e.root);
 }
 
@@ -139,7 +139,7 @@ export async function archivedPathFor(repoRoot: string, s: AgentSession): Promis
   // the honest answer.
   const name = editor.pathBasename(s.root) || "workspace";
   let candidate = editor.pathJoin(graveyard, name);
-  for (let n = 2; await editor.fileExists(editor.localPath(candidate)); n++) {
+  for (let n = 2; await editor.fileExistsAsync(editor.localPath(candidate)); n++) {
     candidate = editor.pathJoin(graveyard, `${name}-${n}`);
   }
   return candidate;

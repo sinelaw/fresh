@@ -287,7 +287,7 @@ export async function openLiveSession(dk: DockUi, key: string, opts: { dive: boo
   } else {
     try {
       // A cloud session's directory is ours to make (under the data dir).
-      await editor.createDir(editor.localPath(plan.root));
+      await editor.createDirAsync(editor.localPath(plan.root));
       const result = await editor.createWindowWithTerminal({
         root: plan.root,
         label: plan.label,
@@ -341,7 +341,7 @@ export async function refreshMissingFolders(dk: DockUi): Promise<void> {
   try {
     const missing = new Set<WindowId>();
     for (const s of allSessions(dk.sessions)) {
-      if (hasLocalFolder(s) && !(await editor.fileExists(editor.localPath(s.root)))) missing.add(s.id);
+      if (hasLocalFolder(s) && !(await editor.fileExistsAsync(editor.localPath(s.root)))) missing.add(s.id);
     }
     const same = missing.size === dk.missingFolders.size && [...missing].every((id) => dk.missingFolders.has(id));
     dk.missingFolders = missing;

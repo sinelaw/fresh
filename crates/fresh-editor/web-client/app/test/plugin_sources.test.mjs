@@ -20,12 +20,14 @@ function runs() {
   return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
 }
 
-// The calls the editor answers at once and this client with a promise of
-// the same answer (its files are the server's): awaited wherever their
-// answer is used, so a plugin reads them the same in both clients.
-const FILE_CALLS = /editor\.(readFile|readFileBase64|fileExists|readDir|writeFile|createDir|replaceFile|replaceFileBase64)\(/g;
+// The file calls the editor answers at once (deprecated there) and this
+// client with a promise (its files are the server's): a plugin that uses
+// one's answer calls its `…Async` form, which both answer with a promise,
+// so it reads the same in both clients. (A call whose answer is not used,
+// a statement of its own, may stay as it is for now.)
+const FILE_CALLS = /editor\.(readFile|readFileBase64|fileExists|fileStat|readDir|writeFile|replaceFile|replaceFileBase64|createDir|getEnv|scratchCreate|scratchDiscard)\(/g;
 
-test("the plugins this client runs await the file calls whose answer they use", () => {
+test("the plugins this client runs use the async file calls where they use the answer", () => {
   const names = runs();
   const libs = readdirSync(join(plugins, "lib")).filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts")).map((f) => `lib/${f}`);
   // A plugin's own modules (`<plugin>/**/*.ts`) are bundled into it.
@@ -43,9 +45,9 @@ test("the plugins this client runs await the file calls whose answer they use", 
       if (/^\s*(\/\/|\*)/.test(line)) return;
       for (const m of line.matchAll(FILE_CALLS)) {
         const before = line.slice(0, m.index);
-        // Awaited, or a statement of its own (its answer not used).
-        if (/await\s*[(!]*\s*$/.test(before) || /^\s*(void\s+)?$/.test(before)) continue;
-        unawaited.push(`${f}:${i + 1}: ${line.trim()}`);
+        // A statement of its own (its answer not used).
+        if (/^\s*(void\s+)?$/.test(before)) continue;
+        unawaited.push(`${f}:${i + 1}: ${line.trim()} (call editor.${m[1]}Async)`);
       }
     });
   }
