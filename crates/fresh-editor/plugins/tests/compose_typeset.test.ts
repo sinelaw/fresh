@@ -79,7 +79,7 @@ async function fakeMeasure(req: TypesetMeasureRequest): Promise<TypesetMeasureRe
   });
   return {
     paragraphs,
-    fonts: [{ name: "Fake", family: "Fake", weight: 400, italic: false, ascent: 0.8, descent: -0.2, capHeight: 0.7, xHeight: 0.5, monospace: true }],
+    fonts: [{ name: "Fake", ascent: 0.8, descent: -0.2, capHeight: 0.7, xHeight: 0.5, monospace: true }],
     images: (req.images ?? []).map(() => ({ width: 200, height: 100 })),
   };
 }
@@ -211,6 +211,16 @@ const run = async () => {
     const long = await typesetDocument(parseMarkdown(`שלום ${words(60)}`), opts({ style: "article", dir: "rtl" }), fakeMeasure);
     const later = linesOf(long.pages[0]).filter((r) => r !== "").slice(1, -1);
     ok(later.length > 0 && later.every((r) => words(60).includes(r)), "a right-to-left paragraph's lines all in English keep its words' order");
+  }
+
+  // A paragraph's direction is its letters' (as the HTML page has it), not
+  // its first letter's: an English sentence with a Hebrew word first reads
+  // left to right in a right-to-left document, and the other way about.
+  {
+    const req = await typesetDocument(parseMarkdown("שלום means hello in Hebrew\n\nFresh הוא עורך טקסט נהדר"), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const rows = linesOf(req.pages[0]).filter((r) => r !== "");
+    ok(rows.includes("םולש means hello in Hebrew"), "a mostly English paragraph reads left to right");
+    ok(rows.includes("רדהנ טסקט ךרוע אוה Fresh"), "a mostly Hebrew one right to left");
   }
 
   // A right-to-left word too long for a line: cut from its first letter.

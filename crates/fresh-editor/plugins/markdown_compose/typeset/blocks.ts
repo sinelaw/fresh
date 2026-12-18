@@ -11,7 +11,7 @@
 import { plainText, slug, type Block, type FrontMatter, type Inline } from "../export.ts";
 import type { HeadStyle } from "./design.ts";
 import { drawLine, textLines, type FlowLine } from "./draw.ts";
-import type { Ctx, Doc } from "./context.ts";
+import { type Ctx, type Doc, paraDir } from "./context.ts";
 import { padTop, sequence, type Box, type Env, type Prep } from "./env.ts";
 import { inlineSpans, inlineText } from "./inline.ts";
 import { oneLine, setParagraph, type Line } from "./paragraph.ts";
@@ -77,7 +77,7 @@ function prepareParagraph(c: Inline[], doc: Doc, ctx: Ctx): Prep {
     }
   }
   const justify = spec.justify && !ctx.plain;
-  const id = doc.c.para(spans, { lang: doc.lang, hyphenate: spec.hyphenate && justify, dir: "" });
+  const id = doc.c.para(spans, { lang: doc.lang, hyphenate: spec.hyphenate && justify, dir: paraDir(plainText(c), doc) });
   const leading = cap ? cap.leading : spec.leading;
   const firstIndent = spec.indent > 0 && !ctx.plain && !ctx.tight && ctx.prev?.t === "para";
   return (env, box) => {
@@ -131,7 +131,7 @@ function prepareHeading(level: number, c: Inline[], doc: Doc, ctx: Ctx): Prep {
   const spec = doc.spec;
   const hs = ctx.first && level === 1 && spec.firstHeading ? spec.firstHeading : spec.headings[Math.min(6, Math.max(1, level)) - 1];
   const look = headLook(hs, spec.body);
-  const id = doc.c.para(inlineSpans(c, look, doc), { lang: doc.lang, dir: "" });
+  const id = doc.c.para(inlineSpans(c, look, doc), { lang: doc.lang, dir: paraDir(plainText(c), doc) });
   const title = inlineText(c);
   const anchor = slug(plainText(c), doc.anchors);
   const wide = spec.columns > 1 && level === 1 && ctx.top;
@@ -215,7 +215,7 @@ export function prepareTitleBlock(meta: FrontMatter, doc: Doc, ctx: Ctx): Prep |
     .filter(([k]) => (meta[k] ?? "") !== "")
     .map(([k, hs]) => {
       const look = headLook(hs, spec.body);
-      return { hs, look, id: doc.c.para([{ text: meta[k]!, attrs: look }], { lang: doc.lang, dir: "" }) };
+      return { hs, look, id: doc.c.para([{ text: meta[k]!, attrs: look }], { lang: doc.lang, dir: paraDir(meta[k]!, doc) }) };
     });
   const ruleId = spec.terminal
     ? doc.c.para([{ text: "─".repeat(Math.max(1, ctx.cols - 2)), attrs: { face: "code", size: spec.body, color: spec.ink.line } }], { dir: "ltr" })

@@ -16,7 +16,6 @@
  */
 
 import { BASE_CSS, designFor } from "./page_designs.ts";
-import { type FontLinks, stackWith } from "./font_links.ts";
 
 /** What a program drew of a block: a picture (`src` a `data:` URL, its size
  * in CSS pixels), or text (a diagram drawn in characters). */
@@ -1038,9 +1037,9 @@ export type PageOptions = {
   meta?: FrontMatter;
   /** A sheet of the user's own, after the page's. */
   extraCss?: string;
-  /** The fonts an HTML page links to (`font_links.ts`): their rules, and
-   * the families each part of the page names first. */
-  fontLinks?: FontLinks;
+  /** The stylesheets of the fonts an HTML page links to (`font_links.ts`):
+   * each an `https:` address. */
+  fontLinks?: string[];
 };
 
 /** What a document's front matter says of it, as a title block shows it. */
@@ -1121,11 +1120,12 @@ function letterCounts(s: string): { hebrew: number; joined: number; ltr: number 
   return { hebrew, joined, ltr: (s.match(LETTER) ?? []).length - hebrew - joined };
 }
 
-/** The way most of `s`'s letters read, or null when it has none. */
+/** The way most of `s`'s letters read, or null when it has none, or as
+ * many each way (the page's way, then). */
 export function textDirection(s: string): TextDirection | null {
   const n = letterCounts(s);
   const rtl = n.hebrew + n.joined;
-  return rtl + n.ltr === 0 ? null : rtl > n.ltr ? "rtl" : "ltr";
+  return rtl === n.ltr ? null : rtl > n.ltr ? "rtl" : "ltr";
 }
 
 /** `text` without its fenced code blocks: from a fence to the fence that
@@ -1438,7 +1438,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="Fresh">
 <title>${escapeHtml(opts.title)}</title>
-<style>
+${linkTags(opts.fontLinks ?? [])}<style>
 ${pageStyle(opts, size, columns)}
 </style>
 </head>
@@ -1449,6 +1449,16 @@ ${body}
 </body>
 </html>
 `;
+}
+
+/** `links` as a page's `<link>`s, after one to their server: only
+ * `https:` addresses, each attribute-escaped. */
+function linkTags(links: string[]): string {
+  const ok = links.filter((u) => /^https:\/\/[^\s"'<>]+$/.test(u));
+  if (ok.length === 0) return "";
+  const origins = [...new Set(ok.map((u) => u.replace(/^(https:\/\/[^/]+).*$/, "$1")))];
+  return origins.map((o) => `<link rel="preconnect" href="${escapeHtml(o)}" crossorigin>\n`).join("") +
+    ok.map((u) => `<link rel="stylesheet" href="${escapeHtml(u)}">\n`).join("");
 }
 
 export const TEXT_FONTS = `-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif`;
@@ -1533,13 +1543,10 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
   // the one face asked for.
   const text = term ? fontStack(fonts.text, TEXT_FONTS) : fontStack(fonts.text, design.text);
   const heading = fonts.text.trim() !== "" || design.heading === "" ? text : design.heading;
-  // The faces it links to first, each for the characters it set.
-  const carried = opts.fontLinks?.families ?? {};
   const values: Record<string, string> = {
     fg: css(ink.fg), bg: css(ink.bg), link: css(ink.link),
     muted: css(ink.muted), line: css(ink.line), shade: css(ink.shade), shade2: css(ink.shade2),
-    text: stackWith(carried.text, text), heading: stackWith(carried.heading, heading),
-    code: stackWith(carried.code, fontStack(fonts.code, term ? CODE_FONTS : design.code)),
+    text, heading, code: fontStack(fonts.code, term ? CODE_FONTS : design.code),
     measure: design.measure, leading: String(design.leading), gap: design.gap,
     runningtitle: cssString(opts.meta?.title ?? opts.title),
     size: `${size}px`, columns: `${columns}ch`, printsize: `${printSize(size, columns)}px`,
@@ -1551,8 +1558,7 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
   const sheet = opts.dir === "rtl" ? mirrorCss(ours) : ours;
   // The user's sheet is theirs: their variables are left as written.
   const own = opts.extraCss ? `\n/* export_css */\n${opts.extraCss.replace(/<\/style/gi, "<\\/style")}` : "";
-  const faces = opts.fontLinks?.css ? `${opts.fontLinks.css.replace(/<\/style/gi, "<\\/style")}\n` : "";
-  return `:root { color-scheme: ${dark ? "dark" : "light"}; }\n` + faces +
+  return `:root { color-scheme: ${dark ? "dark" : "light"}; }\n` +
     sheet.replace(/var\(--([a-z0-9]+)\)/g, (m, name: string) => values[name] ?? m) + own;
 }
 

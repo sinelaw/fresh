@@ -179,15 +179,11 @@ type TypesetMeasuredParagraph = {
 };
 /**
 * A font a run is set in, by its index: its name, and its ascent, descent
-* (negative), capital and lower-case heights, in ems; whether its glyphs
-* are all as wide; and the face it is (its family, the weight it is set
-* at and whether it is italic), which an HTML page can ask for by name.
+* (negative), capital and lower-case heights, in ems; and whether its
+* glyphs are all as wide.
 */
 type TypesetFont = {
 	name: string;
-	family: string;
-	weight: number;
-	italic: boolean;
 	ascent: number;
 	descent: number;
 	capHeight: number;

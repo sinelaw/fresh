@@ -1,185 +1,99 @@
 /**
- * The fonts an HTML export links to: the faces the editor's typesetter set
- * the document in (as for its PDF), from Fontsource's CDN (jsDelivr), each
- * as an `@font-face` rule per script file whose `unicode-range` is the
- * characters that face set. A browser then sets each character in the face
- * the PDF has it in, wherever the page is read (online). No font goes in
- * the page itself.
+ * The fonts an HTML export links to: Fontsource's own stylesheets, on the
+ * jsDelivr CDN, for each family the page is set in (as `font_offer.ts`
+ * names them: the design's first that Fontsource has, the faces of the
+ * document's scripts, and a font chosen in the dialog), at each weight and
+ * slant the design sets it in. A stylesheet holds an `@font-face` per
+ * script with its `unicode-range`, so a reader's browser fetches only the
+ * files of the characters on the page. Worked out with nothing fetched:
+ * the reader's browser fetches them, when the page is read online.
  *
- * A face Fontsource doesn't have (a font of the computer's own) is left to
- * the reader's fonts, by name, as the page's font stacks give it.
+ * A family Fontsource doesn't have, or a weight it hasn't, is a link the
+ * browser finds missing, which costs it nothing: the page's font stacks
+ * still name the reader's own fonts after it.
  */
 
-// No imports but types from `font_offer.ts`'s answer: `export.ts` reads
-// this, and the plugin bundler keeps even a type's import, which from
-// `typeset/` would make a cycle.
+import type { PageOptions } from "./export.ts";
+import { fontsToOffer, type Script } from "./font_offer.ts";
+import { type Face, specFor } from "./typeset/design.ts";
 
-/** A part of the page, as `typeset/design.ts` names them. */
-export type Face = "text" | "heading" | "code";
+/** Fontsource's stylesheets: `<id>@5/<weight>[-italic].css`. */
+export const FONTSOURCE_CSS = "https://cdn.jsdelivr.net/npm/@fontsource/";
 
-/** What a page needs of Fontsource's answer for a family. */
-export type LinkableFamily = {
-  family: string;
-  weights: number[];
-  styles: string[];
-  subsets: string[];
-  unicodeRange?: Record<string, string>;
-  variants: Record<string, Record<string, Record<string, { url?: { woff2?: string } }>>>;
+/** The weights and slants of the designs' families on Fontsource. A
+ * family not here (one the user typed) is linked at the weights asked. */
+const KNOWN: Record<string, { weights: number[]; italic: boolean }> = {
+  "eb-garamond": { weights: [400, 500, 600, 700, 800], italic: true },
+  "cmu-serif": { weights: [500, 700], italic: true },
+  "cmu-typewriter-text": { weights: [200, 500, 700], italic: true },
+  "inter": { weights: [100, 200, 300, 400, 500, 600, 700, 800, 900], italic: true },
+  "source-serif-4": { weights: [200, 300, 400, 500, 600, 700, 800, 900], italic: true },
+  "jetbrains-mono": { weights: [100, 200, 300, 400, 500, 600, 700, 800], italic: true },
+  "noto-serif-hebrew": { weights: [100, 200, 300, 400, 500, 600, 700, 800, 900], italic: false },
+  "noto-sans-hebrew": { weights: [100, 200, 300, 400, 500, 600, 700, 800, 900], italic: false },
+  "noto-naskh-arabic": { weights: [400, 500, 600, 700], italic: false },
+  "noto-sans-arabic": { weights: [100, 200, 300, 400, 500, 600, 700, 800, 900], italic: false },
 };
 
-/** A face the page is set in: its family, weight and slant, the characters
- * it set (code points), and how many it set in each part of the page. */
-export type FontUse = { family: string; weight: number; italic: boolean; chars: Set<number>; roles: Map<Face, number> };
+/** A Fontsource id as a link may name it. */
+const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-/** What a page links of its fonts: the rules, and by part of the page the
- * families to name first in its font stack, most used first. `left`: the
- * families it set text in that it doesn't link, by name. */
-export type FontLinks = { css: string; families: Partial<Record<Face, string[]>>; left: string[] };
+/** The weights and slants `opts`' design sets each part of the page in
+ * (`700i`: bold italic): regular and bold, upright and italic, for the text
+ * inside any part, and every heading's, title's, quote's and folio's own. */
+export function facesOf(opts: PageOptions): Map<Face, Set<string>> {
+  const out = new Map<Face, Set<string>>();
+  const add = (face: Face, weight: number, italic: boolean) => {
+    if (!Number.isInteger(weight) || weight < 1 || weight > 1000) return;
+    let set = out.get(face);
+    if (!set) out.set(face, (set = new Set()));
+    set.add(`${weight}${italic ? "i" : ""}`);
+  };
+  for (const face of ["text", "heading", "code"] as const) {
+    for (const w of [400, 700]) for (const i of [false, true]) add(face, w, i);
+  }
+  // Every `{ face, weight, italic? }` in the spec.
+  const walk = (v: unknown) => {
+    if (typeof v !== "object" || v === null) return;
+    if (Array.isArray(v)) return v.forEach(walk);
+    const o = v as Record<string, unknown>;
+    if ((o.face === "text" || o.face === "heading" || o.face === "code") && typeof o.weight === "number") {
+      add(o.face, o.weight, o.italic === true);
+    }
+    for (const k of Object.keys(o)) walk(o[k]);
+  };
+  walk(specFor(opts));
+  return out;
+}
 
-/** The faces `res` set the paragraphs of `req` in, by family, weight and
- * slant, each with the characters it set. */
-export function fontsUsed(req: TypesetMeasureRequest, res: TypesetMeasureResult): Map<string, FontUse> {
-  const out = new Map<string, FontUse>();
-  res.paragraphs.forEach((p, i) => {
-    const spans = req.paragraphs[i]?.spans ?? [];
-    for (const seg of p.segments) {
-      for (const run of seg.runs) {
-        const font = res.fonts[run.font];
-        if (!font || font.family === "") continue;
-        const key = `${font.family}\u0000${font.weight}\u0000${font.italic}`;
-        let use = out.get(key);
-        if (!use) {
-          use = { family: font.family, weight: font.weight, italic: font.italic, chars: new Set(), roles: new Map() };
-          out.set(key, use);
-        }
-        const role = roleOf(spans[run.span]?.style ?? "");
-        let n = 0;
-        for (const ch of run.text) {
-          const cp = ch.codePointAt(0)!;
-          // A picture's place, not a character.
-          if (cp === 0xfffc) continue;
-          use.chars.add(cp);
-          n++;
-        }
-        if (role) use.roles.set(role, (use.roles.get(role) ?? 0) + n);
+/** The stylesheets `opts`' page links to, for a document in `scripts`. */
+export function fontLinks(opts: PageOptions, scripts: Script[]): string[] {
+  const faces = facesOf(opts);
+  const out = new Set<string>();
+  // Every family as if none were installed: the reader's computer isn't
+  // this one.
+  for (const font of fontsToOffer(opts, scripts, () => false)) {
+    if (!ID.test(font.id)) continue;
+    const known = KNOWN[font.id];
+    for (const face of font.faces) {
+      for (const key of faces.get(face) ?? []) {
+        const italic = key.endsWith("i");
+        if (italic && known && !known.italic) continue;
+        const weight = nearest(parseInt(key, 10), known?.weights);
+        out.add(`${FONTSOURCE_CSS}${font.id}@5/${weight}${italic ? "-italic" : ""}.css`);
       }
     }
+  }
+  return [...out].sort();
+}
+
+/** The weight of `have` nearest `w`, the heavier of two as near; `w`
+ * itself when nothing is known of the family. */
+function nearest(w: number, have: number[] | undefined): number {
+  if (!have || have.length === 0) return w;
+  return have.reduce((best, x) => {
+    const d = Math.abs(x - w);
+    const b = Math.abs(best - w);
+    return d < b || (d === b && x > best) ? x : best;
   });
-  return out;
-}
-
-/** The part of the page a style key (`text-400-n`) is for. */
-function roleOf(style: string): Face | null {
-  const r = style.split("-")[0];
-  return r === "text" || r === "heading" || r === "code" ? r : null;
-}
-
-/** `cps` as a CSS `unicode-range`: sorted, runs joined. */
-export function unicodeRange(cps: Iterable<number>): string {
-  const sorted = [...new Set(cps)].sort((a, b) => a - b);
-  const out: string[] = [];
-  const hex = (n: number) => n.toString(16).toUpperCase();
-  for (let i = 0; i < sorted.length;) {
-    let j = i;
-    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
-    out.push(i === j ? `U+${hex(sorted[i])}` : `U+${hex(sorted[i])}-${hex(sorted[j])}`);
-    i = j + 1;
-  }
-  return out.join(", ");
-}
-
-/** A CSS `unicode-range` (`U+0000-00FF,U+0131`) as a test of a code point;
- * null when it isn't one. */
-export function rangeTest(range: string): ((cp: number) => boolean) | null {
-  const spans: Array<[number, number]> = [];
-  for (const part of range.split(",")) {
-    const m = /^\s*U\+([0-9A-Fa-f]{1,6})(?:-([0-9A-Fa-f]{1,6}))?\s*$/.exec(part);
-    if (!m) return null;
-    spans.push([parseInt(m[1], 16), parseInt(m[2] ?? m[1], 16)]);
-  }
-  return (cp) => spans.some(([lo, hi]) => cp >= lo && cp <= hi);
-}
-
-/** A file on Fontsource's CDN: `<family>@<version>/<file>.woff2`. */
-const FILE_URL = /^https:\/\/cdn\.jsdelivr\.net\/fontsource\/fonts\/[a-z0-9-]+@[0-9A-Za-z.-]+\/[a-z0-9-]+\.woff2$/;
-
-/** A family's name as a CSS string. */
-function cssName(s: string): string {
-  return `"${s.replace(/[\\"]/g, (c) => `\\${c}`).replace(/[\n\r]/g, " ").replace(/</g, "\\3C ")}"`;
-}
-
-/** Characters every face is given as well as those it set: the space
- * between words, and the hyphen a browser breaks a word with. */
-const ALWAYS = [0x20, 0xa0, 0x2d, 0x2010];
-
-/** The rules linking the faces `used` to Fontsource's files, `lookup`
- * giving its answer for a family (null: none), and the families each part
- * of the page names first. */
-export async function linkFonts(
-  used: Map<string, FontUse>,
-  lookup: (family: string) => Promise<LinkableFamily | null>,
-): Promise<FontLinks> {
-  const metas = new Map<string, LinkableFamily | null>();
-  const rules: string[] = [];
-  const linked = new Set<string>();
-  const left = new Set<string>();
-  const byRole = new Map<Face, Map<string, number>>();
-  for (const use of used.values()) {
-    for (const [role, n] of use.roles) {
-      const counts = byRole.get(role) ?? new Map<string, number>();
-      byRole.set(role, counts);
-      counts.set(use.family, (counts.get(use.family) ?? 0) + n);
-    }
-    if (!metas.has(use.family)) {
-      const meta = await lookup(use.family);
-      // Fontsource's family by that name, not another its id was guessed for.
-      metas.set(use.family, meta && meta.family.toLowerCase() === use.family.toLowerCase() ? meta : null);
-    }
-    const meta = metas.get(use.family);
-    const made = meta ? rulesFor(use, meta) : [];
-    if (made.length === 0) {
-      left.add(use.family);
-      continue;
-    }
-    rules.push(...made);
-    linked.add(use.family);
-  }
-  for (const f of linked) left.delete(f);
-  const families: Partial<Record<Face, string[]>> = {};
-  for (const [role, counts] of byRole) {
-    const names = [...counts.entries()].filter(([n]) => linked.has(n)).sort((a, b) => b[1] - a[1]).map(([n]) => n);
-    if (names.length > 0) families[role] = names;
-  }
-  return { css: [...new Set(rules)].join("\n"), families, left: [...left] };
-}
-
-/** The rules for one face: one a script file of Fontsource's that has any
- * character it set, at the weight nearest the face's, in its slant (upright
- * when the family has no italic: the browser slants it). */
-function rulesFor(use: FontUse, meta: LinkableFamily): string[] {
-  const weights = meta.weights.filter((w) => Number.isInteger(w) && w >= 1 && w <= 1000);
-  if (weights.length === 0) return [];
-  const weight = weights.reduce((best, w) => (Math.abs(w - use.weight) < Math.abs(best - use.weight) ? w : best));
-  const style = use.italic && meta.styles.includes("italic") ? "italic" : "normal";
-  const out: string[] = [];
-  for (const subset of meta.subsets) {
-    const test = rangeTest(meta.unicodeRange?.[subset] ?? "");
-    const url = meta.variants[String(weight)]?.[style]?.[subset]?.url?.woff2;
-    if (!test || typeof url !== "string" || !FILE_URL.test(url)) continue;
-    const chars = [...use.chars, ...ALWAYS].filter(test);
-    if (!chars.some((c) => use.chars.has(c))) continue;
-    out.push(
-      `@font-face { font-family: ${cssName(use.family)}; font-weight: ${weight}; font-style: ${style}; ` +
-        `font-display: swap; unicode-range: ${unicodeRange(chars)}; src: url(${url}) format("woff2"); }`,
-    );
-  }
-  return out;
-}
-
-/** `stack` (a CSS font stack) with `first` named before it, and not again. */
-export function stackWith(first: string[] | undefined, stack: string): string {
-  if (!first || first.length === 0) return stack;
-  const named = new Set(first.map(cssName));
-  const rest = stack.split(/,\s*/).filter((n) => !named.has(n));
-  return [...named, ...rest].join(", ");
 }

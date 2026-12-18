@@ -22,7 +22,8 @@ import {
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
-import { fontFamilies, hasTypesetter, installedFamilies, pageFontLinks, typesetPdf, typesetPreview } from "./markdown_compose/typeset_export.ts";
+import { fontFamilies, hasTypesetter, installedFamilies, typesetPdf, typesetPreview } from "./markdown_compose/typeset_export.ts";
+import { fontLinks } from "./markdown_compose/font_links.ts";
 import { canDownloadFonts, downloadFont, fontOnFontsource } from "./markdown_compose/font_download.ts";
 import { FONTSOURCE_IDS, fontsToOffer, scriptsOf } from "./markdown_compose/font_offer.ts";
 import {
@@ -8245,12 +8246,16 @@ async function markdownExport(): Promise<void> {
     : docPath ? editor.pathBasename(docPath) : tab !== "" ? tab : "document.md";
   const markdown = isMarkdownBuffer(bufferId);
   const text = markdown ? await editor.getBufferText(bufferId) : "";
+  let stem = editor.pathJoin(dir, markdown ? name.replace(/\.[^.]*$/, "") : name);
+  // Terminals running one program share its name: a second export of
+  // `bash` is `bash-2`, not over the first.
+  if (terminal) stem = await freeStem(stem);
   forgetFailedExportDrawings();
   endPreview();
   exportPreview = { docBufferId: bufferId, gen: 0, token: null };
   openExportDialog({
     name,
-    stem: editor.pathJoin(dir, markdown ? name.replace(/\.[^.]*$/, "") : name),
+    stem,
     dir,
     trusted: toolsMayRun(),
     hasDrawn: markdown && exportWanted(parseMarkdown(text)).length > 0,
@@ -8264,6 +8269,16 @@ async function markdownExport(): Promise<void> {
   });
 }
 registerHandler("markdownExport", markdownExport);
+
+/** `stem`, or `stem-2`, `stem-3`…: the first with no export of either
+ * format there. */
+async function freeStem(stem: string): Promise<string> {
+  for (let n = 1; n < 100; n++) {
+    const s = n === 1 ? stem : `${stem}-${n}`;
+    if (!(await editor.fileExists(`${s}.html`)) && !(await editor.fileExists(`${s}.pdf`))) return s;
+  }
+  return stem;
+}
 
 /** Exports `bufferId`'s document as `options` say. */
 async function exportDocument(bufferId: number, options: ExportOptions): Promise<void> {
@@ -8279,9 +8294,9 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
       if (total > 0) editor.setStatus(editor.t("status.export_drawing", { done: String(done), total: String(total) }));
     });
     if (options.format === "html") {
-      // The page links to the fonts the PDF would be set in, on Fontsource's CDN.
-      const fonts = (await hasTypesetter()) ? await pageFontLinks(page.blocks, page.page) : null;
-      const html = renderHtml(page.blocks, fonts ? { ...page.page, fontLinks: fonts } : page.page);
+      // The page links to its fonts' stylesheets on Fontsource's CDN.
+      const links = fontLinks(page.page, scriptsOf(await editor.getBufferText(bufferId)));
+      const html = renderHtml(page.blocks, { ...page.page, fontLinks: links });
       if (!(await editor.replaceFile(out, html))) {
         editor.setStatus(editor.t("status.export_failed", { reason: `cannot write ${out}` }));
         return;

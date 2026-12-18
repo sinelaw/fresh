@@ -130,20 +130,13 @@ pub struct TypesetMeasuredParagraph {
 }
 
 /// A font a run is set in, by its index: its name, and its ascent, descent
-/// (negative), capital and lower-case heights, in ems; whether its glyphs
-/// are all as wide; and the face it is (its family, the weight it is set
-/// at and whether it is italic), which an HTML page can ask for by name.
+/// (negative), capital and lower-case heights, in ems; and whether its
+/// glyphs are all as wide.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, rename_all = "camelCase")]
 pub struct TypesetFont {
     pub name: String,
-    #[serde(default)]
-    pub family: String,
-    #[serde(default)]
-    pub weight: u16,
-    #[serde(default)]
-    pub italic: bool,
     pub ascent: f32,
     pub descent: f32,
     pub cap_height: f32,

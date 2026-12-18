@@ -2,7 +2,7 @@
  * What preparing a document's blocks shares, and where each block is.
  */
 
-import type { Block } from "../export.ts";
+import { type Block, textDirection } from "../export.ts";
 import type { Prep } from "./env.ts";
 import type { InlineContext } from "./inline.ts";
 import type { Look } from "./text.ts";
@@ -17,6 +17,12 @@ export type Doc = InlineContext & {
   anchors: Map<string, number>;
   prepare: (blocks: Block[], ctx: Ctx) => Prep;
 };
+
+/** The direction a paragraph of `text` reads in: the way most of its
+ * letters read (as an HTML page has it), or the page's without letters. */
+export function paraDir(text: string, doc: Doc): "ltr" | "rtl" {
+  return textDirection(text) ?? doc.dir;
+}
 
 /** Where a block is: the look of the text around it, the block before it,
  * whether it is in a tight list, the characters' width it has (the

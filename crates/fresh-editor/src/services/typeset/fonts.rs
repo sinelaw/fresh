@@ -304,21 +304,8 @@ impl Fonts {
         } else {
             post_script
         };
-        let (family, weight, italic) = self.db.face(id).map_or((String::new(), 400, false), |f| {
-            (
-                f.families
-                    .first()
-                    .map(|(n, _)| n.clone())
-                    .unwrap_or_default(),
-                coord.map_or(f.weight.0, |c| c.round() as u16),
-                f.style != fontdb::Style::Normal,
-            )
-        });
         let info = fresh_core::typeset::TypesetFont {
             name,
-            family,
-            weight,
-            italic,
             ascent: ascent / upem,
             descent: descent / upem,
             cap_height: parsed.capital_height().map_or(0.7, |v| f32::from(v) / upem),
@@ -685,23 +672,6 @@ pub(super) mod tests {
             &fonts.faces[a].data,
             fonts.file_data.values().next().unwrap()
         ));
-    }
-
-    #[test]
-    fn a_font_says_which_face_it_is() {
-        let mut fonts = Fonts::only(&[HEBREW]);
-        let family = hebrew_family(&fonts);
-        let chain = fonts.chain(&Want {
-            families: vec![family.clone()],
-            weight: 700,
-            italic: false,
-        });
-        let info = &fonts.faces[chain[0]].info;
-        // Not a variable face: the weight it has, not the one asked for.
-        assert_eq!(
-            (info.family.as_str(), info.weight, info.italic),
-            (family.as_str(), 400, false)
-        );
     }
 
     #[test]

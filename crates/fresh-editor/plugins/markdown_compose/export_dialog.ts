@@ -297,7 +297,8 @@ async function downloadFonts(): Promise<void> {
     s.fonts.offer = s.fonts.offer && s.fonts.offer.unavailable.length > 0
       ? { ...s.fonts.offer, families: [], download: null }
       : null;
-    if (s.focus === "export-fonts") panel?.setFocusKey("export-text-font");
+    // The Terminal style has no text font: its code font, then.
+    if (s.focus === "export-fonts") panel?.setFocusKey(s.style === "terminal" ? "export-code-font" : "export-text-font");
   }
   render();
   changed();

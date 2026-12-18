@@ -4,7 +4,9 @@
  * Fonts for "Export…", downloaded when the user asks: the
  * families `font_offer.ts` names, from Fontsource (fontsource.org), whose
  * files are the Google Fonts and other open-licensed releases, served by
- * the jsDelivr CDN. Nothing is fetched until the user asks.
+ * the jsDelivr CDN. Fontsource's API is asked of a family when the user
+ * types its name in the dialog (a few kilobytes: whether it can be
+ * downloaded), and its files are fetched when the user asks for them.
  *
  * A family is downloaded as Fontsource gives it: a TrueType file for each
  * script (Latin, Cyrillic, Hebrew…), weight and slant, with the license
@@ -52,9 +54,9 @@ export type Availability = "open" | "closed" | "absent" | "unknown";
  * no such family (`absent`), or no answer (`unknown`: offline, say). */
 export type FontsourceAnswer = { meta: FontsourceFamily } | { meta: null; why: "absent" | "unknown" };
 
-/** What Fontsource said of each family asked about, by its id: asked once
- * a session (as the user types a font's name, and for an HTML page's
- * links). */
+/** What Fontsource said of each family asked about, by its id (as the
+ * user types a font's name): kept for the session, but for no answer, which
+ * the next ask tries again. */
 const asked = new Map<string, Promise<FontsourceAnswer>>();
 
 /** Fontsource's answer for the family `id` (a few kilobytes; no font file
@@ -100,7 +102,17 @@ async function lookUp(id: string): Promise<FontsourceAnswer> {
 export async function fontOnFontsource(font: WantedFont): Promise<Availability> {
   const a = await fontsourceFamily(font.id);
   if (a.meta === null) return a.why;
+  // The id is guessed from the name ("Fira" is `fira`): a family of
+  // another name isn't the one asked for, and wouldn't be found once
+  // installed.
+  if (otherName(a.meta.family, font.family)) return "absent";
   return LICENSES.includes(a.meta.license) && filesOf(a.meta).length > 0 ? "open" : "closed";
+}
+
+/** Whether two families' names differ: case and spacing aside. */
+function otherName(a: string, b: string): boolean {
+  const norm = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+  return norm(a) !== norm(b);
 }
 
 /** Downloads `font` into Fresh's fonts: null when it is installed, else

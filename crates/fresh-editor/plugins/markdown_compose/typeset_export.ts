@@ -2,14 +2,10 @@
  * The export's PDF and preview, made by the editor: the page laid out by
  * `typeset/` and written by the editor's typesetter (`typesetMeasure`,
  * `typesetRender`); and the font families it can set a page in
- * (`typesetFonts`), for the dialog to offer; and the fonts an HTML page
- * links to, the ones the PDF would be set in.
+ * (`typesetFonts`), for the dialog to offer.
  */
 
 import type { Block, PageOptions } from "./export.ts";
-import { fontsourceFamily } from "./font_download.ts";
-import { type FontLinks, fontsUsed, linkFonts } from "./font_links.ts";
-import { fontsourceId } from "./font_offer.ts";
 import { typesetDocument } from "./typeset/index.ts";
 
 const editor = getEditor();
@@ -27,23 +23,6 @@ export async function typesetPdf(blocks: Block[], opts: PageOptions, out: string
     return (await editor.replaceFileBase64(out, res.pdf)) ? null : `cannot write ${out}`;
   } catch (e) {
     return reason(e);
-  }
-}
-
-/** The fonts the page of `blocks` is set in, as an HTML page links to
- * them on Fontsource's CDN; null when they can't be worked out. */
-export async function pageFontLinks(blocks: Block[], opts: PageOptions): Promise<FontLinks | null> {
-  try {
-    let used: ReturnType<typeof fontsUsed> = new Map();
-    await typesetDocument(blocks, opts, async (r) => {
-      const res = await editor.typesetMeasure(r);
-      used = fontsUsed(r, res);
-      return res;
-    });
-    return await linkFonts(used, async (family) => (await fontsourceFamily(fontsourceId(family))).meta);
-  } catch (e) {
-    editor.debug(`markdown_compose: export: no font links for the page: ${reason(e)}`);
-    return null;
   }
 }
 

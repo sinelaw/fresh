@@ -204,6 +204,7 @@ eq(textDirection("שלום עולם, hello"), "rtl", "mostly Hebrew reads right 
 eq(textDirection("Fresh הוא עורך טקסט"), "rtl", "a Hebrew sentence that opens with an English name");
 eq(textDirection("hello, שלום"), "ltr", "mostly English reads left to right");
 eq(textDirection("123 — !"), null, "no letters, no direction");
+eq(textDirection("abcd שלום"), null, "as many each way: the page's");
 eq(readingOrder("# כותרת\n\nזו פסקה בעברית עם `some_code()` ו-[קישור](https://example.com/long/english/path).\n", {}, "en"),
   { dir: "rtl", joined: false, lang: "he" }, "a Hebrew document: right to left, in Hebrew");
 eq(readingOrder("# مرحبا\n\nهذه فقرة بالعربية.\n\n```rust\nfn main() { println!(\"a long english line of code\"); }\n```\n", {}, "en"),

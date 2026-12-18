@@ -13,7 +13,7 @@
 
 import type { PageOptions } from "./export.ts";
 import { ARABIC_SANS, ARABIC_SERIF, HEBREW_SANS, HEBREW_SERIF } from "./page_designs.ts";
-import { families, specFor } from "./typeset/design.ts";
+import { type Face, families, specFor } from "./typeset/design.ts";
 
 /** Where Fontsource's font files are: a file from anywhere else is not
  * taken (`filesOf`). */
@@ -35,8 +35,9 @@ export const FONTSOURCE_IDS: Record<string, string> = {
   "Noto Sans Arabic": "noto-sans-arabic",
 };
 
-/** A family to download: its name, and Fontsource's id for it. */
-export type WantedFont = { family: string; id: string };
+/** A family to download: its name, Fontsource's id for it, and the parts
+ * of the page it sets. */
+export type WantedFont = { family: string; id: string; faces: Face[] };
 
 /** The scripts a design has faces of its own for, after its Latin ones. */
 export type Script = "hebrew" | "arabic";
@@ -72,26 +73,30 @@ export function fontsToOffer(opts: PageOptions, scripts: Script[], installed: (f
   const chosen = new Set([opts.fonts?.text ?? "", opts.fonts?.code ?? ""].map((f) => f.trim()).filter((f) => f !== ""));
   const scriptFaces = new Set(SCRIPT_STACKS.flatMap(([, list]) => list.map((f) => f.toLowerCase())));
   const out = new Map<string, WantedFont>();
-  const want = (family: string) => {
+  const want = (family: string, face: Face) => {
     const id = fontsourceId(family);
-    if (id !== "") out.set(id, { family, id });
+    if (id === "") return;
+    const had = out.get(id);
+    if (!had) out.set(id, { family, id, faces: [face] });
+    else if (!had.faces.includes(face)) had.faces.push(face);
   };
   // The first of `list` installed ends it; else the first Fontsource has.
-  const take = (list: string[]) => {
+  const take = (list: string[], face: Face) => {
     for (const f of list) {
       if (installed(f)) return;
-      if (FONTSOURCE_IDS[f]) return want(f);
+      if (FONTSOURCE_IDS[f]) return want(f, face);
     }
   };
-  for (const chain of [spec.families.text, spec.families.heading, spec.families.code]) {
+  for (const face of ["text", "heading", "code"] as const) {
+    const chain = spec.families[face];
     const first = chain[0] ?? "";
     if (chosen.has(first)) {
-      if (!installed(first)) want(first);
+      if (!installed(first)) want(first, face);
       continue;
     }
-    take(chain.filter((f) => !scriptFaces.has(f.toLowerCase())));
+    take(chain.filter((f) => !scriptFaces.has(f.toLowerCase())), face);
     for (const [script, list] of SCRIPT_STACKS) {
-      if (scripts.includes(script) && chain.some((f) => f.toLowerCase() === list[0].toLowerCase())) take(list);
+      if (scripts.includes(script) && chain.some((f) => f.toLowerCase() === list[0].toLowerCase())) take(list, face);
     }
   }
   return [...out.values()];
@@ -117,7 +122,7 @@ export function familyOf(json: unknown): FontsourceFamily | null {
   if (typeof json !== "object" || json === null) return null;
   const m = json as Record<string, unknown>;
   const strings = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === "string");
-  if (typeof m.license !== "string" || typeof m.npmVersion !== "string") return null;
+  if (typeof m.family !== "string" || typeof m.license !== "string" || typeof m.npmVersion !== "string") return null;
   if (!Array.isArray(m.weights) || !m.weights.every((w) => typeof w === "number")) return null;
   if (!strings(m.styles) || !strings(m.subsets)) return null;
   if (typeof m.variants !== "object" || m.variants === null || Array.isArray(m.variants)) return null;
