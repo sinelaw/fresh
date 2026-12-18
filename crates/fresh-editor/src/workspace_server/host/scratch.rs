@@ -118,7 +118,8 @@ impl Scratch {
     }
 
     /// The client's directory `r.token` installed as the editor installs a
-    /// package (false: not its own, or refused); the token is spent.
+    /// package (false: not its own, or refused); the whole tree installed
+    /// spends the token.
     pub fn install(&self, client: u64, r: &msg::ScratchInstall) -> bool {
         if self.own_dir(client, &r.token).is_none() {
             return false;
@@ -127,7 +128,9 @@ impl Scratch {
             .store
             .get()
             .is_some_and(|s| s.install_scratch(&r.token, &r.kind, &r.name, &r.subpath));
-        if installed {
+        // The whole tree installed spends the token; a subpath leaves it
+        // live (and still the client's), so the rest can be discarded.
+        if installed && r.subpath.is_empty() {
             self.owners.lock().unwrap().remove(&r.token);
         }
         installed
@@ -154,7 +157,8 @@ impl Scratch {
 }
 
 /// `rel` under `dir`, when every part of it is a plain name (no root, no
-/// `..`, no `.`, nothing empty).
+/// `..`, no `.`, nothing empty) and none that is there already is a
+/// symbolic link (which would lead the write out of `dir`).
 fn inside(dir: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
     use std::path::Component;
     let path = std::path::Path::new(rel);
@@ -165,6 +169,9 @@ fn inside(dir: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
         match part {
             Component::Normal(name) => out.push(name),
             _ => return None,
+        }
+        if std::fs::symlink_metadata(&out).is_ok_and(|m| m.file_type().is_symlink()) {
+            return None;
         }
     }
     Some(out)
@@ -263,6 +270,53 @@ mod tests {
         // Spent: it names nothing now.
         assert!(!install(1));
         assert!(!s.discard(1, &token));
+    }
+
+    #[test]
+    fn a_subpath_installed_leaves_the_rest_its_clients_to_discard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Scratch::default();
+        let made = s.create(1, "pkg", dirs(tmp.path())).unwrap();
+        let token = made.token.unwrap();
+        let path = PathBuf::from(made.path.unwrap());
+        std::fs::create_dir_all(path.join("packages/thing")).unwrap();
+        std::fs::write(path.join("packages/thing/plugin.ts"), b"x").unwrap();
+        assert!(s.install(
+            1,
+            &msg::ScratchInstall {
+                token: token.clone(),
+                kind: "plugin".to_string(),
+                name: "thing".to_string(),
+                subpath: "packages/thing".to_string(),
+            },
+        ));
+        assert!(s.discard(1, &token));
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fetch_does_not_follow_a_link_out_of_its_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let s = Scratch::default();
+        let made = s.create(1, "font", dirs(tmp.path())).unwrap();
+        let token = made.token.unwrap();
+        let path = PathBuf::from(made.path.unwrap());
+        std::os::unix::fs::symlink(outside.path(), path.join("away")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("f"), path.join("file")).unwrap();
+        for bad in ["away/x.ttf", "file"] {
+            let r = s.fetch(
+                1,
+                &msg::ScratchFetch {
+                    token: token.clone(),
+                    path: bad.to_string(),
+                    url: "http://127.0.0.1:9/".to_string(),
+                    headers: Vec::new(),
+                },
+            );
+            assert!(r.is_err(), "{bad:?}");
+        }
     }
 
     #[test]

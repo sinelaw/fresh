@@ -78,21 +78,40 @@ test("a kind this client does not draw is refused, with what it was", () => {
   assert.throws(() => r.runtime.spec({ kind: "button", label: 3 }), /label is not a string/);
 });
 
-test("a number cell steps with ↑/↓ and takes what is typed, clamped to its bounds; the plugin hears each change", () => {
+test("a number cell steps with the arrows; a draft typed is committed by Enter or Tab, clamped, and given up by Esc or a blur", () => {
   const r = rig();
-  const { p, mem } = pane(r, { kind: "col", children: [{ kind: "number", key: "size", value: 47, min: 6, max: 48, integer: true, label: "Size" }] });
+  const { p, mem } = pane(r, { kind: "col", children: [{ kind: "number", key: "size", value: 47, min: 6, max: 48, integer: true, label: "Size" }, { kind: "button", key: "ok", label: "OK" }] });
   assert.equal(p.focus, "size");
   const field = () => live(mem, "wfield")[0];
+  const type = (value) => { assert.ok(mem.fire("wfield", "input", { ...blankEvent(), value })); };
   assert.equal(prop(field(), "value"), "47");
   press(mem, "Up");
-  press(mem, "Up");
+  press(mem, "Right");
   assert.equal(prop(field(), "value"), "48");
   assert.deepEqual(r.heard, [["size", "change", { value: 48 }]], "a step past the bound changes nothing");
-  // Typed and committed: rounded, and kept within the bounds.
-  assert.ok(mem.fire("wfield", "change", { ...blankEvent(), value: "12.4" }));
-  assert.ok(mem.fire("wfield", "change", { ...blankEvent(), value: "2" }));
-  assert.ok(mem.fire("wfield", "change", { ...blankEvent(), value: "" }));
-  assert.deepEqual(r.heard.slice(1), [["size", "change", { value: 12 }], ["size", "change", { value: 6 }]]);
+  press(mem, "Left");
+  assert.deepEqual(r.heard.slice(1), [["size", "change", { value: 47 }]]);
+  // A draft: the vertical keys are swallowed, Enter commits it, rounded.
+  type("12.4");
+  press(mem, "Up");
+  press(mem, "Enter");
+  assert.deepEqual(r.heard.slice(2), [["size", "change", { value: 12 }]]);
+  assert.equal(prop(field(), "value"), "12");
+  // Clamped; Tab commits and moves on.
+  type("2");
+  press(mem, "Tab");
+  assert.deepEqual(r.heard.slice(3, 4), [["size", "change", { value: 6 }]]);
+  assert.equal(p.focus, "ok");
+  // Text that is no number, an empty field, Esc, or a blur: the value stays.
+  p.focusOn("size", true);
+  const before = r.heard.length;
+  for (const end of [() => press(mem, "Enter"), () => press(mem, "Esc"), () => mem.fire("wfield", "blur", blankEvent())]) {
+    type("");
+    end();
+    type("abc");
+    end();
+  }
+  assert.deepEqual(r.heard.slice(before).filter(([k, t]) => k === "size" && t === "change"), []);
   assert.equal(prop(field(), "value"), "6");
 });
 
