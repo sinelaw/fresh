@@ -3703,9 +3703,9 @@ export class EditorPlugins {
       getThemeData: (name) => {
         // (One not read yet is asked for, and is there the next time.)
         const had = this.themes.get(name);
-        if (had !== undefined) return themeDataOf(had);
+        if (had !== undefined) return some(themeDataOf(had));
         void this.themeData(name);
-        return null;
+        return none();
       },
       // The syntax colours of bytes [start, end) of a buffer, as the editor
       // gives them: the page's own highlighting, once exact, each run's

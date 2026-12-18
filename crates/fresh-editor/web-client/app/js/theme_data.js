@@ -31,7 +31,11 @@ function fieldOf(v, k) {
 // Theme key `key` ("syntax.keyword") in theme `data` (`themeDataOf`'s): its
 // colour, bold and italic, as the editor resolves a highlight's; `fallback`
 // for a key the theme (none: no theme) has no colour for.
-/** function syntaxStyle(data: PluginValue | Null, key: String, fallback: Number[]) => SyntaxStyle */
+/** function syntaxStyle(
+ *   data: PluginValue | Null,
+ *   key: String,
+ *   fallback: Number[],
+ * ) => SyntaxStyle */
 export function syntaxStyle(data, key, fallback) {
   const dot = key.indexOf(".");
   const section = dot < 0 ? "syntax" : key.slice(0, dot), name = key.slice(dot + 1);

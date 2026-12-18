@@ -288,7 +288,11 @@ const innerHeight;
  * } */
 // Its active buffer: the first row on screen, its rows (the scrollback's,
 // then the screen's), and its lines.
-/** type XtermBuffer = {viewportY: Number, length: Number, getLine: (Number) => XtermLine | Undefined} */
+/** type XtermBuffer = {
+ *   viewportY: Number,
+ *   length: Number,
+ *   getLine: (Number) => XtermLine | Undefined,
+ * } */
 /** type Xterm<E, K> = {
  *   options: XtermOptions,
  *   cols: Number,
