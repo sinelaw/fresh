@@ -668,7 +668,11 @@ interface EditorAPI {
                 "editor.setStyle",
             ]),
         );
-        let body = h.text.split_once("Do not edit.\n").unwrap().1;
+        // What was left out is listed in the file's head comment.
+        assert!(h
+            .text
+            .contains("//   editor.spawn: refers to `Handle`, left out\n"));
+        let body = &h.text[h.text.find("\n/** type Json").unwrap()..];
         assert_eq!(
             body,
             "\n/** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */\n\
@@ -692,7 +696,7 @@ interface EditorAPI {
         // A thenable, and what reaches it.
         assert!(out.contains(&"Handle"), "{out:?}");
         assert!(out.contains(&"editor.spawn"), "{out:?}");
-        assert!(!h.text.contains("spawn:"));
+        assert!(!h.text.contains(" *   spawn:"));
         assert_eq!(h.methods, 4);
     }
 }
