@@ -33,7 +33,9 @@ test("the plugins this client runs await the file calls whose answer they use", 
     readdirSync(join(plugins, n), { recursive: true })
       .filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts"))
       .map((f) => `${n}/${f}`));
-  const files = [...names.map((n) => `${n}.ts`), ...modules, ...libs];
+  // A built-in plugin is TypeScript, or annotated JavaScript (diff_nav.js).
+  const source = (n) => (existsSync(join(plugins, `${n}.js`)) ? `${n}.js` : `${n}.ts`);
+  const files = [...names.map(source), ...modules, ...libs];
   const unawaited = [];
   for (const f of files) {
     const lines = readFileSync(join(plugins, f), "utf8").split("\n");

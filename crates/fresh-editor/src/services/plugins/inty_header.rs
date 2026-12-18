@@ -1,0 +1,658 @@
+//! The plugin API (`plugins/lib/fresh.d.ts`) as inty declarations: the
+//! header a built-in plugin written in annotated JavaScript is checked
+//! against (`plugins/lib/fresh.d.js`). A proof of concept, see
+//! `docs/internal/shared-plugin-code-design.md`:
+//!
+//! ```sh
+//! cargo run -p fresh-editor --features ts --bin generate_plugin_api_inty -- \
+//!     getEditor registerHandler editor.getActiveBufferId ... \
+//!     > crates/fresh-editor/plugins/lib/fresh.d.js
+//! cargo run -p fresh-editor --features ts --bin generate_plugin_api_inty -- --report
+//! ```
+//!
+//! It reads the generated `fresh.d.ts` rather than the Rust it is generated
+//! from, so it sees exactly what TypeScript plugins see, the hand-written
+//! `interface EditorAPI` blocks of `ts_export.rs` included. Types are read
+//! and written by the wire types' translator ([`Ty`]). TypeScript that
+//! inty cannot say is not guessed at: the declaration is left out and
+//! named in [`Header::untranslated`]. Two deliberate widenings, each the
+//! inty spelling of a TypeScript escape hatch the API already uses:
+//!
+//! - an `unknown` result (`getViewState`) is a type parameter of the
+//!   method, so the caller names what it reads, as `as T` does in TS;
+//! - an `unknown` or `Function` parameter (`registerHandler`'s `fn`)
+//!   is a type parameter too: anything is taken.
+//!
+//! A nested `unknown` (`Record<string, unknown>`) is `Json`, as in the wire
+//! types.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::workspace_server::protocol::wire_types::{Parser, Ty};
+
+/// The declarations, and what could not be translated.
+pub struct Header {
+    /// The `.d.js` text.
+    pub text: String,
+    /// Each declaration or `EditorAPI` member left out, with why.
+    pub untranslated: Vec<(String, String)>,
+    /// How many `EditorAPI` members were translated.
+    pub methods: usize,
+    /// How many named types were translated.
+    pub types: usize,
+}
+
+/// One `EditorAPI` member or global function, translated.
+struct Member {
+    generics: Vec<String>,
+    ty: Ty,
+}
+
+impl Member {
+    fn write(&self) -> String {
+        if self.generics.is_empty() {
+            self.ty.write()
+        } else {
+            format!("<{}>{}", self.generics.join(", "), self.ty.write())
+        }
+    }
+}
+
+/// Members whose TypeScript inty cannot say, said another way (in
+/// TypeScript, translated as the rest). Rest parameters: inty has no
+/// variadic functions, so a bounded number of optional ones, as the web
+/// client's `browser.d.js` declares `Element.append`.
+const OVERRIDES: &[(&str, &str)] = &[
+    // `t(key, ...args: unknown[])`: plugins pass one map of the
+    // `%{name}` values, or nothing.
+    ("t", "(key: string, args?: Record<string, string>): string"),
+    (
+        "pathJoin",
+        "(a?: string, b?: string, c?: string, d?: string, e?: string, f?: string): string",
+    ),
+];
+
+/// `fresh.d.ts` read: its named types, its global functions and the
+/// members of `EditorAPI`, with what failed.
+#[derive(Default)]
+struct Api {
+    types: BTreeMap<String, (Vec<String>, Ty)>,
+    globals: BTreeMap<String, Member>,
+    editor: BTreeMap<String, Member>,
+    failed: Vec<(String, String)>,
+}
+
+/// The declarations for `roots`: global functions by name (`getEditor`),
+/// `EditorAPI` members as `editor.NAME`, and every named type they reach.
+/// With no roots, everything that translates.
+pub fn declarations(dts: &str, roots: &[String]) -> Header {
+    let mut api = read(dts);
+    // Only members the file declares (and could not be translated as is).
+    for (name, ts) in OVERRIDES {
+        let key = format!("editor.{name}");
+        if api.failed.iter().any(|(n, _)| n == &key) || api.editor.contains_key(*name) {
+            api.failed.retain(|(n, _)| n != &key);
+            api.editor
+                .insert(name.to_string(), signature(Parser::new(ts)));
+        }
+    }
+    expand_partial(&mut api);
+    drop_dangling(&mut api);
+    let all = roots.is_empty();
+    let wanted_global = |n: &str| all || roots.iter().any(|r| r == n);
+    let wanted_member = |n: &str| all || roots.iter().any(|r| r == &format!("editor.{n}"));
+
+    let mut untranslated = api.failed.clone();
+    for r in roots {
+        let found = match r.strip_prefix("editor.") {
+            Some(m) => api.editor.contains_key(m),
+            None => api.globals.contains_key(r.as_str()),
+        };
+        if !found && !untranslated.iter().any(|(n, _)| n == r) {
+            untranslated.push((r.clone(), "not in fresh.d.ts, or not translated".into()));
+        }
+    }
+
+    let globals: Vec<_> = api
+        .globals
+        .iter()
+        .filter(|(n, _)| wanted_global(n))
+        .collect();
+    let members: Vec<_> = api
+        .editor
+        .iter()
+        .filter(|(n, _)| wanted_member(n))
+        .collect();
+
+    // The named types reached, transitively.
+    let mut reached = BTreeSet::new();
+    let mut todo: Vec<String> = Vec::new();
+    for (_, m) in globals.iter().chain(members.iter()) {
+        let mut found = Vec::new();
+        names_in(&m.ty, &mut found);
+        todo.extend(found.into_iter().filter(|n| !m.generics.contains(n)));
+    }
+    while let Some(n) = todo.pop() {
+        if n == "EditorAPI" || !reached.insert(n.clone()) {
+            continue;
+        }
+        if let Some((params, ty)) = api.types.get(&n) {
+            let mut found = Vec::new();
+            names_in(ty, &mut found);
+            todo.extend(found.into_iter().filter(|n| !params.contains(n)));
+        }
+    }
+
+    let mut out = String::from(
+        "// The plugin API (plugins/lib/fresh.d.ts) as inty declarations, for the\n\
+         // built-in plugins written in annotated JavaScript. Generated by\n\
+         //   cargo run -p fresh-editor --features ts --bin generate_plugin_api_inty\n\
+         // (src/services/plugins/inty_header.rs). Do not edit.\n",
+    );
+    // A nested `unknown` (`Record<string, unknown>`), as the wire types say it.
+    out.push_str("\n/** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */\n");
+    let mut types = 0;
+    for n in &reached {
+        match api.types.get(n) {
+            Some((params, ty)) => {
+                types += 1;
+                let head = if params.is_empty() {
+                    n.clone()
+                } else {
+                    format!("{n}<{}>", params.join(", "))
+                };
+                out.push_str(&format!("\n/** type {head} = {} */\n", ty.write()));
+            }
+            None if is_builtin(n) => {}
+            None => {
+                if !untranslated.iter().any(|(u, _)| u == n) {
+                    untranslated.push((n.clone(), "referenced but not declared".into()));
+                }
+            }
+        }
+    }
+    out.push_str("\n/** type EditorAPI = {\n");
+    for (n, m) in &members {
+        out.push_str(&format!(" *   {n}: {},\n", m.write()));
+    }
+    out.push_str(" * } */\n");
+    for (n, m) in &globals {
+        out.push_str(&format!("\n/** const {n}: {} */\nconst {n};\n", m.write()));
+    }
+    Header {
+        text: out,
+        untranslated,
+        methods: members.len(),
+        types,
+    }
+}
+
+/// `Partial<X>` (TypeScript's mapped type) written out: `X`'s fields,
+/// each `| Undefined`. inty has no mapped types; the API uses `Partial`
+/// only of declared object types (`OverlayOptions`).
+fn expand_partial(api: &mut Api) {
+    fn walk(ty: &mut Ty, types: &BTreeMap<String, (Vec<String>, Ty)>) {
+        if let Ty::Named(n, args) = ty {
+            if n == "Partial" && args.len() == 1 {
+                if let Ty::Named(inner, _) = &args[0] {
+                    if let Some((_, Ty::Object(fields))) = types.get(inner) {
+                        let fields = fields
+                            .iter()
+                            .map(|f| crate::workspace_server::protocol::wire_types::Field {
+                                name: f.name.clone(),
+                                ty: Ty::union(vec![f.ty.clone(), Ty::Prim("Undefined")]),
+                            })
+                            .collect();
+                        *ty = Ty::Object(fields);
+                        return;
+                    }
+                }
+            }
+        }
+        match ty {
+            Ty::Named(_, a) | Ty::Tuple(a) | Ty::Union(a) => {
+                a.iter_mut().for_each(|t| walk(t, types))
+            }
+            Ty::Array(t) | Ty::Dict(t) => walk(t, types),
+            Ty::Object(fs) => fs.iter_mut().for_each(|f| walk(&mut f.ty, types)),
+            Ty::Func(ps, r) => {
+                ps.iter_mut().for_each(|(_, _, t)| walk(t, types));
+                walk(r, types);
+            }
+            Ty::Prim(_) | Ty::Literal(_) => {}
+        }
+    }
+    let types = api.types.clone();
+    for (_, (_, ty)) in api.types.iter_mut() {
+        walk(ty, &types);
+    }
+    for m in api.editor.values_mut().chain(api.globals.values_mut()) {
+        walk(&mut m.ty, &types);
+    }
+}
+
+/// Leave out, to a fixed point, every type and member that refers to a
+/// type that is not declared (one left out, or TypeScript's own, such as
+/// `Partial`): inty refuses the whole file over one unknown name.
+fn drop_dangling(api: &mut Api) {
+    let dangling =
+        |found: Vec<String>, params: &[String], types: &BTreeMap<String, (Vec<String>, Ty)>| {
+            found.into_iter().find(|n| {
+                !params.contains(n) && !is_builtin(n) && n != "EditorAPI" && !types.contains_key(n)
+            })
+        };
+    loop {
+        let mut gone = Vec::new();
+        for (name, (params, ty)) in &api.types {
+            let mut found = Vec::new();
+            names_in(ty, &mut found);
+            if let Some(d) = dangling(found, params, &api.types) {
+                gone.push((name.clone(), d));
+            }
+        }
+        if gone.is_empty() {
+            break;
+        }
+        for (name, d) in gone {
+            api.types.remove(&name);
+            api.failed
+                .push((name, format!("refers to `{d}`, left out")));
+        }
+    }
+    for (prefix, members) in [("editor.", &mut api.editor), ("", &mut api.globals)] {
+        let mut gone = Vec::new();
+        for (name, m) in members.iter() {
+            let mut found = Vec::new();
+            names_in(&m.ty, &mut found);
+            if let Some(d) = dangling(found, &m.generics, &api.types) {
+                gone.push((name.clone(), d));
+            }
+        }
+        for (name, d) in gone {
+            members.remove(&name);
+            api.failed.push((
+                format!("{prefix}{name}"),
+                format!("refers to `{d}`, left out"),
+            ));
+        }
+    }
+}
+
+/// Names inty knows without a declaration.
+fn is_builtin(n: &str) -> bool {
+    matches!(
+        n,
+        "Promise" | "Map" | "Set" | "Dict" | "Json" | "Uint8Array"
+    )
+}
+
+/// The declared names `ty` refers to.
+fn names_in(ty: &Ty, out: &mut Vec<String>) {
+    match ty {
+        Ty::Named(n, args) => {
+            out.push(n.clone());
+            args.iter().for_each(|a| names_in(a, out));
+        }
+        Ty::Array(t) | Ty::Dict(t) => names_in(t, out),
+        Ty::Tuple(ts) | Ty::Union(ts) => ts.iter().for_each(|t| names_in(t, out)),
+        Ty::Object(fs) => fs.iter().for_each(|f| names_in(&f.ty, out)),
+        Ty::Func(ps, r) => {
+            ps.iter().for_each(|(_, _, t)| names_in(t, out));
+            names_in(r, out);
+        }
+        Ty::Prim(_) | Ty::Literal(_) => {}
+    }
+}
+
+/// `f()` or, when it panics (the translator's way of refusing), why. (The
+/// panic hook, which is the process's, is left alone: the binary quiets
+/// it.)
+fn attempt<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    r.map_err(|e| {
+        e.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_else(|| "untranslatable".into())
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(120)
+            .collect()
+    })
+}
+
+/// The file's top-level declarations, each as its tokens: up to a `;` or a
+/// closing `}` at depth 0 (an `interface`, a `namespace`).
+fn items(dts: &str) -> Vec<Vec<String>> {
+    let tokens = Parser::new(dts).into_tokens();
+    let mut out = Vec::new();
+    let mut cur = Vec::new();
+    let mut depth = 0i32;
+    for t in tokens {
+        let t_str = t.clone();
+        cur.push(t);
+        match t_str.as_str() {
+            "{" | "(" | "[" => depth += 1,
+            ")" | "]" => depth -= 1,
+            "}" => {
+                depth -= 1;
+                // `type X = { ... };` goes on to its `;`.
+                if depth == 0 && cur.first().map(String::as_str) != Some("type") {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            ";" if depth == 0 => out.push(std::mem::take(&mut cur)),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn read(dts: &str) -> Api {
+    let mut api = Api::default();
+    for item in items(dts) {
+        let head: Vec<&str> = item.iter().take(3).map(String::as_str).collect();
+        match head.as_slice() {
+            ["type", name, ..] => {
+                let name = name.to_string();
+                match attempt(|| type_decl(item.clone())) {
+                    Ok(decl) => {
+                        api.types.insert(name, decl);
+                    }
+                    Err(e) => api.failed.push((name, e)),
+                }
+            }
+            ["interface", "EditorAPI", "{"] => {
+                for (name, member) in interface_members(&item[3..item.len() - 1]) {
+                    match member {
+                        Ok(m) => {
+                            // An overload: TypeScript's later blocks narrow an
+                            // earlier signature; inty has one per name.
+                            api.editor.insert(name, m);
+                        }
+                        Err(e) => {
+                            if !api.editor.contains_key(&name) {
+                                api.failed.push((format!("editor.{name}"), e));
+                            }
+                        }
+                    }
+                }
+            }
+            ["interface", name, ..] => {
+                let name = name.to_string();
+                match attempt(|| interface_type(item.clone())) {
+                    Ok(decl) => {
+                        api.types.insert(name, decl);
+                    }
+                    Err(e) => api.failed.push((name, e)),
+                }
+            }
+            ["declare", "function", name] => {
+                let name = name.to_string();
+                match attempt(|| signature(Parser::from_tokens(item[3..].to_vec()))) {
+                    Ok(m) => {
+                        api.globals.insert(name, m);
+                    }
+                    Err(e) => api.failed.push((name, e)),
+                }
+            }
+            ["declare", kind, name] => api.failed.push((
+                format!("{kind} {name}"),
+                "an ambient block inty has no form for".into(),
+            )),
+            _ => api.failed.push((
+                item.iter().take(4).cloned().collect::<Vec<_>>().join(" "),
+                "unrecognised".into(),
+            )),
+        }
+    }
+    // Declaration merging put methods in later blocks whose earlier
+    // translation failed: they are translated after all.
+    let editor = &api.editor;
+    api.failed.retain(|(n, _)| {
+        !n.strip_prefix("editor.")
+            .is_some_and(|m| editor.contains_key(m))
+    });
+    api
+}
+
+/// `type NAME<P> = T;`
+fn type_decl(tokens: Vec<String>) -> (Vec<String>, Ty) {
+    let mut p = Parser::from_tokens(tokens);
+    p.expect("type");
+    p.word();
+    let params = type_params(&mut p);
+    p.expect("=");
+    let ty = Ty::parse(&mut p);
+    p.eat(";");
+    p.end();
+    (params, ty)
+}
+
+/// `interface NAME<P> { members }` as a row (no `extends`: inty has no
+/// such form, so that is refused).
+fn interface_type(tokens: Vec<String>) -> (Vec<String>, Ty) {
+    let mut p = Parser::from_tokens(tokens);
+    p.expect("interface");
+    p.word();
+    let params = type_params(&mut p);
+    p.expect("{");
+    let mut fields = Vec::new();
+    let mut body = Vec::new();
+    let mut depth = 0;
+    loop {
+        let t = p.next();
+        match t.as_str() {
+            "{" | "(" | "[" => depth += 1,
+            ")" | "]" => depth -= 1,
+            "}" if depth == 0 => break,
+            "}" => depth -= 1,
+            _ => {}
+        }
+        body.push(t);
+    }
+    p.end();
+    for (name, m) in interface_members(&body) {
+        let m = m.unwrap_or_else(|e| panic!("member `{name}`: {e}"));
+        assert!(m.generics.is_empty(), "member `{name}` is generic");
+        fields.push(crate::workspace_server::protocol::wire_types::Field { name, ty: m.ty });
+    }
+    (params, Ty::Object(fields))
+}
+
+/// `<A, B>`, if there.
+fn type_params(p: &mut Parser) -> Vec<String> {
+    let mut params = Vec::new();
+    if p.eat("<") {
+        loop {
+            params.push(p.word());
+            if p.eat("extends") {
+                panic!("a constrained type parameter (`extends`)");
+            }
+            if !p.eat(",") {
+                break;
+            }
+        }
+        p.expect(">");
+    }
+    params
+}
+
+/// The members of an interface's body: `name(params): R;` or `name?: T;`.
+fn interface_members(body: &[String]) -> Vec<(String, Result<Member, String>)> {
+    // Split at `;` at depth 0.
+    let mut out = Vec::new();
+    let mut cur: Vec<String> = Vec::new();
+    let mut depth = 0;
+    for t in body {
+        match t.as_str() {
+            "{" | "(" | "[" => depth += 1,
+            "}" | ")" | "]" => depth -= 1,
+            _ => {}
+        }
+        if t == ";" && depth == 0 {
+            out.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(t.clone());
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out.into_iter()
+        .filter(|m| !m.is_empty())
+        .map(|mut m| {
+            if m[0] == "readonly" {
+                m.remove(0);
+            }
+            let name = m[0].trim_matches('"').to_string();
+            let r = attempt(|| member(m));
+            (name, r)
+        })
+        .collect()
+}
+
+fn member(tokens: Vec<String>) -> Member {
+    let mut p = Parser::from_tokens(tokens);
+    p.next();
+    if p.peek_is("(") || p.peek_is("<") {
+        return signature(p);
+    }
+    let optional = p.eat("?");
+    p.expect(":");
+    let ty = Ty::parse(&mut p);
+    p.end();
+    Member {
+        generics: Vec::new(),
+        ty: if optional {
+            Ty::union(vec![ty, Ty::Prim("Undefined")])
+        } else {
+            ty
+        },
+    }
+}
+
+/// `<T>(a: A, b?: B): R` as a function type, `unknown` and `Function`
+/// widened to type parameters (see the module's comment).
+fn signature(mut p: Parser) -> Member {
+    let mut generics = type_params(&mut p);
+    let mut fresh = 0;
+    let mut param_of = |generics: &mut Vec<String>| {
+        let mut n;
+        loop {
+            n = format!("{}", (b'A' + fresh) as char);
+            fresh += 1;
+            if !generics.contains(&n) {
+                break;
+            }
+        }
+        generics.push(n.clone());
+        Ty::Named(n, Vec::new())
+    };
+    p.expect("(");
+    let mut params = Vec::new();
+    while !p.eat(")") {
+        assert!(
+            !p.peek_is("."),
+            "a rest parameter (`...args`): inty has no variadic functions"
+        );
+        let name = p.word();
+        let optional = p.eat("?");
+        p.expect(":");
+        let ty = if p.peek_is("unknown") || p.peek_is("Function") {
+            p.next();
+            param_of(&mut generics)
+        } else {
+            Ty::parse(&mut p)
+        };
+        params.push((name, optional, ty));
+        p.eat(",");
+    }
+    p.expect(":");
+    let result = if p.peek_is("unknown") {
+        p.next();
+        let t = param_of(&mut generics);
+        if p.eat("|") {
+            Ty::union(vec![t, Ty::parse(&mut p)])
+        } else {
+            t
+        }
+    } else {
+        Ty::parse(&mut p)
+    };
+    p.eat(";");
+    p.end();
+    Member {
+        generics,
+        ty: Ty::Func(params, Box::new(result)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DTS: &str = r#"
+/** Doc comments are dropped. */
+declare function getEditor(): EditorAPI;
+declare function registerHandler(name: string, fn: Function): void;
+type Diff = { equal: boolean; byte_ranges: Array<[number, number]> };
+type Style = { fg?: string; bold?: boolean };
+type Unused = { x: number };
+interface Handle<T> extends PromiseLike<T> { readonly result: Promise<T>; }
+interface EditorAPI {
+	getDiff(bufferId: number): Diff | null;
+	getViewState(bufferId: number, key: string): unknown;
+	t(key: string, ...args: unknown[]): string;
+	setStyle(style: Partial<Style>, cb?: (ok: boolean) => void): boolean;
+	spawn(cmd: string): Handle<string>;
+}
+"#;
+
+    fn roots(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_api_reads_as_inty() {
+        let h = declarations(
+            DTS,
+            &roots(&[
+                "getEditor",
+                "registerHandler",
+                "editor.getDiff",
+                "editor.getViewState",
+                "editor.t",
+                "editor.setStyle",
+            ]),
+        );
+        let body = h.text.split_once("Do not edit.\n").unwrap().1;
+        assert_eq!(
+            body,
+            "\n/** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */\n\
+             \n/** type Diff = {equal: Boolean, byte_ranges: [Number, Number][]} */\n\
+             \n/** type EditorAPI = {\n \
+             *   getDiff: (bufferId: Number) => Diff | Null,\n \
+             *   getViewState: <A>(bufferId: Number, key: String) => A,\n \
+             *   setStyle: (style: {fg: String | Undefined, bold: Boolean | Undefined}, \
+             cb?: (ok: Boolean) => Undefined) => Boolean,\n \
+             *   t: (key: String, args?: Dict<String>) => String,\n \
+             * } */\n\
+             \n/** const getEditor: () => EditorAPI */\nconst getEditor;\n\
+             \n/** const registerHandler: <A>(name: String, fn: A) => Undefined */\nconst registerHandler;\n"
+        );
+    }
+
+    #[test]
+    fn what_inty_cannot_say_is_left_out_by_name() {
+        let h = declarations(DTS, &[]);
+        let out: Vec<&str> = h.untranslated.iter().map(|(n, _)| n.as_str()).collect();
+        // A thenable, and what reaches it.
+        assert!(out.contains(&"Handle"), "{out:?}");
+        assert!(out.contains(&"editor.spawn"), "{out:?}");
+        assert!(!h.text.contains("spawn:"));
+        assert_eq!(h.methods, 4);
+    }
+}

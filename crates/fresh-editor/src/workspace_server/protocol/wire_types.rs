@@ -199,7 +199,7 @@ fn declaration(ts: &str) -> String {
 
 /// A type as ts-rs writes it.
 #[derive(Debug, Clone, PartialEq)]
-enum Ty {
+pub(crate) enum Ty {
     /// `Number`, `String`, `Boolean`, `Null`, `Undefined`, `Json`.
     Prim(&'static str),
     /// A string literal (an enum's tag or unit variant).
@@ -212,16 +212,19 @@ enum Ty {
     /// A map from strings.
     Dict(Box<Ty>),
     Union(Vec<Ty>),
+    /// A function: its parameters (name, optional, type) and its result.
+    /// (None of the wire types is one; the plugin API's are.)
+    Func(Vec<(String, bool, Ty)>, Box<Ty>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Field {
-    name: String,
-    ty: Ty,
+pub(crate) struct Field {
+    pub(crate) name: String,
+    pub(crate) ty: Ty,
 }
 
 impl Field {
-    fn write(&self) -> String {
+    pub(crate) fn write(&self) -> String {
         let name = if is_ident(&self.name) {
             self.name.clone()
         } else {
@@ -231,14 +234,14 @@ impl Field {
     }
 }
 
-fn is_ident(s: &str) -> bool {
+pub(crate) fn is_ident(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 impl Ty {
     /// `A | B`, flattened, `Null` last.
-    fn union(members: Vec<Ty>) -> Ty {
+    pub(crate) fn union(members: Vec<Ty>) -> Ty {
         let mut flat = Vec::new();
         for m in members {
             match m {
@@ -258,7 +261,7 @@ impl Ty {
         }
     }
 
-    fn parse(p: &mut Parser) -> Ty {
+    pub(crate) fn parse(p: &mut Parser) -> Ty {
         p.eat("|");
         let mut members = vec![Ty::parse_intersection(p)];
         while p.eat("|") {
@@ -298,6 +301,24 @@ impl Ty {
     }
 
     fn parse_primary(p: &mut Parser) -> Ty {
+        // A function type: `(a: T, b?: U) => R`.
+        let is_func = p.peek_is("(")
+            && (p.peek_at(1) == Some(")")
+                || p.peek_at(1).is_some_and(is_ident) && matches!(p.peek_at(2), Some(":" | "?")));
+        if is_func {
+            p.expect("(");
+            let mut params = Vec::new();
+            while !p.eat(")") {
+                let name = p.word();
+                let optional = p.eat("?");
+                p.expect(":");
+                params.push((name, optional, Ty::parse(p)));
+                p.eat(",");
+            }
+            p.expect("=");
+            p.expect(">");
+            return Ty::Func(params, Box::new(Ty::parse(p)));
+        }
         if p.eat("(") {
             let t = Ty::parse(p);
             p.expect(")");
@@ -323,7 +344,7 @@ impl Ty {
             "string" => Ty::Prim("String"),
             "boolean" => Ty::Prim("Boolean"),
             "null" => Ty::Prim("Null"),
-            "undefined" => Ty::Prim("Undefined"),
+            "undefined" | "void" => Ty::Prim("Undefined"),
             JSON_VALUE | "unknown" | "any" => Ty::Prim("Json"),
             "Array" => {
                 p.expect("<");
@@ -397,7 +418,7 @@ impl Ty {
     }
 
     /// As inty reads it.
-    fn write(&self) -> String {
+    pub(crate) fn write(&self) -> String {
         match self {
             Ty::Prim(p) => p.to_string(),
             Ty::Literal(s) => format!("\"{s}\""),
@@ -407,7 +428,7 @@ impl Ty {
                 args.iter().map(Ty::write).collect::<Vec<_>>().join(", ")
             ),
             Ty::Array(t) => match **t {
-                Ty::Union(_) => format!("({})[]", t.write()),
+                Ty::Union(_) | Ty::Func(..) => format!("({})[]", t.write()),
                 _ => format!("{}[]", t.write()),
             },
             Ty::Tuple(items) => format!(
@@ -424,19 +445,45 @@ impl Ty {
                     .join(", ")
             ),
             Ty::Dict(t) => format!("Dict<{}>", t.write()),
-            Ty::Union(ms) => ms.iter().map(Ty::write).collect::<Vec<_>>().join(" | "),
+            Ty::Union(ms) => ms
+                .iter()
+                .map(|m| match m {
+                    Ty::Func(..) => format!("({})", m.write()),
+                    _ => m.write(),
+                })
+                .collect::<Vec<_>>()
+                .join(" | "),
+            Ty::Func(params, result) => format!(
+                "({}) => {}",
+                params
+                    .iter()
+                    .map(|(n, opt, t)| format!("{n}{}: {}", if *opt { "?" } else { "" }, t.write()))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                result.write()
+            ),
         }
     }
 }
 
 /// ts-rs's TypeScript as tokens, its comments dropped.
-struct Parser {
+pub(crate) struct Parser {
     tokens: Vec<String>,
     at: usize,
 }
 
 impl Parser {
-    fn new(ts: &str) -> Self {
+    /// Over tokens already split (a slice of another parser's).
+    pub(crate) fn from_tokens(tokens: Vec<String>) -> Self {
+        Parser { tokens, at: 0 }
+    }
+
+    /// The tokens, for splitting a file into its declarations.
+    pub(crate) fn into_tokens(self) -> Vec<String> {
+        self.tokens
+    }
+
+    pub(crate) fn new(ts: &str) -> Self {
         let mut tokens = Vec::new();
         let chars: Vec<char> = ts.chars().collect();
         let mut i = 0;
@@ -482,15 +529,15 @@ impl Parser {
         Parser { tokens, at: 0 }
     }
 
-    fn peek_at(&self, n: usize) -> Option<&str> {
+    pub(crate) fn peek_at(&self, n: usize) -> Option<&str> {
         self.tokens.get(self.at + n).map(String::as_str)
     }
 
-    fn peek_is(&self, tok: &str) -> bool {
+    pub(crate) fn peek_is(&self, tok: &str) -> bool {
         self.peek_at(0) == Some(tok)
     }
 
-    fn next(&mut self) -> String {
+    pub(crate) fn next(&mut self) -> String {
         let tok = self
             .tokens
             .get(self.at)
@@ -500,7 +547,7 @@ impl Parser {
         tok
     }
 
-    fn eat(&mut self, tok: &str) -> bool {
+    pub(crate) fn eat(&mut self, tok: &str) -> bool {
         let here = self.peek_is(tok);
         if here {
             self.at += 1;
@@ -508,7 +555,7 @@ impl Parser {
         here
     }
 
-    fn expect(&mut self, tok: &str) {
+    pub(crate) fn expect(&mut self, tok: &str) {
         let got = self.next();
         assert_eq!(got, tok, "in {:?}", self.tokens);
     }
@@ -517,13 +564,13 @@ impl Parser {
         self.expect(word);
     }
 
-    fn word(&mut self) -> String {
+    pub(crate) fn word(&mut self) -> String {
         let w = self.next();
         assert!(is_ident(&w), "a name, not `{w}`");
         w
     }
 
-    fn end(&self) {
+    pub(crate) fn end(&self) {
         assert_eq!(
             self.at,
             self.tokens.len(),

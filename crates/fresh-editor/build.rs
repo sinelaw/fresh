@@ -268,10 +268,14 @@ fn precompile_plugins() -> Option<std::path::PathBuf> {
     Some(js_dir)
 }
 
-/// Whether `name`, a file directly in `plugins/`, is a plugin's source.
+/// Whether `name`, a file directly in `plugins/`, is a plugin's source:
+/// TypeScript, or annotated JavaScript (`diff_nav.js`), which compiles to
+/// itself (see docs/internal/shared-plugin-code-design.md).
 #[cfg(feature = "embed-plugins")]
 fn is_plugin_source(name: &str) -> bool {
-    name.ends_with(".ts") && !name.ends_with(".d.ts") && !name.contains(".i18n.")
+    (name.ends_with(".ts") && !name.ends_with(".d.ts")
+        || name.ends_with(".js") && !name.ends_with(".d.js"))
+        && !name.contains(".i18n.")
 }
 
 /// Copy the part of `plugins/` that `services::plugins::embedded` embeds to
