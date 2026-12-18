@@ -478,9 +478,9 @@ What it showed:
    with them.** Once the web typecheck read the real types:
    - the web's `SearchTake` lacked `totalSeen`, which the API promises
      (`beginSearch(...).take()`); the web host now counts it;
-   - the web's `WindowInfo` lacked `shared_worktree`, and gave a window
-     with no machine `remote: undefined` where the editor gives `null`;
-     it now gives `null`.
+   - the web's `WindowInfo` lacked `shared_worktree`. (A window on no
+     other machine has no `remote` in either client: the editor leaves
+     the field out, `skip_serializing_if`, and so does the web.)
 
    No plugin used `totalSeen` yet, so no test caught it. This is the drift
    stage 2 aims to stop for the whole API object.
@@ -544,14 +544,35 @@ types. What the client gives back is exactly the API's type. Without this
 rule, about a fifth of the members fail only because the client reads its
 inputs defensively, which is a deliberate choice and not drift.
 
-**Results**, for 268 members:
+**Results**, for 268 members, by how much the type check really covers
+(measured after a second review; inty fills a member's type parameters in
+from the implementation rather than holding them, so a generic member's
+result is not checked):
 
-| | Members | |
+| | Members | What is checked |
 |---|---|---|
-| Checked, host view | 207 | |
-| Checked, the API's own types (`exact`) | 13 | the client takes these as typed |
-| By hand, with a reason | 30 | ten async file calls (stage 3); seven `defineConfig*` that answer the setting untyped; members the header leaves out (`runOnTarget`, `spawn*`, `openMachine`, `getConfig`); real divergences (below) |
-| `unchecked`, with the first error | 18 | mostly members that pass a plugin's value straight on (`addOverlay`, `createVirtualBuffer*`, `setPanelContent`), where host view and exact both fail |
+| Fully | 186 | every parameter and the result |
+| Host view, `PluginValue` in | 10 | primitives and the result; structured inputs are opaque by design |
+| Generic in the API (`getViewState`, `getMarker`, …) | 25 | the non-generic parameters; not the result |
+| By hand, with a reason | 31 | the hand type only, which nothing ties to the API: eight async file calls, `getEnv` and the two `scratch*` (stage 3); seven `defineConfig*` that answer the setting untyped; members the header leaves out (`runOnTarget`, `spawn*`, `openMachine`, `getConfig`); real divergences (below) |
+| `unchecked`, with the first error | 16 | that the member exists and takes no more parameters than the API |
+
+So "checked" means fully for about 70% of the members, and partly for
+another 13%. Three more limits:
+
+- **Optional parameters.** A parameter that becomes optional in the API is
+  not caught: inty accepts `(a, b) => b.length` for `(a: Number, b?:
+  String)`.
+- **Hidden drift is made visible, not checked.** For the 57 members not
+  checked as the API declares them (`PluginValue` in, unchecked, by hand),
+  `editor_api.d.js` ends with the API's own signature of each, as
+  comments. An API change to one of them changes the generated file, so
+  CI's "is it current" check fails and the change reaches a reviewer.
+  That is true even though the type check can't see it. A change inside
+  a named record (a field added to `WidgetPanelOptions`) shows in
+  `fresh.d.js`, not there.
+- **The members list is strict.** A duplicate, a mode combined with a hand
+  type, or a hand or unchecked line with no `// why` is an error.
 
 **Drift and bugs it surfaced**, beyond stage 1's:
 
@@ -560,11 +581,18 @@ inputs defensively, which is a deliberate choice and not drift.
   in the browser.
 - `off` answers a boolean on the web and nothing in the editor.
   `spawnHostProcess` takes no `stderrTo` on the web.
-- `getBufferSavedDiff` answered `Number[][]`; it now answers the API's
-  pairs (fixed).
+- `getBufferSavedDiff`'s annotation said `Number[][]`; it now says the
+  API's pairs, built where the pair type is known. The answer itself was
+  already pairs at runtime.
+- `scratchCreate`/`scratchDiscard` are async on the web and immediate in
+  the editor: by-hand lines, with the file calls in stage 3.
+- `saveSetting`'s defensive `typeof path !== "string"` is now "always
+  false" to inty (a warning), because the host view keeps primitives
+  typed. It still guards against untyped plugins at runtime.
 - `createTerminal()` with no options would throw on the web: it reads
   `opts.windowId` unguarded, while the API makes `opts` optional. It is
-  `unchecked`, because inty rejects the fix (below).
+  `unchecked`, because inty rejects the fix (below). It is still to be
+  fixed.
 
 **inty limitations met here** (worth reporting upstream with the
 reproductions):
@@ -574,6 +602,9 @@ reproductions):
   "function that may be called without this argument").
 - An arrow parameter can't be made optional, by a default value or
   otherwise, to match an API's `opts?`.
+- A union of *named* records with optional fields can still trip the
+  union bug of §7. The generator rewrites only records written inside a
+  union, and none of the named kind are in the API today.
 - Union fields don't widen through a generic callback (stage 1) or an
   untyped RPC answer: `(await rpcIn(...)).text` unifies with the
   `catch` branch's `null` and becomes `Null`. Binding the value with an
@@ -589,11 +620,11 @@ only ever move toward checked: from `unchecked` or by-hand to host view or
 ## 9. Stage 3: async file calls — a decision to make
 
 The terminal's `readFile`, `fileExists`, `readDir`, `writeFile`,
-`createDir`, `replaceFile`, `fileStat` and `getEnv` (and the base64 pair)
-are synchronous. The web's are async, because the files are the
+`createDir`, `replaceFile` and `fileStat` (and the base64 pair), and
+`getEnv`, `scratchCreate` and `scratchDiscard`, are synchronous. The web's are async, because the files are the
 server's. The built-in plugins await them (`plugin_sources.test.mjs`
 enforces it), which is harmless in the terminal. Stage 2 records the
-divergence as ten by-hand lines.
+divergence as eleven by-hand lines.
 
 Closing it changes the public plugin API, so it is a decision for the
 maintainer, not a refactor:

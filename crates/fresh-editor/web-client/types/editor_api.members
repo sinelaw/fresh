@@ -194,8 +194,8 @@ replaceFileBase64: (path: String, base64: String) => Promise<Boolean>  // async:
 replaceInFile exact
 replaceRange
 saveSetting
-scratchCreate unchecked  // not checked yet: Type mismatch: expected 'String | Null', found 'Promise<String | Null>'
-scratchDiscard unchecked  // not checked yet: Type mismatch: expected 'String', found 'PluginValue'
+scratchCreate: (label: String) => Promise<String | Null>  // async: the scratch folder is the server's (the editor's answers at once; plugins await it)
+scratchDiscard: (token: String) => Promise<Boolean>  // async, as scratchCreate
 scratchPath
 scrollBufferToLine
 scrollToLineCenter

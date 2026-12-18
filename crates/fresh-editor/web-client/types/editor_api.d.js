@@ -183,8 +183,8 @@
  *   replaceInFile: (filePath: String, matches: Number[][], replacement: String, bufferId?: Number, regex?: {pattern: String, caseSensitive?: Boolean, wholeWords?: Boolean}) => Promise<ReplaceResult>,
  *   replaceRange: (bufferId: Number, start: Number, end: Number, text: String, expectedVersion?: Number) => Promise<Boolean>,
  *   saveSetting: <A>(path: String, value: A) => Boolean,
- *   scratchCreate: <P0, R>(label: P0) => R,
- *   scratchDiscard: <P0, R>(token: P0) => R,
+ *   scratchCreate: (label: String) => Promise<String | Null>,
+ *   scratchDiscard: (token: String) => Promise<Boolean>,
  *   scratchPath: (token: String) => String | Null,
  *   scrollBufferToLine: (bufferId: Number, line: Number) => Boolean,
  *   scrollToLineCenter: (splitId: Number, bufferId: Number, line: Number) => Boolean,
@@ -277,3 +277,66 @@
  *   spawnBackgroundProcess: <R>(command: String, args: String[], cwd?: String, stdin?: Boolean) => R,
  *   spawnHostProcess: <R>(command: String, args: String[], cwd?: String) => R,
  * } */
+
+// The API's own signatures of the members checked as something else
+// above (a `PluginValue` in, unchecked, by hand): written here so that
+// a change to them changes this file.
+//   addConceal: (bufferId: Number, namespace: String, start: Number, end: Number, replacement: String | Null, activation?: String | Null, scopeStart?: Number | Null, scopeEnd?: Number | Null, composeOnly?: Boolean, replacementOverlays?: VirtualLineTextOverlay[] | Null) => Boolean
+//   addDocumentLine: (bufferId: Number, namespace: String, lineStart: Number, line: DocumentLine) => Boolean
+//   addMenuItem: (opts: AddMenuItemOptions) => Boolean
+//   addOverlay: (bufferId: Number, namespace: String, start: Number, end: Number, options: Dict<Json>) => Boolean
+//   addSoftBreak: (bufferId: Number, namespace: String, position: Number, indent: Number, activation?: String | Null, scopeStart?: Number | Null, scopeEnd?: Number | Null, prefix?: Dict<Json> | Null) => Boolean
+//   addVirtualLine: (bufferId: Number, position: Number, text: String, options: Dict<Json>, above: Boolean, namespace: String, priority: Number) => Boolean
+//   addVirtualTextStyled: (bufferId: Number, virtualTextId: String, position: Number, text: String, options: Dict<Json>, before: Boolean) => Boolean
+//   attachRemoteAgent: (payload: RemoteAgentSpec) => Promise<Undefined>
+//   authorityPath: (path: String) => AuthorityPath
+//   beginSearch: (pattern: String, opts?: {fixedString?: Boolean, caseSensitive?: Boolean, maxResults?: Number, wholeWords?: Boolean, sourceBufferId?: Number, fileGlob?: String, bufferId?: Number}) => SearchHandle
+//   createDir: (path: String | LocalPath | WindowPath | AuthorityPath) => Boolean
+//   createTerminal: (opts?: CreateTerminalOptions) => Promise<TerminalResult>
+//   createVirtualBuffer: (opts: CreateVirtualBufferOptions) => Promise<VirtualBufferResult>
+//   createVirtualBufferInExistingSplit: (opts: CreateVirtualBufferInExistingSplitOptions) => Promise<VirtualBufferResult>
+//   createVirtualBufferInSplit: (opts: CreateVirtualBufferInSplitOptions) => Promise<VirtualBufferResult>
+//   defineConfigBoolean: (name: String, options: {default: Boolean, description?: String}) => Boolean
+//   defineConfigInteger: (name: String, options: {default: Number, description?: String, minimum?: Number, maximum?: Number}) => Number
+//   defineConfigMap: (name: String, options: {default: Dict<Dict<Json>>, value: Dict<"string" | "string[]" | "boolean" | "integer" | "number" | {type: "string" | "string[]" | "boolean" | "integer" | "number", description: String | Undefined}>, displayField?: String, description?: String}) => Dict<Dict<Json>>
+//   defineConfigNumber: (name: String, options: {default: Number, description?: String, minimum?: Number, maximum?: Number}) => Number
+//   defineConfigString: (name: String, options: {default: String, description?: String}) => String
+//   defineConfigStringArray: (name: String, options: {default: String[], description?: String}) => String[]
+//   fileExists: (path: String | LocalPath | WindowPath | AuthorityPath) => Boolean
+//   fileStat: <A>(path: String | LocalPath | WindowPath | AuthorityPath) => A
+//   getAllDiagnostics: () => JsDiagnostic[]
+//   getEnv: (name: String) => String | Null
+//   getKeybindingLabel: (action: String, mode: String | Null) => String | Null
+//   listSplits: () => SplitSnapshot[]
+//   localPath: (path: String) => LocalPath
+//   mountFloatingWidget: <A>(panelId: Number, specObj: A, widthPct: Number, heightPct: Number, asDock?: Boolean, focusMarker?: Boolean, title?: String, closable?: Boolean, startBlurred?: Boolean, mode?: String, labelAlign?: String) => Boolean
+//   mountSidebarSection: <A>(panelId: Number, specObj: A, title: String, rows: Number, opts?: {closable?: Boolean, startBlurred?: Boolean, scope?: {buffer: Number} | {window: WindowId} | "editor"}) => Boolean
+//   mountWidgetPanel: <A>(panelId: Number, bufferId: Number, specObj: A, optionsObj?: WidgetPanelOptions) => Boolean
+//   off: <A>(eventName: String, handler: A) => Undefined
+//   pathJoin: (a?: String, b?: String, c?: String, d?: String, e?: String, f?: String) => String
+//   readDir: (path: String | LocalPath | WindowPath | AuthorityPath) => DirEntry[]
+//   readFile: (path: String | LocalPath | WindowPath | AuthorityPath) => String | Null
+//   readFileBase64: (path: String | LocalPath | WindowPath | AuthorityPath) => String | Null
+//   registerCommand: (name: String, description: String, handlerName: String, context?: String | Null, options?: {terminalBypass: Boolean | Undefined} | Null) => Boolean
+//   replaceFile: (path: String | LocalPath | WindowPath | AuthorityPath, content: String) => Boolean
+//   replaceFileBase64: (path: String | LocalPath | WindowPath | AuthorityPath, base64: String) => Boolean
+//   scratchCreate: (label: String) => String | Null
+//   scratchDiscard: (token: String) => Boolean
+//   setFileExplorerDecorations: (namespace: String, decorations: Dict<Json>[]) => Boolean
+//   setFileExplorerSlots: (namespace: String, slots: Dict<Json>[]) => Boolean
+//   setFoldingRanges: (bufferId: Number, rangesArr: Dict<Json>[]) => Boolean
+//   setPanelContent: (groupId: Number, panelName: String, entriesArr: Dict<Json>[]) => Boolean
+//   setVirtualBufferContent: (bufferId: Number, entriesArr: Dict<Json>[]) => Boolean
+//   showActionPopup: (opts: ActionPopupOptions) => Boolean
+//   showConfirm: (opts: ConfirmOptions) => Boolean
+//   typesetMeasure: (request: TypesetMeasureRequest) => Promise<TypesetMeasureResult>
+//   typesetRender: (request: TypesetRenderRequest) => Promise<TypesetRenderResult>
+//   updateCompositeAlignment: (bufferId: Number, hunks: TsCompositeHunk[]) => Boolean
+//   workspaceServer: (op: String, args: Dict<Json>) => Promise<Json>
+//   writeFile: (path: String | LocalPath | WindowPath | AuthorityPath, content: String) => Boolean
+//   defineConfigEnum: (left out of the header)
+//   getConfig: (left out of the header)
+//   openMachine: (left out of the header)
+//   runOnTarget: (left out of the header)
+//   spawnBackgroundProcess: (left out of the header)
+//   spawnHostProcess: (left out of the header)
