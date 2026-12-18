@@ -26,7 +26,6 @@ For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
 
 ### Bug Fixes
 
-* **Lower memory use** - about a third less with ten files open (#4005)
 * **Full-sync and universal LSP servers stay in step with edits** - they receive every change and save, their diagnostics no longer go stale, and two servers sharing a name each keep their own capabilities (#3970, reported by @FreeHarry; #3995)
 * **LSP semantic colours no longer flash back to grammar colours while typing** (#3933, reported by @milanpanic2; #3993)
 * **Emoji with a variation selector (e.g. `⚠️`) lay out correctly** - rulers, clicks, wrapping, panels, popups and tab labels no longer shift by a column (#3956, reported by @brunnerh; #3996)
