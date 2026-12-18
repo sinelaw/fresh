@@ -880,6 +880,13 @@ impl Authority {
             FilesystemSpec::Local => Arc::new(StdFileSystem),
         };
 
+        let path_translation = payload.path_translation.map(|spec| PathTranslation {
+            host_root: host_root_named_as_files_are(filesystem.as_ref(), spec.host_root),
+            host_style: PathStyle::host(),
+            remote_root: PathBuf::from(spec.remote_root),
+            remote_style: filesystem.style(),
+        });
+
         // Both spawner traits need the docker-exec params when the
         // payload is a container, so destructure once and reuse.
         let (process_spawner, long_running_spawner, command_wrap): (
@@ -922,6 +929,7 @@ impl Authority {
                             container_id.clone(),
                             user.clone(),
                             workspace.clone(),
+                            path_translation.clone(),
                             docker_env.clone(),
                             Arc::clone(&trust),
                         ),
@@ -953,16 +961,6 @@ impl Authority {
                 pty: None,
             },
         };
-
-        let path_translation = payload.path_translation.map(|spec| PathTranslation {
-            host_root: host_root_named_as_files_are(filesystem.as_ref(), spec.host_root),
-            // The host root is on this machine, so the local rules are a fact
-            // about it; the remote root is inside the container, so its
-            // filesystem is asked.
-            host_style: PathStyle::host(),
-            remote_root: PathBuf::from(spec.remote_root),
-            remote_style: filesystem.style(),
-        });
 
         Ok(Self {
             filesystem,

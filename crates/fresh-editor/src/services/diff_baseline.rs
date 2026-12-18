@@ -203,16 +203,24 @@ async fn load_git_baseline(
     git_ref: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     let cwd_str = cwd.to_string_lossy().to_string();
-    let file_str = file_path.to_string_lossy().to_string();
+    // The spawner translates cwd (the file's parent) for a container.
+    // An absolute host path in argv would still point outside its worktree.
+    let file_name = file_path
+        .file_name()
+        .ok_or_else(|| "git baseline requires a file name".to_string())?
+        .to_string_lossy()
+        .into_owned();
 
     let ls = spawner
         .spawn(
             "git".to_string(),
             vec![
+                "--literal-pathspecs".to_string(),
                 "ls-files".to_string(),
                 "--full-name".to_string(),
+                "-z".to_string(),
                 "--".to_string(),
-                file_str,
+                file_name,
             ],
             Some(cwd_str.clone()),
         )
@@ -223,12 +231,10 @@ async fn load_git_baseline(
     }
     let rel_path = ls
         .stdout
-        .lines()
+        .split('\0')
         .next()
-        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "file is not tracked in git".to_string())?
-        .to_string();
+        .ok_or_else(|| "file is not tracked in git".to_string())?;
 
     let show_spec = match git_ref {
         Some(r) => format!("{r}:{rel_path}"),
