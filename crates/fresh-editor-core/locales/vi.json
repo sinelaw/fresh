@@ -2197,6 +2197,7 @@
   "tab.new_file": "Tệp mới",
   "tab.new_terminal": "Terminal mới",
   "terminal.closed": "Đã đóng terminal %{id}",
+  "terminal.clipboard_set": "Một chương trình trong terminal đã sao chép văn bản vào bộ nhớ tạm",
   "terminal.exited": "Terminal %{id} đã thoát",
   "terminal.failed_to_open": "Mở terminal thất bại: %{error}",
   "terminal.local_title": "%{name} (cục bộ)",

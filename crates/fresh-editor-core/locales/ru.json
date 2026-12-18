@@ -2224,6 +2224,7 @@
   "tab.new_file": "Новый файл",
   "tab.new_terminal": "Новый терминал",
   "terminal.closed": "Терминал %{id} закрыт",
+  "terminal.clipboard_set": "Программа в терминале скопировала текст в буфер обмена",
   "terminal.exited": "Терминал %{id} завершён",
   "terminal.failed_to_open": "Не удалось открыть терминал: %{error}",
   "terminal.local_title": "%{name} (локальный)",

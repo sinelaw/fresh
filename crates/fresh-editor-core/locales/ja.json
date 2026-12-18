@@ -2197,6 +2197,7 @@
   "tab.new_file": "新規ファイル",
   "tab.new_terminal": "新規ターミナル",
   "terminal.closed": "ターミナル %{id} を閉じました",
+  "terminal.clipboard_set": "ターミナルのプログラムがテキストをクリップボードにコピーしました",
   "terminal.exited": "ターミナル %{id} が終了しました",
   "terminal.failed_to_open": "ターミナルを開けませんでした: %{error}",
   "terminal.local_title": "%{name} (ローカル)",

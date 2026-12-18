@@ -1752,6 +1752,7 @@
   "tab.new_file": "New File",
   "tab.new_terminal": "New Terminal",
   "terminal.closed": "Terminal %{id} closed",
+  "terminal.clipboard_set": "A program in the terminal copied text to the clipboard",
   "terminal.exited": "Terminal %{id} exited",
   "terminal.failed_to_open": "Failed to open terminal: %{error}",
   "terminal.local_title": "%{name} (local)",

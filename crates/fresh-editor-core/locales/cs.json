@@ -2215,6 +2215,7 @@
   "tab.new_file": "Nový soubor",
   "tab.new_terminal": "Nový terminál",
   "terminal.closed": "Terminál %{id} zavřen",
+  "terminal.clipboard_set": "Program v terminálu zkopíroval text do schránky",
   "terminal.exited": "Terminál %{id} ukončen",
   "terminal.failed_to_open": "Otevření terminálu selhalo: %{error}",
   "terminal.local_title": "%{name} (místní)",

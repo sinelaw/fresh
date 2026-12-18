@@ -4027,9 +4027,16 @@ fn harness_running_or_skip(script: &str) -> Option<EditorTestHarness> {
 }
 
 /// [`harness_running_or_skip`] on top of `config`.
-fn harness_running_with_config_or_skip(
+fn harness_running_with_config_or_skip(script: &str, config: Config) -> Option<EditorTestHarness> {
+    harness_running_sized_or_skip(script, config, 80)
+}
+
+/// [`harness_running_with_config_or_skip`] with a wider screen, for a test that
+/// reads a status message longer than an 80-column status bar shows.
+fn harness_running_sized_or_skip(
     script: &str,
     mut config: Config,
+    width: u16,
 ) -> Option<EditorTestHarness> {
     if native_pty_system()
         .openpty(PtySize {
@@ -4049,7 +4056,7 @@ fn harness_running_with_config_or_skip(
         command: "/bin/sh".to_string(),
         args: vec!["-c".to_string(), script.to_string()],
     });
-    EditorTestHarness::with_config(80, 24, config).ok()
+    EditorTestHarness::with_config(width, 24, config).ok()
 }
 
 /// A paste into a live terminal whose child asked for bracketed paste
@@ -4206,6 +4213,88 @@ fn test_ctrl_v_reaches_terminal_when_clipboard_has_no_text() {
 
     harness.assert_screen_contains("^VEND");
     harness.assert_screen_not_contains("STALE_YANK");
+
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .send_terminal_input(b"\x04");
+}
+
+/// A program in the terminal that sets the clipboard with OSC 52 (Neovim,
+/// tmux, an agent CLI) gets it set, and the status bar says so: a program's
+/// output replacing what the user pastes next is never silent.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses Unix shell commands (printf)
+fn test_osc52_clipboard_write_is_applied_and_announced() {
+    // "OSC52_TEXT", base64-encoded, as OSC 52 carries it.
+    // The editor's own clipboard only: the copy must not reach the clipboard
+    // of whoever runs the tests (OSC 52 on the test's stdout, or arboard).
+    let mut config = Config::default();
+    config.clipboard.use_osc52 = false;
+    config.clipboard.use_system_clipboard = false;
+    // Wide enough that the status bar shows the whole announcement.
+    let Some(mut harness) = harness_running_sized_or_skip(
+        "printf '\\033]52;c;T1NDNTJfVEVYVA==\\007'; printf 'OSC_SENT\\n'; exec cat",
+        config,
+        160,
+    ) else {
+        return;
+    };
+    harness
+        .editor_mut()
+        .set_clipboard_for_test("BEFORE".to_string());
+
+    harness.editor_mut().open_terminal();
+    harness.render().unwrap();
+    harness
+        .wait_until(|h| h.editor().clipboard_content_for_test() == "OSC52_TEXT")
+        .unwrap();
+    harness
+        .wait_until(|h| {
+            h.get_status_bar()
+                .contains("A program in the terminal copied text to the clipboard")
+        })
+        .unwrap();
+
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .send_terminal_input(b"\x04");
+}
+
+/// With `terminal.clipboard_write` off, a program's OSC 52 write is ignored:
+/// what the terminal shows can't replace what the user pastes next.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses Unix shell commands (printf)
+fn test_osc52_clipboard_write_is_ignored_when_off() {
+    let mut config = Config::default();
+    config.terminal.clipboard_write = false;
+    let Some(mut harness) = harness_running_with_config_or_skip(
+        "printf '\\033]52;c;T1NDNTJfVEVYVA==\\007'; printf 'OSC_SENT\\n'; exec cat",
+        config,
+    ) else {
+        return;
+    };
+    harness
+        .editor_mut()
+        .set_clipboard_for_test("BEFORE".to_string());
+
+    harness.editor_mut().open_terminal();
+    harness.render().unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("OSC_SENT"))
+        .unwrap();
+    // The write was read before the line after it: once the terminal's
+    // output has all been handled, it would have been applied by now.
+    harness.wait_for_async_quiescence(10).unwrap();
+
+    assert_eq!(harness.editor().clipboard_content_for_test(), "BEFORE");
+    assert!(
+        !harness
+            .get_status_bar()
+            .contains("copied text to the clipboard"),
+        "nothing was copied, so nothing is announced"
+    );
 
     harness
         .editor_mut()

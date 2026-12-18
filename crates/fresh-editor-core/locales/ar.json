@@ -1788,6 +1788,7 @@
   "tab.new_file": "ملف جديد",
   "tab.new_terminal": "وحدة طرفية جديدة",
   "terminal.closed": "تم إغلاق الوحدة الطرفية %{id}",
+  "terminal.clipboard_set": "نسخ برنامج في الوحدة الطرفية نصًا إلى الحافظة",
   "terminal.exited": "تم إنهاء الوحدة الطرفية %{id}",
   "terminal.failed_to_open": "تعذّر فتح الوحدة الطرفية: %{error}",
   "terminal.local_title": "%{name} (محلي)",

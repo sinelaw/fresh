@@ -2276,6 +2276,7 @@
   "tab.new_file": "Нов файл",
   "tab.new_terminal": "Нов терминал",
   "terminal.closed": "Терминал %{id} бе затворен",
+  "terminal.clipboard_set": "Програма в терминала копира текст в клипборда",
   "terminal.exited": "Терминал %{id} приключи работа",
   "terminal.failed_to_open": "Неуспешно отваряне на терминал: %{error}",
   "terminal.local_title": "%{name} (локален)",
