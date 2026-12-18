@@ -298,6 +298,12 @@ body {
 .float-head { padding: 6px 6px 6px 16px; }
 .float-body > .wpanel { padding: 12px 16px; gap: 6px; }
 .float-body .wcol { gap: 6px; }
+/* A dialog as tall as it may be ("fill"): the columns that scroll take
+   the rows its other rows leave (the Export dialog's form and preview),
+   so the rows under them (its buttons) stay in the dialog. */
+.float-box.fill .wpanel > .wcol, .float-box.fill .wcol:has(.wscroll) { flex: 1 1 auto; min-height: 0; }
+.float-box.fill .wrow:has(.wscroll) { flex: 1 1 auto; min-height: 0; align-items: stretch; }
+.float-box.fill .wrow:has(.wscroll) > .wcol { align-self: stretch; }
 .float-body .wcol > .wspacer { min-height: calc(var(--lh) / 2); }
 .float-body > .wpanel { --w-ctl-h: calc(var(--w-lh) + 6px); }
 .float-body .wbutton:not(.bare), .float-body .wdropdown-value { padding-inline: 1.2ch; }
@@ -445,8 +451,17 @@ body {
 .wtoggle { display: inline-flex; align-items: center; gap: var(--wgap); cursor: pointer; white-space: pre; }
 .wtoggle.disabled { color: var(--muted); cursor: default; }
 .wtoggle input { margin: 0; accent-color: var(--accent); }
+/* A label longer than its row wraps, as the terminal's does. */
+.wtoggle { max-width: 100%; box-sizing: border-box; }
+.wtoggle.infield { max-width: calc(100% - var(--wlabel) - var(--wgap)); }
+.wtoggle > .wcaption:not(.column) { white-space: pre-wrap; min-width: 0; flex: 0 1 auto; }
 .wtoggle input:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .wradio { display: inline-flex; align-items: center; gap: var(--wgap); outline: none; }
+/* Options too many for the row wrap under the first, in the field
+   column: the caption sits in the room the row keeps for it. */
+.wradio { flex-wrap: wrap; row-gap: 2px; max-width: 100%; box-sizing: border-box; }
+.wradio:has(> .wcaption.column) { padding-inline-start: calc(var(--wlabel) + var(--wgap)); }
+.wradio > .wcaption.column { margin-inline-start: calc(-1 * (var(--wlabel) + var(--wgap))); }
 /* An option's mark is drawn, not a character (one would be set in whichever
    face has it, on that face's line, off the label's): a ring the text's
    size, a dot in it when chosen, centred on the label. */
@@ -463,6 +478,15 @@ body {
 .wdropdown-option.sel { background: var(--sel-bg); color: var(--sel-fg); }
 .wtext { position: relative; display: flex; align-items: center; gap: var(--wgap); min-width: 0; }
 .wtext.full { flex: 1; }
+/* A number cell: a short field in the field column. */
+.wnumber { display: flex; align-items: center; gap: var(--wgap); min-width: 0; }
+.wnumber > .wfield { flex: 0 0 9ch; }
+.wunit { color: var(--muted); }
+/* A plugin's picture, as wide as its column, a ring at its edge (a page in
+   the theme's colours is the dialog's own). */
+.wimage { display: block; align-self: stretch; min-width: 0; outline: none; }
+.wimage > img { display: block; width: 100%; height: auto; box-shadow: 0 0 0 1px var(--border); }
+.wimage.focused, .wimage:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 /* A field takes its row's room (the page sizes it, not the plugin). */
 .wrow > .wtext { flex: 1 1 10em; }
 .wfield { flex: 1; min-width: 0; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 3px; padding: 0 1ch; font: inherit; line-height: var(--w-lh); outline: none; resize: none; }

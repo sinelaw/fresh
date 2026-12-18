@@ -506,6 +506,9 @@ pub struct Plugins {
     /// it open (`chrome.dock_open`).
     #[serde(default)]
     pub dock_open: bool,
+    /// The locale the plugins' strings are in (`editor.getCurrentLocale()`).
+    #[serde(default)]
+    pub locale: String,
 }
 
 /// A session ends with the dock `open` or not: the next launch opens it as
@@ -1932,6 +1935,42 @@ pub struct Discarded {
     pub discarded: bool,
 }
 
+/// A URL fetched into a staging directory of the client's (a plugin's
+/// `httpFetch` whose file is in one): `path` is the file's, relative to the
+/// directory, its parts plain names; `headers` are sent with the request.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ScratchFetch {
+    pub token: String,
+    pub path: String,
+    pub url: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub headers: Vec<(String, String)>,
+}
+
+/// How a fetch went: the HTTP status the server answered (the file is
+/// written only for a 2xx one), or why there was none (`error`).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Fetched {
+    pub status: Option<u16>,
+    pub error: Option<String>,
+}
+
+/// A staging directory of the client's installed as a package of the
+/// editor's (a plugin's `installScratch`), as the editor installs one.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ScratchInstall {
+    pub token: String,
+    pub kind: String,
+    pub name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub subpath: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Installed {
+    pub installed: bool,
+}
+
 // ---- diff streams --------------------------------------------------------------
 
 /// The old and new line numbers of each line of a unified-diff stream,
@@ -2575,6 +2614,8 @@ requests! {
     // plugin staging directories
     ScratchCreate = "scratch.create" -> ScratchToken;
     ScratchDiscard = "scratch.discard" -> Discarded;
+    ScratchFetch = "scratch.fetch" -> Fetched;
+    ScratchInstall = "scratch.install" -> Installed;
 
     // diff streams
     DiffGutter = "diff.gutter" -> DiffGutterRows;

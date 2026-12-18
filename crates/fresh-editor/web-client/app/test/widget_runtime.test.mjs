@@ -27,6 +27,7 @@ function rig(modes = new Map()) {
     typed: (e) => (e.key.length === 1 && !e.ctrlKey ? e.key : ""),
     editorKey: (k) => { editorKeys.push(k); },
     textWidth: (t) => t.length * 0.6,
+    picture: (h) => (h === 7 ? "blob:seven" : ""),
   });
   return { runtime, heard, editorKeys };
 }
@@ -75,6 +76,53 @@ test("a kind this client does not draw is refused, with what it was", () => {
   const r = rig();
   assert.throws(() => r.runtime.spec({ kind: "dualList" }), /"dualList" widget is not drawn/);
   assert.throws(() => r.runtime.spec({ kind: "button", label: 3 }), /label is not a string/);
+});
+
+test("a number cell steps with the arrows; a draft typed is committed by Enter or Tab, clamped, and given up by Esc or a blur", () => {
+  const r = rig();
+  const { p, mem } = pane(r, { kind: "col", children: [{ kind: "number", key: "size", value: 47, min: 6, max: 48, integer: true, label: "Size" }, { kind: "button", key: "ok", label: "OK" }] });
+  assert.equal(p.focus, "size");
+  const field = () => live(mem, "wfield")[0];
+  const type = (value) => { assert.ok(mem.fire("wfield", "input", { ...blankEvent(), value })); };
+  assert.equal(prop(field(), "value"), "47");
+  press(mem, "Up");
+  press(mem, "Right");
+  assert.equal(prop(field(), "value"), "48");
+  assert.deepEqual(r.heard, [["size", "change", { value: 48 }]], "a step past the bound changes nothing");
+  press(mem, "Left");
+  assert.deepEqual(r.heard.slice(1), [["size", "change", { value: 47 }]]);
+  // A draft: the vertical keys are swallowed, Enter commits it, rounded.
+  type("12.4");
+  press(mem, "Up");
+  press(mem, "Enter");
+  assert.deepEqual(r.heard.slice(2), [["size", "change", { value: 12 }]]);
+  assert.equal(prop(field(), "value"), "12");
+  // Clamped; Tab commits and moves on.
+  type("2");
+  press(mem, "Tab");
+  assert.deepEqual(r.heard.slice(3, 4), [["size", "change", { value: 6 }]]);
+  assert.equal(p.focus, "ok");
+  // Text that is no number, an empty field, Esc, or a blur: the value stays.
+  p.focusOn("size", true);
+  const before = r.heard.length;
+  for (const end of [() => press(mem, "Enter"), () => press(mem, "Esc"), () => mem.fire("wfield", "blur", blankEvent())]) {
+    type("");
+    end();
+    type("abc");
+    end();
+  }
+  assert.deepEqual(r.heard.slice(before).filter(([k, t]) => k === "size" && t === "change"), []);
+  assert.equal(prop(field(), "value"), "6");
+});
+
+test("an image is its picture, as wide as its column; without one, its rows blank; a focusable one takes the focus", () => {
+  const r = rig();
+  const { p, mem } = pane(r, { kind: "col", children: [{ kind: "image", key: "page", handle: 7, rows: 20, focusable: true }, { kind: "image", handle: 0, rows: 3 }] });
+  assert.equal(p.focus, "page");
+  const [shown, blank] = live(mem, "wimage");
+  const img = shown.children.map((h) => mem.nodes()[h]).find((n) => n.type === "img");
+  assert.equal(img?.attrs.find((a) => a.key === "src")?.value, "blob:seven");
+  assert.equal(blank.styles.find((x) => x.key === "height")?.value, "calc(3 * var(--w-lh))");
 });
 
 test("Tab rounds the controls, the plugin hearing each move; Enter on a button activates it", () => {

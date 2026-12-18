@@ -2171,6 +2171,18 @@ impl Orchestrator {
                     discarded: self.scratch.discard(client, &r.token),
                 })
             }
+            // A download into one of them, and one installed as a
+            // package (a font the Export dialog fetched).
+            msg::ScratchFetch::OP => {
+                let r: msg::ScratchFetch = args(op, m)?;
+                json!(self.scratch.fetch(client, &r)?)
+            }
+            msg::ScratchInstall::OP => {
+                let r: msg::ScratchInstall = args(op, m)?;
+                json!(msg::Installed {
+                    installed: self.scratch.install(client, &r),
+                })
+            }
             // A plugin's file-explorer decorations and slots, kept for the
             // client, and its explorer's rows resolved with them.
             msg::ExplorerDecorations::OP => {

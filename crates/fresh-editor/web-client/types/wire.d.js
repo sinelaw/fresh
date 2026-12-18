@@ -254,6 +254,10 @@
  *   | {io: {kind: String, message: String}}
  *   | {identity_not_preserved: {hard_links: Boolean, message: String}} */
 
+// How a fetch went: the HTTP status the server answered (the file is
+// written only for a 2xx one), or why there was none (`error`).
+/** type Fetched = {status: Number | Null, error: String | Null} */
+
 /** type FileBytes = {data64: String} */
 
 // Metadata about a file or directory
@@ -303,6 +307,8 @@
 // new entry's. A client hands back the entries' keys and these controls as
 // edited; the server reads the values from them.
 /** type InlineValues = {values: SettingControl[], blank: SettingControl} */
+
+/** type Installed = {installed: Boolean} */
 
 // A JSON value (`serde_json::Value`).
 /** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */
@@ -359,6 +365,7 @@
  *   data_dir: String,
  *   home_dir: String,
  *   dock_open: Boolean,
+ *   locale: String,
  * } */
 
 // The documents `doc.recover` brought text back into: those asked about,

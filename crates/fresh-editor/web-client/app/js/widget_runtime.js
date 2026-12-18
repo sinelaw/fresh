@@ -20,7 +20,7 @@
 // other keys, then Esc as its place has it; one none of them takes is the
 // editor's (a dock gives the keyboard up with it; a dialog keeps it).
 
-import { found } from "./maybe.js";
+import { found, listOf } from "./maybe.js";
 import { Chrome } from "./chrome.js";
 import { elementBackend } from "../tree/dom.js";
 import { drawnOf, cssOf } from "./paint.js";
@@ -34,7 +34,8 @@ import { viewOf } from "#plugin-scope";
 // plugin's `widget_event` hook fired; entries laid out as the editor lays them out; a plugin mode's
 // keys; a key as the keymap names it, and the character it types ("" for
 // none); a key no panel took, the editor's; a text's width in the
-// panels' face.
+// panels' face; the URL of a picture a plugin holds by its handle ("" for
+// none).
 /** type RuntimeHost = {
  *   window: () => WindowId,
  *   hear: (String, WidgetEvent) => Undefined,
@@ -44,6 +45,7 @@ import { viewOf } from "#plugin-scope";
  *   typed: (Ev) => String,
  *   editorKey: (String) => Undefined,
  *   textWidth: (String) => Number,
+ *   picture: (Number) => String,
  * } */
 
 // What holds a panel: the buffer it is mounted into (none: a floating
@@ -204,7 +206,7 @@ function pieces(b, e, from, to) {
 function captions(s) {
   if (s.kind === "row" || s.kind === "col") return s.children.flatMap(captions);
   if (s.kind === "labeledSection" || s.kind === "overlay") return captions(s.child);
-  if (s.kind === "text" || s.kind === "dropdown" || s.kind === "radio") return s.labelWidth > 0 ? [s.label] : [];
+  if (s.kind === "text" || s.kind === "dropdown" || s.kind === "radio" || s.kind === "number") return s.labelWidth > 0 ? [s.label] : [];
   if (s.kind === "toggle") return s.labelFirst && s.labelWidth > 0 ? [s.label] : [];
   if (s.kind === "label") return s.labelWidth > 0 && s.caption !== "" ? [s.caption] : [];
   return [];
@@ -266,6 +268,15 @@ export class PluginPanel {
     this.highlight = 0;
     /** this.completions: Map<String, Completions> */
     this.completions = new Map();
+    // How many times a field elided at its head was laid out at a new
+    // width (each time, it is scrolled to its end again).
+    this.widths = 0;
+    // Each number cell's value, as the user last committed it, and the
+    // text being typed into one (its draft), as the editor's cell keeps them.
+    /** this.numbers: Map<String, Number> */
+    this.numbers = new Map();
+    /** this.drafts: Map<String, String> */
+    this.drafts = new Map();
     // The widgets whose state the user or the plugin's mutations have set:
     // until then, the spec's selection, expansion and text are live.
     /** this.touched: Set<String> */
@@ -331,6 +342,7 @@ export class PluginPanel {
     } else if (s.kind === "text") {
       this.fields.set(s.key, { value: s.value, cursor: s.cursorByte < 0 ? byteLen(s.value) : Math.min(s.cursorByte, byteLen(s.value)) });
     } else if (s.kind === "dropdown" || s.kind === "radio") this.choice.set(s.key, s.selectedIndex);
+    else if (s.kind === "number") this.numbers.set(s.key, s.value);
   }
 
   // The spec `s` from now on (`update…Widget`): the state of a widget
@@ -421,7 +433,8 @@ export class PluginPanel {
       if (s.kind === "button") return s.focusable && !s.disabled ? [s.key] : [];
       if (s.kind === "toggle") return s.disabled ? [] : [s.key];
       if (s.kind === "list") return s.focusable ? [s.key] : [];
-      if (s.kind === "dropdown" || s.kind === "radio" || s.kind === "text" || s.kind === "tree" || s.kind === "board") return [s.key];
+      if (s.kind === "dropdown" || s.kind === "radio" || s.kind === "text" || s.kind === "number" || s.kind === "tree" || s.kind === "board") return [s.key];
+      if (s.kind === "image") return s.focusable ? [s.key] : [];
       return [];
     };
     return walk(this.spec);
@@ -766,6 +779,8 @@ export class PluginPanel {
     if (s.kind === "radio") { this.radio(b, c, s, id); return; }
     if (s.kind === "dropdown") { this.dropdown(b, c, s, id); return; }
     if (s.kind === "text") { this.text(b, c, s, id); return; }
+    if (s.kind === "number") { this.number(b, c, s, id); return; }
+    if (s.kind === "image") { this.image(b, c, s, id); return; }
     if (s.kind === "list") { this.list(b, c, s, id); return; }
     if (s.kind === "board") { this.board(b, c, s, id); return; }
     this.tree(b, c, s, id);
@@ -946,6 +961,13 @@ export class PluginPanel {
     b.attr("spellcheck", "false");
     b.prop("readOnly", String(s.readOnly));
     b.prop("value", f.value);
+    // Elided at its head (a path): what shows of a long value is its end,
+    // scrolled to again when the field is laid out at another width (the
+    // browser scrolls a field no further than its width then allows).
+    if (s.elide === "head" && !multi && this.focus !== s.key) {
+      b.prop("scrollLeft", String(2 ** 30 + (this.widths % 2)));
+      b.on("resize", (_e) => { this.widths++; this.redraw(); });
+    }
     if (s.key !== "") this.focusable(b, c, s.key);
     // Every edit and caret move is the plugin's to hear.
     const moved = (e) => { this.edited(s.key, e.value, e.caret); };
@@ -964,6 +986,78 @@ export class PluginPanel {
     }
     const cs = this.completions.get(s.key);
     if (cs !== undefined && cs.items.length > 0) this.completionList(b, s.key, cs);
+    b.close();
+  }
+
+  // A number cell, as the editor's: its value in its units (a percent's
+  // ×100); the arrows step it; typing opens a draft, which Enter or Tab
+  // commits (parsed, clamped to its bounds; one that doesn't parse leaves
+  // the value as it was) and Esc or leaving the cell gives up. The plugin
+  // hears a value changed, never a draft.
+  /** method number(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  number(b, c, s, id) {
+    if (s.kind !== "number") return;
+    const value = this.numbers.get(s.key) ?? s.value;
+    const scale = s.percent ? 100 : 1;
+    b.open("div", id, "wnumber");
+    this.caption(b, s.label, s.labelWidth);
+    b.leaf("input", "field", "wfield" + (this.focus === s.key ? " focused" : ""), "");
+    // (A text field: the browser's number field steps and commits by its
+    // own rules.)
+    b.attr("inputmode", "decimal");
+    b.attr("spellcheck", "false");
+    b.prop("value", this.drafts.get(s.key) ?? String(Math.round(value * scale * 1e6) / 1e6));
+    if (s.key !== "") this.focusable(b, c, s.key);
+    b.on("input", (e) => { this.drafts.set(s.key, e.value); });
+    b.on("blur", (_e) => { if (this.drafts.delete(s.key)) this.redraw(); });
+    if (s.percent) b.leaf("span", "unit", "wunit", "%");
+    b.close();
+  }
+
+  // Number cell `s`'s draft committed: its value, read in its units (text
+  // that is no number leaves the value as it was).
+  /** method commitNumber(s: WSpec) => Undefined */
+  commitNumber(s) {
+    if (s.kind !== "number") return;
+    const draft = (this.drafts.get(s.key) ?? "").trim();
+    this.drafts.delete(s.key);
+    const v = draft === "" ? NaN : Number(draft) / (s.percent ? 100 : 1);
+    this.setNumber(s, v);
+  }
+
+  // Number cell `s` set to `v` (none: not a number, the value it had
+  // stays): clamped, rounded for an integer one; heard when it changed.
+  /** method setNumber(s: WSpec, v: Number) => Undefined */
+  setNumber(s, v) {
+    if (s.kind !== "number") return;
+    const was = this.numbers.get(s.key) ?? s.value;
+    let to = Number.isFinite(v) ? v : was;
+    if (s.integer) to = Math.round(to);
+    for (const lo of listOf(s.min)) to = Math.max(lo, to);
+    for (const hi of listOf(s.max)) to = Math.min(hi, to);
+    this.numbers.set(s.key, to);
+    this.touched.add(s.key);
+    if (to !== was) this.emit(s.key, "change", { value: to });
+    this.redraw();
+  }
+
+  // A plugin's picture (`image`), as wide as its column, as tall as that
+  // makes it; none yet: its rows, blank. A focusable one takes the focus,
+  // and the keys then scroll what it is in.
+  /** method image(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  image(b, c, s, id) {
+    if (s.kind !== "image") return;
+    const { picture } = this.runtime.host;
+    const url = s.handle > 0 ? picture(s.handle) : "";
+    b.open("div", id, "wimage" + (this.focus === s.key && s.key !== "" ? " focused" : ""));
+    if (s.focusable && s.key !== "") { b.attr("tabindex", "0"); this.focusable(b, c, s.key); }
+    if (url === "") b.style("height", `calc(${Math.max(1, s.rows)} * var(--w-lh))`);
+    else {
+      b.leaf("img", "img", "", "");
+      b.attr("src", url);
+      b.attr("alt", "");
+      b.attr("draggable", "false");
+    }
     b.close();
   }
 
@@ -1740,11 +1834,33 @@ export class PluginPanel {
       }
       if (s.kind === "dropdown") return this.dropdownKey(k, ch, s.key, s.options);
       if (s.kind === "text") return this.fieldKey(k, ch, s);
+      if (s.kind === "number") return this.numberKey(k, ch, s);
+      if (s.kind === "image") return PAGE_SCROLL_KEYS.includes(k) || k === "Home" || k === "End" || k === "Space" ? "native" : "pass";
       if (s.kind === "list") return this.listKey(k, s);
       if (s.kind === "tree") return this.treeKey(k, s);
       if (s.kind === "board") return this.boardKey(k, s);
     }
     return "pass";
+  }
+
+  // A key to number cell `s`, as the editor's cell takes it. While a draft
+  // is open: Enter commits it, Tab commits it and moves on, Esc gives it
+  // up, the vertical keys are swallowed, the field's keys edit it.
+  // Otherwise ↑/→ step it up and ↓/← down, and typing opens a draft.
+  /** method numberKey(k: String, ch: String, s: WSpec) => String */
+  numberKey(k, ch, s) {
+    if (s.kind !== "number") return "pass";
+    if (this.drafts.has(s.key)) {
+      if (k === "Enter") { this.commitNumber(s); return "took"; }
+      if (k === "Tab" || k === "S-Tab") { this.commitNumber(s); return "pass"; }
+      if (k === "Esc") { this.drafts.delete(s.key); this.redraw(); return "took"; }
+      if (["Up", "Down", "PageUp", "PageDown", "Space"].includes(k)) return "took";
+      return FIELD_KEYS.has(k) || ch !== "" ? "native" : "pass";
+    }
+    const step = k === "Up" || k === "Right" ? 1 : k === "Down" || k === "Left" ? -1 : 0;
+    if (step !== 0) { this.setNumber(s, (this.numbers.get(s.key) ?? s.value) + step * s.step); return "took"; }
+    if (k === "Enter") return "took";
+    return FIELD_KEYS.has(k) || ch !== "" ? "native" : "pass";
   }
 
   // A key to dropdown `key`: closed, ←/→ cycle its choice and Enter,
