@@ -12,6 +12,7 @@ For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
 * **Markdown and Typst compose: code blocks drawn as pictures** (#3964, #3972, #3973, #3990, #4012, #4016)
   * Compose mode now opens Typst documents too (#3976, #3977)
   * Built-in TeX, TikZ and Typst renderers, and LilyPond and ABC scores that highlight the note under the cursor; text is shown where a terminal can't draw images
+  * For full-resolution pictures, run Fresh in a terminal with kitty graphics (e.g. kitty, Ghostty, WezTerm) or sixel (e.g. `xterm -ti vt340`); other terminals get coarse half blocks
   * Pictures can be turned off by a setting, or per document with **Markdown: Toggle Pictures**
   * A corner popup names missing programs, with install help that suggests a command for your platform (#3998, #4008, #4015)
   * Code-block tools only run in a trusted folder (#3984)
