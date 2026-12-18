@@ -6427,6 +6427,16 @@ interface TerminalConfig {
 		* Default: `true`
 		*/
 		pass_ctrl_v_without_text?: boolean;
+		/**
+		* Let programs in the terminal set your clipboard (OSC 52: Neovim, tmux,
+		* agent CLIs, a remote shell over SSH). The status bar says each time
+		* one does. Off: their clipboard writes are ignored, so text a program
+		* prints (`cat` of an untrusted file) can't replace what you paste next.
+		* Programs can never read the clipboard. Default: true
+		*
+		* Default: `true`
+		*/
+		clipboard_write?: boolean;
 	}
 	/**
 	* How terminal programs' images are drawn.
