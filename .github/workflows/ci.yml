@@ -141,10 +141,15 @@ jobs:
           fi
 
   # The web client's wire types, generated from the workspace server's
-  # (`protocol/msg.rs`), which hold types from across the crates: here,
-  # not in the web client's workflow, so a change anywhere is checked.
+  # (`protocol/msg.rs`), which hold types from across the crates, and the
+  # plugin API as inty declarations (plugins/lib/fresh.d.js, from
+  # fresh.d.ts, laid out by `inty fmt`), which the web client and the
+  # built-in plugins written in annotated JavaScript are checked against
+  # (docs/internal/shared-plugin-code-design.md): here, not in the web
+  # client's workflow, so a change anywhere is checked. One build of
+  # fresh-editor's `ts` feature serves both.
   wire-types:
-    name: web client wire types
+    name: web client wire types and plugin API declarations
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -160,20 +165,6 @@ jobs:
             echo "::error::web-client/types/wire.d.js is out of date. Run: ./scripts/gen_schema.sh"
             exit 1
           fi
-
-  # The plugin API as inty declarations (plugins/lib/fresh.d.js), generated
-  # from fresh.d.ts and laid out by `inty fmt`: regenerate it and fail if the
-  # committed copy differs. Then check the built-in plugins written in
-  # annotated JavaScript against it (docs/internal/shared-plugin-code-design.md).
-  plugin-api-inty:
-    name: plugin API inty declarations
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       # The revision web-client.yml pins: one checker for both.
       - name: Install inty
         run: cargo install --git https://github.com/sinelaw/inty --rev 6d0b39331f41c5fe6e6dcf295f4062eed888b01a --locked inty-cli

@@ -245,6 +245,11 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         "WidgetAction" => Some(decl_with_docs::<fresh_core::api::WidgetAction>(&cfg)),
         "WidgetMutation" => Some(decl_with_docs::<fresh_core::api::WidgetMutation>(&cfg)),
         "TreeNode" => Some(decl_with_docs::<fresh_core::api::TreeNode>(&cfg)),
+        "TableCell" => Some(decl_with_docs::<fresh_core::api::TableCell>(&cfg)),
+        "TabEntry" => Some(decl_with_docs::<fresh_core::api::TabEntry>(&cfg)),
+        "CompletionItem" => Some(decl_with_docs::<fresh_core::api::CompletionItem>(&cfg)),
+        "DualListOption" => Some(decl_with_docs::<fresh_core::api::DualListOption>(&cfg)),
+        "TableColumn" => Some(decl_with_docs::<fresh_core::api::TableColumn>(&cfg)),
         "BoardCard" => Some(decl_with_docs::<fresh_core::api::BoardCard>(&cfg)),
         "BoardColumn" => Some(decl_with_docs::<fresh_core::api::BoardColumn>(&cfg)),
         "TextWindowAnchor" => Some(decl_with_docs::<fresh_core::api::TextWindowAnchor>(&cfg)),
@@ -533,6 +538,11 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "Elide",              // Used by WidgetSpec::Label.elide
     "LabelRole",          // Used by WidgetSpec::Label.role
     "TreeNode",           // Used by WidgetSpec::Tree.nodes
+    "TableCell",          // Used by TreeNode.cells
+    "TabEntry",           // Used by WidgetSpec::Tabs.tabs
+    "CompletionItem",     // Used by WidgetSpec::Text.completions, WidgetMutation
+    "DualListOption",     // Used by WidgetSpec::DualList
+    "TableColumn",        // Used by WidgetSpec::Table
     "BoardColumn",        // Used by WidgetSpec::Board.columns
     "BoardCard",          // Used by BoardColumn.cards
     "TextWindowAnchor",   // Used by TreeNode::windowAnchor

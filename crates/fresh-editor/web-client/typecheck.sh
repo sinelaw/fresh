@@ -1,6 +1,9 @@
 #!/bin/sh
 # Type-check the web client (every module under app/js, app/plugins and
 # app/tree, the UI library; the vendored xterm.js is declared, not checked)
+# against the editor's plugin API (../plugins/lib/fresh.d.js, generated
+# from fresh.d.ts; it also declares `Json`), the server's replies
+# (types/wire.d.js) and the client's own types (types/fresh.d.js)
 # with inty:
 # https://github.com/sinelaw/inty. `INTY` names the binary (default: `inty`
 # on the PATH). Extra arguments go to inty (e.g. `--timings`).
@@ -17,6 +20,7 @@ exec "$inty" \
   --lib builtin:worker \
   --lib "$here/types/browser.d.js" \
   --lib tree/types.d.js \
+  --lib "$here/../plugins/lib/fresh.d.js" \
   --lib "$here/types/wire.d.js" \
   --lib "$here/types/fresh.d.js" \
   "$@" js/*.js plugins/*.js tree/tree.js tree/dom.js tree/memory.js tree/ids.js

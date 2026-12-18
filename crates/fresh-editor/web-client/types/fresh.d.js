@@ -118,17 +118,6 @@
  *   | {type: "scrollable", panel: GroupPanel}
  *   | {type: "fixed", panel: GroupPanel, height: Number} */
 
-// A window as the editor's `listWindows` gives it (`WindowInfo`): a
-// workspace, its project (the repository it is a worktree of, else its
-// root), and `remote` for one on another machine (else undefined).
-/** type WindowInfo = {
- *   id: WindowId,
- *   base: Boolean,
- *   label: String,
- *   root: String,
- *   project_path: String,
- *   remote: RemoteBackend?,
- * } */
 // A setting or entry field as edited: its control, and whether it is left
 // unset (inherited).
 /** type SettingEdit = {path: String, control: SettingControl, is_null: Boolean} */
@@ -136,15 +125,6 @@
 // below holding its entry ("" for the first: the setting's own), the
 // entry's index there (none: a new one), and its fields as edited.
 /** type EntryLevel = {field: String, entry: Number | Null, items: SettingEdit[]} */
-// A suggestion a plugin gives its prompt (`setPromptSuggestions`): its
-// text, and the value it puts in the input (none: its text).
-/** type PromptSuggestion = {
- *   id: String?,
- *   text: String,
- *   value: String?,
- *   description: String?,
- *   keybinding: String?,
- * } */
 
 // A style as a plugin gives it (the editor's `OverlayOptions`): a
 // virtual buffer entry's, an inline overlay's, a virtual line's part.
@@ -278,50 +258,6 @@
 // The buffer a plugin's virtual buffer is, and the split showing it (none:
 // it is shown in none).
 /** type CreatedBuffer = {bufferId: Number, splitId: Number | Null} */
-// A buffer as the editor's `listBuffers` describes it.
-/** type BufferInfo = {
- *   id: Number,
- *   window_id: WindowId,
- *   path: String,
- *   name: String,
- *   modified: Boolean,
- *   length: Number,
- *   line_count: Number | Null,
- *   is_virtual: Boolean,
- *   is_terminal: Boolean,
- *   editing_disabled: Boolean,
- *   view_mode: String,
- *   is_composing_in_any_split: Boolean,
- *   compose_width: Number | Null,
- *   language: String,
- *   is_preview: Boolean,
- *   splits: Number[],
- *   tab_size: Number,
- *   use_tabs: Boolean,
- * } */
-// The editor as its `describeWorkspace` describes it: its window, every
-// window, and its panes, each with its place and size in cells.
-/** type WorkspaceDescription = {
- *   cwd: String,
- *   windowId: WindowId,
- *   windows: WindowInfo[],
- *   panes: PaneDescription[],
- *   activeSplitId: Number,
- * } */
-/** type PaneDescription = {
- *   splitId: Number,
- *   bufferId: Number,
- *   kind: String,
- *   label: String | Null,
- *   path: String | Null,
- *   name: String,
- *   active: Boolean,
- *   modified: Boolean,
- *   x: Number,
- *   y: Number,
- *   width: Number,
- *   height: Number,
- * } */
 // The editor's configuration (`config.get`) as the client reads it: the
 // estimated line length, and each plugin's settings; the plugins read the
 // whole of it (`getConfig`).
@@ -1755,13 +1691,6 @@
  *   | SearchFoundEvent
  */
 
-// A project search's match, as the editor's `GrepMatch` (`bufferId`: the
-// server's document id in an event, this client's buffer id in `take()`;
-// 0 when the file is not open).
-/** type GrepMatch = {
- *   file: String, bufferId: Number, byteOffset: Number, length: Number,
- *   line: Number, column: Number, context: String, contextOffset: Number,
- * } */
 // Matches of a client's search `search` (`search.begin`), the last batch
 // with `done`.
 /** type SearchFoundEvent = {
@@ -1775,9 +1704,11 @@
 // A diff baseline the server holds for the plugins: its id in workspace
 // `workspace` (each numbers its own), and the buffer it is of.
 /** type HeldBaseline = {id: Number, workspace: WindowId, buffer: Number} */
-// A search's matches not yet taken, and how it ended.
+// A search's matches not yet taken, how many it has found in all (`seen`:
+// `totalSeen`), and how it ended.
 /** type SearchFound = {
  *   matches: GrepMatch[],
+ *   seen: Number,
  *   done: Boolean,
  *   truncated: Boolean,
  *   error: String | Null,
@@ -1788,13 +1719,5 @@
  *   fixedString: Boolean | Undefined, caseSensitive: Boolean | Undefined, wholeWords: Boolean | Undefined,
  *   maxResults: Number | Undefined, fileGlob: String | Undefined, sourceBufferId: Number | Undefined, bufferId: Number | Undefined,
  * } */
-/** type SearchTake = {
- *   matches: GrepMatch[],
- *   done: Boolean,
- *   truncated: Boolean,
- *   error: String | Undefined,
- * } */
-/** type SearchHandle = {searchId: Number, take: () => SearchTake, cancel: () => Undefined} */
 // `replaceInFile`'s regex: the search the matches came from.
 /** type ReplaceRegex = {pattern: String, caseSensitive: Boolean, wholeWords: Boolean} */
-/** type ReplaceResult = {replacements: Number, bufferId: Number} */

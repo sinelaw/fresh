@@ -2654,6 +2654,88 @@ type TreeNode = {
 	cells?: Array<TableCell>;
 };
 /**
+* One cell of a table row (`TreeNode.cells`).
+*/
+type TableCell = {
+	text: string;
+	/**
+	* The cell's ink (a theme key or colour), e.g. dimmed secondary cells.
+	*/
+	style?: Partial<OverlayOptions>;
+};
+/**
+* One tab of a `Tabs` widget.
+*/
+type TabEntry = {
+	/**
+	* What the tab says.
+	*/
+	label: string;
+	/**
+	* The key that chooses it, as the editor names it (`"Alt+1"`), shown
+	* on the tab after its name.
+	*/
+	hint?: string;
+};
+/**
+* One candidate row in a Text widget's completion popup. `value` is
+* what gets sent back to the plugin as the `completion_accept`
+* payload when the user picks the row. `kind` is an optional
+* presentation hint the renderer reads to style certain rows
+* differently from the rest — e.g. `"history"` rows render with
+* a leading marker glyph + italic so the user can tell at-a-glance
+* that the entry came from their submission history rather than
+* from the live completion source. Without a `kind`, a row is a
+* regular candidate.
+*
+* Serializes from JS either as a bare string (treated as
+* `{ value: <string>, kind: null }` for the legacy
+* `string[]` setCompletions signature) or as a full object.
+*/
+type CompletionItem = {
+	value: string;
+	kind?: string;
+};
+/**
+* One node in a `Tree` widget's flat-list spec. The plugin walks
+* its hierarchy depth-first and emits one `TreeNode` per node;
+* `depth` controls indent, `has_children` controls whether the
+* disclosure glyph (and its hit area) is rendered. The host filters
+* the visible window — descendants of collapsed nodes are skipped.
+*
+* `text` is the pre-rendered row content. The host prepends the
+* indent + disclosure glyph at render time and shifts the entry's
+* inline overlays accordingly; plugins emit `text` (and overlays)
+* in the row's own coordinate space, starting at column 0.
+* One option in a `DualList` widget's universe: a stable `value`
+* (what the plugin stores in `included` / `excluded`) plus the
+* human-readable `label` shown in the columns.
+*/
+type DualListOption = {
+	value: string;
+	label: string;
+};
+/**
+* One column of a table (`Tree.columns`).
+*/
+type TableColumn = {
+	/**
+	* The header row's title over this column. A table whose columns
+	* are all untitled has no header row.
+	*/
+	title: string;
+	/**
+	* Which end of a cell too wide for its column goes: `head` keeps the
+	* tail (a path), `tail` keeps the head (a name). The default keeps the
+	* head.
+	*/
+	elide: Elide;
+	/**
+	* The widest this column grows, in display columns; `0` for no cap.
+	*/
+	maxWidth: number;
+};
+/**
 * One column of a `Board` widget.
 */
 type BoardColumn = {
