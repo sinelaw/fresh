@@ -126,69 +126,111 @@ pub fn host_subset(dts: &str, name: &str, members: &str) -> Result<String, Strin
          // the API's type.\n\n/** type {name} = {{\n"
     );
     let mut errors = Vec::new();
-    for line in members.lines().map(str::trim) {
+    let mut seen = BTreeSet::new();
+    // The API's own signature of every member checked as something else
+    // (host view with `PluginValue`, unchecked, by hand), written after the
+    // type: an API change then changes this file even where the type check
+    // can't see it, and CI's "is it current" check sends it to review.
+    let mut api_said = Vec::new();
+    for (n, raw) in members.lines().enumerate() {
+        let line = raw.trim();
         if line.is_empty() || line.starts_with("//") {
             continue;
         }
-        let line = line.split(" //").next().unwrap_or(line).trim();
-        let (member, by_hand) = match line.split_once(':') {
+        let at = n + 1;
+        let (line, reason) = match line.split_once("//") {
+            Some((l, r)) => (l.trim(), Some(r.trim())),
+            None => (line, None),
+        };
+        let (head, by_hand) = match line.split_once(':') {
             Some((m, ty)) => (m.trim(), Some(ty.trim().to_string())),
             None => (line, None),
         };
-        // `name exact`: the API's own parameter types, which this host
-        // takes as typed rather than as `PluginValue`.
-        let (member, exact) = match member.strip_suffix(" exact") {
-            Some(m) => (m.trim(), true),
-            None => (member, false),
-        };
-        // `name unchecked`: not checked yet (its comment says what failed):
-        // only its parameters' names are the API's, each of any type, as is
-        // its result.
-        let (member, unchecked) = match member.strip_suffix(" unchecked") {
-            Some(m) => (m.trim(), true),
-            None => (member, false),
-        };
-        if let (true, Some(m)) = (unchecked, api.editor.get(member)) {
-            if let Ty::Func(params, _) = &m.ty {
-                let names: Vec<String> = (0..params.len()).map(|i| format!("P{i}")).collect();
-                let ps: Vec<String> = params
-                    .iter()
-                    .zip(&names)
-                    // Required, so any implementation fits (inty holds one
-                    // that needs an argument to an optional one).
-                    .map(|((n, _, _), t)| format!("{n}: {t}"))
-                    .collect();
-                let mut gens = names.clone();
-                gens.push("R".into());
-                out.push_str(&format!(
-                    " *   {member}: <{}>({}) => R,\n",
-                    gens.join(", "),
-                    ps.join(", ")
+        let words: Vec<&str> = head.split_whitespace().collect();
+        let (member, mode) = match words.as_slice() {
+            [m] => (*m, ""),
+            [m, mode @ ("exact" | "unchecked")] if by_hand.is_none() => (*m, *mode),
+            _ => {
+                errors.push(format!(
+                    "line {at}: `{head}`: a name, then `exact` or `unchecked`, or `: <type>` (not both)"
                 ));
                 continue;
             }
+        };
+        if !seen.insert(member.to_string()) {
+            errors.push(format!("line {at}: `{member}` is listed twice"));
+            continue;
         }
-        match (by_hand, api.editor.get(member)) {
-            (Some(ty), _) => out.push_str(&format!(" *   {member}: {ty},\n")),
-            (None, Some(m)) => {
-                let mark = if m.optional { "?" } else { "" };
-                let host = Member {
-                    generics: m.generics.clone(),
-                    ty: if exact {
-                        m.ty.clone()
-                    } else {
-                        host_view(&m.ty, &api.types)
-                    },
-                    optional: m.optional,
-                };
-                out.push_str(&format!(" *   {member}{mark}: {},\n", host.write()));
+        if (by_hand.is_some() || mode == "unchecked") && reason.is_none_or(str::is_empty) {
+            errors.push(format!("line {at}: `{member}` says no why (`// ...`)"));
+        }
+        let api_member = api.editor.get(member);
+        let host = match (&by_hand, api_member, mode) {
+            (Some(ty), _, _) => ty.clone(),
+            (None, Some(m), "unchecked") => match &m.ty {
+                Ty::Func(params, _) => {
+                    let names: Vec<String> = (0..params.len()).map(|i| format!("P{i}")).collect();
+                    // Required, so any implementation fits (inty holds one
+                    // that needs an argument to an optional one).
+                    let ps: Vec<String> = params
+                        .iter()
+                        .zip(&names)
+                        .map(|((n, _, _), t)| format!("{n}: {t}"))
+                        .collect();
+                    {
+                        let mut gens = names.clone();
+                        gens.push("R".into());
+                        format!("<{}>({}) => R", gens.join(", "), ps.join(", "))
+                    }
+                }
+                _ => {
+                    errors.push(format!("line {at}: `{member}` is not a function"));
+                    continue;
+                }
+            },
+            (None, Some(m), _) => Member {
+                generics: m.generics.clone(),
+                ty: if mode == "exact" {
+                    m.ty.clone()
+                } else {
+                    host_view(&m.ty, &api.types)
+                },
+                optional: false,
             }
-            (None, None) => errors.push(format!(
-                "`{member}` is not in the plugin API's inty declarations: give its type by hand, with why"
-            )),
+            .write(),
+            (None, None, _) => {
+                errors.push(format!(
+                    "line {at}: `{member}` is not in the plugin API's inty declarations: give its type by hand, with why"
+                ));
+                continue;
+            }
+        };
+        let mark = if api_member.is_some_and(|m| m.optional) && by_hand.is_none() {
+            "?"
+        } else {
+            ""
+        };
+        out.push_str(&format!(" *   {member}{mark}: {host},\n"));
+        let exact = api_member.map(Member::write);
+        if exact.as_deref() != Some(host.as_str()) {
+            api_said.push(format!(
+                "//   {member}: {}",
+                exact.unwrap_or_else(|| "(left out of the header)".into())
+            ));
         }
     }
     out.push_str(" * } */\n");
+    if !api_said.is_empty() {
+        out.push_str(
+            "\n// The API's own signatures of the members checked as something else\n\
+             // above (a `PluginValue` in, unchecked, by hand): written here so that\n\
+             // a change to them changes this file.\n",
+        );
+        for l in api_said {
+            out.push_str(&l);
+            out.push('\n');
+        }
+    }
     if errors.is_empty() {
         Ok(out)
     } else {
@@ -350,7 +392,9 @@ pub fn declarations(dts: &str, roots: &[String]) -> Header {
          // API and generate it again (CI checks it is current).\n",
     );
     if !untranslated.is_empty() {
-        head.push_str("//\n// Left out, as inty cannot say them (see inty_header.rs):\n");
+        head.push_str(
+            "//\n// Left out, or said another way, as inty cannot say them as written\n// (see inty_header.rs):\n",
+        );
         for (name, why) in &untranslated {
             head.push_str(&format!("//   {name}: {}\n", brief(why)));
         }
@@ -983,12 +1027,30 @@ interface EditorAPI {
              *   setStyle: (style: {fg?: String, bold?: Boolean}, cb?: (ok: Boolean) => Undefined) => Boolean,\n \
              *   getViewState: <P0, P1, R>(bufferId: P0, key: P1) => R,\n \
              *   t: (key: String) => String,\n \
-             * } */\n"
+             * } */\n\
+             \n// The API's own signatures of the members checked as something else\n\
+             // above (a `PluginValue` in, unchecked, by hand): written here so that\n\
+             // a change to them changes this file.\n\
+             //   getViewState: <A>(bufferId: Number, key: String) => A\n\
+             //   t: (key: String, args?: Dict<String>) => String\n"
         );
-        // In the host's view, a record a plugin passes is a `PluginValue`.
+        // In the host's view, a record a plugin passes is a `PluginValue`,
+        // and the API's own signature is written after the type.
         let out = host_subset(DTS, "Host", "setStyle\n").unwrap();
-        assert!(out.contains("setStyle: (style: PluginValue, cb?: PluginValue) => Boolean"));
-        // A member the API doesn't have must be given by hand.
-        assert!(host_subset(DTS, "Host", "nope\n").is_err());
+        assert!(out.contains(" *   setStyle: (style: PluginValue, cb?: PluginValue) => Boolean,"));
+        assert!(out.contains("//   setStyle: (style: {fg?: String, bold?: Boolean}, cb?: "));
+    }
+
+    #[test]
+    fn a_members_list_that_says_too_little_is_refused() {
+        let refused = |members: &str| host_subset(DTS, "Host", members).unwrap_err();
+        assert!(refused("nope\n").contains("not in the plugin API"));
+        assert!(refused("getDiff\ngetDiff\n").contains("listed twice"));
+        assert!(refused("getDiff unchecked\n").contains("says no why"));
+        assert!(refused("t: (key: String) => String\n").contains("says no why"));
+        assert!(refused("getDiff exact: (n: Number) => Null  // x\n").contains("not both"));
+        assert!(refused("getDiff sometimes\n").contains("`exact` or `unchecked`"));
+        // A tab before a comment is a comment's start too.
+        assert!(host_subset(DTS, "Host", "getViewState unchecked\t// tab\n").is_ok());
     }
 }

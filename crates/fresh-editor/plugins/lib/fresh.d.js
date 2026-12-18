@@ -6,7 +6,8 @@
 // (src/services/plugins/inty_header.rs). Do not edit: change the Rust
 // API and generate it again (CI checks it is current).
 //
-// Left out, as inty cannot say them (see inty_header.rs):
+// Left out, or said another way, as inty cannot say them as written
+// (see inty_header.rs):
 //   ProcessHandle: TypeScript the translator does not read
 //   FreshConfig: member `theme`: TypeScript the translator does not read
 //   namespace FreshConfig: an ambient block inty has no form for

@@ -57,17 +57,20 @@ function windowOf(ed) { return ed.windowId(); }
 /** function windowsOf(ed: PluginsEditor, preparing: Map<WindowId, Preparing>) => WindowInfo[] */
 function windowsOf(ed, preparing) {
   // Built where their type (the plugin API's, generated) is known: inty
-  // does not widen a callback's result through `map`. No machine is
-  // `null`, as the editor gives it (`Option::None`).
+  // does not widen a callback's result through `map`. A window on no
+  // other machine has no `remote`, as the editor leaves it out (`None`,
+  // `skip_serializing_if`): a plugin reads `undefined`.
   /** const out: WindowInfo[] */
   const out = [];
   for (const w of ed.workspaces()) {
     const worktree = w.worktree, remote = w.remote;
-    out.push({ id: w.id, base: false, label: w.name, root: w.root, project_path: worktree === null ? w.root : worktree.repo, remote });
+    const project_path = worktree === null ? w.root : worktree.repo;
+    if (remote === null) out.push({ id: w.id, base: false, label: w.name, root: w.root, project_path });
+    else out.push({ id: w.id, base: false, label: w.name, root: w.root, project_path, remote });
   }
   // (On no machine yet.)
   for (const p of preparing.values()) {
-    out.push({ id: p.id, base: false, label: p.label, root: p.root, project_path: p.root, remote: null });
+    out.push({ id: p.id, base: false, label: p.label, root: p.root, project_path: p.root });
   }
   return out;
 }
