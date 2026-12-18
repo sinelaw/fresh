@@ -9,35 +9,38 @@ For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
 ### Features
 
 * **Right-to-left text (Hebrew, Arabic)** - mixed-direction lines are reordered and Arabic letters joined, in buffers and the integrated terminal; a right-to-left locale mirrors the UI; document direction can be set per file from View > Bidirectional Text. New Hebrew and Arabic UI translations. See [Right-to-Left Text](https://getfresh.dev/docs/features/right-to-left) (#3997, #4003, #4006)
-* **Compose mode for Typst documents** (#3976, #3977)
-* **Markdown code blocks drawn as pictures** - built-in TeX, TikZ and Typst renderers, LilyPond and ABC scores that highlight the note under the cursor, falling back to text when a terminal can't show images; a corner popup names missing programs and links to their install pages; Up/Down step into a picture block's source (#3964, #3972, #3973, #3990, #3998, #4008, #4012)
-* **Export…** - writes a Markdown document as an HTML page or a PDF, its diagrams, formulas and music drawn by their programs. A dialog chooses the format, a style (Book, Article, Modern, Magazine in two columns, or the terminal's own layout), fonts, size and colours, with a preview of the page beside the options. Front matter makes a title block, and an `export_css` file can restyle the HTML page. A PDF, and the dialog's preview, are typeset by the editor itself, with no other program: lines broken as TeX breaks them, hyphenation, balanced columns, embedded fonts, bookmarks and links. An HTML page links to the same fonts' stylesheets on Fontsource's CDN, so it reads the same anywhere online. Any buffer can be exported too: code as a listing in its colours, a terminal with its scrollback. A style's fonts that aren't installed can be downloaded from the dialog (open-licensed families from Fontsource). Hebrew and Arabic documents are exported right to left. See [Exporting](https://getfresh.dev/docs/features/markdown#exporting)
-* **File → Export...** - the export dialog from the File menu, for any buffer: a program's source is exported with line numbers in its syntax colours, plain text as written, and a terminal with its scrollback in its colours.
-* **Plugin API: an `image` widget** shows a picture in a plugin panel or dialog, a `scroll` column scrolls what does not fit (following keyboard focus), a text field can elide a long value from its start (`elide: "head"`), `editor.readFileBase64()` reads a binary file, `editor.replaceFileBase64()` writes one, `editor.typesetMeasure()` / `editor.typesetRender()` shape text with the system's fonts and write pages as a PDF or a PNG, `editor.typesetFonts()` lists the font families, and `installScratch` takes a `font` package
-* **Lean 4 support** - syntax highlighting, the `lake serve` language server, and proof checks for Lean code blocks in Markdown (#3982, #3984)
-* **Markdown code-block tools only run in a trusted folder** (#3984)
+* **Markdown and Typst compose: code blocks drawn as pictures** (#3964, #3972, #3973, #3990, #4012, #4016)
+  * Compose mode now opens Typst documents too (#3976, #3977)
+  * Built-in TeX, TikZ and Typst renderers, and LilyPond and ABC scores that highlight the note under the cursor; text is shown where a terminal can't draw images
+  * For full-resolution pictures, run Fresh in a terminal with kitty graphics (e.g. kitty, Ghostty, WezTerm) or sixel (e.g. `xterm -ti vt340`); other terminals get coarse half blocks
+  * Pictures can be turned off by a setting, or per document with **Markdown: Toggle Pictures**
+  * A corner popup names missing programs, with install help that suggests a command for your platform (#3998, #4008, #4015)
+  * Code-block tools only run in a trusted folder (#3984)
+* **Export to HTML or PDF (experimental)** - File → Export writes a Markdown document, source code or a terminal's scrollback as an HTML page or PDF, with diagrams and formulas drawn, several page styles and a live preview; PDFs are typeset by Fresh itself. See [Exporting](https://getfresh.dev/docs/features/markdown#exporting) (#4019)
+* **Lean 4 support** - syntax highlighting, the `lake serve` language server, and proof checks for Lean code blocks in compose mode (#3982, #3984)
 * **Themes can auto-hide scrollbars and split dividers**, turn off the `~` past end of file, and extend the gutter to the bottom of the pane (#3975)
 * **Pane maximize and close buttons are spaced apart and themeable** (#3929, reported by @hossamdash; #3992)
 * **Settings: a Reset button on each changed setting** replaces the footer's Reset (#3978)
 * **Ctrl+Right-Click is a rebindable mouse binding**, so plugins' `mouse_click` hooks receive it when it's unbound (#3932, reported by @milanpanic2; #3994)
-* **Plugin API: `editor.getRenderedRows()`** returns a split's rows as drawn (#3969)
 * **`--locale` is remembered** for later starts (#4006)
 * **More plugins translated** - dashboard, flash, k8s-workspace, rust-lsp and workboard (#3997)
+* **Plugin API additions** - an image widget, scrolling columns, binary file read/write, text typesetting, and `editor.getRenderedRows()` (#3969, #4019)
 
 ### Bug Fixes
 
-* **Lower memory use** - about a third less with ten files open (#4005)
 * **Full-sync and universal LSP servers stay in step with edits** - they receive every change and save, their diagnostics no longer go stale, and two servers sharing a name each keep their own capabilities (#3970, reported by @FreeHarry; #3995)
 * **LSP semantic colours no longer flash back to grammar colours while typing** (#3933, reported by @milanpanic2; #3993)
 * **Emoji with a variation selector (e.g. `⚠️`) lay out correctly** - rulers, clicks, wrapping, panels, popups and tab labels no longer shift by a column (#3956, reported by @brunnerh; #3996)
 * **`fresh --diff` fixes** - the `+` button no longer opens stray tabs, and both sides are named when the tab bar auto-hides (#3960, #3961, reported by @Korkman; #3991)
 * **Dev containers on Windows hosts** - LSP paths under a mounted subfolder are correct, the terminal tab is named for the container, and the build log follows its output (#3963; #3965, #3968)
 * **Package manager fixes** - a failed install or upgrade restores the previous version, a same-named package from another source is refused, language packs apply their settings and LSP to their files, and `fresh init theme` writes a usable theme (#3967)
+* **Clicking a selected top-level row's arrow in a sidebar tree folds it**, e.g. in Markdown Contents (#3828, reported by @MuellerSeb; #3971 by @aksbhaskar)
 * **A file still being written opens editable and complete** - e.g. a commit's diff in Git Log no longer opens read-only or misses appended text (#4000)
 
 ### Internals
 
 * **Faster editor startup and per-frame conceal/wrap work**; test reliability fixes (#3957, #3966, #3989)
+* **AUR package builds again** (#3985; #3986 by @magicdude4eva)
 
 ## 0.5.11
 
