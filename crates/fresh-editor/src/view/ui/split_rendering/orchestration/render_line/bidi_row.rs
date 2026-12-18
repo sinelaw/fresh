@@ -128,7 +128,7 @@ pub(crate) fn reorder_row(
     let texts: Vec<&str> = units.iter().map(|u| u.text.as_str()).collect();
     // Arabic letters take the form their logical neighbours call for, before
     // the row is turned around.
-    let shaped = fresh_core::arabic_shaping::shape_units(&texts);
+    let shaped = fresh_ui::render::arabic_shaping::shape_units(&texts);
     // An empty row of an RTL paragraph still aligns right (its caret goes
     // on the right).
     let order = if units.is_empty() && para_rtl {

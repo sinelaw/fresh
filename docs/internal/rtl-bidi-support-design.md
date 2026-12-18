@@ -944,7 +944,7 @@ with the same audit again (screenshots `12-` to `16-`).
   - The cursor maps to its visual column.
 - **Hebrew niqqud and cantillation.** Marks ride on their base letter's
   cluster everywhere, and Backspace removes one code point at a time.
-- **Arabic shaping** (`fresh_core::arabic_shaping`).
+- **Arabic shaping** (`fresh_ui::render::arabic_shaping`).
   - Presentation forms are applied by joining type, generated from the
     Unicode decompositions.
   - Applied in the buffer, the terminal pane and `fresh-ui` text.

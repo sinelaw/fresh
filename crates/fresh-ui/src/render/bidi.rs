@@ -21,11 +21,8 @@ use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level, ParagraphBidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-// The same table the editor's buffer and terminal pane shape with; this crate
-// does not depend on `fresh-core`, so the module is compiled in here too.
-#[path = "../../../fresh-core/src/arabic_shaping.rs"]
-#[allow(dead_code)]
-mod arabic_shaping;
+// The same table the editor's buffer and terminal pane shape with.
+use super::arabic_shaping;
 
 static UI_RTL: AtomicBool = AtomicBool::new(false);
 static ENABLED: AtomicBool = AtomicBool::new(true);

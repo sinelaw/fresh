@@ -1,5 +1,6 @@
 //! Geometry, layout and the display list.
 
+pub mod arabic_shaping;
 pub mod bidi;
 pub mod geom;
 pub mod glyph;

@@ -4,7 +4,8 @@
 // edge, brackets in right-to-left runs are mirrored and Arabic letters take
 // the presentation form their neighbours call for (each cell is drawn on
 // its own, so the browser cannot join them). The terminal editor does the
-// same (fresh-core's bidi and arabic_shaping), so both agree on a row.
+// same (fresh-core's bidi and fresh-ui's arabic_shaping), so both agree
+// on a row.
 
 // A character's bidi class, as far as these rules tell them apart.
 /** function classOf(c: String) => String */
