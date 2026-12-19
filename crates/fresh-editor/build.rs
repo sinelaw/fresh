@@ -413,6 +413,11 @@ fn generate_test_roots() {
     // escaping still is.
     let manifest = env!("CARGO_MANIFEST_DIR").replace('\\', "/");
     let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    // The crates.io package leaves `tests/` out (it would not fit under the
+    // upload limit), and with it `all_tests.rs`, the one reader of this file.
+    if !tests_dir.is_dir() {
+        return;
+    }
 
     let mut roots: Vec<String> = fs::read_dir(&tests_dir)
         .expect("read tests/")
