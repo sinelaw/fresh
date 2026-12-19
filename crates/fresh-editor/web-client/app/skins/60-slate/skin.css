@@ -1,11 +1,12 @@
 /* ==FreshSkin==
 @id           slate
 @name         Slate
-@description  Calm neutrals, Inter and one indigo accent: the work in an inset card on a quiet frame
+@description  Calm neutrals, Inter and one indigo accent: the work in an inset card on a quiet frame, light or dark with your system
 @author       Fresh
 @frame        full
 @scale        1
-@editor-theme theme.json
+@editor-theme-light light.json
+@editor-theme-dark  dark.json
 ==/FreshSkin== */
 
 /* Inter, a variable font (weights 400–600 in one file), bundled as its Latin
@@ -24,8 +25,9 @@
    round it. Nothing is boxed that need not be: rows and tabs are soft pills
    that show only when hovered or chosen, pop-ups are big rounded sheets
    with a deep shadow, and the one colour is an indigo. Every shade is
-   mixed from the editor theme's ground and ink, so the skin follows a light
-   theme as well as its own dark one. */
+   mixed from the editor theme's ground and ink; its two themes (dark.json,
+   light.json) follow the system, and on the light one the depth is far
+   softer (the end of this file). */
 
 /* ---- palette and type ---------------------------------------------------- */
 .skin-slate body {
@@ -206,3 +208,22 @@
 
 /* ---- the lost-server notice ------------------------------------------------- */
 .skin-slate .lost-server-box { border-radius: 12px; border: 1px solid var(--sl-line-strong); box-shadow: var(--sl-sheet-shadow); }
+
+/* ---- on the light ground ------------------------------------------------ */
+/* White cards on a soft grey frame, the same indigo: shadows and dimming
+   far softer than on black, the frame a cool grey a little further from
+   the card. */
+.skin-slate.ground-light body {
+  --sl-frame: color-mix(in oklab, var(--bg), #e4e6ee 62%);
+  --sl-raised: var(--bg);
+  --sl-line: color-mix(in srgb, var(--fg) 10%, transparent);
+  --sl-line-strong: color-mix(in srgb, var(--fg) 15%, transparent);
+  --sl-hover: color-mix(in srgb, var(--fg) 4%, transparent);
+  --sl-chosen: color-mix(in srgb, var(--fg) 7%, transparent);
+  --sl-sheet-shadow: 0 0 0 1px rgba(16, 18, 30, .04), 0 12px 32px rgba(16, 18, 30, .12), 0 2px 6px rgba(16, 18, 30, .06);
+}
+.skin-slate.ground-light #work { box-shadow: 0 1px 3px rgba(16, 18, 30, .06); }
+.skin-slate.ground-light :is(.backdrop, .float-layer.scrim) { background: rgba(16, 18, 30, .16); }
+.skin-slate.ground-light #prompt .hint { background: color-mix(in oklab, var(--bg), #e4e6ee 35%); }
+.skin-slate.ground-light .wboard-card { box-shadow: 0 1px 2px rgba(16, 18, 30, .06); }
+.skin-slate.ground-light .wboard-col { background: color-mix(in srgb, var(--fg) 3%, transparent); }

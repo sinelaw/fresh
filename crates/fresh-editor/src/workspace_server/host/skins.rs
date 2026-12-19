@@ -229,6 +229,20 @@ pub fn list(ws: Option<&Root>) -> Value {
     json!({ "skins": skins })
 }
 
+/// The skins a configuration's `web.skin` can name, as `(name, id)`, in
+/// the picker's order: the Settings screen's choices for it.
+pub fn options(ws: Option<&Root>) -> Vec<(String, String)> {
+    all(ws)
+        .iter()
+        .map(|s| {
+            let name = Some(s.get("name"))
+                .filter(|n| !n.is_empty())
+                .unwrap_or(&s.id);
+            (name.to_string(), s.id.clone())
+        })
+        .collect()
+}
+
 /// A file of a skin, for `GET /skins/<id>/<path>` (no workspace: a
 /// built-in skin's) and `GET /workspaces/<ws>/skins/<id>/<path>`.
 pub fn file(ws: Option<&Root>, id: &str, path: &str) -> Option<Vec<u8>> {
@@ -418,14 +432,7 @@ mod tests {
             .map(|s| s["id"].as_str().unwrap())
             .collect();
         for id in [
-            "default",
-            "classic",
-            "compact",
-            "winamp",
-            "bridge",
-            "slate",
-            "slate-light",
-            "manual",
+            "default", "classic", "compact", "winamp", "bridge", "slate", "manual",
         ] {
             assert!(ids.contains(&id), "{id} in {ids:?}");
         }
@@ -451,8 +458,28 @@ mod tests {
         );
         assert_eq!(skin("default")["theme"], "skin/default/dark");
         assert!(skin("classic")["themes"].is_null());
+        // Slate is one skin with a light and a dark theme; Compact takes
+        // Default's; Winamp has one of its own.
+        assert_eq!(
+            skin("slate")["themes"],
+            json!({ "light": "skin/slate/light", "dark": "skin/slate/dark" })
+        );
+        assert_eq!(skin("compact")["themes"]["light"], "skin/default/light");
+        assert_eq!(skin("winamp")["theme"], "skin/winamp");
+        assert!(!ids.contains(&"slate-light"), "merged into slate");
+        let opts = options(Some(&ws));
+        assert!(
+            opts.contains(&("Classic".to_string(), "classic".to_string())),
+            "{opts:?}"
+        );
         assert!(skin("classic")["theme"].is_null());
-        for key in ["skin/default/light", "skin/default/dark"] {
+        for key in [
+            "skin/default/light",
+            "skin/default/dark",
+            "skin/slate/light",
+            "skin/slate/dark",
+            "skin/winamp",
+        ] {
             let t = crate::workspace_server::host::themes::get(Some(&ws), key).unwrap();
             assert!(t["editor"]["bg"].is_string(), "{key}: {t}");
         }

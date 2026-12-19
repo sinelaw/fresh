@@ -1054,17 +1054,20 @@ its own light and dark themes, as the system prefers), **Classic** (the
 plain page in the editor theme the config names: the way to use nord,
 gruvbox or your own theme in a browser), **Compact** (a dense frame in
 Default's colours),
-**Winamp Classic** (a brushed-metal player window with LCD content),
+**Winamp Classic** (a brushed-metal player window with LCD content and
+green-on-black buffers),
 **Bridge** (a starship console, with its own editor theme and font), and
-**Slate** with **Slate Light** (calm neutrals, Inter and one indigo accent,
-the work in an inset card, each with its own editor theme), and **System Manual**
+**Slate** (calm neutrals, Inter and one indigo accent, the work in an inset
+card, with its own light and dark themes), and **System Manual**
 (a 1984 system guide in 1-bit: pinstriped windows, push buttons, stippled
 fields and a bitmap font, Unifont). Pick one
 with **Select Skin…** in the palette or the skin button at the end of the top
 bar (moving through the list tries each on; Escape puts the last one back),
-or cycle with **Ctrl+Alt+T**. The choice is the editor config's `web.skin`,
+the editor's Select Theme key, Settings' **Web → Skin**, or cycle with
+**Ctrl+Alt+T**. The choice is the editor config's `web.skin`,
 so it follows you to every browser and to Fresh Desktop (a choice an older
-client kept in a browser moves there once); `?skin=default` in the URL
+client kept in a browser moves there once, and a config with no skin and a
+theme of its own starts on Classic; `slate-light` is read as `slate`); `?skin=default` in the URL
 overrides it for the page, to get back from a skin that hides the way.
 
 A skin is a folder of plain web files and runs no code:
@@ -1242,11 +1245,18 @@ the index; `SKIN_REF_ONLY=palette-commands,settings` takes only those pages;
 
 The static pages are laid out in Default's measures (where a menu opens,
 how far apart a list's rows are, a terminal's size), so they cannot show a
-skin's own spacing at the pixel. `SKIN_REF_LIVE=slate,slate-light` also
+skin's own spacing at the pixel. `SKIN_REF_LIVE=slate,classic` also
 takes every scene in the running client with each of those skins picked, at
 twice the pixels, into `live/<skin>/<viewport>/`, at the sizes
 `SKIN_REF_LIVE_VIEWPORTS` names (default `1280x800,390x844`, a desktop and a
 phone).
+
+Each skin is there in each of its looks, as the bar's list names them: a
+skin with a light and a dark theme in both (`slate` and `slate:light`, the
+system's light or dark emulated), one with a single theme in it, and one
+that names none (Classic) under the config theme `high-contrast` and under
+`light`. A bare id in `SKIN_REF_LIVE` takes all of its looks (the second
+into `live/<skin>-light/`); `slate:light` takes one.
 
 ## The page: strings for text rows, the tree for everything else
 

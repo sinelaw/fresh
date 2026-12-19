@@ -1,6 +1,8 @@
 # Web client: the skin is the only appearance choice
 
-Status: proposal, with a proof of concept on `claude/web-skin-only`.
+Status: implemented on `claude/web-skin-only` (stages 1–3 below, and the
+parts of stage 4 that need no waiting). What is left is listed under
+"Still to do".
 Scope: the web client (`crates/fresh-editor/web-client/`, `fresh --web`, and
 Fresh Desktop, which shows the same page). The terminal editor does not
 change.
@@ -73,19 +75,22 @@ For the web client only:
 - **Project layer.** `config.save` writes to the layer that defines the
   setting, else the user's. A project could pin a skin in its
   `.fresh/config.json`; that's allowed but not advertised.
-- **Settings dialog.** The schema gives it a "Web" page with a plain text
-  field. Later: an `x-enum-from: "$skins"` source (like `$themes`) so it's a
-  dropdown of the skins the server lists.
+- **Settings dialog.** The schema gives it a "Web" page. `web.skin` carries
+  `x-enum-from: "$skins"` (like `theme`'s `$themes`): in the web client's
+  Settings the server fills it with the skins it lists (the user's own
+  included), a dropdown with `default` chosen while unset; in the terminal
+  editor, which lists no skins, it stays a text field.
 
 **Migration of per-browser choices.** On load, if the config has no
 `web.skin` and this browser has `fresh-web:skin2`, the client writes that
-skin into the config once and uses it (done in the proof of concept). With
-several browsers, the first one opened after the upgrade wins, which is the
-best guess available. `skin_theme` in `fresh-web:local-settings` is dropped:
-under this model the skin implies its theme. One refinement for stage 2:
-a browser that had **Default** and a config `theme` other than the shipped
-default (`high-contrast`) clearly chose a theme, so it migrates to
-**`classic`** instead, keeping the colours that user picked.
+skin into the config once and uses it. With several browsers, the first one
+opened after the upgrade wins, which is the best guess available.
+`skin_theme` in `fresh-web:local-settings` is dropped: under this model the
+skin implies its theme. A browser that had **Default** (or nothing) and a
+config `theme` other than the shipped default (`high-contrast`) clearly
+chose a theme, so it gets **`classic`**, keeping the colours that user
+picked (`firstSkin` in `js/settings.js`, unit-tested). `slate-light`, in
+the config, the browser or `?skin=`, is read as `slate` (`skinId`).
 
 ## Light and dark
 
@@ -123,21 +128,22 @@ A user who wants light at night can still write a two-line user skin with
 `web.appearance: "system" | "light" | "dark"` setting is a small addition
 (one more pair lookup); it's left out until someone needs it.
 
-Slate and Slate Light become one **Slate** skin with a pair (stage 3); the
-`slate-light` id stays an alias that resolves to `slate` (the server can
-list it hidden), so a stored `web.skin: "slate-light"` keeps working.
+Slate and Slate Light are one **Slate** skin with a pair (`dark.json`,
+`light.json`; Slate Light's softer shadows are `.skin-slate.ground-light`
+rules in Slate's stylesheet). The `slate-light` id is an alias the client
+resolves to `slate`, so a stored `web.skin: "slate-light"` keeps working.
 
 ## What plugins see
 
 The editor's plugins run in the web client against the same API as in the
 terminal. In a browser they should see the theme the page is painted in:
 
-- **`getConfig().theme`** returns the config's `theme` today
-  (`editor_plugins.js`, `getConfig: () => ed.editorConfig()`). In the web
-  client it should return the key of the theme on screen (`app.themeKey`,
-  e.g. `skin/default/dark`), so a plugin that picks colours by theme name or
-  passes it to `getThemeData` gets the page's. `setSetting("theme", …)` /
-  `saveSetting` still write the terminal's theme.
+- **`getConfig().theme`** in the web client is the key of the theme on
+  screen (`app.themeKey`, e.g. `skin/default/dark`; `editor_plugins.js`), so
+  a plugin that picks colours by theme name or passes it to `getThemeData`
+  gets the page's. `setSetting("theme", …)` / `saveSetting` still write the
+  terminal's theme. (The plugins' port gains `themeKey`, the same name and
+  shape #4021 adds, so the two merge trivially.)
 - **`getThemeData`** returns `null` on master. PR #4021 (open, branch
   `claude/export-web-client`) makes it answer from `theme.get` for
   `app.themeKey`, cached, and re-asks on `theme.changed`. That's exactly
@@ -172,9 +178,9 @@ terminal. In a browser they should see the theme the page is painted in:
 | **Default** (new) | `default` | `skin/default/light` + `skin/default/dark` | The page's own layout, finished for a browser: hairlines mixed from the theme's ink (`color-mix`), rounded palette, menus and dialogs, soft shadows, quiet pill rows, system UI font. Its two themes are designed for it (blue accent, calm syntax). Every shade is mixed from `--bg`/`--fg`/`--accent`, so `@extends default` + another `@editor-theme` keeps the finish. |
 | **Classic** (new) | `classic` | the config's `theme` | Today's Default: `style.css` with nothing on top. The only skin painted in the config's theme, and what a skin that names no theme falls back to. |
 | **Compact** | `compact` | Default's pair (`skin/default/light`, `skin/default/dark`) | Dense frame; it already mixes everything from the theme, so it reuses Default's themes instead of following the config. |
-| **Winamp Classic** | `winamp` | new `theme.json` (stage 3) | Has none today, so it falls back to the config's theme, which is how it looks broken on light themes. Give it an LCD-green-on-charcoal theme for the buffers. Dark only. |
+| **Winamp Classic** | `winamp` | its new `theme.json` | Had none, so it fell back to the config's theme, which is how it looked broken on light themes. Now LCD green on black, amber keywords. Dark only. |
 | **Bridge** | `bridge` | its `theme.json` | Unchanged. Dark only (a console). |
-| **Slate** | `slate` | `slate/dark` + `slate/light` (merge Slate Light) | Stage 3: merge the two skins into one with a pair; `slate-light` becomes an alias. |
+| **Slate** | `slate` | `skin/slate/dark` + `skin/slate/light` | Slate Light merged in; `slate-light` is an alias. |
 | **System Manual** | `manual` | its `theme.json` | Unchanged. Light only (1-bit paper). |
 
 A skin that ships only one theme is fine (Bridge, Manual): it looks the same
@@ -230,17 +236,19 @@ skins (Default, Compact, Slate).
   calls `skins.follow()`.
 - `js/menubar.js`, `js/keymap.js`: Select Theme… gone; `select_theme` →
   `skin.select`.
-- `getConfig().theme` → `app.themeKey` (stage 2, with #4021).
+- `js/editor_plugins.js`: `getConfig().theme` → `app.themeKey`.
+- `js/settings.js`: `firstSkin` (the first `web.skin`) and `skinId`
+  (aliases).
 
 **Fresh Desktop** (`desktop/`)
 
-- `src/preload.js` seeds `localStorage['fresh.webtheme'] = 'compact'`, a
+- `src/preload.js` seeded `localStorage['fresh.webtheme'] = 'compact'`, a
   key the client stopped reading long ago (the dead "Cosmos" skin), so it
-  already does nothing. Remove it: the new Default is right for a desktop
-  window, and the choice now comes from the config.
-- `src/main.js` opens windows with `backgroundColor: '#1e1e1e'`. Use
-  `nativeTheme.shouldUseDarkColors` to pick Default's dark or light ground,
-  so the window doesn't flash dark-grey before a light page.
+  did nothing. Removed: the new Default is right for a desktop window, and
+  the choice comes from the config.
+- `src/main.js` opened windows with `backgroundColor: '#1e1e1e'`; it now
+  takes Default's dark or light ground by `nativeTheme.shouldUseDarkColors`,
+  so the window doesn't flash dark grey before a light page.
 - `backend.js`'s comment about keeping a stable origin for `localStorage`
   still holds for zoom and layout, but no longer for the skin.
 
@@ -249,12 +257,14 @@ skins (Default, Compact, Slate).
 
 **Docs**
 
-- `web-client/README.md`, "Themes and colours" and "Skins": the skin is the
-  choice, stored in `web.skin`; the light/dark pair; `ground-*` classes;
-  Classic; no Select Theme…. (Updated with the proof of concept.)
-- The user docs / main README's web section: one paragraph on skins vs. the
-  terminal's theme, and the two-line user skin for a custom theme.
-- `docs/` config reference: the `web` section (generated from the schema).
+- `web-client/README.md`, "Themes and colours", "Skins" and "The skin
+  reference": the skin is the choice, stored in `web.skin`; the light/dark
+  pair; `ground-*` classes; Classic; no Select Theme…; looks in the
+  reference.
+- `docs/features/web-ui-skins.md` (the user docs): the same, with the
+  built-in list, the config snippet and the two-line user skin.
+- The config schema (`plugins/config-schema.json`), `fresh.d.ts` and
+  `docs/plugins/api/types.md`: regenerated with the `web` section.
 
 **Tests**
 
@@ -272,39 +282,52 @@ skins (Default, Compact, Slate).
   resolvable; unknown variants refused.
 - `app/test/keymap.test.mjs` (settings): `skin` round trip, `theme` never
   written.
-- **Skin reference** (`e2e/skin-reference*`): it applies skins "as the client
-  would" on static pages. It needs to (a) list `classic`, (b) for a skin with
-  a pair, take each scene in both variants (`live/<skin>-light/…`,
-  `live/<skin>-dark/…`) by emulating `prefers-color-scheme`, and (c) for
-  Classic, take scenes under a dark and a light editor theme, as the
-  README's "Writing one" checklist asks. Not done in the proof of concept.
+- More in `skin-config.spec.mjs`: a config with no skin and its own theme
+  starts on Classic; `?skin=slate-light` is Slate; Settings' Web page picks
+  the skin from a dropdown and saves it.
+- `view/settings/items.rs`: `$skins` is a dropdown of the given skins
+  (`default` while unset), a text field without them. `skins.rs`: Slate's
+  pair, Compact on Default's, Winamp's theme, `options`.
+- `app/test/keymap.test.mjs`: `firstSkin` and `skinId`.
+- **Skin reference** (`e2e/skin-reference*`): every skin is recorded in each
+  of its looks as entries of the bar's list — a pair's both halves (`slate`,
+  `slate:light`, by emulating `prefers-color-scheme`), a single theme's one,
+  and Classic under the config theme `high-contrast` and `light`. `ground-*`
+  classes are recorded and put on with the rest. `SKIN_REF_LIVE=slate`
+  takes both halves (`live/slate/`, `live/slate-light/`).
 
 ## Migration plan
 
-1. **Storage and Classic** (proof of concept). `web.skin` in the config,
-   read/written by the client, `?skin=` override, one-time migration of
-   `fresh-web:skin2`. Classic added (today's Default). Select Theme… gone
-   from the web client; `select_theme` opens Select Skin…. The client never
-   writes `theme`. Header pairs and `ground-*` classes.
-2. **The new Default.** Default restyled with its own light/dark themes
-   (in the proof of concept); Compact on Default's pair. Migration
-   refinement: old Default + a non-default config theme → `classic`.
-   `getConfig().theme` = the page's theme (lands with or after #4021).
-   Fresh Desktop: drop the dead preload seed, match the window ground.
-   README and user docs.
-3. **Every built-in skin owns its colours.** Winamp gets a theme; Slate and
-   Slate Light merge into one paired skin (`slate-light` alias). Skin
-   reference covers pairs and Classic. Visual review of each skin on its
-   own theme(s) only, the combinations it now has.
-4. **Clean-up.** Drop `skin_theme` reading and the migration code after a
-   release or two; consider hiding skin themes from the terminal's theme list;
-   `x-enum-from: "$skins"` for the Settings field; optional
-   `web.appearance` if anyone asks.
+1. **Storage and Classic** — done. `web.skin` in the config, read/written by
+   the client, `?skin=` override, one-time migration of `fresh-web:skin2`.
+   Classic (today's Default). Select Theme… gone from the web client;
+   `select_theme` opens Select Skin…. The client never writes `theme`.
+   Header pairs and `ground-*` classes.
+2. **The new Default** — done. Default with its own light/dark themes;
+   Compact on Default's pair. Old Default (or none) + a theme of the user's
+   own → `classic`. `getConfig().theme` = the page's theme. Fresh Desktop:
+   the dead preload seed removed, the window ground matched. README and user
+   docs.
+3. **Every built-in skin owns its colours** — done. Winamp has a theme;
+   Slate and Slate Light are one paired skin (`slate-light` alias). The skin
+   reference covers pairs and Classic. `$skins` dropdown in Settings.
+4. **Clean-up, after a release or two** — still to do: drop the reading of
+   `fresh-web:skin2` and the `firstSkin` migration, and the `slate-light`
+   alias. Optional `web.appearance: "system" | "light" | "dark"` if anyone
+   asks.
+
+## Still to do
+
+- Stage 4's removals (they have to wait for users to have migrated).
+- #4021 (`getThemeData`, `getHighlights`) is not merged; when it is, the
+  plugins see the skin's theme everywhere, with no further change here.
+- The Desktop app's own test (`desktop/test/e2e.mjs`, Electron) was not run
+  in this environment; the change there is two lines.
 
 ## Screenshots
 
-Taken with the proof of concept in Chromium (1200×760, scale 1), config as
-shipped (`theme: high-contrast`), from a scratch project. "Before" is master's
+Taken in Chromium (1200×760, scale 1), config as shipped
+(`theme: high-contrast`), from a scratch project. "Before" is master's
 client. They're not committed: they live in the session's scratch folder.
 
 | | Before (master, Default + high-contrast) | After, dark system | After, light system |

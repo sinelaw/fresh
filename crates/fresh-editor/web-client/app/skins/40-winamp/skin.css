@@ -5,13 +5,14 @@
 @author       Fresh
 @frame        bezel
 @furniture    furniture.html
+@editor-theme theme.json
 ==/FreshSkin== */
 
 /* Winamp Classic — warm metal, hard bevels, LCD green. The bezel is the
    CODE STUDIO player window (furniture.html); inside it the client's frame
    is metal hardware — the top bar, tab strips, buttons — and its content —
    the file list, the palette's list, input lines, the status readout — is
-   the LCD. The buffers keep the editor theme's colours. */
+   the LCD. The buffers are its own theme (theme.json): green on the LCD black, amber keys. */
 
 :root.skin-winamp { --shell-pad: 44px; --bezel-side: 17px; --bezel-top: 42px; --bezel-bot: 32px; }
 

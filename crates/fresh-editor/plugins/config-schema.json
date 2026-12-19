@@ -2496,7 +2496,8 @@
             "string",
             "null"
           ],
-          "default": null
+          "default": null,
+          "x-enum-from": "$skins"
         }
       }
     }

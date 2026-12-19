@@ -590,6 +590,7 @@ pub struct WebConfig {
     /// (`default`, `classic`, `slate`, …, or one in `~/.config/fresh/web-skins/`).
     /// `classic` paints the plain look in this file's `theme`. Unset: `default`.
     #[serde(default)]
+    #[schemars(extend("x-enum-from" = "$skins"))]
     pub skin: Option<String>,
 }
 

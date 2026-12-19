@@ -722,6 +722,11 @@ pub struct BuildContext<'a> {
     /// source. Empty when the registry isn't available (e.g. in tests) — the
     /// control then simply renders no options.
     pub theme_options: &'a [ThemeOption],
+    /// The web client's skins `(name, id)` for `web.skin`'s dropdown
+    /// (`x-enum-from: "$skins"`): given by the web client's server, which
+    /// lists them; empty in the terminal editor, where the setting is a
+    /// plain text field.
+    pub skin_options: &'a [ThemeOption],
 }
 
 /// Convert a category tree into pages with control states
@@ -733,12 +738,34 @@ pub fn build_pages(
     available_status_bar_tokens: &HashMap<String, String>,
     theme_options: &[ThemeOption],
 ) -> Vec<SettingsPage> {
+    build_pages_with_skins(
+        categories,
+        config_value,
+        layer_sources,
+        target_layer,
+        available_status_bar_tokens,
+        theme_options,
+        &[],
+    )
+}
+
+/// [`build_pages`], with the web client's skins for `web.skin`.
+pub fn build_pages_with_skins(
+    categories: &[SettingCategory],
+    config_value: &serde_json::Value,
+    layer_sources: &HashMap<String, ConfigLayer>,
+    target_layer: ConfigLayer,
+    available_status_bar_tokens: &HashMap<String, String>,
+    theme_options: &[ThemeOption],
+    skin_options: &[ThemeOption],
+) -> Vec<SettingsPage> {
     let ctx = BuildContext {
         config_value,
         layer_sources,
         target_layer,
         available_status_bar_tokens,
         theme_options,
+        skin_options,
     };
     categories.iter().map(|cat| build_page(cat, &ctx)).collect()
 }
@@ -940,8 +967,30 @@ pub fn build_item(schema: &SettingSchema, ctx: &BuildContext) -> SettingItem {
                 .or_else(|| schema.default.as_ref().and_then(|d| d.as_str()))
                 .unwrap_or("");
 
+            // Reserved `$skins` source: the web client's skins, by name, the
+            // unset value (`default`) chosen while none is set. Without a
+            // list (the terminal editor) it is a plain text field.
+            if schema.enum_from.as_deref() == Some("$skins") && !ctx.skin_options.is_empty() {
+                let display_names: Vec<String> =
+                    ctx.skin_options.iter().map(|o| o.display.clone()).collect();
+                let values: Vec<String> =
+                    ctx.skin_options.iter().map(|o| o.value.clone()).collect();
+                let current = if is_null || value.is_empty() {
+                    "default"
+                } else {
+                    value
+                };
+                let selected = values.iter().position(|v| v == current).unwrap_or(0);
+                SettingControl::dropdown(&schema.name, display_names, values, selected)
+            } else if schema.enum_from.as_deref() == Some("$skins") {
+                SettingControl::Text {
+                    label: schema.name.clone(),
+                    value: value.to_string(),
+                    placeholder: "default".to_string(),
+                }
+            }
             // Check for dynamic enum: derive dropdown options from another config field's keys
-            if let Some(ref source_path) = schema.enum_from {
+            else if let Some(ref source_path) = schema.enum_from {
                 // Reserved `$themes` source: the theme dropdown can't use the
                 // generic object-keys path, because a user theme's DISPLAY (its
                 // name) differs from the stored config VALUE (its portable
@@ -1516,6 +1565,7 @@ mod tests {
             target_layer: ConfigLayer::User,
             available_status_bar_tokens: &EMPTY_TOKENS,
             theme_options: &[],
+            skin_options: &[],
         }
     }
 
@@ -1533,6 +1583,7 @@ mod tests {
             target_layer,
             available_status_bar_tokens: &EMPTY_TOKENS,
             theme_options: &[],
+            skin_options: &[],
         }
     }
 
@@ -1585,6 +1636,7 @@ mod tests {
             target_layer: ConfigLayer::User,
             available_status_bar_tokens: &EMPTY_TOKENS,
             theme_options: &theme_options,
+            skin_options: &[],
         };
 
         let item = build_item(&schema, &ctx);
@@ -1614,6 +1666,64 @@ mod tests {
         assert_eq!(
             item.control.dropdown_selected_value(),
             Some("builtin://dark")
+        );
+    }
+
+    /// `web.skin` (`x-enum-from: "$skins"`): a dropdown of the skins the web
+    /// client's server lists, `default` chosen while it is unset; a plain
+    /// text field where none are given (the terminal editor).
+    #[test]
+    fn test_skin_setting_is_a_dropdown_of_the_given_skins_else_text() {
+        let schema = SettingSchema {
+            path: "/web/skin".to_string(),
+            name: "Skin".to_string(),
+            description: None,
+            setting_type: SettingType::String,
+            default: Some(serde_json::Value::Null),
+            read_only: false,
+            section: None,
+            order: None,
+            nullable: true,
+            enum_from: Some("$skins".to_string()),
+            dual_list_sibling: None,
+            dynamically_extendable_status_bar_elements: false,
+        };
+        let skins = vec![
+            ThemeOption {
+                display: "Default".into(),
+                value: "default".into(),
+            },
+            ThemeOption {
+                display: "Classic".into(),
+                value: "classic".into(),
+            },
+        ];
+        let sources = HashMap::new();
+        let tokens = HashMap::new();
+        let unset = serde_json::json!({ "web": { "skin": null } });
+        let chosen = serde_json::json!({ "web": { "skin": "classic" } });
+        let ctx = |config_value, skin_options| BuildContext {
+            config_value,
+            layer_sources: &sources,
+            target_layer: ConfigLayer::User,
+            available_status_bar_tokens: &tokens,
+            theme_options: &[],
+            skin_options,
+        };
+
+        let item = build_item(&schema, &ctx(&unset, &skins));
+        let SettingControl::Dropdown { options, .. } = &item.control else {
+            panic!("a dropdown where the skins are given");
+        };
+        assert_eq!(options, &vec!["Default".to_string(), "Classic".to_string()]);
+        assert_eq!(item.control.dropdown_selected_value(), Some("default"));
+        let item = build_item(&schema, &ctx(&chosen, &skins));
+        assert_eq!(item.control.dropdown_selected_value(), Some("classic"));
+
+        let item = build_item(&schema, &ctx(&chosen, &[]));
+        assert!(
+            matches!(&item.control, SettingControl::Text { value, .. } if value == "classic"),
+            "a text field without them"
         );
     }
 

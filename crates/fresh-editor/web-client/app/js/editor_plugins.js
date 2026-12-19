@@ -618,6 +618,7 @@ function commandHandle(started, as) {
  *   runInTerminal: (String | Null, String | Null, String | Null) => Promise<Number>,
  *   root: () => String,
  *   editorConfig: () => EditorConfig,
+ *   themeKey: () => String,
  *   useConfig: (EditorConfig) => Undefined,
  *   fileLaunch: () => Boolean,
  *   attachLaunch: () => Boolean,
@@ -2483,8 +2484,11 @@ export class EditorPlugins {
       },
       getKeybindingLabel: keybindingLabel,
       // The editor's configuration for this workspace with this session's
-      // over it (`config.get`), as the server lays it.
-      getConfig: () => parsed(JSON.stringify(ed.editorConfig())),
+      // over it (`config.get`), as the server lays it; its `theme` the one
+      // the page is painted in (the skin's, skins.js), so a plugin that
+      // reads colours by it reads the page's. (The terminal's stays the
+      // configuration's: `setSetting` / `saveSetting` write that.)
+      getConfig: () => parsed(JSON.stringify({ ...ed.editorConfig(), theme: ed.themeKey() })),
       // A setting for this session (the editor's runtime layer, kept by
       // the server: `config.set`): over the configuration once answered,
       // not written to the user's file; refused as the editor refuses it,

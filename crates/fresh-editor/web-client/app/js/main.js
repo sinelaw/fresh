@@ -442,6 +442,8 @@ async function main() {
     runInTerminal: (name, command, resume) => app.win.terminalTabs.run(name, command, resume),
     root: () => app.win.root,
     editorConfig: () => app.editorConfig,
+    // The theme the page is painted in (its key).
+    themeKey: () => app.themeKey,
     // The configuration with this session's over it, as the server
     // answered a change of the session (`config.set`, `config.declare`).
     useConfig: (config) => { app.editorConfig = config; app.updateStatus(); },

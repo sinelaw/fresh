@@ -23,6 +23,7 @@ import { rpcIn, attemptIn, failure } from "./rpc.js";
 import { $ } from "./dom.js";
 import { listOf, found } from "./maybe.js";
 import { read } from "./store.js";
+import { firstSkin, skinId } from "./settings.js";
 import { narrowWindow, onNarrowChange } from "./narrow.js";
 
 // The storage key under which an older client kept the skin chosen in
@@ -144,21 +145,21 @@ export class Skins {
     // The system turning light or dark repaints a skin with a pair.
     window.matchMedia(DARK).addEventListener("change", (_e) => { void this.editor.useTheme(this.theme()); });
     await this.reread();
-    const known = (id) => skinIn(this.all, id) !== null;
-    this.override = listOf(new URLSearchParams(location.search).get("skin")).filter(known);
-    // A skin an older client kept in this browser moves to the
-    // configuration, once, while that names none.
+    this.override = listOf(new URLSearchParams(location.search).get("skin")).map(skinId).filter((id) => skinIn(this.all, id) !== null);
+    // A configuration that names no skin yet is given one, once: what an
+    // older client kept in this browser, or Classic for a theme of the
+    // user's own (settings.js).
     const configured = listOf(this.editor.savedSkin());
-    const moved = configured.length === 0 ? listOf(browserSkin()).filter(known) : [];
-    for (const id of moved) this.editor.saveSkin(id);
-    await this.apply(this.wanted([...configured, ...moved]));
+    const first = configured.length === 0 ? listOf(firstSkin(browserSkin(), this.editor.configTheme())).filter((id) => skinIn(this.all, id) !== null) : [];
+    for (const id of first) this.editor.saveSkin(id);
+    await this.apply(this.wanted([...configured, ...first]));
   }
 
-  // The skin to show: the address's, else the first of `saved` known,
-  // else the default.
+  // The skin to show: the address's, else the first of `saved` known (an
+  // old id as the skin it is now), else the default.
   /** method wanted(saved: String[]) => String */
   wanted(saved) {
-    return [...this.override, ...saved].find((id) => skinIn(this.all, id) !== null) ?? "default";
+    return [...this.override, ...saved.map(skinId)].find((id) => skinIn(this.all, id) !== null) ?? "default";
   }
 
   // The editor theme the page is painted in: the skin's dark or light one,

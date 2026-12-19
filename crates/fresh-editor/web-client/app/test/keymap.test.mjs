@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { webKey, webKeys, commandOf, bindingsOf, keyText, ACTIONS, actionOf } from "../js/keymap.js";
-import { settingsOf, editorOf, localOf, changes } from "../js/settings.js";
+import { settingsOf, editorOf, localOf, changes, firstSkin, skinId, SHIPPED_THEME } from "../js/settings.js";
 
 // A whole set of the editor's settings (its defaults).
 const EDITOR_DEFAULTS = {
@@ -215,4 +215,20 @@ test("an Alt+letter that typed a character is the letter only where the client b
   assert.equal(keyBound("ń", "KeyN", false, true, true, bound), "C-M-ń");
   // Without Alt a character typed is the character.
   assert.equal(keyBound("œ", "KeyQ", false, false, false, bound), "œ");
+});
+
+test("a configuration with no skin yet: the browser's old choice, or Classic for a theme of the user's own", () => {
+  // Nothing chosen anywhere: nothing to keep (the default shows).
+  assert.equal(firstSkin(null, SHIPPED_THEME), null);
+  // A skin chosen in this browser moves to the configuration.
+  assert.equal(firstSkin("slate", SHIPPED_THEME), "slate");
+  assert.equal(firstSkin("bridge", "nord"), "bridge");
+  // The plain look in a theme of the user's own is Classic now.
+  assert.equal(firstSkin(null, "nord"), "classic");
+  assert.equal(firstSkin("default", "gruvbox"), "classic");
+  assert.equal(firstSkin("default", SHIPPED_THEME), "default");
+  // Slate Light is Slate's light half.
+  assert.equal(skinId("slate-light"), "slate");
+  assert.equal(firstSkin("slate-light", SHIPPED_THEME), "slate");
+  assert.equal(skinId("compact"), "compact");
 });

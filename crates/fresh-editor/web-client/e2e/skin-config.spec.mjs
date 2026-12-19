@@ -74,6 +74,43 @@ test.describe("dark system", () => {
     await expect(page.locator("#skin-btn")).toHaveText("Slate");
     await expect.poll(() => kept().web?.skin).toBe("slate");
   });
+
+  test("a config that names no skin and a theme of its own starts on Classic", async ({ page }) => {
+    const c = kept();
+    delete c.web;
+    writeFileSync(configFile(), JSON.stringify(c));
+    const ed = new Editor(page, server());
+    await ed.goto();
+    await expect(page.locator("#skin-btn")).toHaveText("Classic");
+    await expect.poll(() => kept().web?.skin).toBe("classic");
+    await expect.poll(() => ground(page)).toBe("#2e3440");
+  });
+
+  test("Slate Light is Slate's light half", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await ed.goto("?skin=slate-light");
+    await expect(page.locator("#skin-btn")).toHaveText("Slate");
+    // The system is dark: Slate's dark theme.
+    await expect(page.locator("html")).toHaveClass(/\bground-dark\b/);
+  });
+
+  test("Settings' Web page picks the skin from a list of them", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await ed.goto();
+    await ed.command("Settings: Open");
+    const settings = page.locator(".panel-dialog .settings");
+    await expect(settings).toBeVisible();
+    await settings.locator(".ui-list-row", { hasText: /^Web$/ }).click();
+    // (The first is "Save to".)
+    const field = settings.locator("select").last();
+    await expect(field).toBeVisible();
+    await expect(field.locator("option")).toContainText(["Default", "Classic", "Compact"]);
+    await field.selectOption({ label: "Classic" });
+    await settings.getByRole("button", { name: "Save" }).click();
+    await expect.poll(() => kept().web?.skin).toBe("classic");
+    await expect(page.locator("#skin-btn")).toHaveText("Classic");
+    expect(kept().theme).toBe("nord");
+  });
 });
 
 test.describe("light system", () => {

@@ -578,12 +578,17 @@ impl Orchestrator {
         let config = self.client_config(client, &root);
         let plugins = self.session_config.schemas(client);
         let tokens = self.session_config.tokens(client);
+        // The web client's skins (`web.skin`'s choices): the user's own
+        // from the named workspace's host, else the built-in ones.
+        let session = self.named_if_any(client, m)?;
+        let skins = crate::workspace_server::host::skins::options(session.as_ref().map(|s| &*s.ws));
         f(&crate::workspace_server::host::settings_ui::Workspace {
             dirs: &dirs,
             root: &root,
             config: &config,
             plugins: &plugins,
             tokens: &tokens,
+            skins: &skins,
         })
     }
 

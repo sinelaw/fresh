@@ -1,0 +1,20 @@
+{
+  "name": "winamp",
+  "extends": "builtin://dark",
+  "editor": { "bg": [9, 10, 9], "fg": [184, 230, 190], "cursor": [78, 240, 127], "inactive_cursor": [47, 165, 90],
+              "line_number_fg": [47, 120, 72], "line_number_bg": [9, 10, 9],
+              "current_line_bg": [16, 22, 17], "selection_bg": [26, 58, 36],
+              "whitespace_indicator_fg": [28, 44, 32], "ruler_bg": [18, 24, 19], "bracket_match_fg": [247, 201, 120] },
+  "ui": { "terminal_bg": [7, 6, 6], "terminal_fg": [127, 232, 160],
+          "menu_highlight_bg": [78, 240, 127], "menu_highlight_fg": [7, 6, 6],
+          "popup_bg": [12, 14, 12], "popup_border_fg": [47, 120, 72], "popup_text_fg": [127, 232, 160],
+          "popup_selection_bg": [26, 58, 36], "popup_selection_fg": [200, 255, 214],
+          "help_key_fg": [247, 201, 120], "inline_code_bg": [18, 26, 20], "semantic_highlight_bg": [22, 40, 28],
+          "status_bar_bg": [7, 6, 6], "status_bar_fg": [127, 232, 160] },
+  "search": { "match_bg": [70, 56, 20], "match_fg": [247, 201, 120], "current_match_bg": [247, 201, 120], "current_match_fg": [7, 6, 6] },
+  "diagnostic": { "error_fg": [255, 110, 90], "warning_fg": [247, 201, 120], "info_fg": [120, 200, 255], "hint_fg": [110, 160, 120] },
+  "syntax": { "keyword": [247, 201, 120], "string": [78, 240, 127], "comment": { "color": [76, 120, 86], "modifier": ["italic"] },
+              "function": [150, 220, 255], "type": [255, 176, 96], "constant": [255, 140, 110],
+              "variable": [184, 230, 190], "variable_builtin": [255, 176, 96], "operator": [160, 200, 168],
+              "punctuation_bracket": [120, 170, 132], "punctuation_delimiter": [120, 170, 132] }
+}
