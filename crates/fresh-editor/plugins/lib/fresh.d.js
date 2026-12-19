@@ -85,6 +85,16 @@
  *   | {kind: "explicit", command: String, args: String[], manages_cwd: Boolean | Undefined}
  */
 
+/** type BoardCard = {key: String, lines: TextPropertyEntry[], draggable?: Boolean} */
+
+/** type BoardColumn = {
+ *   key: String,
+ *   heading: TextPropertyEntry,
+ *   accent?: String,
+ *   emptyText?: String,
+ *   cards: BoardCard[],
+ * } */
+
 /** type BufferGroupResult = {groupId: Number, panels: Dict<Number>, panelSplits: Dict<Number>} */
 
 /** type BufferGroupTitleSegment = {text: String, panel?: String} */
@@ -114,6 +124,8 @@
 
 /** type BufferSavedDiff = {equal: Boolean, byte_ranges: [Number, Number][]} */
 
+/** type ButtonKind = "normal" | "primary" | "danger" */
+
 /** type CompareHunk = {left: CompareSide, right: CompareSide, eolOnly: Boolean} */
 
 /** type CompareResult = {
@@ -135,6 +147,8 @@
  *   lines: [Number, Number][],
  *   spans: ([Number, Number] | Null)[],
  * } */
+
+/** type CompletionItem = {value: String, kind?: String} */
 
 /** type ConfirmButton = {id: String, label: String, destructive?: Boolean} */
 
@@ -287,6 +301,8 @@
 
 /** type DocumentTableRow = "header" | "delimiter" | "body" */
 
+/** type DualListOption = {value: String, label: String} */
+
 /** type EditRule = {
  *   on: EditRuleTrigger,
  *   before?: String,
@@ -299,6 +315,8 @@
 /** type EditRuleSet = {languages: String[], rules: EditRule[]} */
 
 /** type EditRuleTrigger = "newline" | "indent" | "dedent" */
+
+/** type Elide = "none" | "tail" | "head" */
 
 /** type FileExplorerMenuItemOptions = {
  *   label: String,
@@ -330,6 +348,8 @@
  *   context: String,
  *   contextOffset: Number,
  * } */
+
+/** type HintEntry = {keys: String, label: String, priority?: Number} */
 
 /** type InlineOverlay = {
  *   start: Number,
@@ -369,6 +389,17 @@
  *   shift: Boolean,
  *   meta: Boolean,
  * } */
+
+/** type LabelRole =
+ *   | "plain"
+ *   | "title"
+ *   | "heading"
+ *   | "note"
+ *   | "count"
+ *   | "key"
+ *   | "warning"
+ *   | "error"
+ */
 
 /** type LanguagePackConfig = {
  *   commentPrefix: String | Null,
@@ -613,6 +644,8 @@
  *   },
  * } */
 
+/** type TabEntry = {label: String, hint?: String} */
+
 /** type TabMenuItemOptions = {
  *   label: String,
  *   scope: TabMenuScope,
@@ -621,6 +654,24 @@
  * } */
 
 /** type TabMenuScope = "fileTab" | "anyTab" */
+
+/** type TableCell = {
+ *   text: String,
+ *   style?: {
+ *     fg?: OverlayColorSpec | Null,
+ *     bg?: OverlayColorSpec | Null,
+ *     underline?: Boolean,
+ *     bold?: Boolean,
+ *     italic?: Boolean,
+ *     strikethrough?: Boolean,
+ *     extendToLineEnd?: Boolean,
+ *     reversed?: Boolean,
+ *     fgOnCollisionOnly?: Boolean,
+ *     url?: String | Null,
+ *   },
+ * } */
+
+/** type TableColumn = {title: String, elide: Elide, maxWidth: Number} */
 
 /** type TerminalResult = {bufferId: Number, terminalId: Number, splitId: Number | Null} */
 
@@ -656,7 +707,22 @@
  *   trailing?: StyledSegment[],
  * } */
 
+/** type TextWindowAnchor = {pinned: Number, start: Number, len: Number} */
+
 /** type TokenColor = [Number, Number, Number] | String */
+
+/** type TreeNode = {
+ *   text: TextPropertyEntry,
+ *   depth: Number,
+ *   hasChildren: Boolean,
+ *   flush?: Boolean,
+ *   draggable?: Boolean,
+ *   checked?: Boolean | Null,
+ *   extraLines?: TextPropertyEntry[],
+ *   windowAnchor?: TextWindowAnchor | Null,
+ *   action?: String | Null,
+ *   cells?: TableCell[],
+ * } */
 
 /** type TsActionPopupAction = {id: String, label: String} */
 
@@ -853,11 +919,284 @@
 
 /** type WalkTreeResult = {entries: WalkTreeEntry[], truncated: Boolean} */
 
+/** type WidgetMutation =
+ *   | {kind: "setValue", widgetKey: String, value: String, cursorByte: Number | Null | Undefined}
+ *   | {kind: "setCompletions", widgetKey: String, items: (String | CompletionItem)[]}
+ *   | {kind: "setChecked", widgetKey: String, checked: Boolean}
+ *   | {kind: "setSelectedIndex", widgetKey: String, index: Number}
+ *   | {kind: "setSelectedKey", widgetKey: String, key: String}
+ *   | {kind: "setNumber", widgetKey: String, value: Number}
+ *   | {kind: "setDropdown", widgetKey: String, index: Number}
+ *   | {kind: "setDualIncluded", widgetKey: String, included: String[]}
+ *   | {kind: "setItems", widgetKey: String, items: TextPropertyEntry[], itemKeys: String[]}
+ *   | {kind: "setExpandedKeys", widgetKey: String, keys: String[]}
+ *   | {kind: "setCheckedKeys", widgetKey: String, checked: Boolean, keys: String[]}
+ *   | {kind: "appendTreeNodes", widgetKey: String, newNodes: TreeNode[], newItemKeys: String[]}
+ *   | {kind: "setRawEntries", widgetKey: String, entries: TextPropertyEntry[]}
+ *   | {kind: "setTitle", widgetKey: String, title: String}
+ *   | {kind: "setFocusKey", widgetKey: String}
+ *   | {
+ *       kind: "previewTreeMove",
+ *       widgetKey: String,
+ *       sourceKey: String,
+ *       afterKey: String | Null,
+ *       label: String,
+ *     }
+ *   | {kind: "endTreeMovePreview", widgetKey: String, commit: Boolean}
+ */
+
 /** type WidgetPanelOptions = {
  *   autoFocusFirst?: Boolean,
  *   page?: Boolean,
  *   focusFollowsCursor?: Boolean,
  * } */
+
+/** type WidgetSpec =
+ *   | {
+ *       kind: "row",
+ *       children: WidgetSpec[],
+ *       key: String | Null | Undefined,
+ *       wrap: Boolean,
+ *       justifyEnd: Boolean,
+ *     }
+ *   | {kind: "col", children: WidgetSpec[], key: String | Null | Undefined}
+ *   | {kind: "scroll", children: WidgetSpec[], key: String | Null | Undefined}
+ *   | {kind: "hintBar", entries: HintEntry[], key: String | Null | Undefined}
+ *   | {kind: "tabs", tabs: TabEntry[], selectedIndex: Number, key: String | Null | Undefined}
+ *   | {
+ *       kind: "toggle",
+ *       checked: Boolean,
+ *       label: String,
+ *       focused: Boolean,
+ *       indeterminate: Boolean,
+ *       labelFirst: Boolean,
+ *       labelWidth: Number,
+ *       mnemonic: String | Null | Undefined,
+ *       disabled: Boolean | Undefined,
+ *       key: String | Null | Undefined,
+ *     }
+ *   | {
+ *       kind: "number",
+ *       value: Number,
+ *       min: Number | Null | Undefined,
+ *       max: Number | Null | Undefined,
+ *       step: Number,
+ *       integer: Boolean,
+ *       percent: Boolean,
+ *       label: String | Undefined,
+ *       focused: Boolean,
+ *       labelWidth: Number,
+ *       key: String | Null | Undefined,
+ *     }
+ *   | {
+ *       kind: "dropdown",
+ *       options: String[],
+ *       selectedIndex: Number,
+ *       label: String | Undefined,
+ *       focused: Boolean,
+ *       labelWidth: Number,
+ *       open: Boolean,
+ *       scrollOffset: Number,
+ *       placeholder: String | Undefined,
+ *       key: String | Null | Undefined,
+ *     }
+ *   | {
+ *       kind: "radio",
+ *       options: String[],
+ *       selectedIndex: Number,
+ *       label: String | Undefined,
+ *       focused: Boolean,
+ *       labelWidth: Number,
+ *       key: String | Null | Undefined,
+ *     }
+ *   | {
+ *       kind: "dualList",
+ *       options: DualListOption[],
+ *       included: String[],
+ *       excluded: String[],
+ *       label: String | Undefined,
+ *       focused: Boolean,
+ *       activeIncluded: Boolean,
+ *       availableCursor: Number,
+ *       includedCursor: Number,
+ *       hint: String | Undefined,
+ *       visibleRows: Number,
+ *       key: String | Null | Undefined,
+ *     }
+ *   | {
+ *       kind: "button",
+ *       label: String,
+ *       focused: Boolean,
+ *       intent: ButtonKind,
+ *       key: String | Null | Undefined,
+ *       disabled: Boolean,
+ *       focusable: Boolean,
+ *       bare: Boolean,
+ *       fullWidth: Boolean,
+ *       hoverStyle: {
+ *         fg: OverlayColorSpec | Null | Undefined,
+ *         bg: OverlayColorSpec | Null | Undefined,
+ *         underline: Boolean | Undefined,
+ *         bold: Boolean | Undefined,
+ *         italic: Boolean | Undefined,
+ *         strikethrough: Boolean | Undefined,
+ *         extendToLineEnd: Boolean | Undefined,
+ *         reversed: Boolean | Undefined,
+ *         fgOnCollisionOnly: Boolean | Undefined,
+ *         url: String | Null | Undefined,
+ *       } | Undefined,
+ *       style: {
+ *         fg: OverlayColorSpec | Null | Undefined,
+ *         bg: OverlayColorSpec | Null | Undefined,
+ *         underline: Boolean | Undefined,
+ *         bold: Boolean | Undefined,
+ *         italic: Boolean | Undefined,
+ *         strikethrough: Boolean | Undefined,
+ *         extendToLineEnd: Boolean | Undefined,
+ *         reversed: Boolean | Undefined,
+ *         fgOnCollisionOnly: Boolean | Undefined,
+ *         url: String | Null | Undefined,
+ *       } | Undefined,
+ *       hint: String | Undefined,
+ *     }
+ *   | {kind: "spacer", cols: Number, flex: Boolean, key: String | Null | Undefined}
+ *   | {
+ *       kind: "divider",
+ *       ch: String,
+ *       title: String | Null | Undefined,
+ *       style: {
+ *         fg: OverlayColorSpec | Null | Undefined,
+ *         bg: OverlayColorSpec | Null | Undefined,
+ *         underline: Boolean | Undefined,
+ *         bold: Boolean | Undefined,
+ *         italic: Boolean | Undefined,
+ *         strikethrough: Boolean | Undefined,
+ *         extendToLineEnd: Boolean | Undefined,
+ *         reversed: Boolean | Undefined,
+ *         fgOnCollisionOnly: Boolean | Undefined,
+ *         url: String | Null | Undefined,
+ *       } | Undefined,
+ *       key: String | Null | Undefined,
+ *     }
+ *   | {
+ *       kind: "list",
+ *       items: TextPropertyEntry[],
+ *       itemSpecs: WidgetSpec[] | Undefined,
+ *       itemKeys: String[],
+ *       selectedIndex: Number,
+ *       visibleRows: Number | Null | Undefined,
+ *       focusable: Boolean,
+ *       typeAhead: Boolean,
+ *       key: String | Null | Undefined,
+ *     }
+ *   | {
+ *       kind: "tree",
+ *       nodes: TreeNode[],
+ *       itemKeys: String[],
+ *       selectedIndex: Number,
+ *       visibleRows: Number | Null | Undefined,
+ *       expandedKeys: String[],
+ *       checkable: Boolean,
+ *       itemHeight: Number,
+ *       cardBorders: Boolean,
+ *       indentCols: Number,
+ *       toggleOnClick: Boolean,
+ *       wheelStep: Number | Null | Undefined,
+ *       columns: TableColumn[] | Undefined,
+ *       key: String | Null | Undefined,
+ *     }
+ *   | {
+ *       kind: "board",
+ *       columns: BoardColumn[],
+ *       selected: String | Null | Undefined,
+ *       key: String | Null | Undefined,
+ *     }
+ *   | {
+ *       kind: "text",
+ *       value: String,
+ *       cursorByte: Number,
+ *       focused: Boolean,
+ *       label: String | Undefined,
+ *       placeholder: String | Null | Undefined,
+ *       rows: Number,
+ *       fieldWidth: Number,
+ *       maxVisibleChars: Number,
+ *       fullWidth: Boolean,
+ *       completions: (String | CompletionItem)[] | Undefined,
+ *       completionsVisibleRows: Number,
+ *       minRows: Number,
+ *       maxRows: Number,
+ *       blockCaret: Boolean,
+ *       selStart: Number,
+ *       selEnd: Number,
+ *       labelWidth: Number,
+ *       readOnly: Boolean,
+ *       markdown: Boolean,
+ *       combo: Boolean,
+ *       elide: Elide,
+ *       key: String | Null | Undefined,
+ *     }
+ *   | {
+ *       kind: "labeledSection",
+ *       label: String,
+ *       child: WidgetSpec,
+ *       widthPct: Number | Null | Undefined,
+ *       widthCols: Number | Null | Undefined,
+ *       key: String | Null | Undefined,
+ *       hoverStyle: {
+ *         fg: OverlayColorSpec | Null | Undefined,
+ *         bg: OverlayColorSpec | Null | Undefined,
+ *         underline: Boolean | Undefined,
+ *         bold: Boolean | Undefined,
+ *         italic: Boolean | Undefined,
+ *         strikethrough: Boolean | Undefined,
+ *         extendToLineEnd: Boolean | Undefined,
+ *         reversed: Boolean | Undefined,
+ *         fgOnCollisionOnly: Boolean | Undefined,
+ *         url: String | Null | Undefined,
+ *       } | Undefined,
+ *     }
+ *   | {kind: "windowEmbed", windowId: WindowId, rows: Number, key: String | Null | Undefined}
+ *   | {
+ *       kind: "image",
+ *       handle: Number,
+ *       rows: Number,
+ *       key: String | Null | Undefined,
+ *       focusable: Boolean | Undefined,
+ *     }
+ *   | {
+ *       kind: "label",
+ *       text: String,
+ *       style: {
+ *         fg: OverlayColorSpec | Null | Undefined,
+ *         bg: OverlayColorSpec | Null | Undefined,
+ *         underline: Boolean | Undefined,
+ *         bold: Boolean | Undefined,
+ *         italic: Boolean | Undefined,
+ *         strikethrough: Boolean | Undefined,
+ *         extendToLineEnd: Boolean | Undefined,
+ *         reversed: Boolean | Undefined,
+ *         fgOnCollisionOnly: Boolean | Undefined,
+ *         url: String | Null | Undefined,
+ *       } | Undefined,
+ *       labelWidth: Number,
+ *       caption: String | Null | Undefined,
+ *       segments: StyledSegment[] | Undefined,
+ *       wrap: Boolean,
+ *       elide: Elide,
+ *       role: LabelRole,
+ *     }
+ *   | {kind: "raw", entries: TextPropertyEntry[], key: String | Null | Undefined}
+ *   | {kind: "overlay", child: WidgetSpec, key: String | Null | Undefined}
+ *   | {kind: "component", child: WidgetSpec, key: String | Null | Undefined}
+ *   | {
+ *       kind: "popup",
+ *       child: WidgetSpec,
+ *       key: String | Null | Undefined,
+ *       anchor: [Number, Number] | Null | Undefined,
+ *       screenSpace: Boolean,
+ *     }
+ */
 
 /** type WindowId = String */
 

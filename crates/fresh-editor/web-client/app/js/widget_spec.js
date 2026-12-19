@@ -4,12 +4,50 @@
 // field missing is at the builder's default; a field of the wrong type, or
 // a kind the runtime does not draw, is refused with what it was.
 //
-// The runtime draws the kinds the orchestrator and workboard plugins use
-// (decided 2026-12-04, docs/internal/workspace-server.md "Plugin
-// panels"); the others (dualList, number, popup, component, windowEmbed,
-// image) are refused here.
+// The contract is the editor's: `WidgetSpec` in plugins/lib/fresh.d.js,
+// generated from its Rust types. app/test/widget_contract.test.mjs holds
+// this reader to it: every kind there is read here or in `REFUSED_KINDS`,
+// every field of a kind read is read or in `NOT_READ`, and nothing is
+// read that the contract doesn't have. So a kind or field the editor adds
+// fails that test until this client reads it or says why not.
 
 import { viewOf } from "#plugin-scope";
+
+// The kinds this client does not draw yet, and why (the runtime draws the
+// kinds the orchestrator and workboard plugins use, decided 2026-12-04,
+// docs/internal/workspace-server.md "Plugin panels").
+/** const REFUSED_KINDS: Dict<String> */
+export const REFUSED_KINDS = {
+  number: "not drawn yet (the Export dialog needs it)",
+  dualList: "not drawn yet (the Export dialog needs it)",
+  popup: "not drawn yet (the Export dialog needs it)",
+  image: "not drawn yet",
+  component: "not drawn yet: a plugin's own component",
+  windowEmbed: "not drawn yet: another window inside a panel",
+};
+
+// The fields of a kind read here that this client does not read, and why:
+// "own", a choice this client makes for itself (what has focus, whether a
+// list is open, where it scrolls); "layout", a hint in the terminal's terms
+// (cells, rows) this client lays out its own way; "not yet", what a plugin
+// means that this client doesn't do yet.
+/** const NOT_READ: Dict<Dict<String>> */
+export const NOT_READ = {
+  button: { focused: "own: focus is this client's" },
+  radio: { focused: "own: focus is this client's" },
+  toggle: { focused: "own: focus is this client's", mnemonic: "not yet: no access keys" },
+  dropdown: { focused: "own: focus is this client's", open: "own: the menu opens as the user opens it", scrollOffset: "own: the menu scrolls as the page does" },
+  text: {
+    focused: "own: focus is this client's",
+    blockCaret: "layout: the caret is the page's",
+    maxVisibleChars: "layout: the field is as wide as the page lays it out",
+    completionsVisibleRows: "layout: the completion list is as tall as the page lays it out",
+    elide: "layout: a value too long scrolls in its field",
+    selStart: "not yet: a plugin's selection is not shown",
+    selEnd: "not yet: a plugin's selection is not shown",
+  },
+  tree: { wheelStep: "layout: the wheel scrolls as the page does" },
+};
 
 // What the reader asks of the plugin host: entries (`TextPropertyEntry`s)
 // laid out as the editor lays them out (`normalizeEntries`).
@@ -193,7 +231,8 @@ export function specOf(host, v) {
     return { kind: "labeledSection", key, label: text(o, "label", ""), child: child("child"), widthPct: num(o, "widthPct", 0), widthCols: num(o, "widthCols", 0), hoverStyle: styleIn(o, "hoverStyle") };
   }
   if (kind === "overlay") return { kind: "overlay", key, child: child("child") };
-  return bad(`a ${JSON.stringify(kind)} widget is not drawn by this client`);
+  const why = REFUSED_KINDS[kind];
+  return bad(`a ${JSON.stringify(kind)} widget is not drawn by this client${why === undefined ? "" : `: ${why}`}`);
 }
 
 // Plugin value `v` as JSON, for what the server reads (a sidebar

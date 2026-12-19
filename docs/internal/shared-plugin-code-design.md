@@ -1,8 +1,14 @@
 # Sharing code between the terminal editor and the web client
 
-Status: design, proof of concept, stages 1–3, and the stage-4 spike
-(branch `claude/shared-plugin-js`, PR #4027). Results: §7 (stage 1), §8
-(stage 2), §9 (stage 3), §10 (stage 4 spike).
+Status: design, proof of concept, stages 1–3, the stage-4 spike, and the
+first step of stage 4 as revised (branch `claude/shared-plugin-js`, PR
+#4027). Results: §7 (stage 1), §8 (stage 2), §9 (stage 3), §10 (the
+spike), §11 (stage 4 revised: the widget contract).
+
+**The goal for the web client**, as the maintainer put it: a fat client
+with the best web experience, not tied to decisions made for the
+terminal. It should answer the same plugin-facing semantics, so that
+plugins can be shared. This doc's stage 4 was revised to fit it (§11).
 Nothing here is a mass conversion. The proof of concept converts one
 plugin and adds a header generator; everything else is a proposal.
 
@@ -312,8 +318,12 @@ Shared runtime code can mean two things.
   Moving it into JS run by QuickJS would mean rewriting the larger,
   better-tested half in the weaker host, and putting a JS hop on every
   key press in the terminal. **Not recommended.**
-- **(c2) The Rust widget runtime compiled to WASM for the web**, as
-  `fresh-highlight-wasm` already does for highlighting, OT, word motion
+- **(c2) The Rust widget runtime compiled to WASM for the web. Not
+  recommended, given the goal above** (§11): it would bring the
+  terminal's layout (a grid of cells) and its keyboard-and-focus model
+  to the web along with the behaviour. The rest of this item is the
+  original case for it, kept for the record. The runtime would be
+  compiled for the web, as `fresh-highlight-wasm` already does for highlighting, OT, word motion
   and so on. `fresh-editor-core` is the editor-independent core, so the
   widgets' layout, state and event handling could be exported. The web
   would keep only the paint step: cells to DOM, which it already has for
@@ -328,11 +338,23 @@ Shared runtime code can mean two things.
   (a). A WASM module adds build time to the `web` feature only.
 - **Migration cost:** moderate, and it removes code (`widget_runtime.js`,
   2.3k lines) rather than adding it.
+- **(c3) Share the widget contract, not the runtime (recommended, §11).**
+  What a plugin sends (the widget spec) and what it gets back (widget
+  events) are shared; how a widget looks and responds stays each
+  client's own. Two things keep the two in step: the spec's types are
+  generated from Rust, and the web's reader of a spec is checked against
+  them (stage 4, step 1); a shared conformance suite then checks that the
+  same spec and the same user actions give a plugin the same events in
+  both clients. Behaviour is still written twice, but it is checked, and
+  the web is free to draw native controls. A few small, pure rules where
+  exact agreement matters and look doesn't (clamping a number input, the
+  text-editing rules plugins rely on) can still be shared through
+  `wasm.js`, as word motion and line editing are.
 
 ### (d) Hybrid (recommended)
 
 Take from (b) the part that pays off at once: the generated inty header.
-Use it first to check the web host, not the plugins. Take (c2) for
+Use it first to check the web host, not the plugins. Take (c3) for
 widgets. Keep converting plugins to JS as an option, judged by measured
 benefit rather than started en masse.
 
@@ -351,7 +373,9 @@ benefit rather than started en masse.
    in Rust (or make the existing ones async), deprecate the sync forms,
    and delete `plugin_sources.test.mjs`'s regex. Then plugin code reads
    the same on both hosts by type, not by convention.
-4. **Widgets through WASM** (c2), behind a spike.
+4. **Widgets through a shared contract** (c3): generated spec types, the
+   web's reader checked against them, and a conformance suite for the
+   events a plugin sees.
 5. **Built-in plugins in JS: opt-in, small and leaf first,** after inty
    gains thenables and cross-module types are proven. Convert a plugin
    when it is touched anyway and is single-file, or when its TS uses
@@ -427,8 +451,8 @@ out, not with the 103k lines.
 ## 6. Recommendation and staged plan
 
 **Recommendation: option (d).** Generate the inty header now and use it
-to type the web host first. Unify the async file API. Move widgets to
-shared Rust through WASM after a spike. Convert built-in plugins to JS
+to type the web host first. Unify the async file API. Share the widgets'
+contract, not their runtime, so the web client draws its own controls. Convert built-in plugins to JS
 only opportunistically. A mass conversion would cost the most and remove
 none of the duplication the question is about. Its gains (no compiler for
 built-ins, one checker) are real but small next to the host work, because
@@ -441,11 +465,13 @@ TS anyway.
 | 1 (done, §7) | Full `fresh.d.js` + CI freshness check and `check-js.sh` (in the `wire-types` job); the undeclared types in `ts_export.rs`; the web typecheck reads the generated header; still open: "missing" in `unknown` results (`getViewState`: `unknown \| undefined`), and moving the translator to a shared module | 9 hand-kept API types in `web-client/types/fresh.d.js`, and the drift they hid | S |
 | 2 (done, §8) | Type `editorFor()` against the generated `EditorAPI` subset, listed in `web-client/types/editor_api.members` | drift in signatures; the ~132-method gap becomes a visible, checked list | M |
 | 3 (done, §9) | `…Async` forms of the file calls on both hosts; the sync forms deprecated; the built-ins' awaited calls moved over | the divergence for plugins that call the async forms; `plugin_sources.test.mjs` now asks for them | M |
-| 4 (spike done, §10) | Spike: `fresh-editor-core` widgets in WASM (size, ABI, what in `render.rs` is terminal-only); then port, kind by kind, behind the same `WSpec` | `widget_runtime.js`; the refused kinds, so Export mounts in the browser | L |
+| 4 (revised, §11; step 1 done) | 1: the spec's types generated, and the web's reader checked against them. 2: the spec's meaning separated from terminal layout hints. 3: a conformance suite (spec + user actions → the events a plugin sees) run on both clients. 4: the refused kinds drawn natively on the web, `number`, `dualList` and `popup` first | drift between the two widget readers; the refused kinds, so Export mounts in the browser | L |
 | 5 | inty: thenables (`ProcessHandle`), proven cross-module types; the generator handles namespaces | the remaining 11 untranslated members | M (inty) |
 | 6 | Optional: convert single-file built-ins when they are touched; `ts2inty` if more than a handful | per-plugin TS compile for built-ins | per plugin |
 
-Not recommended: moving the terminal's widget runtime into JS (c1), and a
+Not recommended: moving the terminal's widget runtime into JS (c1),
+compiling it to WASM for the web (c2: it would tie the web to the
+terminal's layout and input model), and a
 mass TS→JS conversion before stages 1–5.
 
 ## 7. Stage 1: what was done, and what it showed
@@ -711,7 +737,68 @@ The path, in order:
   `widget_runtime.js` kind by kind.
 
 Estimate: (i)–(ii) are a few hundred lines of mechanical change, all in
-`fresh-editor-core`; (iii) is the real work. None of it was started
-here: it changes the editor core, and it should go in its own PR after
-this one.
+`fresh-editor-core`; (iii) is the real work.
+
+**Superseded.** This path would make the web draw the terminal's cells
+and follow its keyboard and focus model, which runs against the goal at
+the top of this doc. Stage 4 now shares the widget contract instead
+(§11). The findings stand: if any pure widget rule is shared through
+WASM later, the key-types shim (i) is still the way past crossterm.
+
+## 11. Stage 4, revised: share the widget contract, not the runtime
+
+A widget does three jobs:
+
+1. **What a plugin asks for**: the widget spec ("a list with these items,
+   this one selected").
+2. **What happens when the user acts, as the plugin sees it**: the events
+   and values that come back ("item 3 chosen", "the text is now …").
+3. **How it looks and how it is operated**: in the terminal, a grid of
+   character cells, keyboard first, with focus moving between fields.
+
+Plugins depend on 1 and 2 only. Sharing the runtime (c2) would share 3 as
+well, and so tie the web to the terminal. So the web shares 1 and 2, as
+a checked contract, and owns 3:
+
+- **Step 1 (done): the spec's types are generated, and the web's reader
+  is checked against them.**
+  - `plugins/lib/fresh.d.js` now declares the widget contract: `WidgetSpec`
+    (25 kinds), `WidgetMutation` and `WidgetPanelOptions`. They are
+    generated from the Rust types (`CONTRACT_TYPES` in `inty_header.rs`),
+    although the API takes a spec as `unknown`.
+  - `web-client/app/test/widget_contract.test.mjs` holds the web's reader
+    (`widget_spec.js` `specOf`) to them. Every kind is read or listed in
+    `REFUSED_KINDS` with a reason. Every field of a kind read is read or
+    listed in `NOT_READ` with a reason. And nothing is read that the
+    contract doesn't have.
+  - Planted changes fail it as they should: a field the editor adds, a
+    reader typo (`typeahead`), and a reason removed.
+  - The web's own `WSpec` stays: it is the client's normalised form, now
+    checked at the reading step rather than copied.
+- **What step 1 found.** Six kinds are refused (`number`, `dualList` and
+  `popup`, which the Export dialog needs, plus `image`, `component` and
+  `windowEmbed`). Fifteen fields of read kinds are not read, and they sort
+  into three kinds of reason:
+  - **own**, a choice the web makes for itself: `focused` (5 kinds), a
+    dropdown's `open` and `scrollOffset`;
+  - **layout**, a terminal hint the web lays out its own way: a text
+    field's `blockCaret`, `maxVisibleChars`, `completionsVisibleRows` and
+    `elide`, and a tree's `wheelStep`;
+  - **not yet**, something a plugin means that the web doesn't do: a text
+    field's selection (`selStart`/`selEnd`) and a toggle's `mnemonic`.
+- **Step 2: separate meaning from layout hints in the spec.** The "layout"
+  fields above, and others the web reads only to scale (`labelWidth`,
+  `fieldWidth`, `cols`, `visibleRows`, `indentCols`), are measured in
+  cells. Marking them as hints in the Rust types, for instance by grouping
+  them under one field, would let each client lay out as it likes while
+  plugins describe intent. "own" fields that a plugin only reads back
+  (focus) may belong in events rather than in the spec.
+- **Step 3: a conformance suite.** Fixtures of a spec, a series of user
+  actions and the plugin-visible events expected, run against the Rust
+  runtime and against `widget_runtime.js`. Actions should be semantic
+  ("choose item 3", "type 'ab'"), not keys or cells, so each client maps
+  them to its own input.
+- **Step 4: draw the refused kinds natively**, `number`, `dualList` and
+  `popup` first, with the suite keeping them honest. Then Export mounts in
+  the browser.
 

@@ -65,6 +65,11 @@ impl Member {
     }
 }
 
+/// Types the API takes as `unknown` but plugins build to a contract: the
+/// widget library's (`mountWidgetPanel`'s spec, `widgetMutate`'s
+/// mutation), which a host's widget runtime reads.
+const CONTRACT_TYPES: &[&str] = &["WidgetSpec", "WidgetMutation", "WidgetPanelOptions"];
+
 /// Members whose TypeScript inty cannot say, said another way (in
 /// TypeScript, translated as the rest). Rest parameters: inty has no
 /// variadic functions, so a bounded number of optional ones, as the web
@@ -334,6 +339,18 @@ pub fn declarations(dts: &str, roots: &[String]) -> Header {
     // The named types reached, transitively.
     let mut reached = BTreeSet::new();
     let mut todo: Vec<String> = Vec::new();
+    // Types a plugin builds that the API takes as `unknown` (a widget
+    // spec), so no member reaches them: written all the same, as the
+    // contract a host reads them by. `type:Name` roots add others.
+    if all {
+        todo.extend(CONTRACT_TYPES.iter().map(|t| t.to_string()));
+    }
+    todo.extend(
+        roots
+            .iter()
+            .filter_map(|r| r.strip_prefix("type:"))
+            .map(str::to_string),
+    );
     for (_, m) in globals.iter().chain(members.iter()) {
         let mut found = Vec::new();
         names_in(&m.ty, &mut found);
