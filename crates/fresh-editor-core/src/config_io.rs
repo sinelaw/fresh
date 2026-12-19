@@ -1637,10 +1637,21 @@ impl DirectoryContext {
     // a one-time move of the legacy paths, falling back to read-old/write-new)
     // so a project's full state is self-contained in one directory.
     pub fn project_state_dir(&self, working_dir: &std::path::Path) -> std::path::PathBuf {
+        Self::project_state_dir_in(&self.data_dir, working_dir)
+    }
+
+    /// [`Self::project_state_dir`] for the data directory `data_dir`: where
+    /// a workspace server that knows only the editor's data directory keeps
+    /// a project's state, the same place the editor does.
+    pub fn project_state_dir_in(
+        data_dir: &std::path::Path,
+        working_dir: &std::path::Path,
+    ) -> std::path::PathBuf {
         let canonical = working_dir
             .canonical()
             .unwrap_or_else(|_| working_dir.to_path_buf());
-        self.workspaces_dir()
+        data_dir
+            .join("workspaces")
             .join(crate::path_encode::encode_path_for_filename(&canonical))
     }
 

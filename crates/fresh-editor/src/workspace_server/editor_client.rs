@@ -80,7 +80,7 @@ where
 {
     match req().await {
         Err(e) if error_code(&e) == Some("untrusted") && trust.level() == TrustLevel::Trusted => {
-            client.call(&msg::WorkspaceTrust {}).await?;
+            client.call(&msg::WorkspaceTrust::default()).await?;
             req().await
         }
         other => other,
@@ -1225,7 +1225,7 @@ impl TermShared {
                 if error_code(&e) == Some("untrusted")
                     && self.trust.level() == TrustLevel::Trusted =>
             {
-                self.client.call_here(&msg::WorkspaceTrust {})?;
+                self.client.call_here(&msg::WorkspaceTrust::default())?;
                 self.client.call_here(&req)
             }
             other => other,

@@ -46,7 +46,7 @@ pub fn capture(
     if !s.runs_host_programs() {
         return Err(err(
             Code::Untrusted,
-            "workspace is restricted: trust it to run processes, terminals and language servers",
+            "workspace trust is Blocked: nothing runs in it until it is trusted",
         ));
     }
     // Where `proc.run` with `host` runs it.

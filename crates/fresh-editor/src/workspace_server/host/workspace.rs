@@ -186,7 +186,6 @@ impl Workspace {
     pub fn new(
         seq: u64,
         ws: Arc<Root>,
-        trusted: bool,
         meta: Meta,
         hub: Arc<Hub>,
         config: &crate::config::Config,
@@ -275,12 +274,18 @@ impl Workspace {
                 ),
             }
         });
-        // Opened untrusted (`workspace.open`, the registry): nothing of its
-        // own runs until it is trusted.
-        if !trusted {
-            session
-                .trust()
-                .set_level_transient(crate::services::workspace_trust::TrustLevel::Blocked);
+        // Its trust, the folder's record, is the one gate: what it allows
+        // runs, whichever client asks. Every client hears when it changes
+        // or something wants it, and asks the person then.
+        {
+            let me = Arc::downgrade(&session);
+            session.trust().on_change(move |_| match me.upgrade() {
+                Some(s) => {
+                    s.room.broadcast(&s.trust_state());
+                    true
+                }
+                None => false,
+            });
         }
         session.watches.start(room, ws);
         Workspace::follow_disk(&session);
@@ -290,10 +295,25 @@ impl Workspace {
 
     /// The workspace's trust: its authority's Workspace Trust, the one the
     /// editor keeps for the project (a window's own, when an editor brings
-    /// the workspace), which every program it runs is gated by. A
-    /// workspace opened untrusted is Blocked until it is trusted.
+    /// the workspace), which every program it runs is gated by. A folder
+    /// nobody has decided about is Restricted, and asks when something
+    /// needs more ([`Self::trust_state`]).
     fn trust(&self) -> &crate::services::workspace_trust::WorkspaceTrust {
         &self.ws.authority.editor().workspace_trust
+    }
+
+    /// The trust as its clients show it (`workspace.trust_state`): the
+    /// level, whether a person chose it, and what was refused for want of a
+    /// decision (`wanted`; empty once decided or put off). A client asks
+    /// the person while `wanted` is not empty.
+    pub fn trust_state(&self) -> Value {
+        let trust = self.trust();
+        json!({
+            "ev": "workspace.trust_state",
+            "level": trust.level().as_str(),
+            "chosen": trust.is_chosen(),
+            "wanted": trust.wanted(),
+        })
     }
 
     /// Whether the workspace may run things of its own: it is trusted.
@@ -383,6 +403,9 @@ impl Workspace {
             // that, not for a folder Fresh trusted by itself.
             "trust_level": self.trust().level().as_str(),
             "trust_chosen": self.trust().is_chosen(),
+            // What waits for a decision: a client asks the person about it
+            // (as `workspace.trust_state` tells it later).
+            "trust_wanted": self.trust().wanted(),
             "terminals": self.terms.list(),
             // Finding the servers runs a probe on the host: only once
             // trusted (then sent with `workspace.trusted`).
@@ -555,6 +578,9 @@ impl Workspace {
         if new && self.trusted() {
             self.lsp_open(d)?;
         } else {
+            if new {
+                self.lsp_wanted(d);
+            }
             self.send_diagnostics(client, d);
         }
         Ok(d.info())
@@ -960,34 +986,56 @@ impl Workspace {
 
     pub fn dispatch(&self, client: u64, op: &str, m: &Value) -> Result<Value> {
         let ws = &self.ws;
-        // An untrusted workspace runs nothing of its own: no processes, no
-        // terminals, no language servers, until the user trusts it.
+        // The workspace's trust decides what runs, as the editor's does: a
+        // trusted one runs everything, a blocked one nothing. Under
+        // Restricted a process goes to the spawner, whose gate decides for
+        // each command (a program on `PATH` runs; git in a repository, the
+        // project's own executables do not) and asks for trust when it
+        // refuses; language servers wait for trust. What only acts on a
+        // process already started (its input, killing it) needs none.
         let trusted = self.trusted();
-        // What only acts on a process already started (its input, killing
-        // it) needs no trust; starting one does. One on this computer
-        // (`proc.run` with `host`) is the host's Workspace Trust's to decide,
-        // as the editor's `spawnHostProcess` is (a Restricted level runs
-        // what is on `PATH`), once the workspace was trusted here.
-        let on_host = op == msg::ProcRun::OP && m.get("host") == Some(&Value::Bool(true));
-        let allowed = trusted || (on_host && self.runs_host_programs());
+        let allowed = match self.trust().level() {
+            crate::services::workspace_trust::TrustLevel::Trusted => true,
+            crate::services::workspace_trust::TrustLevel::Blocked => false,
+            crate::services::workspace_trust::TrustLevel::Restricted => {
+                matches!(op, msg::ProcRun::OP | msg::ProcPipe::OP)
+            }
+        };
         // Files are read and written whatever the trust (`fs.*`, and every
         // `fs.call` but `sudo_write`, which runs `sudo`: refused in its
         // `Op`).
         if !allowed && msg::operation(op).is_some_and(|o| o.runs) {
+            if self.trust().level() == crate::services::workspace_trust::TrustLevel::Blocked {
+                fail!(
+                    Untrusted,
+                    "workspace trust is Blocked: nothing runs in it until it is trusted"
+                );
+            }
             fail!(
                 Untrusted,
-                "workspace is restricted: trust it to run processes, terminals and language servers"
+                "workspace is restricted: trust it to run language servers and the project's own programs"
             );
         }
         Ok(match op {
             msg::WorkspaceTrust::OP => {
+                use crate::services::workspace_trust::TrustLevel;
+                let r: msg::WorkspaceTrust = args(op, m)?;
+                let level = match r.level.as_deref() {
+                    None | Some("trusted") => TrustLevel::Trusted,
+                    Some("restricted") => TrustLevel::Restricted,
+                    Some("blocked") => TrustLevel::Blocked,
+                    Some(other) => fail!(BadRequest, "no trust level {other}"),
+                };
                 // The project's trust, kept where the editor keeps it, recorded
                 // as the person's choice: what waits for one (Markdown
-                // code-block tools) may run now.
+                // code-block tools) may run now, and the asking stops.
                 let was_trusted = self.trusted();
-                if !was_trusted || !self.trust().is_chosen() {
-                    self.trust()
-                        .set_level(crate::services::workspace_trust::TrustLevel::Trusted);
+                if self.trust().level() != level || !self.trust().is_chosen() {
+                    self.trust().set_level(level);
+                }
+                if level != TrustLevel::Trusted {
+                    self.publish_status();
+                    return Ok(json!(msg::Empty {}));
                 }
                 if !was_trusted {
                     // Documents opened while restricted get their language
@@ -1004,6 +1052,14 @@ impl Workspace {
                     .broadcast(&json!({"ev": "workspace.trusted", "lsp": self.lsp.languages()}));
                 // Every client's list says so now, not at the next look.
                 self.publish_status();
+                json!(msg::Empty {})
+            }
+            msg::WorkspaceTrustLater::OP => {
+                // The person put the question off: the folder stays as it
+                // is, undecided, and is not asked about again this session.
+                if !self.trust().is_chosen() {
+                    self.trust().not_now();
+                }
                 json!(msg::Empty {})
             }
             msg::WorkspaceSeen::OP => {
@@ -2294,6 +2350,21 @@ impl Workspace {
 
     /// Hand a newly opened text document of an ordinary size to its
     /// language's server, starting the server if it is installed.
+    /// A document opened while the workspace is not trusted: its language
+    /// server is held back, and one that would start by itself asks for
+    /// trust, as the editor's does (the language server manager's gate).
+    fn lsp_wanted(&self, d: &docs::Doc) {
+        if self.trust().level() != crate::services::workspace_trust::TrustLevel::Restricted
+            || d.buffer.is_large_file()
+            || d.buffer.is_binary()
+        {
+            return;
+        }
+        if let Some(lang) = d.language_id() {
+            self.lsp.ask_for(lang, d.origin.path());
+        }
+    }
+
     fn lsp_open(&self, d: &mut docs::Doc) -> Result<()> {
         if d.buffer.is_large_file() || d.buffer.is_binary() {
             return Ok(());
@@ -3225,7 +3296,7 @@ impl Op for msg::FsCall {
         if self.call.runs_a_program() && !w.trusted() {
             fail!(
                 Untrusted,
-                "workspace is restricted: trust it to run processes, terminals and language servers"
+                "workspace is restricted: trust it to write with sudo"
             );
         }
         Ok(w.fs_calls.call(&w.ws.fs(), client, self.call))
@@ -3236,10 +3307,9 @@ impl Op for msg::FsCall {
 mod tests {
     use super::*;
     use crate::model::filesystem::Canonical;
-    use crate::workspace_server::host::authority::HostSpec;
     use crate::workspace_server::host::error::code_of;
     use crate::workspace_server::host::orchestrator::tests::C;
-    use crate::workspace_server::host::orchestrator::{self, Open, Orchestrator};
+    use crate::workspace_server::host::orchestrator::{self, Orchestrator};
     use docs::Docs;
     use fresh_editor_core::model::filesystem::StdFileSystem;
     use std::time::Instant;
@@ -3248,13 +3318,7 @@ mod tests {
     fn app(trusted: bool) -> (tempfile::TempDir, Orchestrator, Arc<Workspace>) {
         let dir = tempfile::tempdir().unwrap();
         let orch = Orchestrator::new(None);
-        let (s, _) = orch
-            .open(&Open::new(
-                HostSpec::Local,
-                dir.path().to_str().unwrap(),
-                trusted,
-            ))
-            .unwrap();
+        let s = orchestrator::tests::open(&orch, dir.path(), trusted);
         (dir, orch, s)
     }
 
@@ -3289,15 +3353,199 @@ mod tests {
         None
     }
 
+    /// A client's event stream, keeping what a wait for one kind of event
+    /// passes over, for a later look.
+    struct Events {
+        rx: tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>,
+        passed: Vec<Value>,
+    }
+
+    impl Events {
+        fn new(
+            rx: tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>,
+        ) -> Self {
+            Events {
+                rx,
+                passed: Vec::new(),
+            }
+        }
+
+        /// The first event, passed over or still to come, that `want` takes.
+        fn find(&mut self, mut want: impl FnMut(&Value) -> bool) -> Option<Value> {
+            if let Some(i) = self.passed.iter().position(&mut want) {
+                return Some(self.passed.remove(i));
+            }
+            let end = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < end {
+                match self.rx.try_recv() {
+                    Ok(m) if want(&m) => return Some(Value::clone(&m)),
+                    Ok(m) => self.passed.push(Value::clone(&m)),
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+            None
+        }
+
+        /// The `workspace.trust_state` event whose `wanted` is `wanted`.
+        fn trust_wanting(&mut self, wanted: Value) -> Option<Value> {
+            self.find(|e| e["ev"] == "workspace.trust_state" && e["wanted"] == wanted)
+        }
+    }
+
+    /// The exit of the process `proc.run` started with `m`.
+    fn run_to_exit(orch: &Orchestrator, c: &C, events: &mut Events, m: &Value) -> Value {
+        let p = orch.ask(c, "proc.run", m).unwrap()["proc"].clone();
+        events
+            .find(|e| e["ev"] == "proc.exit" && e["proc"] == p)
+            .expect("it ends")
+    }
+
+    /// A folder nobody has decided about runs what is safe in any folder,
+    /// for every client as for the editor: a program on `PATH`, files, a
+    /// terminal. What needs more (git in a repository, a language server
+    /// that would start by itself) is refused and asked for: every client
+    /// hears what is wanted, a client joining later too, and asks.
     #[test]
-    fn a_restricted_workspace_runs_nothing_until_trusted() {
+    fn an_undecided_workspace_runs_what_is_safe_and_asks_for_the_rest() {
+        let (dir, orch, s) = app(false);
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(dir.path().join("a.py"), "x = 1\n").unwrap();
+        s.lsp.configure(
+            "python",
+            vec![crate::types::LspServerConfig {
+                command: "pylsp".into(),
+                enabled: true,
+                auto_start: true,
+                ..Default::default()
+            }],
+        );
+        let (c, rx) = client(&orch);
+        let mut rx = Events::new(rx);
+        let hello = orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        assert_eq!(
+            (
+                hello["trusted"].clone(),
+                hello["trust_level"].clone(),
+                hello["trust_chosen"].clone(),
+                hello["trust_wanted"].clone()
+            ),
+            (json!(false), json!("restricted"), json!(false), json!([]))
+        );
+        assert_eq!(hello["lsp"], json!([]), "no probe while restricted");
+
+        let echo = json!({"program": "sh", "args": ["-c", "echo ran"]});
+        assert_eq!(
+            run_to_exit(&orch, &c, &mut rx, &echo)["stdout"],
+            json!("ran\n"),
+            "a program on PATH runs"
+        );
+        let git = json!({"program": "git", "args": ["status"]});
+        let refused = run_to_exit(&orch, &c, &mut rx, &git);
+        assert_eq!(refused["code"], Value::Null, "{refused}");
+        assert!(
+            refused["stderr"].as_str().unwrap().contains("trust"),
+            "{refused}"
+        );
+        let state = rx.trust_wanting(json!(["git"])).expect("git is asked for");
+        assert_eq!(
+            (state["level"].clone(), state["chosen"].clone()),
+            (json!("restricted"), json!(false))
+        );
+        // A terminal opens, as in the terminal editor: only Blocked keeps
+        // them shut.
+        let term = orch
+            .ask(&c, "term.open", &json!({"argv": ["sh", "-c", "sleep 30"]}))
+            .unwrap();
+        orch.ask(&c, "term.close", &json!({"term": term["term"]}))
+            .unwrap();
+
+        // A document of a language whose server would start by itself asks
+        // for it; nothing is probed or started.
+        orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap();
+        assert!(rx.trust_wanting(json!(["git", "pylsp"])).is_some());
+        assert!(!s.lsp.probed(), "nothing was run for it");
+        for (op, m) in [
+            ("lsp.status", json!({})),
+            (
+                "fs.call",
+                json!({"call": {"method": "sudo_write", "path": "/nonexistent/x", "data": "", "mode": null, "owner": null}}),
+            ),
+        ] {
+            let e = orch.ask(&c, op, &m).unwrap_err();
+            assert_eq!(code_of(&e), Code::Untrusted, "{op}: {e}");
+        }
+        // A client joining now is asked too.
+        let (later, _later_rx) = client(&orch);
+        let hello = orch.ask(&later, "workspace.hello", &json!({})).unwrap();
+        assert_eq!(hello["trust_wanted"], json!(["git", "pylsp"]));
+
+        // Trusting runs what was refused.
+        orch.ask(&c, "workspace.trust", &json!({})).unwrap();
+        let state = rx.trust_wanting(json!([])).unwrap();
+        assert_eq!(
+            (state["level"].clone(), state["chosen"].clone()),
+            (json!("trusted"), json!(true))
+        );
+        assert!(rx.find(|e| e["ev"] == "workspace.trusted").is_some());
+        let ran = run_to_exit(&orch, &c, &mut rx, &git);
+        assert_eq!(ran["code"], json!(0), "{ran}");
+    }
+
+    /// "Not now" puts the question off for everyone in the workspace, and
+    /// "Keep Restricted" is an answer: either way the refusals go on and
+    /// the asking stops.
+    #[test]
+    fn putting_the_question_off_or_keeping_restricted_stops_the_asking() {
+        let (dir, orch, _s) = app(false);
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let (c, rx) = client(&orch);
+        let mut rx = Events::new(rx);
+        let git = json!({"program": "git", "args": ["status"]});
+        run_to_exit(&orch, &c, &mut rx, &git);
+        assert!(rx.trust_wanting(json!(["git"])).is_some());
+
+        orch.ask(&c, "workspace.trust_later", &json!({})).unwrap();
+        let state = rx.trust_wanting(json!([])).unwrap();
+        assert_eq!(state["chosen"], json!(false), "still undecided");
+        run_to_exit(&orch, &c, &mut rx, &git);
+        let hello = orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        assert_eq!(hello["trust_wanted"], json!([]), "not asked again");
+
+        orch.ask(&c, "workspace.trust", &json!({"level": "restricted"}))
+            .unwrap();
+        let hello = orch.ask(&c, "workspace.hello", &json!({})).unwrap();
+        assert_eq!(
+            (hello["trust_level"].clone(), hello["trust_chosen"].clone()),
+            (json!("restricted"), json!(true))
+        );
+        let refused = run_to_exit(&orch, &c, &mut rx, &git);
+        assert_eq!(refused["code"], Value::Null, "{refused}");
+        let bad = orch
+            .ask(&c, "workspace.trust", &json!({"level": "sort of"}))
+            .unwrap_err();
+        assert_eq!(code_of(&bad), Code::BadRequest);
+    }
+
+    /// A Blocked workspace runs nothing of its own, not even a terminal,
+    /// until it is trusted; files and documents work as ever.
+    #[test]
+    fn a_blocked_workspace_runs_nothing_until_trusted() {
         let (dir, orch, s) = app(false);
         std::fs::write(dir.path().join("a.py"), "x = 1\n").unwrap();
-        let (c, mut rx) = client(&orch);
+        let (c, rx) = client(&orch);
+        let mut rx = Events::new(rx);
+        orch.ask(&c, "workspace.trust", &json!({"level": "blocked"}))
+            .unwrap();
         let hello = orch.ask(&c, "workspace.hello", &json!({})).unwrap();
-        assert_eq!(hello["trusted"], false);
-        assert_eq!(hello["lsp"], json!([]), "no probe while restricted");
-        assert!(!s.lsp.probed(), "nothing was run");
+        assert_eq!(
+            (hello["trusted"].clone(), hello["trust_level"].clone()),
+            (json!(false), json!("blocked"))
+        );
 
         let run = json!({"program": "sh", "args": ["-c", "echo ran"]});
         for (op, m) in [
@@ -3356,13 +3604,11 @@ mod tests {
         assert!(s.terms.list().is_empty());
 
         orch.ask(&c, "workspace.trust", &json!({})).unwrap();
-        let ev = event(&mut rx, "workspace.trusted", Duration::from_secs(5)).unwrap();
+        let ev = rx.find(|e| e["ev"] == "workspace.trusted").unwrap();
         assert!(ev["lsp"].is_array());
-        let p = orch.ask(&c, "proc.run", &run).unwrap()["proc"].clone();
-        let exit = event(&mut rx, "proc.exit", Duration::from_secs(10)).unwrap();
         assert_eq!(
-            (exit["proc"].clone(), exit["stdout"].clone()),
-            (p, json!("ran\n"))
+            run_to_exit(&orch, &c, &mut rx, &run)["stdout"],
+            json!("ran\n")
         );
     }
 

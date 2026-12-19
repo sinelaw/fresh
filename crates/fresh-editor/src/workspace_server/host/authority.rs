@@ -25,7 +25,7 @@ use crate::services::remote::{
     StdioChild, SSH_EXEC_LOGIN_SHELL,
 };
 use crate::services::runtime::LiveRuntime;
-use crate::services::workspace_trust::WorkspaceTrust;
+use crate::services::workspace_trust::{TrustLevel, WorkspaceTrust};
 use crate::workspace_server::host::root::Fs;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -217,6 +217,47 @@ impl HostEnv {
         }
     }
 
+    /// This environment with a trust of its own for the folder at `root`
+    /// that nobody has decided about, kept in memory (a server without the
+    /// editor's directories records no decision): Restricted, asking when
+    /// something needs more, as every folder does. Blocked when this
+    /// environment's own trust is.
+    pub fn undecided(&self, root: &Path) -> HostEnv {
+        let trust = WorkspaceTrust::new(Some(root.to_path_buf()), TrustLevel::Restricted);
+        if self.trust.level() == TrustLevel::Blocked {
+            trust.set_level(TrustLevel::Blocked);
+        } else {
+            trust.set_level_transient(TrustLevel::Restricted);
+        }
+        HostEnv {
+            trust: Arc::new(trust),
+            ..self.clone()
+        }
+    }
+
+    /// This environment with the trust the editor records for the folder at
+    /// `root` in its data directory `data_dir` (that of the repository a
+    /// worktree is of): for a server that knows only the editor's data
+    /// directory, so a person's answer is the folder's, kept, and the
+    /// editor's windows there read it too. Blocked when this environment's
+    /// own trust is.
+    pub fn recorded(&self, root: &Path, data_dir: &Path) -> HostEnv {
+        let real: Fs = Arc::new(crate::model::filesystem::StdFileSystem);
+        let fs = self.filesystem.clone().unwrap_or(real);
+        let owner = crate::services::workspace_trust::trust_owner_root(fs.as_ref(), root);
+        let trust = WorkspaceTrust::for_session(
+            root,
+            &crate::config_io::DirectoryContext::project_state_dir_in(data_dir, &owner),
+        );
+        if self.trust.level() == TrustLevel::Blocked {
+            trust.set_level_transient(TrustLevel::Blocked);
+        }
+        HostEnv {
+            trust,
+            ..self.clone()
+        }
+    }
+
     /// The host environment of the workspace at `root` on this machine: its
     /// own trust and environment, as an editor window there is born under
     /// ([`SessionScope::for_workspace`]), so trusting one project trusts
@@ -227,7 +268,7 @@ impl HostEnv {
     /// of its own ([`Self::own_trust`]).
     pub fn for_root(&self, root: &Path) -> HostEnv {
         let Some(dirs) = &self.dirs else {
-            return self.own_trust(Some(root));
+            return self.undecided(root);
         };
         let real: Fs = Arc::new(crate::model::filesystem::StdFileSystem);
         let fs = self.filesystem.clone().unwrap_or(real);

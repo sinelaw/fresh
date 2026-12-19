@@ -997,6 +997,17 @@ impl Orchestrator {
     /// `config`, in the editor's recovery store beside the registry, and
     /// bring back what its root left there. A server that keeps no registry
     /// (a test's) keeps none.
+    /// The trust and environment of the folder at `root`: the folder's own,
+    /// as the editor keeps it ([`authority::HostEnv::for_root`]), in the
+    /// registry's data directory for a server given no more of the
+    /// editor's, and undecided, in memory, for one with neither.
+    fn folder_env(&self, root: &Path) -> authority::HostEnv {
+        match (&self.host_env.dirs, &self.store) {
+            (None, Some(registry)) => self.host_env.recorded(root, &registry.data_dir),
+            _ => self.host_env.for_root(root),
+        }
+    }
+
     fn start_recovery(&self, s: &Arc<Workspace>, config: &Config) {
         if let Some(registry) = &self.store {
             s.start_recovery(&registry.data_dir, config);
@@ -1007,19 +1018,17 @@ impl Orchestrator {
     /// reached), find its root there and start following it.
     fn start(&self, r: Record, waker: Waker) -> Result<Arc<Workspace>> {
         let root = PathBuf::from(&r.root);
-        // A window brings its own authority, whose trust is the window's:
-        // that decides (`Workspace::trusted`), as for a workspace new to the
-        // window, not what the record kept from its last session — which
-        // could be a level that session only held for itself. Its
-        // configuration is the window's too.
-        let by_window = matches!(waker, Waker::Window(..));
-        let (host, trusted, window) = match waker {
-            Waker::Registry(host) => (host, r.trusted, None),
-            Waker::Window(host, config) => (Some(host), true, config),
+        // Its trust is the folder's record, read by its authority (a
+        // window's own, when a window brings it): that decides
+        // (`Workspace::trusted`), not what the registry kept from its last
+        // session. A window's configuration is the window's too.
+        let (host, window) = match waker {
+            Waker::Registry(host) => (host, None),
+            Waker::Window(host, config) => (Some(host), config),
         };
         let authority = match host {
             Some(h) => h,
-            None => authority::connect_spec(&r.meta.host, &self.host_env.for_root(&root))
+            None => authority::connect_spec(&r.meta.host, &self.folder_env(&root))
                 .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?,
         };
         if !authority
@@ -1044,7 +1053,6 @@ impl Orchestrator {
         let s = Workspace::new(
             r.seq,
             ws,
-            trusted,
             r.meta,
             self.hub.clone(),
             &config,
@@ -1056,10 +1064,9 @@ impl Orchestrator {
             .lock()
             .unwrap()
             .insert(s.id.clone(), s.clone());
-        // Its agents take up where they left off (a restricted workspace
-        // runs none; a window's is as trusted as the window says).
-        let runs_agents = if by_window { s.trusted() } else { r.trusted };
-        if runs_agents {
+        // Its agents take up where they left off, where terminals may run
+        // (not in a Blocked workspace).
+        if s.runs_host_programs() {
             for cmd in &resume {
                 if let Err(e) =
                     s.open_terminal(msg::pty_size(120, 30, 0, 0), None, Some(cmd), Some(cmd))
@@ -1134,15 +1141,12 @@ impl Orchestrator {
         if o.host == HostSpec::Local {
             // Its own trust and environment, now that its folder is known,
             // as an editor window there gets: trusting it trusts it alone.
-            authority = Arc::new(authority::Authority::local_with(
-                &self.host_env.for_root(&root),
-            ));
+            authority = Arc::new(authority::Authority::local_with(&self.folder_env(&root)));
         }
         if matches!(o.host, HostSpec::Container { .. }) {
             // Its programs and terminals run at the folder, now known.
-            authority =
-                authority::connect(&o.host, Some(&root), &self.host_env.own_trust(Some(&root)))
-                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+            authority = authority::connect(&o.host, Some(&root), &self.folder_env(&root))
+                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
             check_mounted(&authority, &root)?;
         }
         // How the registry keeps the host: none for the agent here.
@@ -1190,7 +1194,6 @@ impl Orchestrator {
                 let s = Workspace::new(
                     seq,
                     ws,
-                    o.trusted,
                     meta,
                     self.hub.clone(),
                     &config,
@@ -1304,13 +1307,11 @@ impl Orchestrator {
         } else {
             stable_id.clone()
         };
-        // Trusted here: the host's trust, the window's, decides
-        // (`Workspace::trusted`).
+        // The host's trust, the window's, decides (`Workspace::trusted`).
         let term_ids = self.term_ids(&meta.stable_id);
         let session = Workspace::new(
             seq,
             ws,
-            true,
             meta,
             self.hub.clone(),
             &config,
@@ -1476,9 +1477,14 @@ impl Orchestrator {
         self.hub
             .broadcast(&json!({"ev": "workspace.removed", "workspace": id}));
         if let (true, Some(wt)) = (remove_worktree, worktree) {
+            // The person asked for it, as for making one (`open`): under
+            // the server's own trust, not the workspace's.
+            let host = HostSpec::of(&session.meta().host);
+            let authority = authority::connect(&host, None, &self.host_env.own_trust(None))
+                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
             let root = session.ws.root.to_string_lossy().into_owned();
             git(
-                &session.ws.authority,
+                &authority,
                 &["-C", &wt.repo, "worktree", "remove", "--force", &root],
                 Path::new(&wt.repo),
             )?;
@@ -2505,10 +2511,17 @@ pub(crate) mod tests {
         );
     }
 
-    fn open(orch: &Orchestrator, root: &Path, trusted: bool) -> Arc<Workspace> {
-        orch.open(&Open::new(HostSpec::Local, root.to_str().unwrap(), trusted))
+    /// The folder at `root` opened; `trusted`: and trusted, as by a person
+    /// answering its trust question (`workspace.trust`).
+    pub(crate) fn open(orch: &Orchestrator, root: &Path, trusted: bool) -> Arc<Workspace> {
+        let s = orch
+            .open(&Open::new(HostSpec::Local, root.to_str().unwrap(), trusted))
             .unwrap()
-            .0
+            .0;
+        if trusted {
+            s.dispatch(0, "workspace.trust", &json!({})).unwrap();
+        }
+        s
     }
 
     /// A client with its event stream open, and the workspace its

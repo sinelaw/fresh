@@ -131,16 +131,25 @@ pub struct WorkspaceTrust {
     /// working directory changes.
     store: RwLock<Option<TrustStore>>,
     /// What was refused because nobody has decided about this folder yet
-    /// ("git", a language server's name), oldest first, each once. The
-    /// editor drains it ([`Self::take_requests`]) and asks the trust question
-    /// then: trust is asked for when something needs it, not when a folder
-    /// opens.
-    requests: std::sync::Mutex<Vec<String>>,
+    /// ("git", a language server's name), oldest first, each once, and how
+    /// many of them [`Self::take_requests`] has handed out. Kept until a
+    /// person decides or puts the question off, so every client of the
+    /// folder can ask it ([`Self::wanted`]), one that comes later too: trust
+    /// is asked for when something needs it, not when a folder opens.
+    requests: std::sync::Mutex<(Vec<String>, usize)>,
     /// The user put the question off ("Cancel" on the prompt): the folder
     /// stays undecided and Restricted, and isn't asked about again in this
     /// session. The status bar's trust button still asks.
     not_now: AtomicBool,
+    /// Told of every change of the level, of whether a person chose it, and
+    /// of what is wanted ([`Self::on_change`]): each client of the folder
+    /// shows the question, or stops showing it, as the trust is now.
+    observers: std::sync::Mutex<Vec<Observer>>,
 }
+
+/// One of [`WorkspaceTrust::on_change`]'s: false once it is done with (what
+/// it told has gone), and it is dropped.
+type Observer = Arc<dyn Fn(&WorkspaceTrust) -> bool + Send + Sync>;
 
 impl WorkspaceTrust {
     /// Build in-memory trust state (no persistence) for `root` at `level`.
@@ -191,8 +200,9 @@ impl WorkspaceTrust {
             // replaces it with what was recorded.
             chosen: AtomicBool::new(true),
             store: RwLock::new(store),
-            requests: std::sync::Mutex::new(Vec::new()),
+            requests: std::sync::Mutex::new((Vec::new(), 0)),
             not_now: AtomicBool::new(false),
+            observers: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -207,6 +217,7 @@ impl WorkspaceTrust {
     pub fn set_level(&self, level: TrustLevel) {
         self.level.store(level.as_u8(), Ordering::Relaxed);
         self.chosen.store(true, Ordering::Relaxed);
+        self.clear_requests();
         if let Ok(store) = self.store.read() {
             if let Some(store) = store.as_ref() {
                 if let Err(e) = store.record(level) {
@@ -214,6 +225,7 @@ impl WorkspaceTrust {
                 }
             }
         }
+        self.changed();
     }
 
     /// Set the in-memory level WITHOUT persisting. Used to seed an
@@ -225,6 +237,7 @@ impl WorkspaceTrust {
     pub fn set_level_transient(&self, level: TrustLevel) {
         self.level.store(level.as_u8(), Ordering::Relaxed);
         self.chosen.store(false, Ordering::Relaxed);
+        self.changed();
     }
 
     /// Whether the current level is one a person chose rather than the
@@ -243,10 +256,15 @@ impl WorkspaceTrust {
         {
             return;
         }
-        if let Ok(mut requests) = self.requests.lock() {
-            if !requests.iter().any(|r| r == what) {
-                requests.push(what.to_string());
+        let added = match self.requests.lock() {
+            Ok(mut requests) if !requests.0.iter().any(|r| r == what) => {
+                requests.0.push(what.to_string());
+                true
             }
+            _ => false,
+        };
+        if added {
+            self.changed();
         }
     }
 
@@ -254,9 +272,13 @@ impl WorkspaceTrust {
     /// go on; the folder stays undecided.
     pub fn not_now(&self) {
         self.not_now.store(true, Ordering::Relaxed);
-        if let Ok(mut requests) = self.requests.lock() {
-            requests.clear();
-        }
+        self.clear_requests();
+        self.changed();
+    }
+
+    /// Whether the question was put off for this session ([`Self::not_now`]).
+    pub fn is_put_off(&self) -> bool {
+        self.not_now.load(Ordering::Relaxed)
     }
 
     /// What was refused for want of a decision since the last call, oldest
@@ -265,12 +287,58 @@ impl WorkspaceTrust {
         let taken = self
             .requests
             .lock()
-            .map(|mut r| std::mem::take(&mut *r))
+            .map(|mut r| {
+                let (wanted, handed) = &mut *r;
+                let new = wanted[(*handed).min(wanted.len())..].to_vec();
+                *handed = wanted.len();
+                new
+            })
             .unwrap_or_default();
         if self.is_chosen() {
             Vec::new()
         } else {
             taken
+        }
+    }
+
+    /// Everything refused for want of a decision and not answered yet,
+    /// oldest first: what a client of the folder names when it asks. Empty
+    /// once a person has decided or put the question off.
+    pub fn wanted(&self) -> Vec<String> {
+        if self.is_chosen() {
+            return Vec::new();
+        }
+        self.requests
+            .lock()
+            .map(|r| r.0.clone())
+            .unwrap_or_default()
+    }
+
+    /// Call `observer` after every change of the level, of whether a person
+    /// chose it, and of what is wanted, until it returns false. It is called
+    /// on the thread that made the change, with no lock of this trust held.
+    pub fn on_change(&self, observer: impl Fn(&WorkspaceTrust) -> bool + Send + Sync + 'static) {
+        if let Ok(mut observers) = self.observers.lock() {
+            observers.push(Arc::new(observer));
+        }
+    }
+
+    fn clear_requests(&self) {
+        if let Ok(mut requests) = self.requests.lock() {
+            *requests = (Vec::new(), 0);
+        }
+    }
+
+    fn changed(&self) {
+        let observers: Vec<Observer> = match self.observers.lock() {
+            Ok(o) => o.clone(),
+            Err(_) => return,
+        };
+        let done: Vec<Observer> = observers.into_iter().filter(|o| !o(self)).collect();
+        if !done.is_empty() {
+            if let Ok(mut observers) = self.observers.lock() {
+                observers.retain(|o| !done.iter().any(|d| Arc::ptr_eq(o, d)));
+            }
         }
     }
 
@@ -300,6 +368,7 @@ impl WorkspaceTrust {
         if let Ok(mut guard) = self.store.write() {
             *guard = store;
         }
+        self.changed();
     }
 
     /// Decide whether spawning `command` (with the child's `cwd`) may proceed.
@@ -1355,6 +1424,76 @@ mod tests {
         assert!(matches!(trust.decide("git", None), SpawnDecision::Deny(_)));
         trust.request("rust-analyzer");
         assert!(trust.take_requests().is_empty());
+    }
+
+    /// What is wanted stays listed after one client took it, so another
+    /// (a browser joining later) can ask too, and every change is told to
+    /// the observers, until a person answers.
+    #[test]
+    fn what_is_wanted_stays_until_answered_and_each_change_is_told() {
+        let repo = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let trust = WorkspaceTrust::for_session(repo.path(), state.path());
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        {
+            let told = told.clone();
+            trust.on_change(move |t| {
+                told.lock()
+                    .unwrap()
+                    .push((t.level(), t.is_chosen(), t.wanted()));
+                true
+            });
+        }
+
+        trust.request("git");
+        trust.request("git");
+        assert_eq!(trust.take_requests(), ["git"]);
+        trust.request("rust-analyzer");
+        assert_eq!(trust.take_requests(), ["rust-analyzer"], "only what is new");
+        assert_eq!(trust.wanted(), ["git", "rust-analyzer"], "still wanted");
+
+        trust.set_level(TrustLevel::Trusted);
+        assert!(trust.wanted().is_empty(), "answered");
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                (TrustLevel::Restricted, false, vec!["git".to_string()]),
+                (
+                    TrustLevel::Restricted,
+                    false,
+                    vec!["git".to_string(), "rust-analyzer".to_string()]
+                ),
+                (TrustLevel::Trusted, true, vec![]),
+            ],
+            "a repeated request is no change"
+        );
+    }
+
+    /// Putting the question off clears what is wanted, tells the observers,
+    /// and stops the asking for the session; an observer that is done with
+    /// is dropped.
+    #[test]
+    fn putting_the_question_off_is_told_and_stops_the_asking() {
+        let repo = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let trust = WorkspaceTrust::for_session(repo.path(), state.path());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            let calls = calls.clone();
+            trust.on_change(move |_| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                false
+            });
+        }
+        trust.request("git");
+        assert!(!trust.is_put_off());
+        trust.not_now();
+        assert!(trust.is_put_off());
+        assert!(trust.wanted().is_empty());
+        trust.request("git");
+        assert!(trust.wanted().is_empty(), "not asked again this session");
+        assert!(!trust.is_chosen(), "still undecided");
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "dropped once done");
     }
 
     /// A trust file written before levels were marked as Fresh's own reads
