@@ -576,6 +576,21 @@ pub struct Config {
     /// Auto-activation of project environments (venv, direnv, mise, …).
     #[serde(default)]
     pub env: EnvConfig,
+
+    /// The web client's settings (`fresh --web` and the Desktop app).
+    #[serde(default)]
+    pub web: WebConfig,
+}
+
+/// The web client's settings (`fresh --web` and the Desktop app). The
+/// terminal editor reads none of them.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+pub struct WebConfig {
+    /// The web client's skin: its whole look, the editor theme included
+    /// (`default`, `classic`, `slate`, …, or one in `~/.config/fresh/web-skins/`).
+    /// `classic` paints the plain look in this file's `theme`. Unset: `default`.
+    #[serde(default)]
+    pub skin: Option<String>,
 }
 
 /// Which marker files identify a project environment and how to activate it.
@@ -3356,6 +3371,7 @@ impl Default for Config {
             plugins: HashMap::new(),
             packages: PackagesConfig::default(),
             env: EnvConfig::default(),
+            web: WebConfig::default(),
         }
     }
 }

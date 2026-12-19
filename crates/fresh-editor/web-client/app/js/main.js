@@ -178,14 +178,21 @@ async function main() {
   // What each part asks of the editor: the few functions it needs, not the
   // whole application. Skins: the workspace shown, report a failure, say
   // something, measure the editor's cell again (a skin's fonts are in),
-  // put an editor theme on, pick from a list, and count the open files
-  // and their problems.
+  // put an editor theme on, the skin the configuration names and keep one
+  // there, the configuration's theme, pick from a list, and count the open
+  // files and their problems.
   const skinsEditor /*: SkinsEditor */ = {
     workspace: () => app.win.id,
     report: (text) => { app.report(text); },
     say: (text) => { app.setStatus(text); },
     remeasure: () => { app.remeasure(); },
     useTheme: (key) => app.useTheme(key),
+    savedSkin: () => app.settings.skin,
+    saveSkin: (id) => {
+      const skin /*: String | Null */ = id;
+      if (app.settings.skin !== skin) { app.settings.skin = skin; app.saveSettings(); }
+    },
+    configTheme: () => app.settings.theme,
     shown: () => { chrome.mark(); },
     pick: (o) => { app.prompt.open(o); },
     counts: () => app.counts(),

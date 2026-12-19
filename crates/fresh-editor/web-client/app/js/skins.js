@@ -22,16 +22,21 @@
 import { rpcIn, attemptIn, failure } from "./rpc.js";
 import { $ } from "./dom.js";
 import { listOf, found } from "./maybe.js";
-import { read, write } from "./store.js";
+import { read } from "./store.js";
 import { narrowWindow, onNarrowChange } from "./narrow.js";
 
-// The storage key of the skin chosen last (it names its shape: a JSON
-// string; what is kept in another shape is left alone).
+// The storage key under which an older client kept the skin chosen in
+// this browser (a JSON string), read once to move it to the configuration.
 const KEY = "fresh-web:skin2";
 
-// The skin chosen last in this browser.
-/** function savedSkin() => String | Null */
-function savedSkin() { return read(KEY); }
+// The skin an older client chose in this browser.
+/** function browserSkin() => String | Null */
+function browserSkin() { return read(KEY); }
+
+// Whether the system prefers a dark page, and its changes.
+/** function prefersDark() => Boolean */
+function prefersDark() { return window.matchMedia(DARK).matches; }
+const DARK = "(prefers-color-scheme: dark)";
 // What furniture may be built from: decoration, nothing interactive.
 const TAGS = new Set(["div", "span", "i", "b", "em", "strong", "small", "p"]);
 // The live values furniture can show, and how often they are refreshed.
@@ -61,7 +66,7 @@ function chainOf(all, id, depth) {
  *   frame: String,
  *   scale: Number,
  *   furniture: String | Null,
- *   theme: String | Null,
+ *   themes: SkinThemes | Null,
  * } */
 /** function noShown() => ResolvedSkin[] */
 function noShown() { return []; }
@@ -73,7 +78,12 @@ function noShown() { return []; }
 function resolvedSkin(id, chain, base) {
   const scales = chain.flatMap((s) => { const x = s.scale; return x === null ? [] : [x]; });
   const furniture = chain.flatMap((s) => { const x = s.furniture; return x === null ? [] : [`${base(s.id)}${x}`]; });
-  const themes = chain.flatMap((s) => { const x = s.theme; return x === null ? [] : [x]; });
+  // A light and dark pair, or one theme for both; the last skin to name
+  // either wins.
+  const themes = chain.flatMap((s) => {
+    const pair = s.themes ?? null, one = s.theme;
+    return pair !== null ? [pair] : one === null ? [] : [{ light: one, dark: one }];
+  });
   return {
     id,
     name: chain.slice(-1).map((s) => s.name).at(0) ?? id,
@@ -81,7 +91,7 @@ function resolvedSkin(id, chain, base) {
     frame: chain.slice(-1).flatMap((s) => listOf(s.frame)).at(0) ?? "full",
     scale: scales.at(-1) ?? 1,
     furniture: furniture.at(-1) ?? null,
-    theme: themes.at(-1) ?? null,
+    themes: themes.at(-1) ?? null,
   };
 }
 // Where skin `id`'s files are served: a built-in skin's beside the
@@ -111,6 +121,10 @@ export class Skins {
     this.current = noShown(); // the resolved skin on screen: a list of at most one
     this.timer = 0;
     this.applying = Promise.resolve(undefined); // the skins being put on, in order
+    // The skin the page's address names (`?skin=`), until another is
+    // chosen on it: none, or one.
+    /** this.override: String[] */
+    this.override = [];
   }
 
   // `<html>`'s `frame-*`: the frame on screen (a skin's `.frame-bezel`
@@ -127,10 +141,42 @@ export class Skins {
   async load() {
     // The window crossing the width a bezel needs changes the frame shown.
     onNarrowChange(() => { for (const sk of this.current) this.showFrame(sk.frame); });
+    // The system turning light or dark repaints a skin with a pair.
+    window.matchMedia(DARK).addEventListener("change", (_e) => { void this.editor.useTheme(this.theme()); });
     await this.reread();
-    // The skin the URL names, else the one this browser chose; one known.
-    const asked = listOf(new URLSearchParams(location.search).get("skin") ?? savedSkin()).filter((id) => skinIn(this.all, id) !== null);
-    await this.apply(asked.at(0) ?? "default");
+    const known = (id) => skinIn(this.all, id) !== null;
+    this.override = listOf(new URLSearchParams(location.search).get("skin")).filter(known);
+    // A skin an older client kept in this browser moves to the
+    // configuration, once, while that names none.
+    const configured = listOf(this.editor.savedSkin());
+    const moved = configured.length === 0 ? listOf(browserSkin()).filter(known) : [];
+    for (const id of moved) this.editor.saveSkin(id);
+    await this.apply(this.wanted([...configured, ...moved]));
+  }
+
+  // The skin to show: the address's, else the first of `saved` known,
+  // else the default.
+  /** method wanted(saved: String[]) => String */
+  wanted(saved) {
+    return [...this.override, ...saved].find((id) => skinIn(this.all, id) !== null) ?? "default";
+  }
+
+  // The editor theme the page is painted in: the skin's dark or light one,
+  // as the system prefers; for a skin that names none (Classic), the
+  // configuration's `theme`.
+  /** method theme() => String */
+  theme() {
+    const pair = this.current.flatMap((s) => listOf(s.themes)).at(0) ?? null;
+    return pair === null ? this.editor.configTheme() : prefersDark() ? pair.dark : pair.light;
+  }
+
+  // The configuration changed (here or in another client): the skin it
+  // names now goes on, and the theme follows (Classic's is the
+  // configuration's).
+  async follow() {
+    const want = this.wanted(listOf(this.editor.savedSkin()));
+    if (want !== this.current.map((s) => s.id).at(0)) await this.apply(want);
+    else await this.editor.useTheme(this.theme());
   }
 
   // The skins as the server lists them now (on failure, as they were, and
@@ -196,6 +242,9 @@ export class Skins {
     await this.furnish(sk.furniture);
     this.current = [sk];
     this.editor.shown();
+    // Its theme with it (none yet while the client starts: the theme
+    // plugin puts the skin's on when it is ready).
+    await this.editor.useTheme(this.theme());
     // Fonts the skin brings change the cell only once they are in.
     await document.fonts.ready;
     this.editor.remeasure();
@@ -268,14 +317,14 @@ export class Skins {
     ]);
   }
 
-  // Put a skin on and remember it; its editor theme comes with it.
+  // Put a skin on (its editor theme comes with it) and keep it in the
+  // editor's configuration.
   async choose(id) {
     if (this.byId(id) === null) return;
-    write(KEY, id);
+    this.override = [];
+    this.editor.saveSkin(id);
     await this.apply(id);
-    const sk = this.resolve(id);
-    for (const theme of listOf(sk.theme)) await this.editor.useTheme(theme);
-    this.editor.say(`Skin: ${sk.name}`);
+    this.editor.say(`Skin: ${this.resolve(id).name}`);
   }
 
   // The picker: moving through the list tries each skin on; Escape puts

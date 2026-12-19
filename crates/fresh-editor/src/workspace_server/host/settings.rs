@@ -36,6 +36,8 @@ pub const SETTINGS: &[(&str, &str)] = &[
     ("preview_tabs", "/file_explorer/preview_tabs"),
     ("explorer_hidden", "/file_explorer/show_hidden"),
     ("explorer_ignored", "/file_explorer/show_gitignored"),
+    // The web client's own: the terminal editor reads none of these.
+    ("skin", "/web/skin"),
 ];
 
 /// A key in the editor's compact syntax as [`Key`] prints it (`C-S-left`,

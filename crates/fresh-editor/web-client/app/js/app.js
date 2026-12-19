@@ -2408,6 +2408,9 @@ export class App {
     for (const ground of listOf(/^#([0-9a-f]{6})$/i.exec(vars["--bg"] ?? "")).map((m) => parseInt(m[1], 16))) {
       const luma = 0.2126 * (ground >> 16) + 0.7152 * ((ground >> 8) & 255) + 0.0722 * (ground & 255);
       document.documentElement.style.colorScheme = luma < 128 ? "dark" : "light";
+      // A skin's rules for a light or a dark ground (`.ground-light`).
+      document.documentElement.classList.toggle("ground-light", luma >= 128);
+      document.documentElement.classList.toggle("ground-dark", luma < 128);
     }
     for (const w of this.windows.values()) w.terminals.applyTheme();
     if (key !== this.themeKey) { this.themeKey = key; this.host.emit("theme.changed"); }
@@ -2863,7 +2866,6 @@ export class App {
     const workspace = this.win.id;
     const asked = { s: rpcIn(workspace, "settings.get", {}), k: rpcIn(workspace, "keymap.get", {}), c: rpcIn(workspace, "config.get", {}), i: rpcIn(workspace, "config.indentation", {}), n: rpcIn(workspace, "config.new_line", {}) };
     const s = await asked.s, k = await asked.k, c = await asked.c, i = await asked.i, n = await asked.n;
-    const theme = this.settings.theme;
     this.editorSettings = s.settings;
     this.settingPaths = s.paths;
     this.keymaps = s.keymaps;
@@ -2877,7 +2879,9 @@ export class App {
     this.keyboard.rebind();
     this.renderAll();
     this.editorPlugins.configChanged();
-    if (this.settings.theme !== theme) await this.useTheme(this.settings.theme);
+    // The skin the configuration names, and its theme (Classic's is the
+    // configuration's `theme`).
+    await this.skins.follow();
   }
   cycleTab(d) {
     const p = this.win.activePane;

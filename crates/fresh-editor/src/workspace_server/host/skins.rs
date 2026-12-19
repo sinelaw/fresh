@@ -164,23 +164,27 @@ impl Skin {
         }
     }
 
-    /// The skin's bundled theme file: `@editor-theme` naming a `.json` file,
-    /// or a `theme.json` beside the stylesheet.
-    fn theme_file(&self, ws: Option<&Root>) -> Option<String> {
-        let named = self.get("editor-theme");
+    /// The skin's bundled theme file for `variant` (`""`: the one theme,
+    /// `@editor-theme` naming a `.json` file or a `theme.json` beside the
+    /// stylesheet; `"light"` / `"dark"`: `@editor-theme-light` /
+    /// `@editor-theme-dark` naming one).
+    fn theme_file(&self, ws: Option<&Root>, variant: &str) -> Option<String> {
+        let named = self.get(&header_key(variant));
         if named.ends_with(".json") {
             return plain_path(named).then(|| named.to_string());
         }
-        (named.is_empty() && self.file(ws, "theme.json").is_some()).then(|| "theme.json".into())
+        (variant.is_empty() && named.is_empty() && self.file(ws, "theme.json").is_some())
+            .then(|| "theme.json".into())
     }
 
-    /// The editor theme that goes with the skin, as a theme key: its own
-    /// (`skin/<id>`), or an installed theme's (`builtin://nord` → `nord`).
-    fn theme_key(&self, ws: Option<&Root>) -> Option<String> {
-        if self.theme_file(ws).is_some() {
-            return Some(format!("{THEME_PREFIX}{}", self.id));
+    /// The editor theme that goes with the skin for `variant`, as a theme
+    /// key: its own file's (`skin/<id>`, `skin/<id>/light`), or an
+    /// installed theme's (`builtin://nord` → `nord`).
+    fn theme_key(&self, ws: Option<&Root>, variant: &str) -> Option<String> {
+        if self.theme_file(ws, variant).is_some() {
+            return Some(own_theme_key(&self.id, variant));
         }
-        let named = self.get("editor-theme");
+        let named = self.get(&header_key(variant));
         (!named.is_empty() && !named.ends_with(".json")).then(|| {
             named
                 .strip_prefix("builtin://")
@@ -205,7 +209,15 @@ impl Skin {
             "frame": if self.get("frame") == "bezel" { "bezel" } else { "full" },
             "scale": scale,
             "furniture": furniture,
-            "theme": self.theme_key(ws),
+            // The one theme; with a light and dark pair, the dark one (for
+            // a client that knows no pair).
+            "theme": self.theme_key(ws, "").or_else(|| self.theme_key(ws, "dark")),
+            // A light and a dark theme, the page following the system's
+            // `prefers-color-scheme` between them; none without both.
+            "themes": match (self.theme_key(ws, "light"), self.theme_key(ws, "dark")) {
+                (Some(light), Some(dark)) => json!({ "light": light, "dark": dark }),
+                _ => Value::Null,
+            },
             "source": match self.folder { Folder::Builtin(_) => "builtin", Folder::User(_) => "user" },
         })
     }
@@ -223,31 +235,61 @@ pub fn file(ws: Option<&Root>, id: &str, path: &str) -> Option<Vec<u8>> {
     all(ws).into_iter().find(|s| s.id == id)?.file(ws, path)
 }
 
+/// The variants of a skin's theme: its one theme, and its light and dark.
+const VARIANTS: [(&str, &str); 3] = [("", ""), ("light", " Light"), ("dark", " Dark")];
+
+/// The header key naming the skin's theme for `variant`.
+fn header_key(variant: &str) -> String {
+    if variant.is_empty() {
+        "editor-theme".into()
+    } else {
+        format!("editor-theme-{variant}")
+    }
+}
+
+/// The theme key of skin `id`'s own theme file for `variant`.
+fn own_theme_key(id: &str, variant: &str) -> String {
+    if variant.is_empty() {
+        format!("{THEME_PREFIX}{id}")
+    } else {
+        format!("{THEME_PREFIX}{id}/{variant}")
+    }
+}
+
 /// The themes the skins bring, as `(key, name)`: the editor's theme list
 /// shows them beside its own.
 pub fn themes(ws: Option<&Root>) -> Vec<(String, String)> {
     all(ws)
         .iter()
-        .filter(|s| s.theme_file(ws).is_some())
-        .map(|s| {
+        .flat_map(|s| {
             let name = Some(s.get("name"))
                 .filter(|n| !n.is_empty())
-                .unwrap_or(&s.id);
-            (format!("{THEME_PREFIX}{}", s.id), name.to_string())
+                .unwrap_or(&s.id)
+                .to_string();
+            VARIANTS
+                .iter()
+                .filter(|(v, _)| s.theme_file(ws, v).is_some())
+                .map(move |(v, said)| (own_theme_key(&s.id, v), format!("{name}{said}")))
+                .collect::<Vec<_>>()
         })
         .collect()
 }
 
-/// A skin's theme (`skin/<id>`), resolved by the editor's theme loader (so
-/// what it `extends` arrives filled in).
+/// A skin's theme (`skin/<id>`, `skin/<id>/light`, `skin/<id>/dark`),
+/// resolved by the editor's theme loader (so what it `extends` arrives
+/// filled in).
 pub fn theme(ws: Option<&Root>, key: &str) -> Result<Theme> {
     let missing = || err(Code::NotFound, format!("no theme {key}"));
-    let id = key.strip_prefix(THEME_PREFIX).ok_or_else(missing)?;
+    let rest = key.strip_prefix(THEME_PREFIX).ok_or_else(missing)?;
+    let (id, variant) = rest.split_once('/').unwrap_or((rest, ""));
+    if !VARIANTS.iter().any(|(v, _)| *v == variant) {
+        return Err(missing());
+    }
     let s = all(ws)
         .into_iter()
         .find(|s| s.id == id)
         .ok_or_else(missing)?;
-    let f = s.theme_file(ws).ok_or_else(missing)?;
+    let f = s.theme_file(ws, variant).ok_or_else(missing)?;
     let text = s.file(ws, &f).ok_or_else(missing)?;
     Theme::from_json(&String::from_utf8_lossy(&text))
         .map_err(|e| err(Code::Failed, format!("skin {id}: {e}")))
@@ -377,6 +419,7 @@ mod tests {
             .collect();
         for id in [
             "default",
+            "classic",
             "compact",
             "winamp",
             "bridge",
@@ -391,6 +434,29 @@ mod tests {
             t["editor"]["bg"].is_array() || t["editor"]["bg"].is_string(),
             "{t}"
         );
+        // Default brings a light and a dark theme; Classic none (it paints
+        // in the configuration's).
+        let skin = |id: &str| {
+            l["skins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            skin("default")["themes"],
+            json!({ "light": "skin/default/light", "dark": "skin/default/dark" })
+        );
+        assert_eq!(skin("default")["theme"], "skin/default/dark");
+        assert!(skin("classic")["themes"].is_null());
+        assert!(skin("classic")["theme"].is_null());
+        for key in ["skin/default/light", "skin/default/dark"] {
+            let t = crate::workspace_server::host::themes::get(Some(&ws), key).unwrap();
+            assert!(t["editor"]["bg"].is_string(), "{key}: {t}");
+        }
+        assert!(crate::workspace_server::host::themes::get(Some(&ws), "skin/default/dim").is_err());
         assert!(file(Some(&ws), "bridge", "../index.html").is_none());
         assert!(file(None, "bridge", "skin.css").is_some(), "built in");
     }

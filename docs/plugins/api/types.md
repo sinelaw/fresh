@@ -1927,6 +1927,12 @@ interface FreshConfig {
   * Auto-activation of project environments (venv, direnv, mise, …).
   */
   env?: FreshConfig.EnvConfig;
+  /**
+  * The web client's settings (`fresh --web` and the Desktop app).
+  *
+  * Default: `{"skin":null}`
+  */
+  web?: FreshConfig.WebConfig;
 }
 ```
 
@@ -3680,6 +3686,22 @@ interface WarningsConfig {
     * Default: `true`
     */
     show_status_indicator?: boolean;
+  }
+```
+
+### `FreshConfig.WebConfig`
+
+The web client's settings (`fresh --web` and the Desktop app). The
+terminal editor reads none of them.
+
+```typescript
+interface WebConfig {
+    /**
+    * The web client's skin: its whole look, the editor theme included
+    * (`default`, `classic`, `slate`, …, or one in `~/.config/fresh/web-skins/`).
+    * `classic` paints the plain look in this file's `theme`. Unset: `default`.
+    */
+    skin?: string | null;
   }
 ```
 

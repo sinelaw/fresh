@@ -1,11 +1,155 @@
 /* ==FreshSkin==
-@id           default
-@name         Default
-@description  The client's own look: a plain frame in the editor theme's colours
-@author       Fresh
-@frame        full
-@scale        1
+@id                 default
+@name               Default
+@description        Fresh's own look: hairlines, rounded sheets and soft shadows, light or dark with your system
+@author             Fresh
+@frame              full
+@scale              1
+@editor-theme-light light.json
+@editor-theme-dark  dark.json
 ==/FreshSkin== */
 
-/* The default skin is the page's own stylesheet (style.css) with nothing on
-   top: every other skin is written against the same parts and variables. */
+/* Default — the page's own layout, finished for a browser. Nothing moves:
+   the top bar, the explorer, the tabs and the status line stay where
+   style.css puts them. What changes is the line and the depth: every
+   border is a hairline mixed from the theme's ink (never a theme's raw
+   frame colour, which in a terminal theme is a bright cyan), every sheet
+   that floats — the palette, menus, pop-ups, dialogs — is rounded with a
+   soft shadow, and rows and tabs are quiet pills. Its themes (light.json,
+   dark.json) are made for it; the page follows the system's light or dark.
+   Every shade is mixed from --bg / --fg / --accent, so a user skin that
+   `@extends default` and names another `@editor-theme` keeps the finish. */
+
+/* ---- palette and type ---------------------------------------------------- */
+.skin-default body {
+  --df-frame: color-mix(in oklab, var(--bg), var(--fg) 3%);
+  --df-raised: color-mix(in oklab, var(--bg), var(--fg) 4%);
+  --df-line: color-mix(in srgb, var(--fg) 9%, transparent);
+  --df-line-strong: color-mix(in srgb, var(--fg) 15%, transparent);
+  --df-hover: color-mix(in srgb, var(--fg) 5%, transparent);
+  --df-chosen: color-mix(in srgb, var(--fg) 9%, transparent);
+  --df-tint: color-mix(in srgb, var(--accent) 20%, transparent);
+  --df-ink-2: color-mix(in oklab, var(--fg) 74%, var(--bg));
+  --df-ink-3: color-mix(in oklab, var(--fg) 54%, var(--bg));
+  --df-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
+  --df-sheet-shadow: 0 0 0 1px rgba(0, 0, 0, .16), 0 14px 40px rgba(0, 0, 0, .36), 0 3px 10px rgba(0, 0, 0, .2);
+  --df-menu-shadow: 0 8px 24px rgba(0, 0, 0, .32), 0 2px 6px rgba(0, 0, 0, .18);
+  --df-scrim: rgba(0, 0, 0, .4);
+  --ui-font: var(--symbols), system-ui, -apple-system, "Segoe UI", "Inter", Roboto, "Helvetica Neue", sans-serif;
+  accent-color: var(--accent);
+  -webkit-font-smoothing: antialiased;
+}
+/* On a light ground the depth is far softer. */
+.skin-default.ground-light body {
+  --df-frame: color-mix(in oklab, var(--bg), #e9ecf1 60%);
+  --df-raised: var(--bg);
+  --df-line: color-mix(in srgb, var(--fg) 11%, transparent);
+  --df-line-strong: color-mix(in srgb, var(--fg) 16%, transparent);
+  --df-hover: color-mix(in srgb, var(--fg) 4%, transparent);
+  --df-chosen: color-mix(in srgb, var(--fg) 7%, transparent);
+  --df-sheet-shadow: 0 0 0 1px rgba(16, 20, 30, .05), 0 12px 32px rgba(16, 20, 30, .14), 0 2px 6px rgba(16, 20, 30, .07);
+  --df-menu-shadow: 0 6px 20px rgba(16, 20, 30, .12), 0 1px 4px rgba(16, 20, 30, .08);
+  --df-scrim: rgba(16, 20, 30, .18);
+}
+/* The chrome's colours from the mixes above, not the theme's raw frame and
+   selection colours; the buffers keep the theme's ink. */
+.skin-default :is(#topbar, #left-dock, #sidebar, #right-dock, #bar, #dock, #status, .tabs, #prompt, #popup, .ctxmenu, .panel-dialog, .float-box) {
+  --panel: var(--df-frame); --border: var(--df-line); --muted: var(--df-ink-3);
+  --popup-bg: var(--df-raised); --popup-fg: var(--fg); --popup-border: var(--df-line-strong);
+  --control-bg: var(--df-hover); --control-fg: var(--fg); --hover-bg: var(--df-hover);
+  --sel-bg: var(--df-chosen); --sel-fg: var(--fg); --sel-inactive-bg: var(--df-hover);
+  --status-bg: var(--df-frame); --status-fg: var(--df-ink-3);
+}
+
+/* ---- the frame ------------------------------------------------------------ */
+.skin-default #topbar { background: var(--df-frame); border-bottom: 1px solid var(--df-line); min-height: 34px; gap: 10px; }
+.skin-default #topbar .brand { font-weight: 600; letter-spacing: -.01em; }
+.skin-default .mtop { color: var(--df-ink-2); padding: 3px 8px; border-radius: 6px; }
+.skin-default .mtop:hover, .skin-default .mtop.open { background: var(--df-chosen); color: var(--fg); }
+.skin-default #ws-name, .skin-default #topbar .hint { color: var(--df-ink-3); }
+.skin-default #skin-btn { border: 1px solid var(--df-line-strong); border-radius: 6px; padding: 1px 10px; background: var(--df-hover); color: var(--df-ink-2); }
+.skin-default #skin-btn:hover { background: var(--df-chosen); color: var(--fg); }
+.skin-default #status { background: var(--df-frame); color: var(--df-ink-3); border-top: 1px solid var(--df-line); }
+.skin-default :is(#status-left, #status-right) > span:not(.status-sep) { border-radius: 5px; padding-inline: 6px; }
+.skin-default #status .click:hover { background: var(--df-chosen); color: var(--fg); }
+.skin-default :is(#left-dock, #sidebar) { background: var(--df-frame); border-color: var(--df-line); }
+.skin-default :is(#right-dock, #bar, #dock) { border-color: var(--df-line); }
+.skin-default .sash { border-color: var(--df-line); }
+.skin-default .split > .sash { border-color: var(--df-line); }
+
+/* ---- lists: quiet pills --------------------------------------------------- */
+.skin-default .ui-list-row { margin: 0 4px; border-radius: 5px; }
+.skin-default .ui-list-row:hover { background: var(--df-hover); }
+.skin-default .ui-list-row.sel { background: var(--df-chosen); color: var(--fg); }
+.skin-default .ui-list:focus :is(.ui-list-row.sel, .ui-list-row.marked) { background: var(--df-tint); color: var(--fg); }
+.skin-default .ui-list-row.sticky { background: var(--df-frame); }
+.skin-default .panel-head { color: var(--df-ink-3); }
+
+/* ---- tabs ----------------------------------------------------------------- */
+.skin-default :is(.pane .tabs, .dock-tabs) { background: var(--df-frame); box-shadow: inset 0 -1px 0 var(--df-line); border-bottom: 0; }
+.skin-default .tab { border: 0; border-right: 1px solid var(--df-line); color: var(--df-ink-3); }
+.skin-default .tab:hover { background: var(--df-hover); color: var(--df-ink-2); }
+.skin-default .tab.active { background: var(--bg); color: var(--df-ink-2); box-shadow: inset 0 -1px 0 var(--bg); }
+.skin-default .pane.active .tab.active { color: var(--fg); box-shadow: inset 0 2px 0 var(--accent), inset 0 -1px 0 var(--bg); }
+.skin-default .tab .x { border-radius: 4px; }
+.skin-default .tab .x:hover { background: var(--df-chosen); }
+
+/* ---- the buffer: a thin, rounded scrollbar -------------------------------- */
+.skin-default .scrollbar { width: 10px; background: transparent; box-shadow: none; }
+.skin-default .thumb { left: 3px; right: 3px; border-radius: 4px; background: color-mix(in srgb, var(--fg) 14%, transparent); }
+.skin-default .thumb:hover { background: color-mix(in srgb, var(--fg) 24%, transparent); }
+
+/* ---- the palette: a rounded sheet ---------------------------------------- */
+.skin-default #prompt { width: min(640px, 92vw); background: var(--df-raised); border: 1px solid var(--df-line-strong); border-radius: 10px;
+  box-shadow: var(--df-sheet-shadow); overflow: hidden; }
+.skin-default #prompt .bar { padding: 4px 8px 4px 14px; border-bottom: 1px solid var(--df-line); min-height: 42px; gap: 8px; }
+.skin-default #prompt .label { color: var(--df-ink-3); }
+.skin-default #prompt input { background: transparent; border: 0; padding: 8px 0; color: var(--fg); font-size: var(--ui-font-size); }
+.skin-default #prompt .list { padding: 4px 0; }
+.skin-default #prompt .item { min-height: 30px; align-items: center; margin: 0 4px; padding: 0 10px; border-radius: 6px; color: var(--df-ink-2); }
+.skin-default #prompt .item.sel { background: var(--df-tint); color: var(--fg); }
+.skin-default #prompt .item .d { color: var(--df-ink-3); }
+.skin-default #prompt .hint { padding: 6px 14px; border-top: 1px solid var(--df-line); color: var(--df-ink-3); }
+
+/* ---- menus and pop-ups ----------------------------------------------------- */
+.skin-default .ctxmenu { --df-menu-pad: 4px; background: var(--df-raised); border: 1px solid var(--df-line-strong); border-radius: 8px;
+  padding: var(--df-menu-pad) 0; box-shadow: var(--df-menu-shadow); }
+.skin-default .ctxmenu .menu-item { position: relative; isolation: isolate; min-height: 24px; align-items: center; }
+.skin-default .ctxmenu .menu-item.hi { background: none; color: var(--on-accent); }
+.skin-default .ctxmenu .menu-item.hi::before { content: ""; position: absolute; inset: 0 var(--df-menu-pad); z-index: -1; border-radius: 5px; background: var(--accent); }
+.skin-default .ctxmenu .menu-item.hi .keys { color: inherit; opacity: .8; }
+.skin-default .ctxmenu .menu-item .keys { color: var(--df-ink-3); }
+.skin-default .ctxmenu hr { border-top-color: var(--df-line); }
+.skin-default .ctxmenu.attached { --attached-radius: 8px; }
+.skin-default #popup { background: var(--df-raised); border: 1px solid var(--df-line-strong); border-radius: 8px; box-shadow: var(--df-menu-shadow); }
+
+/* ---- dialogs: a dimmed page behind a rounded sheet ------------------------ */
+.skin-default :is(.backdrop, .float-layer.scrim) { background: var(--df-scrim); }
+.skin-default :is(.panel-dialog, .float-box) { background: var(--df-raised); border: 1px solid var(--df-line-strong); border-radius: 12px;
+  box-shadow: var(--df-sheet-shadow); overflow: hidden; }
+.skin-default .float-box.frameless { background: var(--bg); border: 0; border-radius: 0; box-shadow: none; }
+.skin-default .float-head, .skin-default .panel-dialog .panel-head { border-bottom: 1px solid var(--df-line); color: var(--fg); font-weight: 500; }
+.skin-default .float-close, .skin-default .panel-head .x { border-radius: 5px; }
+
+/* ---- controls ------------------------------------------------------------- */
+.skin-default :is(.ui-button, .wbutton:not(.bare)) { border-radius: 6px; background: var(--df-hover); border: 1px solid var(--df-line-strong); color: var(--fg); }
+.skin-default :is(.ui-button, .wbutton):hover { background: var(--df-chosen); }
+.skin-default :is(.ui-button.primary, .wbutton.primary) { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+.skin-default :is(.ui-button.primary, .wbutton.primary):hover { background: color-mix(in oklab, var(--accent), white 10%); }
+.skin-default :is(.ui-input, .ui-select, .ui-field-button, .wfield, .wdropdown-value, .wcombo) { background: color-mix(in srgb, var(--fg) 3%, transparent);
+  border: 1px solid var(--df-line-strong); border-radius: 6px; }
+.skin-default :is(.ui-input, .ui-select, .wfield, .wdropdown-value):focus { border-color: var(--accent); box-shadow: var(--df-ring); outline: none; }
+.skin-default .ui-toggle.on { background: var(--accent); border-color: var(--accent); }
+
+/* ---- plugins' panels ----------------------------------------------------- */
+.skin-default :is(.wlist-row, .wtree-row, .wbutton.bare) { border-radius: 5px; }
+.skin-default :is(.wlist-row, .wtree-row):hover { background: var(--df-hover); }
+.skin-default :is(.wlist-row.sel, .wtree-row.sel) { background: var(--df-chosen); color: inherit; }
+.skin-default .wsection { border: 1px solid var(--df-line); border-radius: 8px; }
+.skin-default :is(.wdivider, .wboard-rule, .wtabs, .wtree-header) { border-color: var(--df-line); }
+.skin-default .whint kbd { border: 1px solid var(--df-line-strong); border-radius: 4px; background: var(--df-hover); padding: 0 5px; }
+.skin-default .wdropdown-options { background: var(--df-raised); border: 1px solid var(--df-line-strong); border-radius: 8px; box-shadow: var(--df-menu-shadow); padding: 4px; }
+.skin-default .wdropdown-option { border-radius: 5px; }
+.skin-default .wboard-card { border: 1px solid var(--df-line); border-radius: 8px; }
+.skin-default .wboard-card.sel { border-color: var(--accent); box-shadow: var(--df-ring); }
+.skin-default .lost-server-box { border-radius: 12px; border: 1px solid var(--df-line-strong); box-shadow: var(--df-sheet-shadow); }

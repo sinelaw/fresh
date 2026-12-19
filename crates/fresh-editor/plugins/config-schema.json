@@ -409,6 +409,13 @@
           }
         ]
       }
+    },
+    "web": {
+      "description": "The web client's settings (`fresh --web` and the Desktop app).",
+      "$ref": "#/$defs/WebConfig",
+      "default": {
+        "skin": null
+      }
     }
   },
   "$defs": {
@@ -2478,6 +2485,20 @@
           "const": "shell"
         }
       ]
+    },
+    "WebConfig": {
+      "description": "The web client's settings (`fresh --web` and the Desktop app). The\nterminal editor reads none of them.",
+      "type": "object",
+      "properties": {
+        "skin": {
+          "description": "The web client's skin: its whole look, the editor theme included\n(`default`, `classic`, `slate`, …, or one in `~/.config/fresh/web-skins/`).\n`classic` paints the plain look in this file's `theme`. Unset: `default`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
     }
   }
 }

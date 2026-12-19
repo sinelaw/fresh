@@ -909,6 +909,7 @@
  *   page_width: Number,
  *   keymap: String,
  *   theme: String,
+ *   skin: String | Null,
  *   zoom: Number,
  * } */
 // The editor's settings this client has an equivalent of, as its
@@ -932,13 +933,13 @@
  *   preview_tabs: Boolean,
  *   explorer_hidden: Boolean,
  *   explorer_ignored: Boolean,
+ *   skin: String | Null,
  * } */
 // What this browser keeps of the settings (settings.js says why each).
 /** type LocalSettings = {
  *   show_whitespace: Boolean,
  *   scroll_sync: Boolean,
  *   zoom: Number,
- *   skin_theme: String | Null,
  * } */
 // A setting to write: its name and its value as JSON.
 /** type SettingChange = {name: String, json: String} */
@@ -1442,8 +1443,13 @@
  *   scale: Number | Null,
  *   furniture: String | Null,
  *   theme: String | Null,
+ *   themes: SkinThemes | Null,
  *   source: String,
  * } */
+// A skin's light and dark editor themes (`@editor-theme-light` /
+// `@editor-theme-dark`): the page follows the system's
+// `prefers-color-scheme` between them.
+/** type SkinThemes = {light: String, dark: String} */
 
 // Pick from a list (`fresh.pick`): `value` is the text typed at first;
 // `start` the index of the item selected at first (the current one, where
@@ -1600,14 +1606,19 @@
  * } */
 // What skins ask of the editor (skins.js): the workspace shown (a user
 // skin is served through its host), report a failure, say something,
-// measure the cell again, put an editor theme on, pick from a list, and
-// count the open files and their problems.
+// measure the cell again, put an editor theme on, the skin the editor's
+// configuration names (`web.skin`) and keep one there, the configuration's
+// own `theme` (Classic's), pick from a list, and count the open files and
+// their problems.
 /** type SkinsEditor = {
  *   workspace: () => WindowId,
  *   report: (String) => Undefined,
  *   say: (String) => Undefined,
  *   remeasure: () => Undefined,
  *   useTheme: (String) => Promise<Undefined>,
+ *   savedSkin: () => String | Null,
+ *   saveSkin: (String) => Undefined,
+ *   configTheme: () => String,
  *   shown: () => Undefined,
  *   pick: (PickOptions<String>) => Undefined,
  *   counts: () => {files: Number, errors: Number, warnings: Number},

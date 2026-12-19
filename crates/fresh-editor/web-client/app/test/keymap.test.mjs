@@ -15,7 +15,7 @@ const EDITOR_DEFAULTS = {
   keymap: "default", theme: "high-contrast", auto_close: true, auto_save: false, auto_save_seconds: 30,
   highlight_current_line: true, highlight_occurrences: true, highlight_brackets: true, rainbow_brackets: true,
   indentation_guide: "none", inlay_hints: true, rulers: [], page_width: 80, preview_tabs: true,
-  explorer_hidden: false, explorer_ignored: false,
+  explorer_hidden: false, explorer_ignored: false, skin: null,
 };
 
 // A binding as the server sends it.
@@ -159,7 +159,7 @@ test("a key the page binds goes to the command's editor action, in the editor's 
 });
 
 test("settings: the editor's and this browser's", () => {
-  const local = { show_whitespace: true, scroll_sync: false, zoom: 1.2, skin_theme: null };
+  const local = { show_whitespace: true, scroll_sync: false, zoom: 1.2 };
   const s = settingsOf({ ...EDITOR_DEFAULTS, keymap: "emacs", page_width: null }, local);
   assert.equal(s.keymap, "emacs");
   assert.equal(s.theme, "high-contrast");
@@ -180,11 +180,14 @@ test("settings: the editor's and this browser's", () => {
     { name: "auto_save", json: "true" },
     { name: "indentation_guide", json: "\"all\"" },
   ]);
-  // A skin's theme is this browser's: the editor's theme stays.
+  // The skin is the editor's configuration's (`web.skin`); the page never
+  // writes the editor's theme, which stays the terminal's.
+  assert.equal(s.skin, null);
+  s.skin = "slate";
   s.theme = "skin/retro";
   assert.equal(editorOf(s, was).theme, "high-contrast");
-  assert.equal(localOf(s).skin_theme, "skin/retro");
-  assert.equal(settingsOf(was, localOf(s)).theme, "skin/retro");
+  assert.deepEqual(changes(was, editorOf(s, was)).filter((c) => c.name === "skin"), [{ name: "skin", json: "\"slate\"" }]);
+  assert.equal(settingsOf({ ...was, skin: "slate" }, localOf(s)).skin, "slate");
   // The editor's "active" guides stay so while guides are on.
   const active = { ...was, indentation_guide: "active" };
   assert.equal(editorOf(settingsOf(active, local), active).indentation_guide, "active");
