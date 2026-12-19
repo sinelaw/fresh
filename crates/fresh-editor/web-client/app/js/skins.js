@@ -13,26 +13,21 @@
 //     its relative `url()`s resolve inside its folder;
 //   - its furniture is rebuilt inside `#device` from inert elements;
 //   - `--ui-scale` is its density, and the editor's cell is measured again;
-//   - when the skin is picked (not on every load), its editor theme becomes
-//     the editor's theme, through the theme picker's own command.
+//   - its editor theme paints the page (the theme plugin's `theme.use`):
+//     its light or its dark one as the system prefers
+//     (`@editor-theme-light` / `-dark`), its one theme, or — for a skin
+//     that names none, Classic — the theme the editor's configuration names.
 //
-// The choice is per browser (store.js); `?skin=<id>` overrides it, to
-// recover from a skin that hides the way back.
+// The skin is the page's only choice of look: there is no theme to pick
+// apart from it. The choice is the editor's configuration's (`web.skin`),
+// so it follows the user to every browser and the Desktop app; the
+// terminal editor's `theme` stays its own. `?skin=<id>` overrides it for
+// the page, to recover from a skin that hides the way back.
 
 import { rpcIn, attemptIn, failure } from "./rpc.js";
 import { $ } from "./dom.js";
 import { listOf, found } from "./maybe.js";
-import { read } from "./store.js";
-import { firstSkin, skinId } from "./settings.js";
 import { narrowWindow, onNarrowChange } from "./narrow.js";
-
-// The storage key under which an older client kept the skin chosen in
-// this browser (a JSON string), read once to move it to the configuration.
-const KEY = "fresh-web:skin2";
-
-// The skin an older client chose in this browser.
-/** function browserSkin() => String | Null */
-function browserSkin() { return read(KEY); }
 
 // Whether the system prefers a dark page, and its changes.
 /** function prefersDark() => Boolean */
@@ -126,6 +121,10 @@ export class Skins {
     // chosen on it: none, or one.
     /** this.override: String[] */
     this.override = [];
+    // The skin last asked for (`apply`), on screen once it is put on: none
+    // yet, or one.
+    /** this.target: String[] */
+    this.target = [];
   }
 
   // `<html>`'s `frame-*`: the frame on screen (a skin's `.frame-bezel`
@@ -145,21 +144,15 @@ export class Skins {
     // The system turning light or dark repaints a skin with a pair.
     window.matchMedia(DARK).addEventListener("change", (_e) => { void this.editor.useTheme(this.theme()); });
     await this.reread();
-    this.override = listOf(new URLSearchParams(location.search).get("skin")).map(skinId).filter((id) => skinIn(this.all, id) !== null);
-    // A configuration that names no skin yet is given one, once: what an
-    // older client kept in this browser, or Classic for a theme of the
-    // user's own (settings.js).
-    const configured = listOf(this.editor.savedSkin());
-    const first = configured.length === 0 ? listOf(firstSkin(browserSkin(), this.editor.configTheme())).filter((id) => skinIn(this.all, id) !== null) : [];
-    for (const id of first) this.editor.saveSkin(id);
-    await this.apply(this.wanted([...configured, ...first]));
+    this.override = listOf(new URLSearchParams(location.search).get("skin")).filter((id) => skinIn(this.all, id) !== null);
+    await this.apply(this.wanted(listOf(this.editor.savedSkin())));
   }
 
-  // The skin to show: the address's, else the first of `saved` known (an
-  // old id as the skin it is now), else the default.
+  // The skin to show: the address's, else the first of `saved` known,
+  // else the default.
   /** method wanted(saved: String[]) => String */
   wanted(saved) {
-    return [...this.override, ...saved.map(skinId)].find((id) => skinIn(this.all, id) !== null) ?? "default";
+    return [...this.override, ...saved].find((id) => skinIn(this.all, id) !== null) ?? "default";
   }
 
   // The editor theme the page is painted in: the skin's dark or light one,
@@ -176,8 +169,12 @@ export class Skins {
   // configuration's).
   async follow() {
     const want = this.wanted(listOf(this.editor.savedSkin()));
-    if (want !== this.current.map((s) => s.id).at(0)) await this.apply(want);
-    else await this.editor.useTheme(this.theme());
+    // (Against the skin last asked for, not the one on screen: a pick still
+    // going on is not put on twice.)
+    if (want !== this.target.at(0)) { await this.apply(want); return; }
+    // A skin that paints in the configuration's theme repaints in it.
+    await this.applying;
+    if (this.current.every((s) => s.themes === null)) await this.editor.useTheme(this.theme());
   }
 
   // The skins as the server lists them now (on failure, as they were, and
@@ -207,6 +204,7 @@ export class Skins {
   // Put a skin on screen. One at a time, in order: a quick run through the
   // picker never ends with an earlier skin's furniture over a later one.
   apply(id) {
+    this.target = [id];
     this.applying = this.putAfter(this.applying, id);
     return this.applying;
   }

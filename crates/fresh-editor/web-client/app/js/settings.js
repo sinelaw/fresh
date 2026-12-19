@@ -21,30 +21,6 @@ const LOCAL_KEY = "fresh-web:local-settings";
 /** const DEFAULT_LOCAL: LocalSettings */
 const DEFAULT_LOCAL = { show_whitespace: false, scroll_sync: false, zoom: 1 };
 
-// The theme the editor ships as its default (`default_theme_name` in
-// fresh-editor-core's config.rs): a configuration naming another chose it.
-export const SHIPPED_THEME = "high-contrast";
-
-// Skins that are another's now: Slate Light is Slate's light half.
-/** const SKIN_ALIASES: Map<String, String> */
-const SKIN_ALIASES = new Map([["slate-light", "slate"]]);
-// The skin id `id` stands for.
-/** function skinId(id: String) => String */
-export function skinId(id) { return SKIN_ALIASES.get(id) ?? id; }
-
-// The skin to keep in a configuration that names none yet (`web.skin`
-// unset), from what an older client kept in this browser (`browser`, the
-// skin chosen there) and the configuration's `theme`: none to keep while
-// both are the defaults. Choosing a theme was choosing how the page looks,
-// so a page that showed the plain look (Default, as it was) in a theme of
-// the user's own goes on in it: Classic.
-/** function firstSkin(browser: String | Null, theme: String) => String | Null */
-export function firstSkin(browser, theme) {
-  const chosen = browser === null ? null : skinId(browser);
-  if ((chosen === null || chosen === "default") && theme !== SHIPPED_THEME) return "classic";
-  return chosen;
-}
-
 // What this browser kept of the settings.
 /** function loadLocal() => LocalSettings */
 export function loadLocal() {

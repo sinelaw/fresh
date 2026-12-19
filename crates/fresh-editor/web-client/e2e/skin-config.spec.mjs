@@ -2,7 +2,7 @@
 // configuration (`web.skin`), it brings its own editor theme — the
 // Default skin a light and a dark one, as the system prefers — and the
 // editor's `theme` stays the terminal's, which only Classic paints in.
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
@@ -60,38 +60,6 @@ test.describe("dark system", () => {
     await ed.goto("?skin=slate");
     await expect(page.locator("#skin-btn")).toHaveText("Slate");
     expect(kept().web?.skin).toBe("classic");
-  });
-
-  test("a skin an older client kept in this browser moves to the config", async ({ page }) => {
-    // A config that names none, as an older client left it.
-    const ed = new Editor(page, server());
-    await ed.goto();
-    await page.evaluate(() => { localStorage.setItem("fresh-web:skin2", JSON.stringify("slate")); });
-    const c = kept();
-    delete c.web;
-    writeFileSync(configFile(), JSON.stringify(c));
-    await ed.reload();
-    await expect(page.locator("#skin-btn")).toHaveText("Slate");
-    await expect.poll(() => kept().web?.skin).toBe("slate");
-  });
-
-  test("a config that names no skin and a theme of its own starts on Classic", async ({ page }) => {
-    const c = kept();
-    delete c.web;
-    writeFileSync(configFile(), JSON.stringify(c));
-    const ed = new Editor(page, server());
-    await ed.goto();
-    await expect(page.locator("#skin-btn")).toHaveText("Classic");
-    await expect.poll(() => kept().web?.skin).toBe("classic");
-    await expect.poll(() => ground(page)).toBe("#2e3440");
-  });
-
-  test("Slate Light is Slate's light half", async ({ page }) => {
-    const ed = new Editor(page, server());
-    await ed.goto("?skin=slate-light");
-    await expect(page.locator("#skin-btn")).toHaveText("Slate");
-    // The system is dark: Slate's dark theme.
-    await expect(page.locator("html")).toHaveClass(/\bground-dark\b/);
   });
 
   test("Settings' Web page picks the skin from a list of them", async ({ page }) => {

@@ -32,11 +32,8 @@ follows you to every browser and the desktop app:
 { "web": { "skin": "classic" }, "theme": "nord" }
 ```
 
-`?skin=default` in the URL overrides it for that page (without saving it),
-to get back from a skin that hides the way. A skin chosen in a browser
-before skins were kept in the config moves there the first time it is
-opened; a config that names no skin and a theme of its own starts on
-Classic, so it keeps the colours you chose.
+Unset, it is Default. `?skin=default` in the URL overrides it for that page
+(without saving it), to get back from a skin that hides the way.
 
 A theme of your own with Default's finish is a two-line skin in
 `~/.config/fresh/web-skins/my-theme/skin.css`:

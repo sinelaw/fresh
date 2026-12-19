@@ -1065,9 +1065,7 @@ with **Select Skin…** in the palette or the skin button at the end of the top
 bar (moving through the list tries each on; Escape puts the last one back),
 the editor's Select Theme key, Settings' **Web → Skin**, or cycle with
 **Ctrl+Alt+T**. The choice is the editor config's `web.skin`,
-so it follows you to every browser and to Fresh Desktop (a choice an older
-client kept in a browser moves there once, and a config with no skin and a
-theme of its own starts on Classic; `slate-light` is read as `slate`); `?skin=default` in the URL
+so it follows you to every browser and to Fresh Desktop (unset: Default); `?skin=default` in the URL
 overrides it for the page, to get back from a skin that hides the way.
 
 A skin is a folder of plain web files and runs no code:

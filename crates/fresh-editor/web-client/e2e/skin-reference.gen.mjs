@@ -298,7 +298,7 @@ const kept = (b64) => Buffer.from(b64 ?? "", "base64");
 function looksOf(s) {
   const pair = s.themes ?? null;
   if (pair !== null && pair.light !== pair.dark) return [{ suffix: "", said: "", scheme: "dark", theme: null }, { suffix: ":light", said: " (light)", scheme: "light", theme: null }];
-  if (s.theme !== null && s.theme !== undefined) return [{ suffix: "", said: "", scheme: "dark", theme: null }];
+  if (pair !== null || (s.theme !== null && s.theme !== undefined)) return [{ suffix: "", said: "", scheme: "dark", theme: null }];
   return [{ suffix: "", said: " (high-contrast)", scheme: "dark", theme: "high-contrast" }, { suffix: ":light", said: " (light theme)", scheme: "light", theme: "light" }];
 }
 // Put look `look` on: the system's scheme, and the config's theme for a

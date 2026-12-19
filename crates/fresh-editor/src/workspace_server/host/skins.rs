@@ -209,9 +209,9 @@ impl Skin {
             "frame": if self.get("frame") == "bezel" { "bezel" } else { "full" },
             "scale": scale,
             "furniture": furniture,
-            // The one theme; with a light and dark pair, the dark one (for
-            // a client that knows no pair).
-            "theme": self.theme_key(ws, "").or_else(|| self.theme_key(ws, "dark")),
+            // The one theme (none with a pair, or for a skin that names
+            // none, as Classic).
+            "theme": self.theme_key(ws, ""),
             // A light and a dark theme, the page following the system's
             // `prefers-color-scheme` between them; none without both.
             "themes": match (self.theme_key(ws, "light"), self.theme_key(ws, "dark")) {
@@ -456,7 +456,7 @@ mod tests {
             skin("default")["themes"],
             json!({ "light": "skin/default/light", "dark": "skin/default/dark" })
         );
-        assert_eq!(skin("default")["theme"], "skin/default/dark");
+        assert!(skin("default")["theme"].is_null());
         assert!(skin("classic")["themes"].is_null());
         // Slate is one skin with a light and a dark theme; Compact takes
         // Default's; Winamp has one of its own.
@@ -466,7 +466,6 @@ mod tests {
         );
         assert_eq!(skin("compact")["themes"]["light"], "skin/default/light");
         assert_eq!(skin("winamp")["theme"], "skin/winamp");
-        assert!(!ids.contains(&"slate-light"), "merged into slate");
         let opts = options(Some(&ws));
         assert!(
             opts.contains(&("Classic".to_string(), "classic".to_string())),
