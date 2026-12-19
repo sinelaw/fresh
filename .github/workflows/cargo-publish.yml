@@ -8,6 +8,12 @@ permissions:
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      package:
+        description: 'Publish only this crate (e.g. fresh-editor), to finish a publish that stopped part-way. Empty: the whole workspace.'
+        required: false
+        type: string
+        default: ''
 
 jobs:
   publish-crates-io:
@@ -30,4 +36,12 @@ jobs:
       - name: Publish to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --allow-dirty
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          # A workspace publish stops at the first crate whose version is
+          # already on crates.io, so finishing a partial one names the rest.
+          if [ -n "$PACKAGE" ]; then
+            cargo publish --allow-dirty -p "$PACKAGE"
+          else
+            cargo publish --allow-dirty
+          fi

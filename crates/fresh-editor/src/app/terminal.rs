@@ -3231,7 +3231,7 @@ pub mod render {
                     row.iter().map(|c| format!("{}{}", c.c, c.marks)).collect();
                 let units: Vec<&str> = glyphs.iter().map(|s| s.as_str()).collect();
                 fresh_core::bidi::reorder_units(&units, false)
-                    .map(|v| (v, fresh_core::arabic_shaping::shape_units(&units)))
+                    .map(|v| (v, fresh_ui::render::arabic_shaping::shape_units(&units)))
             } else {
                 None
             };

@@ -12,8 +12,9 @@ homepage.workspace = true
 keywords = ["editor", "terminal", "tui", "text-editor", "lsp"]
 categories = ["command-line-utilities", "text-editors"]
 # web-client/ itself must ship — build.rs embeds it under the `web` feature —
-# but its Playwright suite and unit tests are dev-only.
-exclude = ["web-client/e2e/**", "web-client/app/test/**"]
+# but its Playwright suite and unit tests are dev-only. So is `tests/`, and
+# with it the package is over crates.io's 10 MiB upload limit.
+exclude = ["web-client/e2e/**", "web-client/app/test/**", "tests/**"]
 
 [[bin]]
 name = "fresh"

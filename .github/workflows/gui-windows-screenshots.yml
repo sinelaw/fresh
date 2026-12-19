@@ -22,7 +22,7 @@ on:
       - crates/fresh-editor/src/app/buffer_images.rs
       # Right-to-left text: the bidi engine and Arabic letter forms.
       - crates/fresh-core/src/bidi.rs
-      - crates/fresh-core/src/arabic_shaping.rs
+      - crates/fresh-ui/src/render/arabic_shaping.rs
       # wgpu, winit, rustybuzz and the other renderer dependencies' versions.
       - Cargo.lock
   workflow_dispatch:
