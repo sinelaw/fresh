@@ -714,7 +714,7 @@ jobs:
           # (cp -a inside the source tree to a target outside; .git is huge and unneeded.)
           rsync -a --delete \
             --exclude='.git/' \
-            --exclude='target/' \
+            --exclude='/target/' \
             --exclude='node_modules/' \
             --exclude='.worktrees/' \
             --exclude='perf.data*' \
