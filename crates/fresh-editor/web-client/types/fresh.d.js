@@ -1498,9 +1498,9 @@
  * } */
 
 // A workspace as a window starts from it (`workspace.hello`): its terminals,
-// whether it is trusted (its level, and whether a person chose it or Fresh
-// did, for a folder of no project files), and the languages whose servers
-// it has (none until it is trusted).
+// whether it is trusted (its level, whether a person chose it, and what was
+// refused for want of a decision, which the person is asked about), and the
+// languages whose servers it has (none until it is trusted).
 /** type WorkspaceHello = {
  *   id: WindowId,
  *   name: String,
@@ -1510,6 +1510,7 @@
  *   trusted: Boolean,
  *   trust_level: String,
  *   trust_chosen: Boolean,
+ *   trust_wanted: String[],
  *   terminals: TermInfo[],
  *   lsp: String[],
  *   servers: Dict<LspState>,
@@ -1705,6 +1706,7 @@
  *   | {ev: "proc.data", proc: Number, stream: String, data: String}
  *   | {ev: "fs.changed", watch: Number, path: String}
  *   | {ev: "workspace.trusted", lsp: String[]}
+ *   | {ev: "workspace.trust_state", level: String, chosen: Boolean, wanted: String[]}
  *   | {ev: "settings.changed"}
  *   | SearchFoundEvent
  */

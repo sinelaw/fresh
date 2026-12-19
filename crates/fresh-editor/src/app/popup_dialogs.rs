@@ -1478,6 +1478,16 @@ impl Editor {
     /// prompt or another dialog has the keyboard, so it never lands on top of
     /// what the user is typing into. Returns whether the screen changed.
     pub fn ask_for_workspace_trust_if_needed(&mut self) -> bool {
+        let trust = &self.authority().workspace_trust;
+        if !self.workspace_trust_wanted.is_empty() && (trust.is_chosen() || trust.is_put_off()) {
+            // Answered, or put off, in another client of the folder (a
+            // browser on its workspace server): the question here goes too.
+            self.workspace_trust_wanted.clear();
+            if self.workspace_trust_on_top() {
+                self.hide_popup();
+            }
+            return true;
+        }
         let wanted = self.authority().workspace_trust.take_requests();
         let mut changed = false;
         for w in wanted {

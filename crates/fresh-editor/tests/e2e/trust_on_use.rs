@@ -181,3 +181,50 @@ fn git_outside_a_repository_runs_and_asks_nothing() {
     }
     assert!(!harness.screen_to_string().contains("SECURITY WARNING"));
 }
+
+/// A browser on the folder's workspace server shares the window's trust: a
+/// person answering there (the server's `workspace.trust` sets the level on
+/// that same trust) answers here too, and the question here goes.
+#[test]
+fn an_answer_in_another_client_closes_the_question_here() {
+    let mut harness = undecided_repository();
+    assert!(!run_git(&harness));
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Wants to run: git"))
+        .unwrap();
+
+    harness
+        .editor()
+        .authority()
+        .workspace_trust
+        .set_level(TrustLevel::Trusted);
+    harness
+        .wait_until(|h| !h.screen_to_string().contains("SECURITY WARNING"))
+        .expect("answered elsewhere: not asked here");
+    assert!(run_git(&harness), "git runs once trusted");
+}
+
+/// "Not now" in another client (the server's `workspace.trust_later`) puts
+/// the question off here too; the folder stays undecided.
+#[test]
+fn putting_it_off_in_another_client_closes_the_question_here() {
+    let mut harness = undecided_repository();
+    assert!(!run_git(&harness));
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Wants to run: git"))
+        .unwrap();
+
+    harness.editor().authority().workspace_trust.not_now();
+    harness
+        .wait_until(|h| !h.screen_to_string().contains("SECURITY WARNING"))
+        .expect("put off elsewhere: not asked here");
+    assert!(!run_git(&harness));
+    for _ in 0..5 {
+        harness.render().unwrap();
+    }
+    assert!(
+        !harness.screen_to_string().contains("SECURITY WARNING"),
+        "not asked again this session"
+    );
+    assert!(!harness.editor().authority().workspace_trust.is_chosen());
+}

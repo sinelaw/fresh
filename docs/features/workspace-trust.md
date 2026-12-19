@@ -29,6 +29,8 @@ You can change the level any time:
 - Click the `{trust}` element in the status bar.
 - Run **Workspace Trust…** from the command palette (`Ctrl+P`) to reopen the dialog.
 
+In the browser (`fresh --web`), the same question comes up the same way, with the same three choices; **Trust Workspace** in the File menu trusts the folder. The decision belongs to the folder, not the window you answered in: answering in a browser closes the question in the terminal editor and in every other page on the folder, and putting it off there puts it off everywhere.
+
 The decision is remembered per folder across restarts. Changing the level resets only the active workspace, not the whole editor.
 
 ::: tip
