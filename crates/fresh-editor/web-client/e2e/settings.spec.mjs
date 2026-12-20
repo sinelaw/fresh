@@ -3,7 +3,7 @@
 // editor's settings are kept in its config file (shared with the terminal
 // editor and every browser) and what only this browser has comes back
 // after a reload.
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
@@ -140,8 +140,9 @@ test("the editor's settings are its config's, the rest this browser's", async ({
   menu = await ed.openMenu("View");
   await expect(ed.menuItem(menu, "Whitespace")).toHaveAttribute("aria-checked", "false");
   await page.keyboard.press("Escape");
-  // (The next tests start on Default again: the config is shared.)
-  await server().api("config.save", { path: "web.skin", value: "default" });
+  // (The next tests start on Default again: the config is shared. Written
+  // to the file, as the fixture's own client may be forgotten by now.)
+  writeFileSync(configFile(), JSON.stringify({ ...kept(), web: { skin: "default" } }));
   expect(ed.consoleErrors).toEqual([]);
 });
 
