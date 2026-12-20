@@ -37,6 +37,15 @@ test.describe("Export…", () => {
     await expect(size).toHaveValue(String(Math.min(48, was + 1)));
     await ed.press("ArrowDown");
     await expect(size).toHaveValue(String(was));
+    // Clicked and typed into, the value typed replaces it (a letter is not
+    // a number's), committed by Enter.
+    await dialog.locator(".float-title").click();
+    await size.click();
+    // (Once its value shows selected, as a person sees it before typing.)
+    await expect.poll(() => size.evaluate((el) => el.selectionEnd - el.selectionStart)).toBe(2);
+    await page.keyboard.type("2x0");
+    await ed.press("Enter");
+    await expect(size).toHaveValue("20");
     // The buttons stay in the dialog, under the form and the preview.
     await expect(dialog.locator("button.wbutton.primary")).toBeInViewport();
 

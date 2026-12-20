@@ -281,6 +281,9 @@ export class PluginPanel {
     this.numbers = new Map();
     /** this.drafts: Map<String, String> */
     this.drafts = new Map();
+    // The number cells just focused, whose value the next draw selects.
+    /** this.selecting: Set<String> */
+    this.selecting = new Set();
     // The widgets whose state the user or the plugin's mutations have set:
     // until then, the spec's selection, expansion and text are live.
     /** this.touched: Set<String> */
@@ -1014,6 +1017,14 @@ export class PluginPanel {
     b.attr("spellcheck", "false");
     b.prop("value", this.drafts.get(s.key) ?? String(Math.round(value * scale * 1e6) / 1e6));
     if (s.key !== "") this.focusable(b, c, s.key);
+    // Focused, its whole value is selected, as the editor's cell selects
+    // it: the first character typed replaces it (the field types it). What
+    // was typed before this draw could select it is the draft already.
+    if (this.selecting.delete(s.key) && !this.drafts.has(s.key)) b.prop("select", "true");
+    // (A click selects it too, as one on the editor's cell begins an edit.)
+    const select = () => { if (!this.drafts.has(s.key)) { this.selecting.add(s.key); this.redraw(); } };
+    b.on("focusin", (_e) => { select(); });
+    b.on("click", (_e) => { select(); });
     b.on("input", (e) => { this.drafts.set(s.key, e.value); });
     b.on("blur", (_e) => { if (this.drafts.delete(s.key)) this.redraw(); });
     if (s.percent) b.leaf("span", "unit", "wunit", "%");
@@ -1853,11 +1864,18 @@ export class PluginPanel {
   // is open: Enter commits it, Tab commits it and moves on, Esc gives it
   // up, the vertical keys are swallowed, the field's keys edit it.
   // Otherwise ↑/→ step it up and ↓/← down, and typing a number's character
-  // (a digit, a sign, a point) opens a draft that it replaces the value with;
-  // any other character is not the cell's.
+  // (a digit, a sign, a point) opens a draft, over the value selected when
+  // the cell was focused; any other character is not the cell's.
   /** method numberKey(k: String, ch: String, s: WSpec) => String */
   numberKey(k, ch, s) {
     if (s.kind !== "number") return "pass";
+    // Focused, and not drawn since to select its value: what is typed is
+    // the draft, which the next draw shows.
+    if (ch !== "" && NUMBER_CHAR.test(ch) && this.selecting.has(s.key)) {
+      this.drafts.set(s.key, (this.drafts.get(s.key) ?? "") + ch);
+      this.redraw();
+      return "took";
+    }
     if (this.drafts.has(s.key)) {
       if (k === "Enter") { this.commitNumber(s); return "took"; }
       if (k === "Tab" || k === "S-Tab") { this.commitNumber(s); return "pass"; }
@@ -1866,12 +1884,8 @@ export class PluginPanel {
       if (ch !== "") return NUMBER_CHAR.test(ch) ? "native" : "took";
       return FIELD_KEYS.has(k) ? "native" : "pass";
     }
-    if (ch !== "") {
-      if (!NUMBER_CHAR.test(ch)) return "pass";
-      this.drafts.set(s.key, ch);
-      this.redraw();
-      return "took";
-    }
+    // (The field types it over the value it selected when focused.)
+    if (ch !== "") return NUMBER_CHAR.test(ch) ? "native" : "pass";
     const step = k === "Up" || k === "Right" ? 1 : k === "Down" || k === "Left" ? -1 : 0;
     if (step !== 0) { this.setNumber(s, (this.numbers.get(s.key) ?? s.value) + step * s.step); return "took"; }
     if (k === "Enter") return "took";

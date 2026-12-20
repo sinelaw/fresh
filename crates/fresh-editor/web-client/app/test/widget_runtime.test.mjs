@@ -91,14 +91,16 @@ test("a number cell steps with the arrows; a draft typed is committed by Enter o
   assert.deepEqual(r.heard, [["size", "change", { value: 48 }]], "a step past the bound changes nothing");
   press(mem, "Left");
   assert.deepEqual(r.heard.slice(1), [["size", "change", { value: 47 }]]);
-  // A digit typed opens a draft that replaces the value (the field then
-  // types the rest itself); a letter is not the cell's.
+  // Focused, its value is selected, so a digit typed (the field's to
+  // type) replaces it; a letter is not the cell's.
+  assert.ok(mem.fire("wfield", "focusin", blankEvent()));
+  assert.equal(prop(field(), "select"), "true");
   let prevented = false;
   press(mem, "1", { preventDefault: () => { prevented = true; } });
-  assert.ok(prevented, "the first digit is the cell's");
-  assert.equal(prop(field(), "value"), "1");
-  prevented = false;
+  assert.equal(prevented, false, "the field types the digit");
+  type("1");
   press(mem, "x", { preventDefault: () => { prevented = true; } });
+  assert.ok(prevented, "a letter isn't typed into a draft");
   assert.equal(p.drafts.get("size"), "1");
   // A draft: the vertical keys are swallowed, Enter commits it, rounded.
   type("12.4");
