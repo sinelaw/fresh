@@ -24,21 +24,14 @@ pub fn declarations() -> String {
         decls: BTreeMap::new(),
     };
     super::msg::visit_replies(&mut found);
-    // `serde_json::Value`, which ts-rs leaves undeclared.
-    found.decls.insert(
-        "Json".into(),
-        (
-            vec!["A JSON value (`serde_json::Value`).".into()],
-            "/** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */".into(),
-        ),
-    );
     let mut out = String::from(
         "// The workspace server's replies, as the web client reads them: generated\n\
          // from `src/workspace_server/protocol/msg.rs` (ts-rs) by\n\
          //   cargo run -p fresh-editor --features ts --bin generate_wire_types \\\n\
          //     > crates/fresh-editor/web-client/types/wire.d.js\n\
          // Do not edit: change the Rust types and generate it again (CI checks it\n\
-         // is current).\n",
+         // is current). `Json` (`serde_json::Value`) is declared with the plugin\n\
+         // API's types, in plugins/lib/fresh.d.js.\n",
     );
     for (_, (docs, decl)) in found.decls {
         out.push('\n');
@@ -163,7 +156,9 @@ fn declaration(ts: &str) -> String {
         p.expect(">");
     }
     p.expect("=");
-    let ty = Ty::parse(&mut p);
+    // The client reads replies: a field that may be missing is one that
+    // may be `Undefined`.
+    let ty = Ty::parse(&mut p).optionals_as_undefined();
     p.eat(";");
     p.end();
     let head = if params.is_empty() {
@@ -199,7 +194,7 @@ fn declaration(ts: &str) -> String {
 
 /// A type as ts-rs writes it.
 #[derive(Debug, Clone, PartialEq)]
-enum Ty {
+pub(crate) enum Ty {
     /// `Number`, `String`, `Boolean`, `Null`, `Undefined`, `Json`.
     Prim(&'static str),
     /// A string literal (an enum's tag or unit variant).
@@ -212,33 +207,77 @@ enum Ty {
     /// A map from strings.
     Dict(Box<Ty>),
     Union(Vec<Ty>),
+    /// A function: its parameters (name, optional, type) and its result.
+    /// (None of the wire types is one; the plugin API's are.)
+    Func(Vec<(String, bool, Ty)>, Box<Ty>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Field {
-    name: String,
-    ty: Ty,
+pub(crate) struct Field {
+    pub(crate) name: String,
+    pub(crate) ty: Ty,
+    /// `name?: T`: it may be missing.
+    pub(crate) optional: bool,
 }
 
 impl Field {
-    fn write(&self) -> String {
+    pub(crate) fn write(&self) -> String {
         let name = if is_ident(&self.name) {
             self.name.clone()
         } else {
             format!("\"{}\"", self.name)
         };
-        format!("{name}: {}", self.ty.write())
+        let mark = if self.optional { "?" } else { "" };
+        format!("{name}{mark}: {}", self.ty.write())
     }
 }
 
-fn is_ident(s: &str) -> bool {
+pub(crate) fn is_ident(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 impl Ty {
     /// `A | B`, flattened, `Null` last.
-    fn union(members: Vec<Ty>) -> Ty {
+    /// Each optional field (`x?: T`) as a required one that may be
+    /// `Undefined` (`x: T | Undefined`), throughout.
+    pub(crate) fn optionals_as_undefined(self) -> Ty {
+        match self {
+            Ty::Object(fields) => Ty::Object(
+                fields
+                    .into_iter()
+                    .map(|f| {
+                        let ty = f.ty.optionals_as_undefined();
+                        Field {
+                            name: f.name,
+                            ty: if f.optional {
+                                Ty::union(vec![ty, Ty::Prim("Undefined")])
+                            } else {
+                                ty
+                            },
+                            optional: false,
+                        }
+                    })
+                    .collect(),
+            ),
+            Ty::Named(n, a) => {
+                Ty::Named(n, a.into_iter().map(Ty::optionals_as_undefined).collect())
+            }
+            Ty::Tuple(a) => Ty::Tuple(a.into_iter().map(Ty::optionals_as_undefined).collect()),
+            Ty::Union(a) => Ty::Union(a.into_iter().map(Ty::optionals_as_undefined).collect()),
+            Ty::Array(t) => Ty::Array(Box::new(t.optionals_as_undefined())),
+            Ty::Dict(t) => Ty::Dict(Box::new(t.optionals_as_undefined())),
+            Ty::Func(ps, r) => Ty::Func(
+                ps.into_iter()
+                    .map(|(n, o, t)| (n, o, t.optionals_as_undefined()))
+                    .collect(),
+                Box::new(r.optionals_as_undefined()),
+            ),
+            t @ (Ty::Prim(_) | Ty::Literal(_)) => t,
+        }
+    }
+
+    pub(crate) fn union(members: Vec<Ty>) -> Ty {
         let mut flat = Vec::new();
         for m in members {
             match m {
@@ -258,7 +297,7 @@ impl Ty {
         }
     }
 
-    fn parse(p: &mut Parser) -> Ty {
+    pub(crate) fn parse(p: &mut Parser) -> Ty {
         p.eat("|");
         let mut members = vec![Ty::parse_intersection(p)];
         while p.eat("|") {
@@ -298,6 +337,24 @@ impl Ty {
     }
 
     fn parse_primary(p: &mut Parser) -> Ty {
+        // A function type: `(a: T, b?: U) => R`.
+        let is_func = p.peek_is("(")
+            && (p.peek_at(1) == Some(")")
+                || p.peek_at(1).is_some_and(is_ident) && matches!(p.peek_at(2), Some(":" | "?")));
+        if is_func {
+            p.expect("(");
+            let mut params = Vec::new();
+            while !p.eat(")") {
+                let name = p.word();
+                let optional = p.eat("?");
+                p.expect(":");
+                params.push((name, optional, Ty::parse(p)));
+                p.eat(",");
+            }
+            p.expect("=");
+            p.expect(">");
+            return Ty::Func(params, Box::new(Ty::parse(p)));
+        }
         if p.eat("(") {
             let t = Ty::parse(p);
             p.expect(")");
@@ -323,7 +380,7 @@ impl Ty {
             "string" => Ty::Prim("String"),
             "boolean" => Ty::Prim("Boolean"),
             "null" => Ty::Prim("Null"),
-            "undefined" => Ty::Prim("Undefined"),
+            "undefined" | "void" => Ty::Prim("Undefined"),
             JSON_VALUE | "unknown" | "any" => Ty::Prim("Json"),
             "Array" => {
                 p.expect("<");
@@ -383,12 +440,7 @@ impl Ty {
             let optional = p.eat("?");
             p.expect(":");
             let ty = Ty::parse(p);
-            let ty = if optional {
-                Ty::union(vec![ty, Ty::Prim("Undefined")])
-            } else {
-                ty
-            };
-            fields.push(Field { name, ty });
+            fields.push(Field { name, ty, optional });
             if !p.eat(",") {
                 p.eat(";");
             }
@@ -397,7 +449,7 @@ impl Ty {
     }
 
     /// As inty reads it.
-    fn write(&self) -> String {
+    pub(crate) fn write(&self) -> String {
         match self {
             Ty::Prim(p) => p.to_string(),
             Ty::Literal(s) => format!("\"{s}\""),
@@ -407,7 +459,7 @@ impl Ty {
                 args.iter().map(Ty::write).collect::<Vec<_>>().join(", ")
             ),
             Ty::Array(t) => match **t {
-                Ty::Union(_) => format!("({})[]", t.write()),
+                Ty::Union(_) | Ty::Func(..) => format!("({})[]", t.write()),
                 _ => format!("{}[]", t.write()),
             },
             Ty::Tuple(items) => format!(
@@ -424,19 +476,45 @@ impl Ty {
                     .join(", ")
             ),
             Ty::Dict(t) => format!("Dict<{}>", t.write()),
-            Ty::Union(ms) => ms.iter().map(Ty::write).collect::<Vec<_>>().join(" | "),
+            Ty::Union(ms) => ms
+                .iter()
+                .map(|m| match m {
+                    Ty::Func(..) => format!("({})", m.write()),
+                    _ => m.write(),
+                })
+                .collect::<Vec<_>>()
+                .join(" | "),
+            Ty::Func(params, result) => format!(
+                "({}) => {}",
+                params
+                    .iter()
+                    .map(|(n, opt, t)| format!("{n}{}: {}", if *opt { "?" } else { "" }, t.write()))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                result.write()
+            ),
         }
     }
 }
 
 /// ts-rs's TypeScript as tokens, its comments dropped.
-struct Parser {
+pub(crate) struct Parser {
     tokens: Vec<String>,
     at: usize,
 }
 
 impl Parser {
-    fn new(ts: &str) -> Self {
+    /// Over tokens already split (a slice of another parser's).
+    pub(crate) fn from_tokens(tokens: Vec<String>) -> Self {
+        Parser { tokens, at: 0 }
+    }
+
+    /// The tokens, for splitting a file into its declarations.
+    pub(crate) fn into_tokens(self) -> Vec<String> {
+        self.tokens
+    }
+
+    pub(crate) fn new(ts: &str) -> Self {
         let mut tokens = Vec::new();
         let chars: Vec<char> = ts.chars().collect();
         let mut i = 0;
@@ -482,15 +560,15 @@ impl Parser {
         Parser { tokens, at: 0 }
     }
 
-    fn peek_at(&self, n: usize) -> Option<&str> {
+    pub(crate) fn peek_at(&self, n: usize) -> Option<&str> {
         self.tokens.get(self.at + n).map(String::as_str)
     }
 
-    fn peek_is(&self, tok: &str) -> bool {
+    pub(crate) fn peek_is(&self, tok: &str) -> bool {
         self.peek_at(0) == Some(tok)
     }
 
-    fn next(&mut self) -> String {
+    pub(crate) fn next(&mut self) -> String {
         let tok = self
             .tokens
             .get(self.at)
@@ -500,7 +578,7 @@ impl Parser {
         tok
     }
 
-    fn eat(&mut self, tok: &str) -> bool {
+    pub(crate) fn eat(&mut self, tok: &str) -> bool {
         let here = self.peek_is(tok);
         if here {
             self.at += 1;
@@ -508,7 +586,7 @@ impl Parser {
         here
     }
 
-    fn expect(&mut self, tok: &str) {
+    pub(crate) fn expect(&mut self, tok: &str) {
         let got = self.next();
         assert_eq!(got, tok, "in {:?}", self.tokens);
     }
@@ -517,13 +595,13 @@ impl Parser {
         self.expect(word);
     }
 
-    fn word(&mut self) -> String {
+    pub(crate) fn word(&mut self) -> String {
         let w = self.next();
         assert!(is_ident(&w), "a name, not `{w}`");
         w
     }
 
-    fn end(&self) {
+    pub(crate) fn end(&self) {
         assert_eq!(
             self.at,
             self.tokens.len(),

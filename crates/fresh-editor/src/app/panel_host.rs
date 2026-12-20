@@ -1190,6 +1190,25 @@ pub(crate) trait PanelHost {
             .focus_key(panel_key)
             .map(str::to_string)
             .unwrap_or_default();
+        // **The move starts where the panel's focus is now**, which the
+        // registry says. A plugin's `setFocusKey` writes the registry at
+        // once and the tree's focus follows on the next frame; a Tab sent
+        // before it would walk from where focus *was*, and in the scope
+        // that was (a `Component` it has just left), which held it there.
+        // The focus that follows is this move's, so its facts are dropped
+        // with the rest above.
+        if !from_key.is_empty() {
+            let at = self.panel_root(&ui, panel_key).and_then(|root| {
+                ui.find_by_key_in(
+                    root,
+                    &crate::view::shell::widgets::widget_focus_key(&from_key),
+                )
+            });
+            if let Some(el) = at.filter(|el| ui.focused() != Some(*el)) {
+                ui.request_focus(el, fresh_ui::SelectionOnFocus::None);
+                let _followed = ui.take_messages();
+            }
+        }
         let origin = lateral
             .then(|| self.tree_cursor_row(&ui, panel_key, &from_key))
             .flatten();

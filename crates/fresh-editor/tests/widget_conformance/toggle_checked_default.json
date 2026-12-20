@@ -1,0 +1,36 @@
+{
+  "name": "toggle_checked_default",
+  "about": "A toggle without `checked` is unchecked: activating it checks it.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "toggle",
+        "key": "t",
+        "label": "Wrap"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "t"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "t",
+      "toggle",
+      {
+        "checked": true
+      }
+    ]
+  ]
+}

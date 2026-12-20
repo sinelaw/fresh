@@ -77,7 +77,7 @@ export function fontsourceFamily(id: string): Promise<FontsourceAnswer> {
 
 async function lookUp(id: string): Promise<FontsourceAnswer> {
   if (typeof (editor as unknown as Record<string, unknown>).httpFetch !== "function") return { meta: null, why: "unknown" };
-  const token = await editor.scratchCreate(`font-${id}`);
+  const token = await editor.scratchCreateAsync(`font-${id}`);
   if (!token) return { meta: null, why: "unknown" };
   try {
     const dir = await editor.scratchPath(token);
@@ -88,14 +88,14 @@ async function lookUp(id: string): Promise<FontsourceAnswer> {
     if (failed !== null) return { meta: null, why: "unknown" };
     let json: unknown = null;
     try {
-      json = JSON.parse((await editor.readFile(metaPath)) ?? "");
+      json = JSON.parse((await editor.readFileAsync(metaPath)) ?? "");
     } catch (_e) {
       // Not JSON: no answer.
     }
     const meta = familyOf(json);
     return meta ? { meta } : { meta: null, why: "unknown" };
   } finally {
-    await editor.scratchDiscard(token);
+    await editor.scratchDiscardAsync(token);
   }
 }
 
@@ -121,7 +121,7 @@ function otherName(a: string, b: string): boolean {
 export async function downloadFont(
   font: WantedFont, progress: (done: number, total: number) => void,
 ): Promise<string | null> {
-  const token = await editor.scratchCreate(`font-${font.id}`);
+  const token = await editor.scratchCreateAsync(`font-${font.id}`);
   if (!token) return editor.t("export.fonts_no_folder");
   try {
     const dir = await editor.scratchPath(token);
@@ -132,7 +132,7 @@ export async function downloadFont(
     if (failed !== null) return failed;
     let answer: unknown = null;
     try {
-      answer = JSON.parse((await editor.readFile(metaPath)) ?? "");
+      answer = JSON.parse((await editor.readFileAsync(metaPath)) ?? "");
     } catch (_e) {
       // Not JSON: not an answer.
     }
@@ -165,6 +165,6 @@ export async function downloadFont(
     return (await editor.installScratch(token, "font", font.id, "")) ? null : editor.t("export.fonts_no_folder");
   } finally {
     // Spent once installed: then this removes nothing.
-    await editor.scratchDiscard(token);
+    await editor.scratchDiscardAsync(token);
   }
 }

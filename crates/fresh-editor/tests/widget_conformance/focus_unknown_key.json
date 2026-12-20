@@ -1,0 +1,45 @@
+{
+  "name": "focus_unknown_key",
+  "about": "Focusing a key no control has clamps focus as a disabled one does.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "a",
+        "label": "A"
+      },
+      {
+        "kind": "button",
+        "key": "c",
+        "label": "C"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "c"
+      }
+    },
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "nothing"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "a",
+      "activate",
+      {}
+    ]
+  ]
+}

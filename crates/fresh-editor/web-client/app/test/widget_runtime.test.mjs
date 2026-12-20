@@ -27,6 +27,8 @@ function rig(modes = new Map()) {
     typed: (e) => (e.key.length === 1 && !e.ctrlKey ? e.key : ""),
     editorKey: (k) => { editorKeys.push(k); },
     textWidth: (t) => t.length * 0.6,
+    picture: (h) => (h === 7 ? [{ url: "blob:seven", cols: 10, rows: 4, placed: false }] : []),
+    words: (k) => ({ "settings.dual_list_available": "Available", "settings.dual_list_included": "Included" })[k] ?? k,
   });
   return { runtime, heard, editorKeys };
 }
@@ -73,7 +75,7 @@ test("a spec is drawn as its controls, its focus on the first that takes it", ()
 
 test("a kind this client does not draw is refused, with what it was", () => {
   const r = rig();
-  assert.throws(() => r.runtime.spec({ kind: "dualList" }), /"dualList" widget is not drawn/);
+  assert.throws(() => r.runtime.spec({ kind: "windowEmbed" }), /"windowEmbed" widget is not drawn/);
   assert.throws(() => r.runtime.spec({ kind: "button", label: 3 }), /label is not a string/);
 });
 
@@ -361,4 +363,152 @@ test("a press that opens a popup leaves the page's focus to it; any other press 
   down("press that opened the menu");
   assert.deepEqual(prevented, ["press that opened the menu"]);
   assert.deepEqual(r.runtime.keyboardOwner(), [menu]);
+});
+
+// A number, as Export's font size: between a − and a +, stepped by them
+// and the arrows, edited in place in the browser's own field.
+const sizeForm = {
+  kind: "col",
+  children: [
+    { kind: "number", key: "size", value: 47, min: 6, max: 48, step: 1, integer: true, label: "Size" },
+    { kind: "button", key: "ok", label: "OK" },
+  ],
+};
+
+test("a number is drawn as its value between steppers, both on within its bounds", () => {
+  const { mem } = pane(rig(), sizeForm);
+  const field = live(mem, "wnumber")[0];
+  assert.equal(field.cls, "wnumber focused");
+  assert.deepEqual(live(mem, "wstep").map((n) => n.text), ["−", "+"]);
+  assert.equal(prop(live(mem, "wfield")[0], "value"), "47");
+  assert.equal(prop(live(mem, "wfield")[0], "readOnly"), "true");
+  assert.deepEqual(live(mem, "wstep").map((n) => prop(n, "disabled")), ["false", "false"]);
+});
+
+test("the arrows and the steppers step a number, each move heard, none past its bound", () => {
+  const r = rig();
+  const { mem } = pane(r, sizeForm);
+  press(mem, "Up");
+  press(mem, "Up");
+  assert.equal(prop(live(mem, "wfield")[0], "value"), "48");
+  assert.equal(prop(live(mem, "wstep")[1], "disabled"), "true");
+  assert.ok(mem.fire("wstep", "click", blankEvent()));
+  assert.deepEqual(r.heard, [["size", "change", { value: 48 }], ["size", "change", { value: 47 }]]);
+});
+
+test("a click on a number opens an edit, selected; what the user types is committed by Enter", () => {
+  const r = rig();
+  const { mem } = pane(r, sizeForm);
+  assert.ok(mem.fire("wfield", "click", blankEvent()));
+  const f = live(mem, "wfield")[0];
+  assert.equal(prop(f, "readOnly"), "false");
+  assert.equal(prop(f, "select"), "true");
+  assert.equal(live(mem, "wnumber")[0].cls, "wnumber focused editing");
+  assert.ok(mem.fire("wfield", "input", { ...blankEvent(), value: "12", caret: 2 }));
+  press(mem, "Enter");
+  assert.deepEqual(r.heard, [["size", "change", { value: 12 }]]);
+  assert.equal(prop(live(mem, "wfield")[0], "value"), "12");
+  assert.equal(prop(live(mem, "wfield")[0], "readOnly"), "true");
+});
+
+test("a digit typed at a number opens an edit on it; Esc abandons it; a letter is not typed", () => {
+  const r = rig();
+  const { mem } = pane(r, sizeForm);
+  press(mem, "3");
+  assert.equal(prop(live(mem, "wfield")[0], "value"), "3");
+  press(mem, "x");
+  press(mem, "Esc");
+  assert.equal(prop(live(mem, "wfield")[0], "value"), "47");
+  assert.deepEqual(r.heard, []);
+});
+
+// A dual list: what is left to choose beside what is chosen, the buttons
+// between them, a press on a row its cursor, a double press moving it.
+const fields = {
+  kind: "col",
+  children: [
+    { kind: "dualList", key: "d", label: "Status bar", hint: "↑↓ move", options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }, { value: "c", label: "Gamma" }], included: ["b"] },
+    { kind: "button", key: "ok", label: "OK" },
+  ],
+};
+
+test("a dual list is drawn as its two columns, headed in the editor's words, the chosen in order", () => {
+  const { mem } = pane(rig(), fields);
+  assert.deepEqual(live(mem, "wdual-head").map((n) => n.text), ["Available", "Included"]);
+  assert.deepEqual(live(mem, "wdual-row").map((n) => n.text), ["Alpha", "Gamma", "Beta"]);
+  assert.equal(live(mem, "wdual-label")[0].text, "Status bar");
+  assert.equal(live(mem, "wdual-hint")[0].text, "↑↓ move");
+  assert.deepEqual(live(mem, "wdual-col").map((n) => n.cls), ["wdual-col active", "wdual-col included"]);
+});
+
+test("a dual list's buttons and a double press move items across and reorder them, each change heard", () => {
+  const r = rig();
+  const { mem } = pane(r, fields);
+  const button = (name) => (n) => n.cls === "wdual-move" && n.attrs.some((a) => a.key === "aria-label" && a.value === name);
+  assert.ok(mem.fireWhere(button("Add"), "click", blankEvent()));
+  assert.ok(mem.fireWhere(button("Move up"), "click", blankEvent()));
+  assert.ok(mem.fireWhere((n) => n.cls.startsWith("wdual-row") && n.text === "Gamma", "dblclick", blankEvent()));
+  assert.deepEqual(r.heard, [
+    ["d", "change", { included: ["b", "a"] }],
+    ["d", "change", { included: ["a", "b"] }],
+    ["d", "change", { included: ["a", "b", "c"] }],
+  ]);
+});
+
+test("a picture is drawn by its handle; with none, the rows it holds are blank", () => {
+  const { mem } = pane(rig(), { kind: "col", children: [{ kind: "image", key: "i", handle: 7, rows: 4, focusable: true }, { kind: "image", handle: 0, rows: 3 }] });
+  const [shown, blank] = live(mem, "wimage");
+  assert.deepEqual(shown.children.map((h) => mem.nodes()[h]).filter((n) => n.type === "img").map((n) => n.attrs.find((a) => a.key === "src")?.value), ["blob:seven"]);
+  assert.equal(blank.cls, "wimage blank");
+  assert.equal(blank.styles.find((x) => x.key === "height")?.value, "calc(3 * var(--w-lh))");
+});
+
+test("at a bound the stepper that would move nothing is off; one past it still steps back in", () => {
+  const r = rig();
+  const { mem } = pane(r, { kind: "col", children: [{ kind: "number", key: "n", value: 500, max: 100 }] });
+  assert.deepEqual(live(mem, "wstep").map((n) => prop(n, "disabled")), ["false", "false"]);
+  press(mem, "Up");
+  assert.deepEqual(r.heard, [["n", "change", { value: 100 }]]);
+  assert.deepEqual(live(mem, "wstep").map((n) => prop(n, "disabled")), ["false", "true"]);
+});
+
+test("a number with no key takes no focus and holds no value to step", () => {
+  const { mem } = pane(rig(), { kind: "col", children: [{ kind: "text", key: "name", value: "" }, { kind: "number", value: 3 }] });
+  const field = live(mem, "wfield").at(1);
+  assert.equal(prop(field, "select"), undefined);
+  assert.deepEqual(live(mem, "wstep").map((n) => prop(n, "disabled")), ["true", "true"]);
+});
+
+test("what is pasted into a number's edit keeps only a number's characters", () => {
+  const r = rig();
+  const { mem } = pane(r, sizeForm);
+  press(mem, "Enter");
+  assert.ok(mem.fire("wfield", "input", { ...blankEvent(), value: "$1,5", caret: 4 }));
+  assert.equal(prop(live(mem, "wfield")[0], "value"), "15");
+  press(mem, "Enter");
+  assert.deepEqual(r.heard, [["size", "change", { value: 15 }]]);
+});
+
+test("a dual list's Add and Remove act on their own column, whichever the keys drive", () => {
+  const r = rig();
+  const { mem } = pane(r, fields);
+  const button = (name) => (n) => n.cls === "wdual-move" && n.attrs.some((a) => a.key === "aria-label" && a.value === name);
+  assert.ok(mem.fireWhere(button("Add"), "click", blankEvent()));
+  assert.ok(mem.fireWhere(button("Add"), "click", blankEvent()));
+  assert.ok(mem.fireWhere(button("Remove"), "click", blankEvent()));
+  assert.ok(mem.fireWhere(button("Remove"), "click", blankEvent()));
+  assert.deepEqual(r.heard.map((h) => h[2]), [{ included: ["b", "a"] }, { included: ["b", "a", "c"] }, { included: ["b", "a"] }, { included: ["b"] }]);
+});
+
+test("a dual list's cursor is drawn where a key would act, held to its column", () => {
+  const r = rig();
+  const { p, mem } = pane(r, { ...fields, children: [{ ...fields.children[0], included: ["a", "b", "c"] }, fields.children[1]] });
+  press(mem, "Right");
+  press(mem, "Down");
+  press(mem, "Down");
+  r.runtime.mutate(p, { kind: "setDualIncluded", widgetKey: "d", included: ["a"] });
+  const marked = live(mem, "wdual-row").filter((n) => n.cls.includes("cursor")).map((n) => n.text);
+  assert.ok(marked.includes("Alpha"), JSON.stringify(marked));
+  press(mem, "Space");
+  assert.deepEqual(r.heard.at(-1), ["d", "change", { included: [] }]);
 });

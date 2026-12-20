@@ -1,0 +1,28 @@
+{
+  "name": "spec_requires_toggle_label",
+  "about": "A toggle without its label is refused at mount, by both clients.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "toggle",
+        "key": "t",
+        "checked": false
+      }
+    ]
+  },
+  "steps": [
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "",
+      "refused",
+      {}
+    ]
+  ]
+}

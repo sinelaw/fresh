@@ -154,7 +154,7 @@ export const AGENT_REPORT_MS = 1500;
 
 /** The Claude CLI's config directory: `$CLAUDE_CONFIG_DIR`, or `~/.claude`. */
 async function claudeConfigDir(): Promise<string> {
-  return (await editor.getEnv("CLAUDE_CONFIG_DIR")) || editor.pathJoin(editor.getHomeDir(), ".claude");
+  return (await editor.getEnvAsync("CLAUDE_CONFIG_DIR")) || editor.pathJoin(editor.getHomeDir(), ".claude");
 }
 
 /** Read the registry and set each local workspace's `reported` from the live
@@ -166,7 +166,7 @@ export async function refreshAgentReports(ac: Activity): Promise<void> {
   ac.reportInFlight = true;
   try {
     // A pid is checked with `ps`, which Windows lacks.
-    if ((await editor.getEnv("OS")) === "Windows_NT") return;
+    if ((await editor.getEnvAsync("OS")) === "Windows_NT") return;
     await readAgentReports(ac);
   } finally {
     ac.reportInFlight = false;
@@ -179,9 +179,9 @@ async function readAgentReports(ac: Activity): Promise<void> {
   const dir = editor.pathJoin(await claudeConfigDir(), "sessions");
   const records: string[] = [];
   try {
-    for (const entry of await editor.readDir(editor.localPath(dir))) {
+    for (const entry of await editor.readDirAsync(editor.localPath(dir))) {
       if (!entry.is_file || !/^\d+\.json$/.test(entry.name)) continue;
-      const text = await editor.readFile(editor.localPath(editor.pathJoin(dir, entry.name)));
+      const text = await editor.readFileAsync(editor.localPath(editor.pathJoin(dir, entry.name)));
       if (text) records.push(text);
     }
   } catch {

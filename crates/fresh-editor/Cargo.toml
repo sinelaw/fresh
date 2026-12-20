@@ -33,6 +33,13 @@ name = "generate_wire_types"
 path = "src/bin/generate_wire_types.rs"
 required-features = ["ts"]
 
+# The plugin API as inty declarations (`plugins/lib/fresh.d.js`), from
+# `plugins/lib/fresh.d.ts`: `services::plugins::inty_header`.
+[[bin]]
+name = "generate_plugin_api_inty"
+path = "src/bin/generate_plugin_api_inty.rs"
+required-features = ["ts"]
+
 [[bin]]
 name = "event_debug"
 path = "src/bin/event_debug.rs"

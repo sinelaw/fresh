@@ -1,0 +1,68 @@
+{
+  "name": "number_edit_commit",
+  "about": "Enter opens an edit on the value, all of it selected: typing replaces it, and Enter commits it as one `change`.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "number",
+        "key": "n",
+        "label": "Size",
+        "value": 5
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "n"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "12"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Up"
+      }
+    }
+  ],
+  "events": [
+    [
+      "n",
+      "change",
+      {
+        "value": 12
+      }
+    ],
+    [
+      "n",
+      "change",
+      {
+        "value": 13
+      }
+    ]
+  ]
+}

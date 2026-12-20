@@ -1,0 +1,45 @@
+{
+  "name": "text_backspace",
+  "about": "End (with the caret already there: no event) then Backspace deletes the character before the caret.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "text",
+        "key": "name",
+        "value": "ab",
+        "label": "Name"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "name"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "End"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Backspace"
+      }
+    }
+  ],
+  "events": [
+    [
+      "name",
+      "change",
+      {
+        "value": "a",
+        "cursorByte": 1
+      }
+    ]
+  ]
+}

@@ -1,0 +1,117 @@
+{
+  "name": "component_tab_trap",
+  "about": "Tab and Shift+Tab cycle inside a component the focus is in, not round the whole panel.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "a",
+        "label": "A"
+      },
+      {
+        "kind": "component",
+        "key": "c",
+        "child": {
+          "kind": "row",
+          "children": [
+            {
+              "kind": "button",
+              "key": "x",
+              "label": "X"
+            },
+            {
+              "kind": "button",
+              "key": "y",
+              "label": "Y"
+            }
+          ]
+        }
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "x"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "S-Tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "y",
+      "focus",
+      {
+        "previous": "x"
+      }
+    ],
+    [
+      "y",
+      "activate",
+      {}
+    ],
+    [
+      "x",
+      "focus",
+      {
+        "previous": "y"
+      }
+    ],
+    [
+      "x",
+      "activate",
+      {}
+    ],
+    [
+      "y",
+      "focus",
+      {
+        "previous": "x"
+      }
+    ],
+    [
+      "y",
+      "activate",
+      {}
+    ]
+  ]
+}

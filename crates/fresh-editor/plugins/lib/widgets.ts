@@ -385,7 +385,7 @@ export function dropdown(
  * `label: (•) A   ( ) B   ( ) C` — every option visible, the selected
  * one filled. Use it for a short, fixed choice a form asks about (a
  * backend, a scope); a longer set is a `dropdown`. Left/Right cycle the
- * selection, Home/End jump it, a click on an option selects it; Up/Down
+ * selection (wrapping at the ends), Home/End jump it, a click on an option selects it; Up/Down
  * walk the form like Tab. The selected index is host-owned instance
  * state after first render (the spec `selectedIndex` is a seed); each
  * change fires `widget_event { event_type: "change", payload: { index,
@@ -1521,8 +1521,10 @@ export class WidgetPanel {
   }
 
   /** Set the panel's focused widget by key. Passing a key that isn't
-   * a current tabbable is harmless — the next render clamps focus to
-   * the first tabbable. */
+   * a current tabbable (a disabled control, or none) is harmless —
+   * focus is clamped to the first tabbable (to none, on a panel that
+   * doesn't focus its first control on mount), whatever had it before.
+   * No `focus` event is sent: the plugin asked for the move. */
   setFocusKey(widgetKey: string): boolean {
     return this.mutate({ kind: "setFocusKey", widgetKey });
   }
@@ -1758,8 +1760,10 @@ export class FloatingWidgetPanel {
   }
 
   /** Set the panel's focused widget by key. Passing a key that isn't
-   * a current tabbable is harmless — the next render clamps focus to
-   * the first tabbable. */
+   * a current tabbable (a disabled control, or none) is harmless —
+   * focus is clamped to the first tabbable (to none, on a panel that
+   * doesn't focus its first control on mount), whatever had it before.
+   * No `focus` event is sent: the plugin asked for the move. */
   setFocusKey(widgetKey: string): boolean {
     return this.mutate({ kind: "setFocusKey", widgetKey });
   }
@@ -1821,6 +1825,9 @@ export function textInputChar(text: string): WidgetAction {
  * bindings, so a binding never needs to forward a control's own key
  * (Tab, Enter, the arrows, editing keys) back to it — leave those
  * unbound. This is for a key the plugin synthesises for its own reasons.
+ *
+ * `name` is either form: `"Shift+Tab"`, `"Ctrl+z"`, `"Alt+x"`, or the
+ * editor's `"S-Tab"`, `"C-z"`, `"M-x"`; both clients read both.
  *
  * See `WidgetAction::Key` (Rust) for the full dispatch table. */
 export function key(name: string): WidgetAction {

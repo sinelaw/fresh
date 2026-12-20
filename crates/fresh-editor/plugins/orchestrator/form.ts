@@ -865,7 +865,7 @@ export async function computePathCompletions(wf: WorkspaceForm, typed: string): 
   // accepting one leaves `~/src/…` in the field rather than rewriting it to an
   // absolute path the user did not type. Everything that turns the field into
   // a real path expands it the same way.
-  const entries = await editor.readDir(editor.localPath(expandHome(parent)));
+  const entries = await editor.readDirAsync(editor.localPath(expandHome(parent)));
   const matches = entries
     .filter((e) => !basename || e.name.startsWith(basename))
     .filter((e) => !e.name.startsWith(".") || basename.startsWith("."));

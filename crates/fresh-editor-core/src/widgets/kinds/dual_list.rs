@@ -149,6 +149,8 @@ fn pointer_focus_cell(
         options,
         excluded,
         included: spec_included,
+        available_cursor: spec_avail,
+        included_cursor: spec_incl,
         ..
     } = spec
     else {
@@ -165,7 +167,12 @@ fn pointer_focus_cell(
             *available_cursor as usize,
             *included_cursor as usize,
         ),
-        _ => (spec_included.clone(), 0, 0),
+        // The spec's seed, as `resolve` draws it.
+        _ => (
+            spec_included.clone(),
+            *spec_avail as usize,
+            *spec_incl as usize,
+        ),
     };
     included = dual_sanitize_included(options, &included);
     let available = dual_available_values(options, &included, excluded);
@@ -216,6 +223,9 @@ pub fn apply_op(
         options,
         excluded,
         included: spec_included,
+        active_included: spec_active,
+        available_cursor: spec_avail,
+        included_cursor: spec_incl,
         ..
     } = spec
     else {
@@ -234,7 +244,17 @@ pub fn apply_op(
                 *available_cursor as usize,
                 *included_cursor as usize,
             ),
-            _ => (spec_included.clone(), false, 0usize, 0usize),
+            // **The spec's seed, as `resolve` draws it.** Seeding the keys
+            // from `false, 0, 0` instead drew the cursor where the spec
+            // said and acted somewhere else: the first key on a fresh
+            // control moved an item the user was not looking at
+            // (`dual_list_seed` in the widget conformance suite).
+            _ => (
+                spec_included.clone(),
+                *spec_active,
+                *spec_avail as usize,
+                *spec_incl as usize,
+            ),
         };
     included = dual_sanitize_included(options, &included);
     let mut available = dual_available_values(options, &included, excluded);
@@ -660,7 +680,16 @@ pub fn set_included_state(
             included_cursor,
             ..
         }) => (*active_included, *available_cursor, *included_cursor),
-        _ => (false, 0, 0),
+        // No state yet: the spec's seed, as `apply_op` takes it.
+        _ => match spec {
+            WidgetSpec::DualList {
+                active_included,
+                available_cursor,
+                included_cursor,
+                ..
+            } => (*active_included, *available_cursor, *included_cursor),
+            _ => (false, 0, 0),
+        },
     };
     crate::widgets::WidgetInstanceState::DualList {
         included: sanitized,
@@ -693,6 +722,33 @@ mod tests {
             available_cursor: 0,
             included_cursor: 0,
         }
+    }
+
+    /// The keys start where the control is drawn: on a fresh control, the
+    /// spec's seed (its active column and cursors), not `false, 0, 0`.
+    #[test]
+    fn the_first_key_acts_where_the_spec_seeds_the_cursor() {
+        let spec = WidgetSpec::DualList {
+            options: opts(&["a", "b", "c", "d"]),
+            included: vec!["a".into(), "b".into()],
+            excluded: vec![],
+            label: String::new(),
+            focused: true,
+            active_included: true,
+            available_cursor: 0,
+            included_cursor: 1,
+            hint: String::new(),
+            visible_rows: 6,
+            key: Some("d".into()),
+        };
+        let mut panel = crate::widgets::WidgetPanelState::surface(spec.clone());
+        let mut fx = super::super::KeyFx::default();
+        apply_op(&spec, "d", &mut panel, DualOp::MoveAcross, &mut fx);
+        assert_eq!(
+            fx.events,
+            vec![("change".to_string(), json!({ "included": ["a"] }))],
+            "Space removed Included's second item, where the cursor is drawn"
+        );
     }
 
     /// Stored state outranks the seed, but is never trusted about *this*

@@ -1,0 +1,46 @@
+{
+  "name": "list_item_keys_required",
+  "about": "A list's items each need a key: a list with items and no `itemKeys` is refused (an empty list may leave them out).",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "list",
+        "key": "l",
+        "items": [
+          {
+            "text": "one",
+            "properties": {}
+          },
+          {
+            "text": "two",
+            "properties": {}
+          }
+        ],
+        "selectedIndex": 0,
+        "focusable": true
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "l"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Down"
+      }
+    }
+  ],
+  "events": [
+    [
+      "",
+      "refused",
+      {}
+    ]
+  ]
+}

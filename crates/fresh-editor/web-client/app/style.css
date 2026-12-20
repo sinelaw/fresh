@@ -472,6 +472,53 @@ body {
 .wfield { flex: 1; min-width: 0; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 3px; padding: 0 1ch; font: inherit; line-height: var(--w-lh); outline: none; resize: none; }
 .wfield:focus { border-color: var(--accent); }
 .wfield[readonly] { color: var(--muted); }
+/* A number: its value between a − and a + that step it, one control; not
+   being edited, its field shows the value (read-only, but not muted). */
+.wnumber { display: inline-flex; align-items: center; gap: var(--wgap); min-width: 0; }
+/* A dual list: what is left beside what is chosen, the moves between. */
+.wdual { display: flex; flex-direction: column; gap: 4px; outline: none; min-width: 0; }
+.wdual-label { color: var(--muted); }
+.wdual-cols { display: flex; align-items: stretch; gap: var(--wgap); min-width: 0; }
+.wdual-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 3px; background: var(--control-bg); }
+.wdual.focused .wdual-col.active { border-color: var(--accent); }
+.wdual-head { padding: 0 1ch; color: var(--muted); border-bottom: 1px solid var(--border); }
+.wdual-col.included .wdual-head { color: var(--control-fg); font-weight: 600; }
+.wdual-rows { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+.wdual-row { padding: 0 1ch; line-height: var(--w-lh); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; }
+.wdual-row:hover { background: var(--hover-bg); }
+.wdual-row.cursor { background: var(--sel-inactive-bg); }
+.wdual.focused .wdual-col.active .wdual-row.cursor { background: var(--sel-bg); color: var(--sel-fg); }
+.wdual-moves { display: flex; flex-direction: column; justify-content: center; gap: 4px; }
+.wdual-move { min-width: 3ch; height: var(--w-ctl-h); background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); border-radius: 3px; font: inherit; cursor: pointer; }
+.wdual-move:hover { border-color: var(--accent); }
+.wdual-hint { color: var(--muted); font-size: .9em; }
+/* A picture a program drew, at its own size, no wider than its column. */
+.wimage { outline: none; min-width: 0; }
+.wimage img { display: block; max-width: 100%; height: auto; }
+.wimage.focused { outline: 1px solid var(--accent); outline-offset: 1px; }
+.wimage.blank { flex: 0 1 auto; min-height: 0; }
+/* A dialog that fills its height ("fill"): its form and what is beside it
+   share the room the buttons leave, each scrolling on its own, so the
+   buttons stay in view. (The plugin sizes it in the editor's cells; the
+   page's rows are its own, so it is the page that fits it.) */
+.float-box.fill .float-body > .wpanel > .wcol { flex: 1 1 auto; }
+.float-box.fill .wpanel > .wcol > .wrow:has(> .wscroll) { flex: 1 1 auto; min-height: 0; align-items: stretch; }
+.float-box.fill .wrow:has(> .wscroll) > .wcol { flex: 1 1 0; min-height: 0; overflow: hidden; }
+.float-box.fill .wrow:has(> .wscroll) > .wcol.wscroll { overflow-y: auto; }
+/* A popup is a layer over the panel, as an overlay; a component only holds. */
+.wpopup { position: absolute; z-index: 3; background: var(--popup-bg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); }
+.wpopup.screen { position: fixed; }
+.wcomponent { display: contents; }
+.wspin { display: inline-flex; align-items: stretch; }
+.wnumber .wfield { flex: 0 0 auto; width: 8ch; text-align: end; border-radius: 0; margin-inline: -1px; position: relative; }
+.wnumber .wfield:focus { z-index: 1; }
+.wnumber .wfield[readonly] { color: var(--control-fg); cursor: default; }
+.wnumber.editing .wfield { cursor: text; }
+.wstep { box-sizing: border-box; height: var(--w-ctl-h); min-width: 3ch; padding: 0 .5ch; background: var(--control-bg); color: var(--control-fg); border: 1px solid var(--border); font: inherit; cursor: pointer; }
+.wspin > .wstep:first-child { border-radius: 3px 0 0 3px; }
+.wspin > .wstep:last-child { border-radius: 0 3px 3px 0; }
+.wstep:disabled { color: var(--muted); cursor: default; }
+.wstep:not(:disabled):hover { border-color: var(--accent); }
 /* A markdown text (code-tour's step): the page's prose, in its UI font,
    scrolling in the lines the plugin gives it. Markdown (`.md`, drawn by
    prose.js) is set the same wherever it is: here and in the popup. */

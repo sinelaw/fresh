@@ -245,6 +245,11 @@ fn get_type_decl(type_name: &str) -> Option<String> {
         "WidgetAction" => Some(decl_with_docs::<fresh_core::api::WidgetAction>(&cfg)),
         "WidgetMutation" => Some(decl_with_docs::<fresh_core::api::WidgetMutation>(&cfg)),
         "TreeNode" => Some(decl_with_docs::<fresh_core::api::TreeNode>(&cfg)),
+        "TableCell" => Some(decl_with_docs::<fresh_core::api::TableCell>(&cfg)),
+        "TabEntry" => Some(decl_with_docs::<fresh_core::api::TabEntry>(&cfg)),
+        "CompletionItem" => Some(decl_with_docs::<fresh_core::api::CompletionItem>(&cfg)),
+        "DualListOption" => Some(decl_with_docs::<fresh_core::api::DualListOption>(&cfg)),
+        "TableColumn" => Some(decl_with_docs::<fresh_core::api::TableColumn>(&cfg)),
         "BoardCard" => Some(decl_with_docs::<fresh_core::api::BoardCard>(&cfg)),
         "BoardColumn" => Some(decl_with_docs::<fresh_core::api::BoardColumn>(&cfg)),
         "TextWindowAnchor" => Some(decl_with_docs::<fresh_core::api::TextWindowAnchor>(&cfg)),
@@ -533,6 +538,11 @@ const DEPENDENCY_TYPES: &[&str] = &[
     "Elide",              // Used by WidgetSpec::Label.elide
     "LabelRole",          // Used by WidgetSpec::Label.role
     "TreeNode",           // Used by WidgetSpec::Tree.nodes
+    "TableCell",          // Used by TreeNode.cells
+    "TabEntry",           // Used by WidgetSpec::Tabs.tabs
+    "CompletionItem",     // Used by WidgetSpec::Text.completions, WidgetMutation
+    "DualListOption",     // Used by WidgetSpec::DualList
+    "TableColumn",        // Used by WidgetSpec::Table
     "BoardColumn",        // Used by WidgetSpec::Board.columns
     "BoardCard",          // Used by BoardColumn.cards
     "TextWindowAnchor",   // Used by TreeNode::windowAnchor
@@ -647,6 +657,18 @@ const TRAILER_SECTIONS: &[(&str, &str)] = &[
     ("defineConfigEnum", "Config"),
     ("getPluginConfig", "Config"),
     ("createBufferGroup", "Buffer Groups"),
+    ("readFileAsync", "Files"),
+    ("readFileBase64Async", "Files"),
+    ("fileExistsAsync", "Files"),
+    ("fileStatAsync", "Files"),
+    ("readDirAsync", "Files"),
+    ("writeFileAsync", "Files"),
+    ("replaceFileAsync", "Files"),
+    ("replaceFileBase64Async", "Files"),
+    ("createDirAsync", "Files"),
+    ("getEnvAsync", "Environment"),
+    ("scratchCreateAsync", "Plugin Storage"),
+    ("scratchDiscardAsync", "Plugin Storage"),
 ];
 
 /// Generate and write the complete fresh.d.ts file, and the API
@@ -1332,6 +1354,58 @@ interface EditorAPI {
     layout: unknown,
     options?: { inTabOf?: number },
   ): Promise<BufferGroupResult>;
+}
+/**
+ * The async forms of the file calls. They answer what the sync call
+ * answers, as a promise (a failure: rejected). The web client can only
+ * answer later, as its files are the workspace server's, so these read the
+ * same in both clients; the sync forms are deprecated. (Declared here: the
+ * runtime makes them from the sync calls, `ASYNC_FILE_CALLS` in
+ * quickjs_backend.rs.)
+ */
+interface EditorAPI {
+  /** `readFile`, answered as a promise: the form to call, as the web client
+   * answers it so too (its files are the workspace server's). */
+  readFileAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<string | null>;
+  /** `readFileBase64`, answered as a promise: the form to call, as the web client
+   * answers it so too (its files are the workspace server's). */
+  readFileBase64Async(path: string | LocalPath | WindowPath | AuthorityPath): Promise<string | null>;
+  /** `fileExists`, answered as a promise: the form to call, as the web client
+   * answers it so too (its files are the workspace server's). */
+  fileExistsAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<boolean>;
+  /** `fileStat`, answered as a promise: the form to call, as the web client
+   * answers it so too (its files are the workspace server's). Its answer:
+   * `null` when there is no such path. */
+  fileStatAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<{
+    isFile: boolean;
+    isDir: boolean;
+    size: number;
+    readonly: boolean;
+  } | null>;
+  /** `readDir`, answered as a promise: the form to call, as the web client
+   * answers it so too (its files are the workspace server's). */
+  readDirAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<DirEntry[]>;
+  /** `writeFile`, answered as a promise: the form to call, as the web client
+   * answers it so too (its files are the workspace server's). */
+  writeFileAsync(path: string | LocalPath | WindowPath | AuthorityPath, content: string): Promise<boolean>;
+  /** `replaceFile`, answered as a promise: the form to call, as the web client
+   * answers it so too (its files are the workspace server's). */
+  replaceFileAsync(path: string | LocalPath | WindowPath | AuthorityPath, content: string): Promise<boolean>;
+  /** `replaceFileBase64`, answered as a promise: the form to call, as the web client
+   * answers it so too (its files are the workspace server's). */
+  replaceFileBase64Async(path: string | LocalPath | WindowPath | AuthorityPath, base64: string): Promise<boolean>;
+  /** `createDir`, answered as a promise: the form to call, as the web client
+   * answers it so too (its files are the workspace server's). */
+  createDirAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<boolean>;
+  /** `getEnv`, answered as a promise: the form to call, as the web client
+   * answers it so too (its environment is the workspace server's, where its programs run). */
+  getEnvAsync(name: string): Promise<string | null>;
+  /** `scratchCreate`, answered as a promise: the form to call, as the web client
+   * answers it so too (its staging folders are the workspace server's). */
+  scratchCreateAsync(label: string): Promise<string | null>;
+  /** `scratchDiscard`, answered as a promise: the form to call, as the web client
+   * answers it so too (its staging folders are the workspace server's). */
+  scratchDiscardAsync(token: string): Promise<boolean>;
 }
 "#;
 
@@ -2182,5 +2256,27 @@ mod tests {
             "Missing methods in EditorAPI interface: {:?}",
             missing
         );
+    }
+
+    /// Every call the runtime gives an `…Async` form is declared, and has
+    /// an API reference section (one list, three places).
+    #[test]
+    fn every_async_file_call_is_declared() {
+        use crate::backend::quickjs_backend::ASYNC_FILE_CALLS;
+        let dts = std::fs::read_to_string(
+            workspace_root().join("crates/fresh-editor/plugins/lib/fresh.d.ts"),
+        )
+        .expect("read fresh.d.ts");
+        for name in ASYNC_FILE_CALLS {
+            let async_name = format!("{name}Async");
+            assert!(
+                dts.contains(&format!("\t{async_name}(")),
+                "{async_name} is not declared"
+            );
+            assert!(
+                TRAILER_SECTIONS.iter().any(|(n, _)| *n == async_name),
+                "{async_name} has no section"
+            );
+        }
     }
 }

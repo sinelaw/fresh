@@ -260,8 +260,15 @@ pub fn canonical_name(code: KeyCode) -> Option<&'static str> {
         .and_then(|k| k.names.first().copied())
 }
 
-/// Longest first, so `Super-` is not read as `S-`.
+/// Longest first, so `Super-` is not read as `S-`. `Shift+`, `Ctrl+` and
+/// `Alt+` too: the form the widget library's `key("Shift+Tab")` and the
+/// plugin docs write, which the web client takes as well, so a plugin's
+/// key reads the same in both (docs/internal/shared-plugin-code-design.md
+/// §12).
 const PREFIXES: &[(&str, KeyModifiers)] = &[
+    ("shift+", KeyModifiers::SHIFT),
+    ("ctrl+", KeyModifiers::CONTROL),
+    ("alt+", KeyModifiers::ALT),
     ("super-", KeyModifiers::SUPER),
     ("cmd-", KeyModifiers::SUPER),
     ("meta-", KeyModifiers::META),
@@ -605,6 +612,27 @@ mod tests {
             assert_eq!(built, Key::parse("Shift+Tab", None).unwrap());
             assert_eq!(built.mods(), KeyModifiers::NONE);
         }
+    }
+
+    /// `Shift+`, `Ctrl+` and `Alt+` read as `S-`, `C-` and `M-` do.
+    #[test]
+    fn plus_form_modifiers_read_as_the_dash_form() {
+        for (plus, dash) in [
+            ("Shift+Home", "S-Home"),
+            ("Ctrl+z", "C-z"),
+            ("Ctrl+Backspace", "C-Backspace"),
+            ("Alt+x", "M-x"),
+            ("Ctrl+Shift+Left", "C-S-Left"),
+            ("Shift+Ctrl+Left", "C-S-Left"),
+            ("shift+tab", "S-Tab"),
+            ("Ctrl+Z", "C-S-z"),
+        ] {
+            assert_eq!(Key::parse(plus, None), Key::parse(dash, None), "{plus}");
+            assert!(Key::parse(plus, None).is_some(), "{plus}");
+        }
+        // A key that is itself `+`, modified.
+        assert_eq!(Key::parse("Ctrl++", None), Key::parse("C-+", None));
+        assert!(Key::parse("Ctrl++", None).is_some());
     }
 
     #[test]

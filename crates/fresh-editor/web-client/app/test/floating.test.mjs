@@ -28,6 +28,8 @@ function floats() {
     typed: (e) => (e.key.length === 1 ? e.key : ""),
     editorKey: (k) => { asked.editorKeys.push(k); },
     textWidth: (t) => t.length * 0.6,
+    picture: (h) => (h === 7 ? [{ url: "blob:seven", cols: 10, rows: 4, placed: false }] : []),
+    words: (k) => ({ "settings.dual_list_available": "Available", "settings.dual_list_included": "Included" })[k] ?? k,
   });
   const mem = memoryBackend();
   const chrome = new Chrome();

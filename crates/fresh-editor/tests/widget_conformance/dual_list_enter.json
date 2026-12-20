@@ -1,0 +1,75 @@
+{
+  "name": "dual_list_enter",
+  "about": "Enter on a dual list moves the focus on, as a form's field does.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "dualList",
+        "key": "d",
+        "options": [
+          {
+            "value": "a",
+            "label": "A"
+          },
+          {
+            "value": "b",
+            "label": "B"
+          },
+          {
+            "value": "c",
+            "label": "C"
+          },
+          {
+            "value": "d",
+            "label": "D"
+          }
+        ],
+        "included": [
+          "b"
+        ],
+        "excluded": [
+          "d"
+        ]
+      },
+      {
+        "kind": "button",
+        "key": "z",
+        "label": "Z"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "d"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "z",
+      "focus",
+      {
+        "previous": "d"
+      }
+    ],
+    [
+      "z",
+      "activate",
+      {}
+    ]
+  ]
+}

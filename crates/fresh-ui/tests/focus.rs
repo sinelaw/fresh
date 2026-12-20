@@ -335,6 +335,63 @@ fn a_modal_layer_confines_traversal_to_itself() {
     );
 }
 
+/// **A scope inside a modal is narrower still.** A plugin dialog is a modal
+/// layer; a `Component` in it is a scope, and Tab from inside it goes round
+/// its own controls, not the whole dialog's.
+#[test]
+fn a_scope_inside_a_modal_confines_traversal_to_the_scope() {
+    let mut ui: Ui<()> = Ui::new();
+    ui.frame(
+        col().children([
+            field("behind"),
+            layer()
+                .anchor(Anchor::Screen(Align::Center))
+                .modality(Modality::Exclusive)
+                .child(
+                    col().children([
+                        field("a"),
+                        focusable(row().children([field("x"), field("y")]))
+                            .focus_scope()
+                            .skip_traversal(),
+                        field("b"),
+                    ]),
+                ),
+        ]),
+        FRAME,
+    );
+    let x = ui.find_by_key(&"x".into()).unwrap();
+    ui.request_focus(x, SelectionOnFocus::None);
+    let keys = |ui: &Ui<()>| -> Vec<_> {
+        ui.focus_scope()
+            .ordered()
+            .into_iter()
+            .filter_map(|e| ui.key_of(e))
+            .collect()
+    };
+    let inside = keys(&ui);
+    assert!(inside.contains(&"x".into()) && inside.contains(&"y".into()));
+    assert!(
+        !inside.contains(&"a".into()) && !inside.contains(&"b".into()),
+        "{inside:?}"
+    );
+    let tab = Input::Key(KeyPress::new(KeyCode::Tab));
+    for _ in 0..3 {
+        ui.dispatch(tab);
+        let at = ui.key_of(ui.focused().unwrap());
+        assert!(at == Some("x".into()) || at == Some("y".into()), "{at:?}");
+    }
+    // Outside the scope, Tab goes round the whole modal and never behind it.
+    let a = ui.find_by_key(&"a".into()).unwrap();
+    ui.request_focus(a, SelectionOnFocus::None);
+    let outside = keys(&ui);
+    assert!(
+        outside.contains(&"a".into())
+            && outside.contains(&"b".into())
+            && !outside.contains(&"behind".into()),
+        "{outside:?}"
+    );
+}
+
 // -- intents -----------------------------------------------------------------
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

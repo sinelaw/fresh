@@ -1,0 +1,70 @@
+{
+  "name": "radio_ends",
+  "about": "Left and Right wrap around a radio group's options.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "radio",
+        "key": "r",
+        "options": [
+          "x",
+          "y"
+        ],
+        "selectedIndex": 0
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "r"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Left"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Right"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Right"
+      }
+    }
+  ],
+  "events": [
+    [
+      "r",
+      "change",
+      {
+        "index": 1,
+        "value": "y"
+      }
+    ],
+    [
+      "r",
+      "change",
+      {
+        "index": 0,
+        "value": "x"
+      }
+    ],
+    [
+      "r",
+      "change",
+      {
+        "index": 1,
+        "value": "y"
+      }
+    ]
+  ]
+}

@@ -27,6 +27,7 @@ import { drawnOf, cssOf } from "./paint.js";
 import { color } from "./highlight.js";
 import { byteLen, byteToIdx } from "./utf8.js";
 import { specOf, nodeOf } from "./widget_spec.js";
+import { clampNumber, formatNumber, draftText, isNumberChar, parseDraft } from "./number_field.js";
 import { proseView } from "./prose.js";
 import { viewOf } from "#plugin-scope";
 
@@ -44,6 +45,8 @@ import { viewOf } from "#plugin-scope";
  *   typed: (Ev) => String,
  *   editorKey: (String) => Undefined,
  *   textWidth: (String) => Number,
+ *   picture: (Number) => ProgramImage[],
+ *   words: (String) => String,
  * } */
 
 // What holds a panel: the buffer it is mounted into (none: a floating
@@ -68,6 +71,14 @@ import { viewOf } from "#plugin-scope";
 
 // A text field's text and caret (a byte offset into it).
 /** type FieldState = {value: String, cursor: Number} */
+// A number's state: its value (unclamped, as the editor keeps it), and
+// the edit open on it: its draft (none: not editing), the caret in it (a
+// UTF-16 index), and whether all of it is selected (what the next key
+// typed replaces).
+/** type NumberState = {value: Number, draft: String | Null, caret: Number, all: Boolean} */
+// A dual list's state: its included values, in order; whether the
+// Included column is the one its keys drive; and each column's cursor.
+/** type DualState = {included: String[], active: Boolean, avail: Number, incl: Number} */
 // A field's completions shown under it (`setCompletions`): the one
 // highlighted, and whether the arrows have entered the list.
 /** type Completions = {items: String[], sel: Number, navigated: Boolean} */
@@ -203,8 +214,8 @@ function pieces(b, e, from, to) {
 /** function captions(s: WSpec) => String[] */
 function captions(s) {
   if (s.kind === "row" || s.kind === "col") return s.children.flatMap(captions);
-  if (s.kind === "labeledSection" || s.kind === "overlay") return captions(s.child);
-  if (s.kind === "text" || s.kind === "dropdown" || s.kind === "radio") return s.labelWidth > 0 ? [s.label] : [];
+  if (s.kind === "labeledSection" || s.kind === "overlay" || s.kind === "popup" || s.kind === "component") return captions(s.child);
+  if (s.kind === "text" || s.kind === "dropdown" || s.kind === "radio" || s.kind === "number") return s.labelWidth > 0 ? [s.label] : [];
   if (s.kind === "toggle") return s.labelFirst && s.labelWidth > 0 ? [s.label] : [];
   if (s.kind === "label") return s.labelWidth > 0 && s.caption !== "" ? [s.caption] : [];
   return [];
@@ -262,6 +273,13 @@ export class PluginPanel {
     this.fields = new Map();
     /** this.choice: Map<String, Number> */
     this.choice = new Map();
+    /** this.numbers: Map<String, NumberState> */
+    this.numbers = new Map();
+    /** this.duals: Map<String, DualState> */
+    this.duals = new Map();
+    // The number whose draft is to be drawn selected (it was just opened
+    // on its value), "" for none.
+    this.selecting = "";
     this.open = "";
     this.highlight = 0;
     /** this.completions: Map<String, Completions> */
@@ -322,7 +340,7 @@ export class PluginPanel {
   /** method seed(s: WSpec) => Undefined */
   seed(s) {
     if (s.kind === "row" || s.kind === "col") { for (const c of s.children) this.seed(c); return; }
-    if (s.kind === "labeledSection" || s.kind === "overlay") { this.seed(s.child); return; }
+    if (s.kind === "labeledSection" || s.kind === "overlay" || s.kind === "popup" || s.kind === "component") { this.seed(s.child); return; }
     if (s.key === "" || this.touched.has(s.key)) return;
     if (s.kind === "list") this.sel.set(s.key, s.selectedIndex);
     else if (s.kind === "tree") {
@@ -331,6 +349,8 @@ export class PluginPanel {
     } else if (s.kind === "text") {
       this.fields.set(s.key, { value: s.value, cursor: s.cursorByte < 0 ? byteLen(s.value) : Math.min(s.cursorByte, byteLen(s.value)) });
     } else if (s.kind === "dropdown" || s.kind === "radio") this.choice.set(s.key, s.selectedIndex);
+    else if (s.kind === "number") this.numbers.set(s.key, { value: s.value, draft: null, caret: 0, all: false });
+    else if (s.kind === "dualList") this.duals.set(s.key, { included: s.included, active: s.activeIncluded, avail: s.availableCursor, incl: s.includedCursor });
   }
 
   // The spec `s` from now on (`update…Widget`): the state of a widget
@@ -344,6 +364,8 @@ export class PluginPanel {
     prune(this.expanded, keys);
     prune(this.fields, keys);
     prune(this.choice, keys);
+    prune(this.numbers, keys);
+    prune(this.duals, keys);
     prune(this.completions, keys);
     prune(this.moving, keys);
     prune(this.cards, keys);
@@ -380,6 +402,8 @@ export class PluginPanel {
       if (s.kind === "col") return { ...s, children: s.children.map(walk) };
       if (s.kind === "labeledSection") return { ...s, child: walk(s.child) };
       if (s.kind === "overlay") return { ...s, child: walk(s.child) };
+      if (s.kind === "popup") return { ...s, child: walk(s.child) };
+      if (s.kind === "component") return { ...s, child: walk(s.child) };
       return s;
     };
     this.spec = walk(this.spec);
@@ -390,7 +414,7 @@ export class PluginPanel {
   keys(s) {
     const own = s.key === "" ? [] : [s.key];
     if (s.kind === "row" || s.kind === "col") return [...own, ...s.children.flatMap((c) => this.keys(c))];
-    if (s.kind === "labeledSection" || s.kind === "overlay") return [...own, ...this.keys(s.child)];
+    if (s.kind === "labeledSection" || s.kind === "overlay" || s.kind === "popup" || s.kind === "component") return [...own, ...this.keys(s.child)];
     return own;
   }
 
@@ -402,7 +426,7 @@ export class PluginPanel {
     const walk = (s) => {
       if (s.key === key) return [s];
       if (s.kind === "row" || s.kind === "col") return s.children.flatMap(walk).slice(0, 1);
-      if (s.kind === "labeledSection" || s.kind === "overlay") return walk(s.child);
+      if (s.kind === "labeledSection" || s.kind === "overlay" || s.kind === "popup" || s.kind === "component") return walk(s.child);
       return [];
     };
     return walk(this.spec);
@@ -412,19 +436,41 @@ export class PluginPanel {
   // button enabled and focusable, a toggle enabled, a list focusable, a
   // field, a dropdown, a radio group, a tree and a board always.
   /** method ring() => String[] */
-  ring() {
+  ring() { return this.ringOf(this.spec); }
+
+  // The ring under `s`.
+  /** method ringOf(s: WSpec) => String[] */
+  ringOf(s) {
     /** const walk: (WSpec) => String[] */
     const walk = (s) => {
       if (s.kind === "row" || s.kind === "col") return s.children.flatMap(walk);
-      if (s.kind === "labeledSection" || s.kind === "overlay") return walk(s.child);
+      if (s.kind === "labeledSection" || s.kind === "overlay" || s.kind === "popup" || s.kind === "component") return walk(s.child);
       if (s.key === "") return [];
       if (s.kind === "button") return s.focusable && !s.disabled ? [s.key] : [];
       if (s.kind === "toggle") return s.disabled ? [] : [s.key];
       if (s.kind === "list") return s.focusable ? [s.key] : [];
-      if (s.kind === "dropdown" || s.kind === "radio" || s.kind === "text" || s.kind === "tree" || s.kind === "board") return [s.key];
+      if (s.kind === "image") return s.focusable ? [s.key] : [];
+      if (s.kind === "dualList") return [s.key];
+      if (s.kind === "dropdown" || s.kind === "radio" || s.kind === "text" || s.kind === "tree" || s.kind === "board" || s.kind === "number") return [s.key];
       return [];
     };
-    return walk(this.spec);
+    return walk(s);
+  }
+
+  // The ring Tab goes round: the innermost component the focus is in
+  // keeps it to its own controls (the editor's focus scope), else the
+  // panel's.
+  /** method tabRing() => String[] */
+  tabRing() {
+    /** const scopes: (WSpec, WSpec[]) => WSpec[] */
+    const scopes = (s, outer) => {
+      if (s.kind === "row" || s.kind === "col") return s.children.flatMap((c) => scopes(c, outer));
+      if (s.kind === "component") return scopes(s.child, [...outer, s]);
+      if (s.kind === "labeledSection" || s.kind === "overlay" || s.kind === "popup") return scopes(s.child, outer);
+      return s.key !== "" && s.key === this.focus ? outer.slice(-1) : [];
+    };
+    const inner = this.focus === "" ? [] : scopes(this.spec, []);
+    return this.ringOf(inner.at(0) ?? this.spec);
   }
 
   // The list or tree the arrows in a field drive (a picker's): the first
@@ -434,7 +480,7 @@ export class PluginPanel {
     /** const walk: (WSpec) => WSpec[] */
     const walk = (s) => {
       if (s.kind === "row" || s.kind === "col") return s.children.flatMap(walk);
-      if (s.kind === "labeledSection" || s.kind === "overlay") return walk(s.child);
+      if (s.kind === "labeledSection" || s.kind === "overlay" || s.kind === "popup" || s.kind === "component") return walk(s.child);
       return (s.kind === "list" || s.kind === "tree") && s.key !== "" ? [s] : [];
     };
     return walk(this.spec).slice(0, 1);
@@ -496,6 +542,7 @@ export class PluginPanel {
       if (s.kind === "tree" && (this.sel.get(s.key) ?? -1) < 0) for (const r of this.treeRows(s).slice(0, 1)) { this.sel.set(s.key, r.index); this.touched.add(s.key); }
     }
     if (this.open === previous) this.open = "";
+    this.cancelNumber(previous);
     this.focus = key;
     this.emit(key, "focus", { previous });
     this.redraw();
@@ -505,7 +552,7 @@ export class PluginPanel {
   // an arrow no control took: not).
   /** method advance(delta: Number, wrap: Boolean) => Undefined */
   advance(delta, wrap) {
-    const ring = this.ring();
+    const ring = this.tabRing();
     if (ring.length === 0) return;
     const at = ring.indexOf(this.focus);
     if (at < 0) { this.focusOn(delta > 0 ? ring[0] : ring[ring.length - 1], true); return; }
@@ -634,7 +681,7 @@ export class PluginPanel {
     /** const walk: (WSpec) => Undefined */
     const walk = (s) => {
       if (s.kind === "row" || s.kind === "col") { for (const x of s.children) walk(x); return; }
-      if (s.kind === "labeledSection") { walk(s.child); return; }
+      if (s.kind === "labeledSection" || s.kind === "popup" || s.kind === "component") { walk(s.child); return; }
       if (s.kind === "overlay") {
         if (s.key !== "" && !inside.has(s.key)) this.emit(s.key, "dismiss", { via: "click" });
         walk(s.child);
@@ -753,6 +800,30 @@ export class PluginPanel {
       b.close();
       return;
     }
+    if (s.kind === "component") {
+      // A scope the editor gives no look of its own: only what it holds.
+      b.open("div", id, "wcomponent");
+      this.widget(b, c, s.child, `${path}.c`);
+      b.close();
+      return;
+    }
+    if (s.kind === "popup") {
+      // Over the panel, as an overlay, at its anchor (rows and columns,
+      // the page's line and character) when it has one; one that is to
+      // escape the panel's clipping is drawn over the page.
+      b.open("div", id, "wpopup" + (s.screenSpace ? " screen" : ""));
+      const row = s.anchor.at(0), col = s.anchor.at(1);
+      if (row !== undefined && col !== undefined) {
+        b.style("top", `calc(${row} * var(--w-lh))`);
+        b.style("inset-inline-start", `${col}ch`);
+      }
+      // A press in it is the popup's (it is over what is under it); what
+      // it leaves open elsewhere, the panel closes as for any press.
+      b.on("mousedown", (_e) => { this.pressedIn.add(s.key); });
+      this.widget(b, c, s.child, `${path}.c`);
+      b.close();
+      return;
+    }
     if (s.kind === "overlay") {
       // Over the rows after it, which stay where they are.
       b.open("div", id, "woverlay");
@@ -764,6 +835,9 @@ export class PluginPanel {
     if (s.kind === "button") { this.button(b, c, s, id); return; }
     if (s.kind === "toggle") { this.toggle(b, c, s, id); return; }
     if (s.kind === "radio") { this.radio(b, c, s, id); return; }
+    if (s.kind === "number") { this.number(b, c, s, id); return; }
+    if (s.kind === "image") { this.image(b, c, s, id); return; }
+    if (s.kind === "dualList") { this.dualList(b, c, s, id); return; }
     if (s.kind === "dropdown") { this.dropdown(b, c, s, id); return; }
     if (s.kind === "text") { this.text(b, c, s, id); return; }
     if (s.kind === "list") { this.list(b, c, s, id); return; }
@@ -878,6 +952,304 @@ export class PluginPanel {
       b.on("mousedown", (_e) => { this.choose(s.key, s.options, i); });
     });
     b.close();
+  }
+
+  // A number: its value between a − and a + that step it, in a field
+  // that, while an edit is open on it, is the draft being typed (the
+  // browser's own field); else it shows the value, and a press on it, Enter
+  // or a digit typed opens the edit.
+  /** method number(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  number(b, c, s, id) {
+    if (s.kind !== "number") return;
+    const n = this.numberOf(s);
+    const editing = n.draft !== null;
+    const value = clampNumber(n.value, s.min, s.max);
+    const focused = this.focus === s.key && s.key !== "";
+    b.open("div", id, "wnumber" + (focused ? " focused" : "") + (editing ? " editing" : ""));
+    this.caption(b, s.label, s.labelWidth);
+    /** const stepper: (String, String, Number, Boolean) => Undefined */
+    const stepper = (name, glyph, steps, at) => {
+      b.leaf("button", name, "wstep", glyph);
+      b.attr("tabindex", "-1");
+      b.attr("aria-label", steps > 0 ? "Increase" : "Decrease");
+      b.prop("disabled", String(at));
+      b.on("mousedown", (e) => { e.preventDefault(); });
+      b.on("click", (_e) => {
+        if (s.key !== "" && this.focus !== s.key) this.focusOn(s.key, true);
+        this.stepNumber(s, steps);
+        this.redraw();
+      });
+    };
+    const lo = s.min, hi = s.max;
+    b.open("span", "spin", "wspin");
+    // A stepper is off where a step would move nothing (`number::adjust`'s
+    // own test), and on a number with no key, which holds no value of its
+    // own to step (the editor's takes no focus, so no key reaches it).
+    /** const still: (Number) => Boolean */
+    const still = (steps) => s.key === "" || clampNumber(n.value + steps * s.step, lo, hi) === n.value;
+    stepper("down", "−", -1, still(-1));
+    b.leaf("input", "field", "wfield" + (focused ? " focused" : ""), "");
+    b.attr("inputmode", "decimal");
+    b.attr("spellcheck", "false");
+    b.attr("role", "spinbutton");
+    b.attr("aria-valuenow", String(value));
+    b.attr("aria-valuetext", formatNumber(value, s.integer, s.percent));
+    if (lo !== null) b.attr("aria-valuemin", String(lo));
+    if (hi !== null) b.attr("aria-valuemax", String(hi));
+    if (s.label !== "") b.attr("aria-label", s.label);
+    b.prop("readOnly", String(!editing));
+    b.prop("value", n.draft ?? formatNumber(value, s.integer, s.percent));
+    if (s.key !== "") this.focusable(b, c, s.key);
+    if (s.key !== "" && this.selecting === s.key) { b.prop("select", "true"); c.once(); this.selecting = ""; }
+    // What the user types into the draft is the browser field's; it is
+    // read back as it changes.
+    // Only a number's characters are kept, as the editor types only those
+    // into it (a paste of "$12" is 12).
+    b.on("input", (e) => {
+      if (n.draft === null) return;
+      const kept = [...e.value].filter(isNumberChar).join("");
+      const caret = e.caret < 0 ? e.value.length : e.caret;
+      n.draft = kept;
+      n.caret = [...e.value.slice(0, caret)].filter(isNumberChar).length;
+      n.all = false;
+      if (kept !== e.value) this.redraw();
+    });
+    b.on("click", (_e) => { if (n.draft === null && s.key !== "") { this.beginNumber(s, null); this.redraw(); } });
+    stepper("up", "+", 1, still(1));
+    b.close();
+    b.close();
+  }
+
+  // Number `s`'s state (as its spec seeds it, before any).
+  /** method numberOf(s: WSpec) => NumberState */
+  numberOf(s) {
+    const value = s.kind === "number" ? s.value : 0;
+    const was = this.numbers.get(s.key);
+    if (was !== undefined) return was;
+    /** const n: NumberState */
+    const n = { value, draft: null, caret: 0, all: false };
+    if (s.key !== "") this.numbers.set(s.key, n);
+    return n;
+  }
+
+  // Number `s` stepped `steps` times its step, clamped, any edit closed:
+  // the plugin hears the value when it moved (`number::adjust`).
+  /** method stepNumber(s: WSpec, steps: Number) => Undefined */
+  stepNumber(s, steps) {
+    if (s.kind !== "number") return;
+    const n = this.numberOf(s);
+    const value = clampNumber(n.value + steps * s.step, s.min, s.max);
+    const moved = value !== n.value;
+    n.value = value;
+    n.draft = null;
+    this.touched.add(s.key);
+    if (moved) this.emit(s.key, "change", { value });
+  }
+
+  // An edit opened on number `s`: on its value, all of it selected, or on
+  // what was typed to open it (`replace`), the caret after it.
+  /** method beginNumber(s: WSpec, replace: String | Null) => Undefined */
+  beginNumber(s, replace) {
+    if (s.kind !== "number") return;
+    const n = this.numberOf(s);
+    n.value = clampNumber(n.value, s.min, s.max);
+    const draft = replace ?? draftText(n.value, s.integer, s.percent);
+    n.draft = draft;
+    n.caret = draft.length;
+    n.all = replace === null;
+    if (replace === null) this.selecting = s.key;
+    this.touched.add(s.key);
+  }
+
+  // Number `s`'s edit closed, its draft read into the value (one that is
+  // not a number leaves it as it was), clamped: the plugin hears the
+  // value when it moved (`number::commit`).
+  /** method commitNumber(s: WSpec) => Undefined */
+  commitNumber(s) {
+    if (s.kind !== "number") return;
+    const n = this.numberOf(s);
+    const draft = n.draft;
+    if (draft === null) return;
+    n.draft = null;
+    const before = clampNumber(n.value, s.min, s.max);
+    const after = clampNumber(parseDraft(draft, s.integer, s.percent) ?? before, s.min, s.max);
+    n.value = after;
+    if (after !== before) this.emit(s.key, "change", { value: after });
+  }
+
+  // Number `key`'s edit abandoned (focus left it), if one is open.
+  /** method cancelNumber(key: String) => Undefined */
+  cancelNumber(key) {
+    const n = this.numbers.get(key);
+    if (n !== undefined) n.draft = null;
+  }
+
+  // A key to number `s`: open, Enter commits its edit, Tab and Shift+Tab
+  // commit it and pass on, Esc abandons it, the caret and editing keys are
+  // the field's, and keys a draft has no use for (Space, the vertical
+  // ones) are swallowed; closed, ↑/→ step it up, ↓/← down, Enter opens
+  // an edit, and a number's character typed opens one on it.
+  /** method numberKey(k: String, ch: String, s: WSpec) => String */
+  numberKey(k, ch, s) {
+    if (s.kind !== "number") return "pass";
+    const n = this.numberOf(s);
+    const d = n.draft;
+    if (d !== null) {
+      if (k === "Enter") { this.commitNumber(s); this.redraw(); return "took"; }
+      if (k === "Esc") { n.draft = null; this.redraw(); return "took"; }
+      if (k === "Tab" || k === "S-Tab") { this.commitNumber(s); this.redraw(); return "pass"; }
+      if (k === "C-a") { n.all = true; n.caret = d.length; return "native"; }
+      if (["Space", "Up", "Down", "PageUp", "PageDown"].includes(k)) return "took";
+      if (FIELD_KEYS.has(k)) return "native";
+      if (ch !== "") return isNumberChar(ch) ? "native" : "took";
+      return "pass";
+    }
+    if (k === "Up" || k === "Right") { this.stepNumber(s, 1); this.redraw(); return "took"; }
+    if (k === "Down" || k === "Left") { this.stepNumber(s, -1); this.redraw(); return "took"; }
+    if (k === "Enter") { this.beginNumber(s, null); this.redraw(); return "took"; }
+    if (ch !== "" && isNumberChar(ch)) { this.beginNumber(s, ch); this.redraw(); return "took"; }
+    return "pass";
+  }
+
+  // A picture a program drew (`captureProgramImage`), by its handle, as
+  // the page's image at its own size; none drawn (handle 0, or one
+  // released), the rows it holds blank. A Tab stop when it asks.
+  /** method image(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  image(b, c, s, id) {
+    if (s.kind !== "image") return;
+    const { picture } = this.runtime.host;
+    const pictures = s.handle === 0 ? [] : picture(s.handle);
+    // Its rows are the editor's cells, a hint: blank, it holds them where
+    // there is room, and gives them up where there is not.
+    b.open("div", id, "wimage" + (pictures.length === 0 ? " blank" : "") + (this.focus === s.key && s.key !== "" ? " focused" : ""));
+    if (pictures.length === 0) b.style("height", `calc(${s.rows} * var(--w-lh))`);
+    if (s.key !== "" && s.focusable) {
+      b.attr("tabindex", "0");
+      this.focusable(b, c, s.key);
+    }
+    for (const pic of pictures) {
+      b.leaf("img", "img", "", "");
+      b.attr("src", pic.url);
+      b.attr("alt", "");
+    }
+    b.close();
+  }
+
+  // Dual list `s`'s state (as its spec seeds it, before any).
+  /** method dualOf(s: WSpec) => DualState */
+  dualOf(s) {
+    const was = this.duals.get(s.key);
+    if (was !== undefined) return was;
+    /** const d: DualState */
+    const d = s.kind === "dualList"
+      ? { included: s.included, active: s.activeIncluded, avail: s.availableCursor, incl: s.includedCursor }
+      : { included: [], active: false, avail: 0, incl: 0 };
+    if (s.key !== "") this.duals.set(s.key, d);
+    return d;
+  }
+
+  // Dual list `s` given `op`, as the editor's `dual_list::apply_op` does
+  // it: the plugin hears the included set when it changed.
+  /** method dualOp(s: WSpec, op: DualOp) => Undefined */
+  dualOp(s, op) {
+    if (s.kind !== "dualList" || s.key === "") return;
+    const was = this.dualOf(s);
+    const next = dualApplied(s, was, op);
+    this.duals.set(s.key, next);
+    this.touched.add(s.key);
+    const before = sanitized(s, was.included);
+    if (next.included.length !== before.length || next.included.some((v, i) => v !== before[i])) {
+      /** const said: (String) => Json */
+      const said = (v) => v;
+      this.emit(s.key, "change", { included: next.included.map(said) });
+    }
+  }
+
+  // A dual list: its two columns side by side, what is left to choose and
+  // what is chosen, in order; between them the buttons that move the
+  // cursor's item across and reorder the chosen ones. A press on a row
+  // puts the cursor there (its column the one the keys drive); a
+  // double press moves it across.
+  /** method dualList(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
+  dualList(b, c, s, id) {
+    if (s.kind !== "dualList") return;
+    const d = this.dualOf(s);
+    const included = sanitized(s, d.included);
+    const available = availableOf(s, included);
+    const focused = this.focus === s.key && s.key !== "";
+    const { words } = this.runtime.host;
+    b.open("div", id, "wdual" + (focused ? " focused" : ""));
+    b.attr("tabindex", "0");
+    if (s.key !== "") this.focusable(b, c, s.key);
+    if (s.label !== "") b.leaf("div", "label", "wdual-label", s.label);
+    b.open("div", "cols", "wdual-cols");
+    /** const column: (String, String, String[], Boolean) => Undefined */
+    const column = (name, title, values, inIncluded) => {
+      // Held to its column, as the editor holds it before a key acts.
+      const cursor = Math.min(inIncluded ? d.incl : d.avail, Math.max(0, values.length - 1));
+      b.open("div", name, "wdual-col" + (inIncluded ? " included" : "") + (focused && d.active === inIncluded ? " active" : ""));
+      b.leaf("div", "head", "wdual-head", title);
+      b.open("ul", "rows", "wdual-rows");
+      b.attr("role", "listbox");
+      b.style("min-height", `calc(${Math.max(1, s.visibleRows)} * var(--w-lh))`);
+      values.forEach((v, i) => {
+        b.leaf("li", `r${i}`, "wdual-row" + (i === cursor ? " cursor" : ""), labelOf(s, v));
+        b.attr("role", "option");
+        b.attr("aria-selected", String(i === cursor));
+        b.on("mousedown", (_e) => { this.dualOp(s, { kind: "point", included: inIncluded, delta: i }); this.redraw(); });
+        b.on("dblclick", (_e) => { this.dualOp(s, { kind: "point", included: inIncluded, delta: i }); this.dualOp(s, { kind: "across", included: false, delta: 0 }); this.redraw(); });
+      });
+      b.close();
+      b.close();
+    };
+    /** const action: (String, String, String, () => Undefined) => Undefined */
+    const action = (name, glyph, label, run) => {
+      b.leaf("button", name, "wdual-move", glyph);
+      b.attr("tabindex", "-1");
+      b.attr("aria-label", label);
+      b.attr("title", label);
+      b.on("mousedown", (e) => { e.preventDefault(); });
+      b.on("click", (_e) => {
+        if (s.key !== "" && this.focus !== s.key) this.focusOn(s.key, true);
+        run();
+        this.redraw();
+      });
+    };
+    column("available", words("settings.dual_list_available"), available, false);
+    b.open("div", "moves", "wdual-moves");
+    // Each acts on its column's cursor, whichever column the keys drive.
+    action("add", "›", "Add", () => { this.dualOp(s, { kind: "column", included: false, delta: 0 }); this.dualOp(s, { kind: "carry", included: true, delta: 0 }); });
+    action("remove", "‹", "Remove", () => { this.dualOp(s, { kind: "column", included: true, delta: 0 }); this.dualOp(s, { kind: "carry", included: false, delta: 0 }); });
+    action("up", "↑", "Move up", () => { this.dualOp(s, { kind: "column", included: true, delta: 0 }); this.dualOp(s, { kind: "reorder", included: false, delta: -1 }); });
+    action("down", "↓", "Move down", () => { this.dualOp(s, { kind: "column", included: true, delta: 0 }); this.dualOp(s, { kind: "reorder", included: false, delta: 1 }); });
+    b.close();
+    column("included", words("settings.dual_list_included"), included, true);
+    b.close();
+    if (s.hint !== "") b.leaf("div", "hint", "wdual-hint", s.hint);
+    b.close();
+  }
+
+  // A key to dual list `s` (`DualList::on_key`): ↑/↓ move the active
+  // column's cursor, ←/→ switch columns, Space moves the cursor's item
+  // across, PgUp/PgDn and Shift+↑/↓ reorder the chosen ones,
+  // Shift+→/← carry an item across and follow it, Enter moves on.
+  /** method dualKey(k: String, s: WSpec) => String */
+  dualKey(k, s) {
+    /** const ops: Dict<DualOp> */
+    const ops = {
+      Up: { kind: "cursor", included: false, delta: -1 }, Down: { kind: "cursor", included: false, delta: 1 },
+      PageUp: { kind: "reorder", included: false, delta: -1 }, PageDown: { kind: "reorder", included: false, delta: 1 },
+      "S-Up": { kind: "reorder", included: false, delta: -1 }, "S-Down": { kind: "reorder", included: false, delta: 1 },
+      Left: { kind: "column", included: false, delta: 0 }, Right: { kind: "column", included: true, delta: 0 },
+      Space: { kind: "across", included: false, delta: 0 },
+      "S-Right": { kind: "carry", included: true, delta: 0 }, "S-Left": { kind: "carry", included: false, delta: 0 },
+    };
+    if (k === "Enter") { this.advance(1, true); return "took"; }
+    const op = ops[k];
+    if (op === undefined) return "pass";
+    this.dualOp(s, op);
+    this.redraw();
+    return "took";
   }
 
   /** method dropdown(b: Builder, c: Chrome, s: WSpec, id: String) => Undefined */
@@ -1706,12 +2078,89 @@ export class PluginPanel {
   /** method typed(t: String) => Undefined */
   typed(t) {
     for (const s of this.find(this.focus)) {
+      if (s.kind === "number") {
+        // Only a number's characters are typed into it (`Number::on_text`).
+        const typed = [...t].filter(isNumberChar).join("");
+        if (typed === "") continue;
+        const n = this.numberOf(s);
+        const d = n.draft;
+        if (d === null) this.beginNumber(s, typed);
+        else if (n.all) { n.draft = typed; n.caret = typed.length; n.all = false; }
+        else { n.draft = d.slice(0, n.caret) + typed + d.slice(n.caret); n.caret += typed.length; }
+        this.redraw();
+        continue;
+      }
       if (s.kind !== "text" || s.readOnly) continue;
       const f = this.fields.get(s.key) ?? { value: s.value, cursor: byteLen(s.value) };
       const at = byteToIdx(f.value, f.cursor);
       this.edited(s.key, f.value.slice(0, at) + t + f.value.slice(at), at + t.length);
       this.redraw();
     }
+  }
+
+  // An editing key a plugin sent (`widgetCommand`'s `key`, or
+  // `textInputKey`) to the focused field, made as the editor's field makes
+  // it (fresh-editor-core text_edit: a character, a Unicode scalar value,
+  // at a time): Backspace, Delete, Space, and in a multi-line field Enter,
+  // edit; Left, Right, Home and End (a line's, in a multi-line field) move
+  // the caret. The user's own keys are the browser field's. Whether it was
+  // one of these keys: the others the editor's field takes (a selection,
+  // a word's move, undo) are not made here yet (the conformance suite's
+  // `DIVERGES`). A markdown document takes none, as in the editor.
+  /** method keyEdit(k: String) => Boolean */
+  keyEdit(k) {
+    for (const s of this.find(this.focus)) {
+      if (s.kind === "number") {
+        // A number's draft, as a single-line field edits it: its
+        // characters are ASCII, one UTF-16 unit each. A selection (all of
+        // it) is what Backspace and Delete delete, and a move collapses.
+        const n = this.numberOf(s);
+        const d = n.draft;
+        if (d === null) return false;
+        const all = n.all;
+        n.all = false;
+        if (k === "Backspace" || k === "Delete") {
+          if (all) { n.draft = ""; n.caret = 0; }
+          else if (k === "Backspace" && n.caret > 0) { n.draft = d.slice(0, n.caret - 1) + d.slice(n.caret); n.caret -= 1; }
+          else if (k === "Delete") n.draft = d.slice(0, n.caret) + d.slice(n.caret + 1);
+        } else if (k === "Left") n.caret = all ? 0 : Math.max(0, n.caret - 1);
+        else if (k === "Right") n.caret = all ? d.length : Math.min(d.length, n.caret + 1);
+        else if (k === "Home") n.caret = 0;
+        else if (k === "End") n.caret = d.length;
+        else { n.all = all; return false; }
+        this.redraw();
+        return true;
+      }
+      if (s.kind !== "text" || s.readOnly || s.markdown) continue;
+      const f = this.fields.get(s.key) ?? { value: s.value, cursor: byteLen(s.value) };
+      const v = f.value;
+      const at = byteToIdx(v, f.cursor);
+      const multi = s.rows > 1 || s.maxRows > 1;
+      // Where the caret's line starts and ends (the value's, single-line).
+      const lineStart = multi ? v.lastIndexOf("\n", at - 1) + 1 : 0;
+      const lineEnd = multi && v.indexOf("\n", at) >= 0 ? v.indexOf("\n", at) : v.length;
+      // The UTF-16 index a character before or after `i` starts at.
+      const before = (i) => (i >= 2 && /[\uDC00-\uDFFF]/.test(v[i - 1]) && /[\uD800-\uDBFF]/.test(v[i - 2]) ? i - 2 : Math.max(0, i - 1));
+      const after = (i) => (i < v.length && /[\uD800-\uDBFF]/.test(v[i]) && /[\uDC00-\uDFFF]/.test(v[i + 1] ?? "") ? i + 2 : Math.min(v.length, i + 1));
+      let value = v, caret = at;
+      if (k === "Backspace") { caret = before(at); value = v.slice(0, caret) + v.slice(at); }
+      else if (k === "Delete") value = v.slice(0, at) + v.slice(after(at));
+      else if (k === "Left") caret = before(at);
+      else if (k === "Right") caret = after(at);
+      else if (k === "Home") caret = lineStart;
+      else if (k === "End") caret = lineEnd;
+      else if (k === "Space" || (k === "Enter" && multi)) {
+        const t = k === "Space" ? " " : "\n";
+        value = v.slice(0, at) + t + v.slice(at);
+        caret = at + 1;
+      } else return false;
+      // A move that moved nothing is no change; a caret move is one (the
+      // editor tells its plugin where the caret is).
+      if (value !== v || caret !== at) this.edited(s.key, value, caret);
+      this.redraw();
+      return true;
+    }
+    return false;
   }
 
   // Key `k` (typing `ch`) to the focused control: "took" it, left it to
@@ -1739,6 +2188,10 @@ export class PluginPanel {
         return "took";
       }
       if (s.kind === "dropdown") return this.dropdownKey(k, ch, s.key, s.options);
+      if (s.kind === "number") return this.numberKey(k, ch, s);
+      if (s.kind === "dualList") return this.dualKey(k, s);
+      // A focused picture is scrolled by the keys that scroll what it is in.
+      if (s.kind === "image") return ["Up", "Down", "PageUp", "PageDown", "Home", "End"].includes(k) ? "native" : "pass";
       if (s.kind === "text") return this.fieldKey(k, ch, s);
       if (s.kind === "list") return this.listKey(k, s);
       if (s.kind === "tree") return this.treeKey(k, s);
@@ -2090,7 +2543,13 @@ export class WidgetRuntime {
     if (m.kind === "setFocusKey") {
       // Unheard, as the editor writes it. The page's focus goes there if
       // the panel has the keyboard, or is about to (a panel just mounted).
+      // A key naming no control that takes the focus (a disabled one, or
+      // none) is clamped as the editor clamps it: to the first that does
+      // (shared-plugin-code-design.md §12).
+      const was = p.focus;
       p.focus = key;
+      p.refocus();
+      if (p.focus !== was) p.cancelNumber(was);
       p.focusNext = p.focusNext || p.active;
       p.redraw();
       return;
@@ -2118,6 +2577,18 @@ export class WidgetRuntime {
       p.rewrite(key, (s) => (s.kind === "raw" ? { ...s, entries } : s));
     } else if (m.kind === "setValue") {
       p.fields.set(key, { value: m.value, cursor: m.cursor < 0 ? byteLen(m.value) : Math.min(m.cursor, byteLen(m.value)) });
+    } else if (m.kind === "setNumber") {
+      // Clamped to the spec's bounds; any edit closed: the value it names
+      // is the value now (`number::set_value_state`).
+      for (const s of p.find(key)) if (s.kind === "number") p.numbers.set(key, { value: clampNumber(m.number, s.min, s.max), draft: null, caret: 0, all: false });
+    } else if (m.kind === "setDualIncluded") {
+      // Values the spec has no option for dropped, the cursors and the
+      // active column kept (`dual_list::set_included_state`).
+      for (const s of p.find(key)) {
+        if (s.kind !== "dualList") continue;
+        const d = p.dualOf(s);
+        p.duals.set(key, { ...d, included: sanitized(s, m.items) });
+      }
     } else if (m.kind === "setDropdown") {
       for (const s of p.find(key)) if (s.kind === "dropdown") p.choice.set(key, clamp(m.index, s.placeholder !== "" ? -1 : 0, s.options.length - 1));
       if (p.open === key) p.highlight = Math.max(0, p.choice.get(key) ?? 0);
@@ -2158,11 +2629,18 @@ export class WidgetRuntime {
       return;
     }
     if (a.kind === "textInputChar") { p.typed(a.text); return; }
+    // An editing key to the focused field, by its name ("Backspace").
+    if (a.kind === "textInputKey") { p.keyEdit(pageKeyOf(a.key)); return; }
     // A key to the panel's controls, as a press of it is (not to its
     // mode: the mode's binding is what sends it).
     if (a.kind === "key") {
       const k = pageKeyOf(a.key);
-      if (p.controlKey(k, "") === "pass") p.panelKey(k);
+      const done = p.controlKey(k, "");
+      // A key the browser's own field would edit with: no browser event
+      // carries one a plugin sent, so the edit is made here, as the
+      // editor's field makes it.
+      if (done === "native") p.keyEdit(k);
+      else if (done === "pass") p.panelKey(k);
       return;
     }
     throw new Error(`widgetCommand: "${a.kind}" is not an action this client takes`);
@@ -2187,6 +2665,7 @@ export class WidgetRuntime {
  *   title: String,
  *   nodes: PluginValue[],
  *   newKeys: String[],
+ *   number: Number,
  * } */
 /** function mutationOf(v: PluginValue) => Mutation */
 function mutationOf(v) {
@@ -2220,9 +2699,10 @@ function mutationOf(v) {
   const ns = newNodes === undefined ? null : viewOf(newNodes);
   return {
     kind: str("kind"), key: str("widgetKey"), index: num("index", -1), item: str("key"), value: str("value"), cursor: num("cursorByte", -1),
-    keys: strs("keys"), items: strs("items"), source: str("sourceKey"), commit: c !== null && c.kind === "boolean" && c.value,
+    keys: strs("keys"), items: strs("items").length > 0 ? strs("items") : strs("included"), source: str("sourceKey"), commit: c !== null && c.kind === "boolean" && c.value,
     checked: ch !== null && ch.kind === "boolean" && ch.value, entries: es !== null && es.kind === "list" ? es.items : [],
     title: str("title"), nodes: ns !== null && ns.kind === "list" ? ns.items : [], newKeys: strs("newItemKeys"),
+    number: num("value", 0),
   };
 }
 
@@ -2241,18 +2721,131 @@ function actionOf(v) {
   };
 }
 
-// A key as `key()` of plugins/lib/widgets.ts names it ("Shift+Tab",
-// "Enter") as the page names its press ("S-Tab", "Enter").
+// A dual list's move (`dual_list::DualOp`): "column", Included (`included`)
+// or Available made the one the keys drive; "cursor", its cursor moved by
+// `delta`; "across", the cursor's item moved to the other column;
+// "carry", the cursor's item carried into Included (`included`) or back,
+// the cursor following it; "reorder", the chosen item moved by `delta`;
+// "point", a press on row `delta` of a column (`included`): the cursor
+// there, no change.
+/** type DualOp = {kind: String, included: Boolean, delta: Number} */
+
+// `values` with those dual list `s` has no option for left out.
+/** function sanitized(s: WSpec, values: String[]) => String[] */
+function sanitized(s, values) {
+  if (s.kind !== "dualList") return values;
+  return values.filter((v) => s.options.some((o) => o.value === v));
+}
+
+// Dual list `s`'s Available column, given `included`: its options neither
+// included nor excluded, in order.
+/** function availableOf(s: WSpec, included: String[]) => String[] */
+function availableOf(s, included) {
+  if (s.kind !== "dualList") return [];
+  return s.options.map((o) => o.value).filter((v) => !included.includes(v) && !s.excluded.includes(v));
+}
+
+// What value `v` of dual list `s` says (its value, for none).
+/** function labelOf(s: WSpec, v: String) => String */
+function labelOf(s, v) {
+  if (s.kind !== "dualList") return v;
+  return s.options.find((o) => o.value === v)?.label ?? v;
+}
+
+// Dual list `s`'s state `d` after `op`, as `dual_list::apply_op` (and,
+// for a press, `pointer_focus_cell`) make it: the included set
+// sanitized and the cursors held to their columns first.
+/** function dualApplied(s: WSpec, d: DualState, op: DualOp) => DualState */
+function dualApplied(s, d, op) {
+  let included = sanitized(s, d.included);
+  let available = availableOf(s, included);
+  /** const hold: (Number, Number) => Number */
+  const hold = (c, n) => (n === 0 ? 0 : Math.min(c, n - 1));
+  let active = d.active, avail = hold(d.avail, available.length), incl = hold(d.incl, included.length);
+  if (op.kind === "point") {
+    if (op.included) { if (op.delta < included.length) incl = op.delta; }
+    else if (op.delta < available.length) avail = op.delta;
+    active = op.included;
+  } else if (op.kind === "column") active = op.included;
+  else if (op.kind === "cursor") {
+    if (active) incl = included.length === 0 ? 0 : clamp(incl + op.delta, 0, included.length - 1);
+    else avail = available.length === 0 ? 0 : clamp(avail + op.delta, 0, available.length - 1);
+  } else if (op.kind === "across") {
+    if (active) {
+      if (incl < included.length) {
+        included = included.filter((_v, i) => i !== incl);
+        incl = hold(incl, included.length);
+      }
+    } else if (avail < available.length) {
+      included = [...included, available[avail]];
+      available = availableOf(s, included);
+      avail = hold(avail, available.length);
+    }
+  } else if (op.kind === "carry") {
+    if (op.included && !active) {
+      if (avail < available.length) {
+        included = [...included, available[avail]];
+        active = true;
+        incl = included.length - 1;
+      }
+    } else if (!op.included && active && incl < included.length) {
+      const value = included[incl];
+      included = included.filter((_v, i) => i !== incl);
+      available = availableOf(s, included);
+      active = false;
+      avail = Math.max(0, available.indexOf(value));
+      incl = hold(incl, included.length);
+    }
+  } else if (op.kind === "reorder") {
+    const to = incl + op.delta;
+    if (active && included.length > 0 && to >= 0 && to < included.length) {
+      const moved = [...included];
+      moved[incl] = included[to];
+      moved[to] = included[incl];
+      included = moved;
+      incl = to;
+    }
+  }
+  return { included, active, avail, incl };
+}
+
+// A key as `key()` of plugins/lib/widgets.ts names it, as the page names
+// its press: either form the editor reads (fresh-editor-core
+// `Key::parse`), "Shift+Tab" or "S-Tab", "Ctrl+Shift+Left" or
+// "C-S-Left", any case and order, to "S-Tab", "C-S-Left" (modifiers as
+// the page orders them: C-, M-, S-). A capital letter is shifted, as the
+// editor reads it ("Ctrl+Z" is "C-S-z").
+const KEY_PREFIXES = [["shift+", "S"], ["ctrl+", "C"], ["alt+", "M"], ["c-", "C"], ["m-", "M"], ["a-", "M"], ["s-", "S"]];
+const KEY_NAMES = new Map([
+  ["left", "Left"], ["right", "Right"], ["up", "Up"], ["down", "Down"], ["home", "Home"], ["end", "End"],
+  ["pageup", "PageUp"], ["pagedown", "PageDown"], ["enter", "Enter"], ["ret", "Enter"], ["return", "Enter"], ["tab", "Tab"],
+  ["backspace", "Backspace"], ["delete", "Delete"], ["del", "Delete"], ["insert", "Insert"],
+  ["escape", "Esc"], ["esc", "Esc"], ["space", "Space"],
+]);
 /** function pageKeyOf(name: String) => String */
 function pageKeyOf(name) {
-  const parts = name.split("+");
-  const mods = parts.slice(0, -1).map((m) => {
-    if (m === "Ctrl") return "C-";
-    if (m === "Alt") return "M-";
-    if (m === "Shift") return "S-";
-    throw new Error(`widgetCommand: "${name}" is not a key`);
-  }).join("");
-  return mods + (parts.at(-1) ?? "");
+  /** const mods: Set<String> */
+  const mods = new Set();
+  let rest = name;
+  for (let peeled = true; peeled;) {
+    peeled = false;
+    for (const [p, m] of KEY_PREFIXES) {
+      if (rest.length > p.length && rest.slice(0, p.length).toLowerCase() === p) {
+        mods.add(m);
+        rest = rest.slice(p.length);
+        peeled = true;
+        break;
+      }
+    }
+  }
+  if (rest === "") throw new Error(`widgetCommand: "${name}" is not a key`);
+  const lower = rest.toLowerCase();
+  let base = KEY_NAMES.get(lower) ?? rest;
+  if (lower === "backtab") { base = "Tab"; mods.add("S"); }
+  const fkey = /^f(\d+)$/.exec(lower);
+  if (fkey !== null) base = `F${fkey[1]}`;
+  if (/^[A-Z]$/.test(base)) { base = base.toLowerCase(); mods.add("S"); }
+  return (mods.has("C") ? "C-" : "") + (mods.has("M") ? "M-" : "") + (mods.has("S") ? "S-" : "") + base;
 }
 
 /** function objectOf(v: PluginValue, what: String) => Dict<PluginValue> */

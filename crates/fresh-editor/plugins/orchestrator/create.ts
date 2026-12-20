@@ -410,7 +410,7 @@ export async function freeWorktreeName(projectPath: string, name: string): Promi
   const repoRoot = (await resolveCanonicalRepoRoot(projectPath)) ?? projectPath;
   const taken = async (n: string): Promise<boolean> => {
     const root = editor.pathJoin(editor.getDataDir(), "orchestrator", slugify(repoRoot), n);
-    if (await editor.fileExists(editor.localPath(root))) return true;
+    if (await editor.fileExistsAsync(editor.localPath(root))) return true;
     const ref = await spawnCollect(
       "git",
       ["-C", repoRoot, "rev-parse", "--verify", "--quiet", `refs/heads/${n}`],
@@ -474,14 +474,14 @@ export async function runLocalCreate(cr: Creator, id: WindowId): Promise<void> {
 
   // Recovery idempotency: a worktree left on disk by an interrupted run is
   // reused rather than re-added (a re-add would fail and error the row).
-  const rootExists = createWorktree && (await editor.fileExists(editor.localPath(root)));
+  const rootExists = createWorktree && (await editor.fileExistsAsync(editor.localPath(root)));
   // Whether *this* run put the worktree on disk (vs. reusing an existing one),
   // so a mid-flight dismissal can remove exactly what it created.
   let addedWorktree = false;
   if (createWorktree && !rootExists) {
     setPendingMessage(cr, id, editor.t("dock.pending_adding_worktree"));
     const parent = editor.pathDirname(root);
-    if (!(await editor.createDir(editor.localPath(parent)))) {
+    if (!(await editor.createDirAsync(editor.localPath(parent)))) {
       failPending(cr, id, editor.t("err.mkdir_failed", { path: parent }));
       return;
     }

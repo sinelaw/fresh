@@ -1,0 +1,39 @@
+{
+  "name": "text_space",
+  "about": "Space typed at a focused text field inserts a space.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "text",
+        "key": "f",
+        "value": "ab",
+        "label": "F"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "f"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Space"
+      }
+    }
+  ],
+  "events": [
+    [
+      "f",
+      "change",
+      {
+        "value": "ab ",
+        "cursorByte": 3
+      }
+    ]
+  ]
+}

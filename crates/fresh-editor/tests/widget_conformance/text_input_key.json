@@ -1,0 +1,45 @@
+{
+  "name": "text_input_key",
+  "about": "The plugin-facing `textInputKey` edits a focused text field as the key would.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "text",
+        "key": "name",
+        "value": "abc",
+        "label": "Name"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "name"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputKey",
+        "key": "End"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputKey",
+        "key": "Backspace"
+      }
+    }
+  ],
+  "events": [
+    [
+      "name",
+      "change",
+      {
+        "value": "ab",
+        "cursorByte": 2
+      }
+    ]
+  ]
+}

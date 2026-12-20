@@ -1,0 +1,301 @@
+// The plugin API members this client implements (app/js/editor_plugins.js
+// `editorFor`), one to a line. `generate_plugin_api_inty --host-subset` makes
+// types/editor_api.d.js from it and plugins/lib/fresh.d.ts (scripts/
+// gen_schema.sh; CI checks it is current): the type `editorFor`'s object is
+// checked against, so a member whose signature drifts from the editor's is a
+// type error, and so is a member missing from the list or from the object.
+//
+//   name                   the API's signature, as a host receives it: what
+//                          a plugin passes that is more than a primitive is
+//                          a `PluginValue`, which the client reads
+//                          defensively; what it gives back is the API's type
+//   name exact             the API's own parameter types: the client takes
+//                          them as typed
+//   name unchecked  // why not checked yet: any types, the API's arity
+//   name: <type>  // why   by hand: a known divergence from the API, or a
+//                          member the generated header leaves out
+//
+// Hand-written and unchecked lines should shrink over time. The members the
+// editor has and this client doesn't are the API's members not listed
+// (docs/internal/shared-plugin-code-design.md, stage 2).
+
+activeWindow
+addConceal unchecked  // not checked yet: Type mismatch: expected 'String | Null', found 'PluginValue'
+addDocumentLine
+addFold
+addMenuItem
+addOverlay unchecked  // not checked yet: Type mismatch: expected 'Number', found 'PluginValue'
+addSoftBreak unchecked  // not checked yet: Type mismatch: expected 'String | Null', found 'PluginValue'
+addVirtualLine unchecked  // not checked yet: Property 'gutterGlyph' not found in type Empty
+addVirtualTextStyled unchecked  // not checked yet: Type mismatch: expected 'Number', found 'PluginValue'
+attachLaunch
+attachRemoteAgent unchecked  // not checked yet: Property 'transport' not found in type Empty
+authorityPath: (path: String) => String  // answers the path itself, not the editor's tagged {kind, value}: this client's paths are all the server's
+beginSearch unchecked  // not checked yet: Type mismatch: expected 'String', found 'PluginValue'
+cancelRemoteAgent
+captureProgramImage
+clearAllOverlays
+clearConcealNamespace
+clearConcealsInRange
+clearConcealsInRangeForNamespace
+clearDocumentLineNamespace
+clearDocumentLinesInRange
+clearFileExplorerDecorations
+clearFileExplorerSlots
+clearFolds
+clearInterval
+clearLineIndicators
+clearNamespace
+clearOverlaysInRangeForNamespace
+clearScrollbarMarkers
+clearSoftBreakNamespace
+clearSoftBreaksInRange
+clearVirtualLinesInRange
+clearVirtualTextNamespace
+clearVirtualTextsInRange
+closeActionPopup
+closeBuffer
+closeBufferGroup
+closeCompositeBuffer
+closeSplit
+closeWindow
+compareBuffers
+compositeNextHunk
+compositePrevHunk
+copyToClipboard
+createBufferGroup exact
+createCompositeBuffer exact
+createDir: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<Boolean>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+createMarker
+createPreparingWindow exact
+createScrollSyncGroup
+createTerminal unchecked  // not checked yet: the API's options may be left out, which this client does not allow for (it reads `opts.windowId`); and inty does not take `{}` as a record whose fields are all optional, so the default can't be written yet
+createVirtualBuffer unchecked  // not checked yet: Property 'hiddenFromTabs' not found in type Empty
+createVirtualBufferInExistingSplit unchecked  // not checked yet: Property 'splitId' not found in type Empty
+createVirtualBufferInSplit unchecked  // not checked yet: Type mismatch: expected 'VirtualBufferOptions', found 'PluginValue'
+createWindowWithTerminal exact
+debug
+defineConfigBoolean: (name: String, options: PluginValue) => PluginValue  // answers the setting's value as the server has it, untyped: the client does not check it against the option's type
+defineConfigInteger: (name: String, options: PluginValue) => PluginValue  // answers the setting's value as the server has it, untyped: the client does not check it against the option's type
+defineConfigMap: (name: String, options: PluginValue) => PluginValue  // answers the setting's value as the server has it, untyped: the client does not check it against the option's type
+defineConfigNumber: (name: String, options: PluginValue) => PluginValue  // answers the setting's value as the server has it, untyped: the client does not check it against the option's type
+defineConfigString: (name: String, options: PluginValue) => PluginValue  // answers the setting's value as the server has it, untyped: the client does not check it against the option's type
+defineConfigStringArray: (name: String, options: PluginValue) => PluginValue  // answers the setting's value as the server has it, untyped: the client does not check it against the option's type
+defineMode
+delay
+deleteMarker
+deleteRange
+deleteWorkspace
+describeWorkspace
+diffAgainstBaseline
+diffBaselinePair
+diffLaunch
+diffLaunchShown
+discoverSubRepos
+dismissPreview
+distributeSplitsEvenly
+dockCols
+dockOpen
+error
+executeAction
+executeActions exact
+exportPluginApi
+fileExists: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<Boolean>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+fileLaunch
+fileStat: <A>(path: String | LocalPath | WindowPath | AuthorityPath) => Promise<A>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+fileUriToPath
+findBufferByPath
+floatingPanelControl
+flush
+flushLayout
+focusBufferGroupPanel
+focusSplit
+getActiveBufferId
+getActiveSplitId
+getAllCursorPositions
+getAllCursors
+getAllDiagnostics unchecked  // not checked yet: Type mismatch in member `source`: expected 'String', found 'CommandArg'
+getAuthorityLabel
+getBaselineLines
+getBufferInfo
+getBufferLength
+getBufferPath
+getBufferSavedDiff
+getBufferText
+getCompositeCursorInfo
+getCursorLine
+getCursorPosition
+getCwd
+getDataDir
+getEnv: (name: String) => Promise<String | Null>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+getGlobalState
+getGlobalStateKeys
+getHomeDir
+getKeybindingLabel: (command: String, mode: String | Undefined | Null) => String | Null  // takes a mode left out too; the editor's takes `String | Null`
+getLineStartPosition
+getMarker
+getPanelFocusKey
+getPluginApi
+getPluginConfig
+getPrimaryCursor
+getScreenSize
+getTextPropertiesAtCursor
+getThemeData
+getViewState
+getViewport
+getWindowState
+info
+insertText
+isProcessRunning
+isSidebarSectionShown
+killBackgroundProcess
+killProcess
+listBuffers
+listSplits unchecked  // not checked yet: Type mismatch in member `label`: expected 'String | Null', found 'Null'
+listWindows
+loadImageFile
+loadWorkspaces
+localPath: (path: String) => String  // answers the path itself, not the editor's tagged {kind, value}: this client's paths are all the server's
+mountFloatingWidget: (panelId: Number, specObj: PluginValue, widthPct: Number, heightPct: Number, asDock?: PluginValue, focusMarker?: PluginValue, title?: PluginValue, closable?: PluginValue, startBlurred?: PluginValue, mode?: PluginValue, labelAlign?: PluginValue) => Boolean  // reads its optional flags and texts defensively (mountFloat), as the editor's binding does
+mountSidebarSection
+mountWidgetPanel
+off: (eventName: String, handler: HandlerRef) => Boolean  // answers whether a handler was removed; the editor's answers nothing
+on
+openFile
+openFileInSplit
+openFileStreaming
+pathBasename
+pathDirname
+pathExtname
+pathIsAbsolute
+pathJoin: (String, String, String, String, String, String, String, String) => String  // up to eight parts, each a parameter inty holds required; the editor's takes any number (`...parts`), which inty cannot say (the header's override: six optional)
+pathToFileUri
+pickFile
+placeProgramImage
+pluginName
+previewFileInSplit
+queryMarkers
+readDir: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<DirEntry[]>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+readFile: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<String | Null>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+readFileBase64: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<String | Null>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+refreshBufferFromDisk
+refreshDiffBaseline
+refreshLines
+registerCommand
+registerDiffBaseline
+registerStatusBarElement
+releaseDiffBaseline
+releaseNotes
+releaseProgramImage
+removeScrollSyncGroup
+removeVirtualTextsByPrefix
+replaceFile: (path: String | LocalPath | WindowPath | AuthorityPath, content: String) => Promise<Boolean>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+replaceFileBase64: (path: String | LocalPath | WindowPath | AuthorityPath, base64: String) => Promise<Boolean>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+replaceInFile exact
+replaceRange
+saveSetting
+scratchCreate: (label: String) => Promise<String | Null>  // async: the scratch folder is the server's (the editor's answers at once; plugins await it)
+scratchDiscard: (token: String) => Promise<Boolean>  // async, as scratchCreate
+scratchPath
+scrollBufferToLine
+scrollToLineCenter
+setActiveWindow
+setActiveWindowAnimated
+setBufferCursor
+setBufferDiffGutter
+setBufferGroupPanelBuffer
+setBufferGroupPanelVisible
+setBufferGroupTitle exact
+setBufferLanguage
+setBufferMode
+setBufferShowCursors
+setClipboard
+setCompositeCursorLine
+setContext
+setCursorLineOverlay
+setFileExplorerDecorations
+setFileExplorerSlots
+setFoldIndicators
+setFoldingRanges unchecked  // not checked yet: Type mismatch: expected 'Number', found 'PluginValue'
+setGlobalState
+setIndentationGuide
+setInterval
+setLayoutHints exact
+setLineIndicator
+setLineIndicators
+setLineNumbersDefault
+setLineWrap
+setPanelContent unchecked  // not checked yet: Type mismatch: expected 'Number', found 'PluginValue'
+setPromptInputSync
+setPromptStatus
+setPromptSuggestions exact
+setPromptToolbar
+setScrollSyncAnchors
+setScrollbarMarkers exact
+setScrollbarMarkersInRange exact
+setSetting
+setSplitBuffer
+setSplitScroll
+setStatus
+setStatusBarValue
+setSyntaxRegions exact
+setTimeout
+setViewMode
+setViewState
+setVirtualBufferContent unchecked  // not checked yet: Type mismatch: expected 'Number', found 'PluginValue'
+setWindowCycleOrder
+setWindowPreparing
+setWindowState
+showActionPopup
+showBuffer
+showConfirm
+signalWindow
+startPrompt
+startPromptWithInitial
+stateDelete
+stateGet
+stateKeys
+stateSet
+stdinLaunch
+stringWidth
+t exact
+terminalDrawsPixels
+toggleOverlayToolbarWidget
+typesetFonts
+typesetMeasure
+typesetRender
+unmountFloatingWidget
+unmountWidgetPanel
+unregisterCommand
+unwatchPath
+updateCompositeAlignment
+updateFloatingWidget
+updateWidgetPanel
+utf8ByteLength
+warn
+watchPath
+widgetCommand
+widgetMutate
+workspaceServer: <A, B>(op: String, args: A) => Promise<B>  // passes the request to the server as given; its answer is the server's (rpc is untyped)
+workspaceTrustChosen
+workspaceTrustLevel
+writeFile: (path: String | LocalPath | WindowPath | AuthorityPath, content: String) => Promise<Boolean>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
+writeProcessStdin
+defineConfigEnum: (name: String, options: PluginValue) => PluginValue  // answers the setting's value as the server has it, untyped: the client does not check it against the option's type
+getConfig: () => PluginValue  // the editor's configuration as the plugin's own value: FreshConfig is left out of the header (a namespace)
+openMachine: <A, B>(spec: A) => Promise<B>  // refuses: this client opens no machine of its own; left out of the header (ProcessHandle)
+runOnTarget: <R>(program: String, args?: String[], cwd?: String, stdoutTo?: String) => R  // answers a thenable handle; ProcessHandle is left out of the header (inty has no thenable), so its result is unchecked
+spawnBackgroundProcess: <R>(command: String, args: String[], cwd?: String, stdin?: Boolean) => R  // answers a thenable handle; ProcessHandle is left out of the header (inty has no thenable), so its result is unchecked
+spawnHostProcess: <R>(command: String, args: String[], cwd?: String) => R  // answers a thenable handle; ProcessHandle is left out of the header (inty has no thenable), so its result is unchecked; takes no `stderrTo`
+readFileAsync exact
+readFileBase64Async exact
+fileExistsAsync exact
+fileStatAsync exact
+readDirAsync exact
+writeFileAsync exact
+replaceFileAsync exact
+replaceFileBase64Async exact
+createDirAsync exact
+getEnvAsync exact
+scratchCreateAsync exact
+scratchDiscardAsync exact

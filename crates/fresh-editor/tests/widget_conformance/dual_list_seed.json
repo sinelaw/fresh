@@ -1,0 +1,68 @@
+{
+  "name": "dual_list_seed",
+  "about": "The keys start where the spec's `activeIncluded` and cursors say, where the cursor is drawn: here Space removes Included's second item.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "dualList",
+        "key": "d",
+        "options": [
+          {
+            "value": "a",
+            "label": "A"
+          },
+          {
+            "value": "b",
+            "label": "B"
+          },
+          {
+            "value": "c",
+            "label": "C"
+          },
+          {
+            "value": "d",
+            "label": "D"
+          }
+        ],
+        "included": [
+          "a",
+          "b"
+        ],
+        "excluded": [],
+        "activeIncluded": true,
+        "includedCursor": 1
+      },
+      {
+        "kind": "button",
+        "key": "z",
+        "label": "Z"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "d"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Space"
+      }
+    }
+  ],
+  "events": [
+    [
+      "d",
+      "change",
+      {
+        "included": [
+          "a"
+        ]
+      }
+    ]
+  ]
+}

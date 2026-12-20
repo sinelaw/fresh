@@ -1,0 +1,53 @@
+{
+  "name": "list_enter",
+  "about": "Enter on a focused list activates its selected item.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "list",
+        "key": "l",
+        "items": [
+          {
+            "text": "a",
+            "properties": {}
+          },
+          {
+            "text": "b",
+            "properties": {}
+          }
+        ],
+        "itemKeys": [
+          "ka",
+          "kb"
+        ],
+        "selectedIndex": 1,
+        "focusable": true
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "l"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    }
+  ],
+  "events": [
+    [
+      "l",
+      "activate",
+      {
+        "index": 1,
+        "key": "kb"
+      }
+    ]
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "name": "spec_requires_dropdown_options",
+  "about": "A dropdown without its options is refused at mount, by both clients.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "dropdown",
+        "key": "d",
+        "selectedIndex": 0
+      }
+    ]
+  },
+  "steps": [
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "",
+      "refused",
+      {}
+    ]
+  ]
+}

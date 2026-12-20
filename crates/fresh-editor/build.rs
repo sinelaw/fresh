@@ -232,6 +232,15 @@ fn precompile_plugins() -> Option<std::path::PathBuf> {
         .filter(|p| p.is_file() && is_plugin_source(p.file_name().unwrap().to_str().unwrap()))
         .collect();
     plugins.sort();
+    // One source per plugin: `x.ts` and `x.js` would both compile to `x.js`.
+    for pair in plugins.windows(2) {
+        assert!(
+            pair[0].file_stem() != pair[1].file_stem(),
+            "plugins/: {} and {} are the same plugin; keep one",
+            pair[0].display(),
+            pair[1].display()
+        );
+    }
 
     let mut table = String::from(table_head);
     for path in &plugins {
@@ -268,10 +277,14 @@ fn precompile_plugins() -> Option<std::path::PathBuf> {
     Some(js_dir)
 }
 
-/// Whether `name`, a file directly in `plugins/`, is a plugin's source.
+/// Whether `name`, a file directly in `plugins/`, is a plugin's source:
+/// TypeScript, or annotated JavaScript (`diff_nav.js`), which compiles to
+/// itself (see docs/internal/shared-plugin-code-design.md).
 #[cfg(feature = "embed-plugins")]
 fn is_plugin_source(name: &str) -> bool {
-    name.ends_with(".ts") && !name.ends_with(".d.ts") && !name.contains(".i18n.")
+    (name.ends_with(".ts") && !name.ends_with(".d.ts")
+        || name.ends_with(".js") && !name.ends_with(".d.js"))
+        && !name.contains(".i18n.")
 }
 
 /// Copy the part of `plugins/` that `services::plugins::embedded` embeds to
@@ -306,7 +319,10 @@ fn stage_embedded_plugins(precompiled: Option<&Path>) {
             // and folders in it) are bundled into its JavaScript, as `lib/` is.
             Some(dir) => {
                 let top = dir.split(['/', '\\']).next().unwrap_or(dir);
-                is_plugin_source(name) && Path::new("plugins").join(format!("{top}.ts")).is_file()
+                is_plugin_source(name)
+                    && ["ts", "js"]
+                        .iter()
+                        .any(|ext| Path::new("plugins").join(format!("{top}.{ext}")).is_file())
             }
             _ => false,
         }

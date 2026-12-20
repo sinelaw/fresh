@@ -1,0 +1,65 @@
+{
+  "name": "number_clamp",
+  "about": "A step past `max` or `min` clamps to it; a step that moves nothing is heard as nothing.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "number",
+        "key": "n",
+        "label": "Size",
+        "value": 9,
+        "min": 0,
+        "max": 10,
+        "step": 2
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "n"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Up"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Up"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Down"
+      }
+    }
+  ],
+  "events": [
+    [
+      "n",
+      "change",
+      {
+        "value": 10
+      }
+    ],
+    [
+      "n",
+      "change",
+      {
+        "value": 8
+      }
+    ]
+  ]
+}

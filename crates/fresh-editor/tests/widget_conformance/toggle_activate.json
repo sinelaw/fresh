@@ -1,0 +1,37 @@
+{
+  "name": "toggle_activate",
+  "about": "Activating a focused toggle flips it: `toggle` with the new value.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "toggle",
+        "key": "t",
+        "label": "Wrap",
+        "checked": false
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "t"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "t",
+      "toggle",
+      {
+        "checked": true
+      }
+    ]
+  ]
+}

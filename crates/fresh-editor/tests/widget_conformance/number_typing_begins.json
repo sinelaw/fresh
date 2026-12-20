@@ -1,0 +1,74 @@
+{
+  "name": "number_typing_begins",
+  "about": "Typing a digit into a number opens an edit on what was typed; anything but a number's characters is not typed.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "number",
+        "key": "n",
+        "label": "Size",
+        "value": 5
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "n"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "7"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "x"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "3"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Up"
+      }
+    }
+  ],
+  "events": [
+    [
+      "n",
+      "change",
+      {
+        "value": 73
+      }
+    ],
+    [
+      "n",
+      "change",
+      {
+        "value": 74
+      }
+    ]
+  ]
+}

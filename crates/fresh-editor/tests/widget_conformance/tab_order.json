@@ -1,0 +1,111 @@
+{
+  "name": "tab_order",
+  "about": "Tab moves focus through the controls in reading order, and wraps: each move shown by activating where focus landed.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "a",
+        "label": "A"
+      },
+      {
+        "kind": "row",
+        "children": [
+          {
+            "kind": "toggle",
+            "key": "b",
+            "label": "B",
+            "checked": false
+          },
+          {
+            "kind": "button",
+            "key": "c",
+            "label": "C"
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "a"
+      }
+    },
+    {
+      "command": {
+        "kind": "focusAdvance",
+        "delta": 1
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "command": {
+        "kind": "focusAdvance",
+        "delta": 1
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "command": {
+        "kind": "focusAdvance",
+        "delta": 1
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "b",
+      "focus",
+      {
+        "previous": "a"
+      }
+    ],
+    [
+      "b",
+      "toggle",
+      {
+        "checked": true
+      }
+    ],
+    [
+      "c",
+      "focus",
+      {
+        "previous": "b"
+      }
+    ],
+    [
+      "c",
+      "activate",
+      {}
+    ],
+    [
+      "a",
+      "focus",
+      {
+        "previous": "c"
+      }
+    ],
+    [
+      "a",
+      "activate",
+      {}
+    ]
+  ]
+}

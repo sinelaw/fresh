@@ -1,0 +1,100 @@
+{
+  "name": "component_focus_advance",
+  "about": "`focusAdvance` keeps to a component as Tab does; from outside one, it goes round the whole panel.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "a",
+        "label": "A"
+      },
+      {
+        "kind": "component",
+        "key": "c",
+        "child": {
+          "kind": "row",
+          "children": [
+            {
+              "kind": "button",
+              "key": "x",
+              "label": "X"
+            },
+            {
+              "kind": "button",
+              "key": "y",
+              "label": "Y"
+            }
+          ]
+        }
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "y"
+      }
+    },
+    {
+      "command": {
+        "kind": "focusAdvance",
+        "delta": 1
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "b"
+      }
+    },
+    {
+      "command": {
+        "kind": "focusAdvance",
+        "delta": 1
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "x",
+      "focus",
+      {
+        "previous": "y"
+      }
+    ],
+    [
+      "x",
+      "activate",
+      {}
+    ],
+    [
+      "a",
+      "focus",
+      {
+        "previous": "b"
+      }
+    ],
+    [
+      "a",
+      "activate",
+      {}
+    ]
+  ]
+}

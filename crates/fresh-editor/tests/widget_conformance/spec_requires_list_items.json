@@ -1,0 +1,27 @@
+{
+  "name": "spec_requires_list_items",
+  "about": "A list without its items is refused at mount, by both clients.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "list",
+        "key": "l"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "",
+      "refused",
+      {}
+    ]
+  ]
+}
