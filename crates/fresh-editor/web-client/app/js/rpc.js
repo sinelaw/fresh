@@ -122,8 +122,10 @@ async function send(op, args) {
 // server tags a workspace's own events with it, for a client working in
 // several (the workspaces' news names the workspace it is about there).
 // The browser reconnects a stream
-// that drops; the server forgets a client whose stream ended, and refuses
-// the reconnection: then (the stream closed for good) `onLost` is called,
+// that drops, from the last event it got (the server sends again what it
+// missed); the server forgets a client whose stream stayed closed for a
+// while (or missed too much), and refuses the reconnection: then (the
+// stream closed for good) `onLost` is called,
 // once, unless the page is going.
 /** function connectEvents(
  *   onEvent: (ServerEvent, WindowId | Undefined) => Undefined,

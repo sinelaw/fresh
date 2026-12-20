@@ -28,8 +28,10 @@ The token is kept, for this user only, in the data folder
 the same address is still let in (Fresh Desktop chooses its own,
 `FRESH_WEB_TOKEN`). The page keeps it as a cookie and drops it from the
 address; a page without it is refused (`Fresh cannot start: the server
-refused it`). A page whose event stream the server dropped (it restarted,
-or forgot the page) says so over the page, with a Reload.
+refused it`). A page whose event stream dropped picks up where it was when
+it reconnects within 30 seconds; one the server can no longer take back (it
+restarted, or the page was away longer) says so over the page, with a
+Reload.
 
 The folder is trusted, or not, as the editor decides it for that folder
 (Workspace: Trust): an untrusted workspace has no processes, terminals or
@@ -390,8 +392,13 @@ made; reads, searches and language-server requests are not held back. Which
 they are is declared with each operation (`ordered` in `msg.rs`'s `requests!` table), and `hello` gives the list
 (`ordered`). `hello` registers a client and returns its id; the
 client then opens `GET /events?client=ID`, a Server-Sent Events stream of
-JSON events. When that stream ends the client is forgotten: its documents
-are closed, its watches removed and its processes killed.
+JSON events, each numbered (its SSE `id`). A stream that drops (a network
+blip, a laptop's sleep) can be opened again for 30 seconds: the browser
+reconnects with the last event it got (`Last-Event-ID`), and the stream
+goes on from there, what the page missed sent first (of the last 4096
+events). A client whose stream stays closed past that, or that missed more,
+is forgotten: its documents are closed, its watches removed and its
+processes killed.
 
 A workspace's id is its durable identity (`ws-<nanos hex>-<seq hex>`, the
 editor's `WindowId`): the same id names the editor's window on it. The

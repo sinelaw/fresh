@@ -5,12 +5,15 @@
 
 use super::host::assets::{self, asset, content_type};
 use super::host::error;
+use super::host::hub::{Message, Sent, RECONNECT_GRACE};
 use super::host::orchestrator::Orchestrator;
 use super::host::skins;
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
+use tokio::sync::mpsc::UnboundedReceiver as Receiver;
 
 /// Serve `orch` on `addr` (`host:port`) from a thread of its own, for as
 /// long as the process runs: what `fresh --web` does beside its editor. The
@@ -382,10 +385,52 @@ struct EventsQuery {
 }
 
 /// Forgets the client when its event stream goes away.
-struct ClientGuard(Arc<Orchestrator>, u64);
-impl Drop for ClientGuard {
+/// A remote client's open stream. Once its connection goes, what it holds
+/// goes back to the hub, for the client to open it again (it reconnects);
+/// a client that has not by [`RECONNECT_GRACE`] is dropped.
+struct EventStream {
+    orch: Arc<Orchestrator>,
+    client: u64,
+    rx: Option<Receiver<Message>>,
+    sent: Sent,
+    missed: VecDeque<(u64, Message)>,
+}
+
+impl EventStream {
+    /// The next event to send, numbered: what the client missed first.
+    async fn next(&mut self) -> Option<(u64, Message)> {
+        if let Some(m) = self.missed.pop_front() {
+            return Some(m);
+        }
+        let msg = self.rx.as_mut()?.recv().await?;
+        Some((self.sent.record(msg.clone()), msg))
+    }
+}
+
+impl Drop for EventStream {
     fn drop(&mut self) {
-        self.0.drop_client(self.1);
+        let Some(rx) = self.rx.take() else { return };
+        let (orch, client) = (self.orch.clone(), self.client);
+        let Some(opening) = orch
+            .hub
+            .close_stream(client, rx, std::mem::take(&mut self.sent))
+        else {
+            return;
+        };
+        // (Dropped by the server's runtime, which the stream ran in.)
+        #[allow(clippy::disallowed_types)]
+        let in_runtime = tokio::runtime::Handle::try_current().is_ok();
+        if !in_runtime {
+            orch.drop_client(client);
+            return;
+        }
+        tokio::spawn(async move {
+            tokio::time::sleep(RECONNECT_GRACE).await;
+            if !orch.hub.reopened(client, opening) {
+                tracing::info!("client {client} did not open its event stream again: dropped");
+                tokio::task::spawn_blocking(move || orch.drop_client(client));
+            }
+        });
     }
 }
 
@@ -399,15 +444,28 @@ async fn events(
     if !allowed(&headers, false) {
         return forbidden();
     }
-    let Some(rx) = orch.hub.watch(q.client) else {
+    // A browser reconnecting says the last event it got.
+    let seen = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    let Some(open) = orch.hub.open_stream(q.client, seen) else {
         return (axum::http::StatusCode::NOT_FOUND, "no such client").into_response();
     };
-    let guard = ClientGuard(orch, q.client);
-    let stream = futures_util::stream::unfold((rx, guard), |(mut rx, guard)| async move {
-        let msg = rx.recv().await?;
+    let es = EventStream {
+        orch,
+        client: q.client,
+        rx: Some(open.rx),
+        sent: open.sent,
+        missed: open.missed,
+    };
+    let stream = futures_util::stream::unfold(es, |mut es| async move {
+        let (id, msg) = es.next().await?;
         Some((
-            Ok::<_, std::convert::Infallible>(Event::default().data(msg.to_string())),
-            (rx, guard),
+            Ok::<_, std::convert::Infallible>(
+                Event::default().id(id.to_string()).data(msg.to_string()),
+            ),
+            es,
         ))
     });
     Sse::new(stream)

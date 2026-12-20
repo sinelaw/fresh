@@ -2,8 +2,12 @@
 //!
 //! A client gets an id from `hello` and then holds one Server-Sent Events
 //! stream (`GET /events?client=ID`). Events queued before the stream opens
-//! wait in its channel. A client whose stream drops is forgotten, and what it
-//! had open is released.
+//! wait in its channel. A remote client's stream numbers what it sends, and
+//! keeps the last of it ([`Sent`]): a stream that drops (a network blip, a
+//! laptop's sleep) can be opened again for a while ([`RECONNECT_GRACE`]),
+//! from the last event the client got (the browser reconnects with it,
+//! `Last-Event-ID`), what it missed sent again. A client whose stream stays
+//! closed past that is forgotten, and what it had open is released.
 //!
 //! The hub keeps no record of what a client looks at: each request names
 //! its workspace, and a client works in every workspace it named
@@ -20,16 +24,73 @@ use serde_json::Value;
 /// An event as a client receives it: a value in memory, shared by every
 /// client it goes to (HTTP writes it out as JSON at its own edge).
 pub type Message = Arc<Value>;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{
     unbounded_channel as channel, UnboundedReceiver as Receiver, UnboundedSender as Sender,
 };
 
+/// How long a remote client whose stream dropped is kept, for its stream to
+/// be opened again (a browser tries again after a few seconds).
+pub const RECONNECT_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How many of the last events a stream sent are kept, to send again.
+const KEPT: usize = 4096;
+
+/// What a remote client's stream has sent: each event numbered (its SSE
+/// `id`), the last [`KEPT`] of them kept.
+#[derive(Default)]
+pub struct Sent {
+    last: u64,
+    kept: VecDeque<(u64, Message)>,
+}
+
+impl Sent {
+    /// `msg` sent: its number.
+    pub fn record(&mut self, msg: Message) -> u64 {
+        self.last += 1;
+        self.kept.push_back((self.last, msg));
+        if self.kept.len() > KEPT {
+            self.kept.pop_front();
+        }
+        self.last
+    }
+
+    /// What was sent after event `seen`, if all of it is still kept.
+    fn after(&self, seen: u64) -> Option<VecDeque<(u64, Message)>> {
+        let oldest = self.kept.front().map_or(self.last + 1, |(id, _)| *id);
+        if seen > self.last || seen + 1 < oldest {
+            return None;
+        }
+        Some(
+            self.kept
+                .iter()
+                .filter(|(id, _)| *id > seen)
+                .cloned()
+                .collect(),
+        )
+    }
+}
+
+/// A remote client's stream, opened: its events, what it sent before
+/// (to number on from), what the client missed (to send first), and which
+/// opening of the stream this is ([`Hub::close_stream`]).
+pub struct OpenStream {
+    pub rx: Receiver<Message>,
+    pub sent: Sent,
+    pub missed: VecDeque<(u64, Message)>,
+    pub opening: u64,
+}
+
 struct Slot {
     tx: Sender<Message>,
     rx: Option<Receiver<Message>>,
+    /// What its stream sent, while the stream is closed (held by the
+    /// stream while it is open).
+    sent: Sent,
+    /// How many times its stream was opened.
+    openings: u64,
     /// The workspaces the client works in: those its requests named
     /// (by `stable_id`), whose events it gets.
     workspaces: HashSet<WindowId>,
@@ -86,6 +147,8 @@ impl Hub {
                 workspaces: HashSet::new(),
                 wake: None,
                 watching: false,
+                sent: Sent::default(),
+                openings: 0,
             },
         );
         id
@@ -110,11 +173,49 @@ impl Hub {
     /// [`Self::take_stream`]: that client watches the session while it is
     /// registered (its stream going forgets it).
     pub fn watch(&self, client: u64) -> Option<Receiver<Message>> {
+        self.open_stream(client, None).map(|s| s.rx)
+    }
+
+    /// A remote client's stream opened, or opened again after it dropped,
+    /// from event `seen` (the last the client got; none: it got none). None
+    /// when there is no such client, its stream is open, or some of what it
+    /// missed is no longer kept: it must start again.
+    pub fn open_stream(&self, client: u64, seen: Option<u64>) -> Option<OpenStream> {
         let mut clients = self.clients.lock().unwrap();
         let slot = clients.get_mut(&client)?;
+        let missed = slot.sent.after(seen.unwrap_or(0))?;
         let rx = slot.rx.take()?;
         slot.watching = true;
-        Some(rx)
+        slot.openings += 1;
+        Some(OpenStream {
+            rx,
+            sent: std::mem::take(&mut slot.sent),
+            missed,
+            opening: slot.openings,
+        })
+    }
+
+    /// `client`'s stream closed (its connection went): what it holds is
+    /// kept, for the stream to be opened again. The opening it was, to
+    /// tell later whether it was opened again ([`Self::reopened`]); none
+    /// when the client is gone.
+    pub fn close_stream(&self, client: u64, rx: Receiver<Message>, sent: Sent) -> Option<u64> {
+        let mut clients = self.clients.lock().unwrap();
+        let slot = clients.get_mut(&client)?;
+        slot.rx = Some(rx);
+        slot.sent = sent;
+        slot.watching = false;
+        Some(slot.openings)
+    }
+
+    /// Whether `client`'s stream was opened again since its opening
+    /// `opening` closed (or it is gone).
+    pub fn reopened(&self, client: u64, opening: u64) -> bool {
+        self.clients
+            .lock()
+            .unwrap()
+            .get(&client)
+            .is_none_or(|s| s.openings != opening)
     }
 
     /// Whether a remote client watches the session now: one that comes
@@ -126,12 +227,13 @@ impl Hub {
 
     /// Whether `client`'s stream was never opened; if so it cannot be from
     /// now on (its receiving end is gone), so the client can be dropped.
+    /// (One opened and closed since waits to be opened again.)
     pub fn close_unopened(&self, client: u64) -> bool {
         self.clients
             .lock()
             .unwrap()
             .get_mut(&client)
-            .is_some_and(|s| s.rx.take().is_some())
+            .is_some_and(|s| s.openings == 0 && s.rx.take().is_some())
     }
 
     /// Whether `client` is registered: an unknown one is an error.
@@ -330,6 +432,98 @@ mod tests {
         assert!(hub.watched());
         hub.forget(page);
         assert!(!hub.watched());
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    fn ev(n: u64) -> Value {
+        serde_json::json!({ "ev": "x", "n": n })
+    }
+
+    /// The events a stream takes, numbered as it sends them.
+    fn take(s: &mut OpenStream, n: usize) -> Vec<(u64, Value)> {
+        (0..n)
+            .map(|_| {
+                let m = s.missed.pop_front().unwrap_or_else(|| {
+                    let m = s.rx.try_recv().expect("an event");
+                    (s.sent.record(m.clone()), m)
+                });
+                (m.0, (*m.1).clone())
+            })
+            .collect()
+    }
+
+    /// A stream that drops is opened again from the last event the client
+    /// got: what it missed (sent as the connection went, or queued since)
+    /// comes first, then what comes after, numbered on.
+    #[test]
+    fn a_stream_opened_again_goes_on_from_the_last_event_the_client_got() {
+        let hub = Hub::default();
+        let c = hub.register();
+        let mut s = hub.open_stream(c, None).expect("its stream");
+        for n in 1..=3 {
+            hub.send(c, &ev(n));
+        }
+        assert_eq!(take(&mut s, 3), vec![(1, ev(1)), (2, ev(2)), (3, ev(3))]);
+        assert!(hub.watched());
+        // The connection goes; the client got event 1 only. More is sent.
+        let opening = hub.close_stream(c, s.rx, s.sent).expect("still known");
+        assert!(!hub.watched());
+        hub.send(c, &ev(4));
+        assert!(!hub.reopened(c, opening));
+        let mut again = hub.open_stream(c, Some(1)).expect("opened again");
+        assert!(hub.reopened(c, opening));
+        assert_eq!(
+            take(&mut again, 3),
+            vec![(2, ev(2)), (3, ev(3)), (4, ev(4))]
+        );
+        // Not opened twice at once.
+        assert!(hub.open_stream(c, Some(4)).is_none());
+    }
+
+    /// A stream is not opened again from an event it never sent, nor from
+    /// one so old that what came after it is no longer kept.
+    #[test]
+    fn a_stream_is_not_opened_again_past_what_it_keeps() {
+        let hub = Hub::default();
+        let c = hub.register();
+        let mut s = hub.open_stream(c, None).expect("its stream");
+        for n in 0..(KEPT as u64 + 10) {
+            hub.send(c, &ev(n));
+        }
+        take(&mut s, KEPT + 10);
+        hub.close_stream(c, s.rx, s.sent).expect("still known");
+        assert!(hub.open_stream(c, Some(KEPT as u64 + 11)).is_none());
+        assert!(hub.open_stream(c, Some(5)).is_none());
+        assert!(hub.open_stream(c, None).is_none());
+        let again = hub.open_stream(c, Some(KEPT as u64)).expect("opened again");
+        assert_eq!(again.missed.len(), 10);
+    }
+
+    /// A stream that closed waits to be opened again: it is not one that
+    /// was never opened.
+    #[test]
+    fn a_stream_that_closed_is_not_closed_as_unopened() {
+        let hub = Hub::default();
+        let c = hub.register();
+        let s = hub.open_stream(c, None).expect("its stream");
+        hub.close_stream(c, s.rx, s.sent).expect("still known");
+        assert!(!hub.close_unopened(c));
+        assert!(hub.open_stream(c, Some(0)).is_some());
+    }
+
+    /// A client forgotten meanwhile cannot have its stream back.
+    #[test]
+    fn a_forgotten_clients_stream_is_gone() {
+        let hub = Hub::default();
+        let c = hub.register();
+        let s = hub.open_stream(c, None).expect("its stream");
+        hub.forget(c);
+        assert!(hub.close_stream(c, s.rx, s.sent).is_none());
+        assert!(hub.reopened(c, 1));
     }
 }
 
