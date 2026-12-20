@@ -145,6 +145,8 @@ fn a_picture_does_not_show_through_the_export_dialog() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 
+    let before = placed.0.clone();
+
     h.editor_mut()
         .dispatch_action_for_tests(Action::PluginAction("markdownExport".to_string()));
     h.wait_until(|h| dialog_box(h).is_some()).unwrap();
@@ -154,11 +156,18 @@ fn a_picture_does_not_show_through_the_export_dialog() {
     placed.read(&h.editor_mut().take_graphics_output());
 
     let (l, t, r, b) = dialog_box(&h).unwrap();
-    for (&(x, y, c, rows), key) in placed.0.values().zip(placed.0.keys()) {
-        let inside_x = x <= r && x + c > l;
-        let inside_y = y <= b && y + rows > t;
+    let in_box =
+        |&(x, y, c, rows): &(u16, u16, u16, u16)| x <= r && x + c > l && y <= b && y + rows > t;
+    // Else the test proves nothing: the picture was under the box to begin
+    // with.
+    assert!(
+        before.values().any(in_box),
+        "the picture {before:?} is not under the dialog's box ({l}, {t})..=({r}, {b})\n{}",
+        h.screen_to_string()
+    );
+    for (key, &(x, y, c, rows)) in placed.0.iter() {
         assert!(
-            !(inside_x && inside_y),
+            !in_box(&(x, y, c, rows)),
             "placement {key:?} at ({x}, {y}) of {c}x{rows} cells shows through the \
              dialog's box ({l}, {t})..=({r}, {b})\n{}",
             h.screen_to_string()

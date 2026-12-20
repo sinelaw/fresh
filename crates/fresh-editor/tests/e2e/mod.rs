@@ -214,7 +214,6 @@ pub mod suspend_process;
 
 pub mod close_buffer_shared_split_cursor;
 #[cfg(feature = "plugins")]
-#[cfg(feature = "plugins")]
 pub mod export_dialog_over_pictures;
 pub mod finder_preview;
 #[cfg(feature = "plugins")]
@@ -289,6 +288,7 @@ pub mod markdown_compose_code_frame;
 pub mod markdown_compose_diagnostics;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_first_scroll_relayout;
+#[cfg(feature = "plugins")]
 pub mod markdown_compose_mermaid_latex;
 pub mod markdown_compose_page_view_toggle;
 #[cfg(feature = "plugins")]

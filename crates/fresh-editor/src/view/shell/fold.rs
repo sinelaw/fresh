@@ -660,11 +660,6 @@ fn sides(buf: &mut Buffer, r: fresh_ui::Rect, style: Style, clip: Rect, classes:
     }
 }
 
-/// **The outline is drawn at the box's own corners, not the window's.** It
-/// takes the library's rectangle rather than the screen one so an edge that
-/// has scrolled out of view is simply not drawn; a box clamped into the window
-/// first would grow a top edge it does not have and lose the bottom one it
-/// does.
 /// What [`ProvenanceSink::covered`] is told an item paints over.
 fn covered_by(item: &fresh_ui::Item, rect: Rect, clip: Rect, frame: Rect) -> Vec<Rect> {
     let r = item.rect;
@@ -693,6 +688,11 @@ fn covered_by(item: &fresh_ui::Item, rect: Rect, clip: Rect, frame: Rect) -> Vec
     .collect()
 }
 
+/// **The outline is drawn at the box's own corners, not the window's.** It
+/// takes the library's rectangle rather than the screen one so an edge that
+/// has scrolled out of view is simply not drawn; a box clamped into the window
+/// first would grow a top edge it does not have and lose the bottom one it
+/// does.
 fn border(buf: &mut Buffer, r: fresh_ui::Rect, style: Style, clip: Rect, bs: BorderStyle) {
     if r.w < 2 || r.h < 2 {
         return;
