@@ -2066,6 +2066,14 @@ export class EditorPlugins {
     return id;
   }
 
+  // Every plugin's timers stopped: the server is gone (`lostServer`), so
+  // what they would ask it is refused, again on every tick.
+  /** method stopTimers() => Undefined */
+  stopTimers() {
+    for (const t of this.timers.values()) t.stop();
+    this.timers.clear();
+  }
+
   // Each handler of hook `e`, with what it gives.
   /** method fire(e: HookEvent) => Undefined */
   fire(e) {
