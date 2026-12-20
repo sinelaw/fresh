@@ -566,7 +566,18 @@ fn woff_to_sfnt(woff: &[u8]) -> Option<Vec<u8>> {
     if woff.get(0..4)? != b"wOFF" {
         return None;
     }
+    // A single font, TrueType or CFF: a collection's header isn't an sfnt
+    // directory, and would be read as one of thousands of faces.
     let flavor = u32_at(4)?;
+    if ![
+        0x0001_0000,
+        u32::from_be_bytes(*b"OTTO"),
+        u32::from_be_bytes(*b"true"),
+    ]
+    .contains(&flavor)
+    {
+        return None;
+    }
     let count = usize::from(u16_at(12)?);
     if count == 0 {
         return None;
@@ -836,6 +847,9 @@ pub(super) mod tests {
         );
         assert!(woff_to_sfnt(HEBREW).is_none(), "not a WOFF file");
         assert!(woff_to_sfnt(&woff_of(HEBREW)[..200]).is_none(), "cut short");
+        let mut collection = woff_of(HEBREW);
+        collection[4..8].copy_from_slice(b"ttcf");
+        assert!(woff_to_sfnt(&collection).is_none(), "a collection's flavor");
 
         // In Fresh's folder, found; removed, gone.
         let dir = tempfile::tempdir().unwrap();
