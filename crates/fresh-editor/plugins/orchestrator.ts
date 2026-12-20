@@ -415,9 +415,11 @@ loadDetectionRules(ctx.agentState, false).catch((e) => editor.warn(`orchestrator
 
 // What running agents report about themselves (Claude Code's session
 // registry), read for every local workspace.
+// (A tick that fails, as when the server is not reachable, is tried again
+// on the next: its failure is not left unhandled.)
 registerHandler("orchestrator_agent_report_tick", () => {
-  void refreshAgentReports(ctx.activity);
-  void refreshMissingFolders(ctx.dockUi);
+  refreshAgentReports(ctx.activity).catch((e) => { editor.debug(`orchestrator: agent reports: ${e}`); });
+  refreshMissingFolders(ctx.dockUi).catch((e) => { editor.debug(`orchestrator: missing folders: ${e}`); });
 });
 editor.setInterval(AGENT_REPORT_MS, "orchestrator_agent_report_tick");
 

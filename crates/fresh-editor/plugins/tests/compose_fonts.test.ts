@@ -83,6 +83,13 @@ eq(offered(page("terminal", { code: "Fira Code" }), "x"), ["Fira Code"], "Termin
   eq(filesOf({ ...meta, weights: ["1/../../x" as unknown as number] }), [], "a weight that isn't a number: nothing");
   const dots = { url: { ttf: `${FONTSOURCE_FILES}../../npm/evil@1/latin-400-normal.ttf` } };
   eq(filesOf({ ...meta, variants: { "400": { normal: { latin: dots } } } }), [], "a URL that climbs out of the fonts: left out");
+  const both = { url: { ttf: `${FONTSOURCE_FILES}x@1/latin-400-normal.ttf`, woff: `${FONTSOURCE_FILES}x@1/latin-400-normal.woff` } };
+  eq(filesOf({ ...meta, weights: [400], styles: ["normal"], subsets: ["latin"], variants: { "400": { normal: { latin: both } } } }),
+    [{ url: both.url.ttf, name: "latin-400-normal.ttf", woff: { url: both.url.woff, name: "latin-400-normal.woff" } }],
+    "its WOFF file too, for when the TrueType one isn't there");
+  const badWoff = { url: { ttf: both.url.ttf, woff: "https://example.com/latin-400-normal.woff" } };
+  eq(filesOf({ ...meta, weights: [400], styles: ["normal"], subsets: ["latin"], variants: { "400": { normal: { latin: badWoff } } } })[0].woff,
+    undefined, "a WOFF file off the CDN: left out");
   eq(familyOf(meta) !== null, true, "an answer with every part: taken");
   eq(familyOf(null), null, "no answer: none");
   eq(familyOf({ license: "OFL-1.1" }), null, "an answer without its files: none");

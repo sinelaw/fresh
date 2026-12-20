@@ -213,6 +213,8 @@ pub mod settings_localized_labels;
 pub mod suspend_process;
 
 pub mod close_buffer_shared_split_cursor;
+#[cfg(feature = "plugins")]
+pub mod export_dialog_over_pictures;
 pub mod finder_preview;
 #[cfg(feature = "plugins")]
 pub mod focus_announcer;

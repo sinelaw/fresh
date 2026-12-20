@@ -9,7 +9,8 @@
  * downloaded), and its files are fetched when the user asks for them.
  *
  * A family is downloaded as Fontsource gives it: a TrueType file for each
- * script (Latin, Cyrillic, Hebrew…), weight and slant, with the license
+ * script (Latin, Cyrillic, Hebrew…), weight and slant (or, for a family
+ * Fontsource has no TrueType files of, its WOFF ones), with the license
  * Fontsource ships with it. Only a family under the SIL Open Font License
  * or the Apache License is taken: both let a font be embedded in a PDF and
  * passed on with it. The files are staged in a directory of their own and
@@ -152,7 +153,9 @@ export async function downloadFont(
     const worker = async () => {
       while (error === null && next < files.length) {
         const f = files[next++];
-        const why = await fetchTo(f.url, editor.pathJoin(dir, f.name));
+        let why = await fetchTo(f.url, editor.pathJoin(dir, f.name));
+        // Listed but not there (a family not from Google Fonts): its WOFF.
+        if (why === "HTTP 404" && f.woff) why = await fetchTo(f.woff.url, editor.pathJoin(dir, f.woff.name));
         if (why !== null) error ??= why;
         else progress(++done, files.length);
       }

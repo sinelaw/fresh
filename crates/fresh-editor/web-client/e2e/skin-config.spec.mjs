@@ -2,7 +2,7 @@
 // configuration (`web.skin`), it brings its own editor theme — the
 // Default skin a light and a dark one, as the system prefers — and the
 // editor's `theme` stays the terminal's, which only Classic paints in.
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
@@ -13,7 +13,10 @@ const kept = () => (existsSync(configFile()) ? JSON.parse(readFileSync(configFil
 // The page's ground colour (the theme's editor.bg).
 const ground = (page) => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--bg").trim());
 
-test.beforeEach(async () => { await server().api("config.save", { path: "web.skin", value: "default" }); });
+// Each test starts on Default (the config is shared): written to the file,
+// which a page reads as it opens (the fixture's own client may be
+// forgotten by the server by then).
+test.beforeEach(() => { writeFileSync(configFile(), JSON.stringify({ ...kept(), web: { skin: "default" } })); });
 
 // Pick skin `name` with Select Skin….
 async function pick(ed, name) {

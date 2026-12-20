@@ -449,7 +449,7 @@ export function activate(app) {
     const problems = diags.map((d) => `**${SEV[d.severity] || "error"}:** ${fresh.proseEscaped(d.message)}`);
     /** let about: String | Null */
     let about = null;
-    if (fresh.lspAvailable(app, b)) {
+    if (fresh.lspOffers(app, b, "textDocument/hover")) {
       try { about = hoverMd(await fresh.lspRequestAt(app, b, "textDocument/hover", {}, pos)); } catch {}
     }
     const extra = about === null ? [] : [about];
@@ -495,7 +495,7 @@ export function activate(app) {
 
   /** const refreshFolds: (BufferHandle) => Promise<Undefined> */
   const refreshFolds = async (b) => {
-    if (!fresh.lspAvailable(app, b)) return;
+    if (!fresh.lspOffers(app, b, "textDocument/foldingRange")) return;
     try {
       /** const folds: LspFold[] */
       const folds = await fresh.lspRequest(app, b, "textDocument/foldingRange", {});
@@ -575,7 +575,9 @@ export function activate(app) {
     running = statusOf(s);
     const b = fresh.activeBuffer(app);
     showStatus(b);
-    for (const x of fresh.buffers(app)) { refreshHints(x); refreshTokens(x); refreshLenses(x); }
+    // (Folds too: asked only of a server that is up and offers them, so
+    // one asked for while the server was starting is asked again now.)
+    for (const x of fresh.buffers(app)) { refreshFolds(x); refreshHints(x); refreshTokens(x); refreshLenses(x); }
   });
 
   // ---------------------------------------------------------------- the symbol's occurrences
@@ -627,7 +629,7 @@ export function activate(app) {
   /** const refreshHints: (BufferHandle) => Promise<Undefined> */
   const refreshHints = async (b) => {
     const deco = b.decorations("inlay");
-    if (fresh.settings(app).flags.inlay_hints !== true || !fresh.lspAvailable(app, b) || !b.whole()) { deco.clear(); b.render(); return; }
+    if (fresh.settings(app).flags.inlay_hints !== true || !fresh.lspOffers(app, b, "textDocument/inlayHint") || !b.whole()) { deco.clear(); b.render(); return; }
     const L = b.lines();
     if (!L) return;
     const len = b.length(), text0 = b.text(0, Math.min(len, 64));
@@ -650,7 +652,7 @@ export function activate(app) {
   const hintsSoon = (b) => {
     later(String(b.id), 500, () => { refreshHints(b); });
   };
-  fresh.onBuffer(app, "buffer.changed", (buffer) => { if (fresh.settings(app).flags.inlay_hints === true && fresh.lspAvailable(app, buffer)) hintsSoon(buffer); });
+  fresh.onBuffer(app, "buffer.changed", (buffer) => { if (fresh.settings(app).flags.inlay_hints === true && fresh.lspOffers(app, buffer, "textDocument/inlayHint")) hintsSoon(buffer); });
   const toggleHints = () => {
     fresh.settings(app).flags.inlay_hints = fresh.settings(app).flags.inlay_hints !== true;
     fresh.saveSettings(app);

@@ -3029,6 +3029,7 @@ export class App {
     inner.append(p, b);
     box.append(inner);
     document.body.append(box);
+    this.editorPlugins.stopTimers();
     this.setStatus("Lost the connection to the server");
   }
   // The editor's own words at `key`, its `%{name}` parts filled from

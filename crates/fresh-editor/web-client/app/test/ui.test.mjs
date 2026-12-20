@@ -108,3 +108,28 @@ test("a button's menu drops from its joined group, drawn open until it closes", 
   drops[0].closed();
   assert.equal(live(mem, "open").length, 0);
 });
+
+test("a press on a row scrolled to keeps the scroll and selects it, though the list's owner has not drawn it again", () => {
+  const { view, mem } = panelView();
+  const items = Array.from({ length: 1000 }, (_, i) => `item ${i}`);
+  const selected = [];
+  // As the explorer: it says which row is selected, and draws again only
+  // once a row is opened (not on the press that selects it).
+  view.render(list({ ...listProps("l", items, (it, _i) => text(TEXT, it)), selected: [0], onSelect: (_it, i, how, _e) => { selected.push([i, how]); } }));
+  mem.fire("ui-list", "resize", { ...blankEvent(), targetHeight: 110 });
+  view.flush();
+  // Scrolled down to row 100.
+  mem.fire("ui-list", "scroll", { ...blankEvent(), scrollTop: 2200 });
+  view.flush();
+  const shown = () => live(mem, "ui-list-row").map((r) => mem.nodes()[r.children[0]].text);
+  assert.ok(mem.fire("ui-list-row", "mousedown", { ...blankEvent(), button: 0 }));
+  view.flush();
+  const [[i, how]] = selected;
+  assert.equal(how, "mouse");
+  assert.ok(i >= 95 && i < 120, `row ${i} pressed`);
+  // Not scrolled back to the row selected before.
+  assert.ok(shown().includes("item 100") && !shown().includes("item 0"), shown().join(", "));
+  const sel = live(mem, "sel");
+  assert.equal(sel.length, 1);
+  assert.equal(mem.nodes()[sel[0].children[0]].text, `item ${i}`);
+});
