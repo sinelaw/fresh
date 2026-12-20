@@ -53,7 +53,7 @@
  *   | {kind: "popup", key: String, child: WSpec, anchor: Number[], screenSpace: Boolean}
  *   | {kind: "component", key: String, child: WSpec}
  *   | {kind: "image", key: String, handle: Number, rows: Number, focusable: Boolean}
- *   | {kind: "dualList", key: String, options: WDualOption[], included: String[], excluded: String[], label: String, hint: String, visibleRows: Number}
+ *   | {kind: "dualList", key: String, options: WDualOption[], included: String[], excluded: String[], label: String, hint: String, visibleRows: Number, activeIncluded: Boolean, availableCursor: Number, includedCursor: Number}
  *   | {kind: "tabs", key: String, tabs: WTab[], selectedIndex: Number} */
 // A dual list's option: the value the plugin hears, and what it says.
 /** type WDualOption = {value: String, label: String} */

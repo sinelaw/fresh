@@ -1,6 +1,6 @@
 {
-  "name": "component_tab_passes",
-  "about": "Tab and Shift+Tab go round the whole panel, a component's controls among the rest: the editor does not keep Tab inside a component, though its docs say so (shared-plugin-code-design.md \u00a713).",
+  "name": "component_tab_trap",
+  "about": "Tab and Shift+Tab cycle inside a component the focus is in, not round the whole panel.",
   "spec": {
     "kind": "col",
     "children": [
@@ -90,14 +90,14 @@
       {}
     ],
     [
-      "b",
+      "x",
       "focus",
       {
         "previous": "y"
       }
     ],
     [
-      "b",
+      "x",
       "activate",
       {}
     ],
@@ -105,7 +105,7 @@
       "y",
       "focus",
       {
-        "previous": "b"
+        "previous": "x"
       }
     ],
     [

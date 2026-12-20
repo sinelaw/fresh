@@ -938,7 +938,7 @@ fixture both clients pass.
 
 Five of the six kinds the web refused are now drawn, each as the page's
 own control, and each held to the terminal by fixtures recorded there
-first (the suite now has 59). The only built-in that used any of them was
+first (the suite now has 60). The only built-in that used any of them was
 Export (`number`, and an `image` for its preview); `dualList`, `popup` and
 `component` are used by no built-in, but a user plugin may send them.
 
@@ -979,18 +979,33 @@ Export (`number`, and an `image` for its preview); `dualList`, `popup` and
 
 **What drawing them found:**
 
-- **A component's focus trap is not implemented in the terminal.** Its
-  docs say Tab cycles inside a component; `focus_trap` is set on its box
-  and read nowhere, so Tab goes round the whole panel. The web does the
-  same, and `component_tab_passes` pins it. Making the trap real is an
-  API change to decide, in both clients at once.
-- **A dual list's seed is drawn but not used.** The terminal draws the
-  cursor where the spec's `activeIncluded` and cursors say, but its keys
-  start on Available's first item regardless (`apply_op` seeds from
-  `false, 0, 0`; `dual_list_seed` pins it). The web follows the keys and
-  draws its cursor where they act, held to its column as the editor
-  holds it before a key acts, so what it shows is what a key does.
-  The terminal should do one or the other; either is a small fix there.
+- **A component's focus trap did not hold in a dialog (fixed).** Its
+  docs say Tab cycles inside a component, and the terminal's description
+  does make it a focus scope. But the focus tree's `active_scope` gave
+  the topmost modal layer (every plugin dialog is one) priority over any
+  scope inside it, so in a dialog Tab went round the whole panel. Now the
+  scope Tab goes round (`traversal_scope`, read by `focus_scope` and
+  `move_focus` only) is the innermost scope inside the modal. Confinement
+  itself (autofocus, the marks a scope keeps, focus's fallback) stays the
+  modal's. A first try changed `active_scope` itself, and the suite caught
+  it: a plugin's `setFocusKey` out of a component was then held inside
+  it. A review then found the same hold left by a race: `setFocusKey`
+  writes the panel's focus at once and the tree's follows on the next
+  frame, so a Tab sent before that frame walked from the old focus, in
+  the component. A move now starts from the panel's focus as the
+  registry has it (`advance_panel_focus_in_tree`). The full e2e run
+  failed only this fixture before that fix; afterwards it passed five
+  runs in a row, two of them with every CPU kept busy. The component's
+  own registration is now `skip_traversal`, so Tab never stops on the
+  wrapper. On the web, `tabRing` confines Tab the same
+  way. Fixtures: `component_tab_trap`, `component_focus_advance`,
+  `component_from_outside`; a fresh-ui test covers a scope in a modal.
+- **A dual list's seed was drawn but not used (fixed).** The terminal
+  drew the cursor where the spec's `activeIncluded` and cursors say, but
+  its keys started from `false, 0, 0` (`apply_op`, `pointer_focus_cell`
+  and `set_included_state` each seeded so). All three now seed from the
+  spec, and the web reads the seed too. `dual_list_seed` pins it, and so
+  does a unit test in `dual_list.rs`.
 - **A dialog sized in the editor's cells.** Export lays itself out in
   terminal cells (`getScreenSize`): its preview's blank was 32 rows, and
   the web's rows are taller than a cell (controls, gaps), so its buttons

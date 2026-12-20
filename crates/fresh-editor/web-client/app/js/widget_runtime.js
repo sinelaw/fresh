@@ -350,7 +350,7 @@ export class PluginPanel {
       this.fields.set(s.key, { value: s.value, cursor: s.cursorByte < 0 ? byteLen(s.value) : Math.min(s.cursorByte, byteLen(s.value)) });
     } else if (s.kind === "dropdown" || s.kind === "radio") this.choice.set(s.key, s.selectedIndex);
     else if (s.kind === "number") this.numbers.set(s.key, { value: s.value, draft: null, caret: 0, all: false });
-    else if (s.kind === "dualList") this.duals.set(s.key, { included: s.included, active: false, avail: 0, incl: 0 });
+    else if (s.kind === "dualList") this.duals.set(s.key, { included: s.included, active: s.activeIncluded, avail: s.availableCursor, incl: s.includedCursor });
   }
 
   // The spec `s` from now on (`update…Widget`): the state of a widget
@@ -436,7 +436,11 @@ export class PluginPanel {
   // button enabled and focusable, a toggle enabled, a list focusable, a
   // field, a dropdown, a radio group, a tree and a board always.
   /** method ring() => String[] */
-  ring() {
+  ring() { return this.ringOf(this.spec); }
+
+  // The ring under `s`.
+  /** method ringOf(s: WSpec) => String[] */
+  ringOf(s) {
     /** const walk: (WSpec) => String[] */
     const walk = (s) => {
       if (s.kind === "row" || s.kind === "col") return s.children.flatMap(walk);
@@ -450,7 +454,23 @@ export class PluginPanel {
       if (s.kind === "dropdown" || s.kind === "radio" || s.kind === "text" || s.kind === "tree" || s.kind === "board" || s.kind === "number") return [s.key];
       return [];
     };
-    return walk(this.spec);
+    return walk(s);
+  }
+
+  // The ring Tab goes round: the innermost component the focus is in
+  // keeps it to its own controls (the editor's focus scope), else the
+  // panel's.
+  /** method tabRing() => String[] */
+  tabRing() {
+    /** const scopes: (WSpec, WSpec[]) => WSpec[] */
+    const scopes = (s, outer) => {
+      if (s.kind === "row" || s.kind === "col") return s.children.flatMap((c) => scopes(c, outer));
+      if (s.kind === "component") return scopes(s.child, [...outer, s]);
+      if (s.kind === "labeledSection" || s.kind === "overlay" || s.kind === "popup") return scopes(s.child, outer);
+      return s.key !== "" && s.key === this.focus ? outer.slice(-1) : [];
+    };
+    const inner = this.focus === "" ? [] : scopes(this.spec, []);
+    return this.ringOf(inner.at(0) ?? this.spec);
   }
 
   // The list or tree the arrows in a field drive (a picker's): the first
@@ -532,7 +552,7 @@ export class PluginPanel {
   // an arrow no control took: not).
   /** method advance(delta: Number, wrap: Boolean) => Undefined */
   advance(delta, wrap) {
-    const ring = this.ring();
+    const ring = this.tabRing();
     if (ring.length === 0) return;
     const at = ring.indexOf(this.focus);
     if (at < 0) { this.focusOn(delta > 0 ? ring[0] : ring[ring.length - 1], true); return; }
@@ -1121,7 +1141,9 @@ export class PluginPanel {
     const was = this.duals.get(s.key);
     if (was !== undefined) return was;
     /** const d: DualState */
-    const d = { included: s.kind === "dualList" ? s.included : [], active: false, avail: 0, incl: 0 };
+    const d = s.kind === "dualList"
+      ? { included: s.included, active: s.activeIncluded, avail: s.availableCursor, incl: s.includedCursor }
+      : { included: [], active: false, avail: 0, incl: 0 };
     if (s.key !== "") this.duals.set(s.key, d);
     return d;
   }

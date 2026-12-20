@@ -45,12 +45,7 @@ export const REQUIRED = {
 export const NOT_READ = {
   button: { focused: "own: focus is this client's" },
   number: { focused: "own: focus is this client's" },
-  dualList: {
-    focused: "own: focus is this client's",
-    activeIncluded: "own: the editor's keys start on Available's first item whatever this says, and so do this client's (shared-plugin-code-design.md §13)",
-    availableCursor: "own: as activeIncluded",
-    includedCursor: "own: as activeIncluded",
-  },
+  dualList: { focused: "own: focus is this client's" },
   radio: { focused: "own: focus is this client's" },
   toggle: { focused: "own: focus is this client's", mnemonic: "not yet: no access keys" },
   dropdown: { focused: "own: focus is this client's", open: "own: the menu opens as the user opens it", scrollOffset: "own: the menu scrolls as the page does" },
@@ -277,6 +272,7 @@ export function specOf(host, v) {
     return {
       kind: "dualList", key, options, included: strings(o, "included"), excluded: strings(o, "excluded"),
       label: text(o, "label", ""), hint: text(o, "hint", ""), visibleRows: num(o, "visibleRows", 6),
+      activeIncluded: flag(o, "activeIncluded", false), availableCursor: num(o, "availableCursor", 0), includedCursor: num(o, "includedCursor", 0),
     };
   }
   const why = REFUSED_KINDS[kind];

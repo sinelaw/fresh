@@ -1,6 +1,6 @@
 {
   "name": "component_focus_advance",
-  "about": "`focusAdvance` goes round the whole panel too, out of a component and into it.",
+  "about": "`focusAdvance` keeps to a component as Tab does; from outside one, it goes round the whole panel.",
   "spec": {
     "kind": "col",
     "children": [
@@ -73,14 +73,14 @@
   ],
   "events": [
     [
-      "b",
+      "x",
       "focus",
       {
         "previous": "y"
       }
     ],
     [
-      "b",
+      "x",
       "activate",
       {}
     ],

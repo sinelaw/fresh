@@ -1,6 +1,6 @@
 {
   "name": "dual_list_seed",
-  "about": "The keys start on Available's first item, whatever the spec's `activeIncluded` and cursors say (the editor draws its cursor where the spec says, a mismatch the design doc's \u00a713 records).",
+  "about": "The keys start where the spec's `activeIncluded` and cursors say, where the cursor is drawn: here Space removes Included's second item.",
   "spec": {
     "kind": "col",
     "children": [
@@ -60,9 +60,7 @@
       "change",
       {
         "included": [
-          "a",
-          "b",
-          "c"
+          "a"
         ]
       }
     ]
