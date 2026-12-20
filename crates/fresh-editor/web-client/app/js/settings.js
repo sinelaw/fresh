@@ -11,15 +11,15 @@ import { read, write } from "./store.js";
 //   and position and toggled per buffer; this client's are one switch;
 // - `scroll_sync`: the editor's is a command on a pair of splits, not a
 //   setting;
-// - `zoom`: the browser's text size (the terminal's is the terminal's);
-// - `skin_theme`: a skin's theme (`skin/…`), the skins being this
-//   browser's choice and unknown to the terminal editor; none when the
-//   theme is the editor's.
-// The window layout and the skin chosen are kept elsewhere, by this
-// browser as well (session.js, skins.js).
+// - `zoom`: the browser's text size (the terminal's is the terminal's).
+// The window layout is kept elsewhere, by this browser as well
+// (session.js). The skin is the editor's configuration's (`web.skin`), and
+// with it the theme the page is painted in (skins.js): the editor's own
+// `theme` is the terminal's, which this client reads (the Classic skin
+// paints in it) and never writes.
 const LOCAL_KEY = "fresh-web:local-settings";
 /** const DEFAULT_LOCAL: LocalSettings */
-const DEFAULT_LOCAL = { show_whitespace: false, scroll_sync: false, zoom: 1, skin_theme: null };
+const DEFAULT_LOCAL = { show_whitespace: false, scroll_sync: false, zoom: 1 };
 
 // What this browser kept of the settings.
 /** function loadLocal() => LocalSettings */
@@ -48,7 +48,8 @@ export function settingsOf(e, local) {
     // None or 0: the full width.
     page_width: e.page_width ?? 0,
     keymap: e.keymap,
-    theme: local.skin_theme ?? e.theme,
+    theme: e.theme,
+    skin: e.skin,
     zoom: local.zoom,
   };
 }
@@ -58,20 +59,19 @@ export function settingsOf(e, local) {
 export function localOf(s) {
   return {
     show_whitespace: s.flags.show_whitespace === true, scroll_sync: s.flags.scroll_sync === true, zoom: s.zoom,
-    skin_theme: s.theme.startsWith("skin/") ? s.theme : null,
   };
 }
 
 // The editor's settings as `s` has them, `was` being the editor's before
-// (what `s` cannot say: its theme when `s` shows a skin's, which kind of
-// indentation guide is on).
+// (what `s` cannot say: which kind of indentation guide is on). The theme
+// is the editor's as it was: the page's is the skin's.
 /** function editorOf(s: Settings, was: EditorSettings) => EditorSettings */
 export function editorOf(s, was) {
   const f = s.flags;
   const guides = f.show_indent_guides === true;
   return {
     keymap: s.keymap,
-    theme: s.theme.startsWith("skin/") ? was.theme : s.theme,
+    theme: was.theme,
     auto_close: f.auto_close === true, auto_save: f.auto_save === true, auto_save_seconds: s.auto_save_seconds,
     highlight_current_line: f.highlight_current_line === true, highlight_occurrences: f.highlight_occurrences === true,
     highlight_brackets: f.highlight_brackets === true, rainbow_brackets: f.rainbow_brackets === true,
@@ -82,6 +82,7 @@ export function editorOf(s, was) {
     preview_tabs: f.preview_tabs === true,
     explorer_hidden: f.explorer_hidden === true,
     explorer_ignored: f.explorer_ignored === true,
+    skin: s.skin,
   };
 }
 
@@ -96,6 +97,7 @@ function texts(e) {
     indentation_guide: JSON.stringify(e.indentation_guide), inlay_hints: JSON.stringify(e.inlay_hints),
     rulers: JSON.stringify(e.rulers), page_width: JSON.stringify(e.page_width), preview_tabs: JSON.stringify(e.preview_tabs),
     explorer_hidden: JSON.stringify(e.explorer_hidden), explorer_ignored: JSON.stringify(e.explorer_ignored),
+    skin: JSON.stringify(e.skin),
   };
 }
 // The settings `now` changes from `was`, in the editor's order.

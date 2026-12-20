@@ -254,6 +254,10 @@ pub struct SettingsState {
     /// than a stale hand-maintained set. Resolves the `x-enum-from: "$themes"`
     /// schema hint so the Settings theme list matches "Select Theme" (#2738).
     theme_options: Vec<super::items::ThemeOption>,
+    /// The web client's skins for `web.skin`'s dropdown (`$skins`), set by
+    /// the web client's server ([`Self::set_skin_options`]); empty in the
+    /// terminal editor, where the setting is a text field.
+    skin_options: Vec<super::items::ThemeOption>,
 }
 
 /// What a `Text` setting said before its edit began. The kind applies what
@@ -423,6 +427,7 @@ impl SettingsState {
                 key: None,
             }),
             theme_options,
+            skin_options: Vec::new(),
         };
         state.expand_parent_categories();
         Ok(state)
@@ -520,14 +525,22 @@ impl SettingsState {
 
     /// Rebuild pages with current state
     fn rebuild_pages(&mut self) {
-        self.pages = super::items::build_pages(
+        self.pages = super::items::build_pages_with_skins(
             &self.categories,
             &self.original_config,
             &self.layer_sources,
             self.target_layer,
             &self.available_status_bar_tokens,
             &self.theme_options,
+            &self.skin_options,
         );
+    }
+
+    /// Set the web client's skins for `web.skin`'s dropdown and rebuild
+    /// pages (the web client's server, which lists them).
+    pub fn set_skin_options(&mut self, options: Vec<super::items::ThemeOption>) {
+        self.skin_options = options;
+        self.rebuild_pages();
     }
 
     /// Set the live theme options for the theme dropdown and rebuild pages.

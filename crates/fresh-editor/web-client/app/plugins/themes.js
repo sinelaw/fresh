@@ -1,9 +1,10 @@
 // Themes: the editor's own themes (served by the server, `theme.list` /
 // `theme.get`, fully resolved) mapped onto the page's colour variables.
 // Every theme sets every variable (`VARS`), so a theme styles the whole UI
-// and switching back restores exactly what the previous one replaced. The
-// picker previews live; the choice is the editor's `theme` setting (a
-// skin's theme, which the editor does not know, is kept in the browser).
+// and switching back restores exactly what the previous one replaced.
+// Which theme is the skin's (skins.js): the skin is the page's one choice
+// of look, so there is no theme picker here, and the editor's `theme`
+// setting stays the terminal's (the Classic skin paints in it).
 
 import { NAMED } from "../js/highlight.js";
 import * as fresh from "../js/api.js";
@@ -173,41 +174,15 @@ export function activate(app) {
     cache.set(at, asked);
     return asked;
   };
-  // The theme shown: the settings' (chosen last, kept with them).
-  let current = fresh.settings(app).theme;
   // Applying in order: a slow fetch for an earlier preview never lands
   // after a later one.
   let shown = Promise.resolve(undefined);
   // (Of the window shown as it is asked.)
   const show = (key) => { const win = fresh.windowId(app); return (shown = shown.then(() => load(win, key)).then((vars) => fresh.setTheme(app, key, vars)).catch((e) => fresh.message(app, `Theme ${key}: ${fresh.errorText(e)}`))); };
-  const choose = (key) => {
-    current = key;
-    fresh.settings(app).theme = key;
-    fresh.saveSettings(app);
-    return show(key);
-  };
-  fresh.on(app, "app.ready", () => { choose(fresh.settings(app).theme); });
-  // A theme chosen by another part of the client: a skin's editor theme
-  // comes with the skin when it is picked.
-  fresh.registerWith(app, "theme.use", { title: "Use Theme", hidden: true, run: async (key) => { for (const k of fresh.found(key)) await choose(k); } });
-  fresh.register(app, "theme.select", {
-    title: "Select Theme…",
-    hidden: false,
-    run: async () => {
-      const win = fresh.windowId(app);
-      const themes = await fresh.themes(app, win);
-      // (Listed once another window is shown: nothing is offered there.)
-      if (fresh.windowId(app) !== win) return;
-      const before = current;
-      fresh.pick(app, {
-        title: "Theme",
-        value: "",
-        items: themes.map((t) => ({ label: t.name, detail: t.key === current ? "current" : "", value: t.key })),
-        start: Math.max(0, themes.findIndex((t) => t.key === current)),
-        onChange: (it) => { show(it.value); },
-        onAccept: (it) => { choose(it.value); },
-        onCancel: () => { show(before); },
-      });
-    },
-  });
+  // The skin's theme once the client is up (the skin went on before this
+  // plugin was there to paint it).
+  fresh.on(app, "app.ready", () => { show(fresh.skinTheme(app)); });
+  // The theme the skin asks for, each time it is put on or the system
+  // turns light or dark (skins.js).
+  fresh.registerWith(app, "theme.use", { title: "Use Theme", hidden: true, run: async (key) => { for (const k of fresh.found(key)) await show(k); } });
 }

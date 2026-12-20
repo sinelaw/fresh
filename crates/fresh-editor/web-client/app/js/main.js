@@ -178,16 +178,24 @@ async function main() {
   // What each part asks of the editor: the few functions it needs, not the
   // whole application. Skins: the workspace shown, report a failure, say
   // something, measure the editor's cell again (a skin's fonts are in),
-  // put an editor theme on, pick from a list, and count the open files
-  // and their problems.
+  // put an editor theme on, the skin the configuration names and keep one
+  // there, the configuration's theme, pick from a list, and count the open
+  // files and their problems.
   const skinsEditor /*: SkinsEditor */ = {
     workspace: () => app.win.id,
     report: (text) => { app.report(text); },
     say: (text) => { app.setStatus(text); },
     remeasure: () => { app.remeasure(); },
     useTheme: (key) => app.useTheme(key),
+    savedSkin: () => app.settings.skin,
+    saveSkin: (id) => {
+      const skin /*: String | Null */ = id;
+      if (app.settings.skin !== skin) { app.settings.skin = skin; app.saveSettings(); }
+    },
+    configTheme: () => app.settings.theme,
     shown: () => { chrome.mark(); },
-    pick: (o) => { app.prompt.open(o); },
+    // (A skin's description under its name.)
+    pick: (o) => { app.prompt.openStacked(o); },
     counts: () => app.counts(),
   };
   // Macros: say something, a command's key and title, refresh the status
@@ -435,6 +443,8 @@ async function main() {
     runInTerminal: (name, command, resume) => app.win.terminalTabs.run(name, command, resume),
     root: () => app.win.root,
     editorConfig: () => app.editorConfig,
+    // The theme the page is painted in (its key).
+    themeKey: () => app.themeKey,
     // The configuration with this session's over it, as the server
     // answered a change of the session (`config.set`, `config.declare`).
     useConfig: (config) => { app.editorConfig = config; app.updateStatus(); },

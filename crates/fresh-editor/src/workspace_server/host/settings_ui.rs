@@ -55,6 +55,8 @@ pub struct Workspace<'a> {
     pub config: &'a Config,
     pub plugins: &'a HashMap<String, serde_json::Value>,
     pub tokens: &'a HashMap<String, String>,
+    /// The web client's skins, `(name, id)`, for `web.skin`'s dropdown.
+    pub skins: &'a [(String, String)],
 }
 
 /// The settings screen's state for workspace `w`, editing `layer`, as the
@@ -70,6 +72,15 @@ fn state(w: &Workspace, layer: ConfigLayer) -> Result<SettingsState> {
         crate::workspace_server::host::themes::settings_theme_options()
             .into_iter()
             .map(|(display, value)| ThemeOption { display, value })
+            .collect(),
+    );
+    state.set_skin_options(
+        w.skins
+            .iter()
+            .map(|(display, value)| ThemeOption {
+                display: display.clone(),
+                value: value.clone(),
+            })
             .collect(),
     );
     state.set_status_bar_tokens(w.tokens.clone());

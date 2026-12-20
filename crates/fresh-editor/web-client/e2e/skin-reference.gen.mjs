@@ -23,7 +23,8 @@
 //   SKIN_REF_SHOTS   `1`: also a screenshot of each scene in each skin
 //                    (shots/<skin>/<scene>.png), shown on the index
 //   SKIN_REF_ONLY    a scene id (or a comma-separated list): only those
-//   SKIN_REF_LIVE    skin ids (`,`-separated): also each scene in the
+//   SKIN_REF_LIVE    skin ids (`,`-separated; `slate:light` for one of a
+//                    pair, a bare id for each of its looks): also each scene in the
 //                    running client with that skin picked, a picture at
 //                    twice the pixels (live/<skin>/<viewport>/<scene>.png):
 //                    what the static pages cannot show, the skin's own
@@ -191,7 +192,7 @@ async function snapshot(page) {
     clone.querySelectorAll("script, link[data-skin], link[rel=modulepreload]").forEach((e) => { e.remove(); });
     const device = clone.querySelector("#device");
     if (device !== null) device.textContent = "";
-    for (const c of [...clone.classList]) if (c.startsWith("skin-") || c.startsWith("frame-")) clone.classList.remove(c);
+    for (const c of [...clone.classList]) if (c.startsWith("skin-") || c.startsWith("frame-") || c.startsWith("ground-")) clone.classList.remove(c);
     clone.style.removeProperty("--ui-scale");
     // The parts on show: each element's id and classes.
     const parts = new Set();
@@ -226,17 +227,21 @@ async function pickSkin(page, server, skin) {
   await expect(page.locator("#status-left")).toContainText(`Skin: ${skin.name}`);
 }
 
-// What the client puts on the page for skin `id`: read off the page it
-// draws in that skin, so the pages put it on exactly as the client does.
-async function skinAsApplied(page, server, skin) {
+// What the client puts on the page for skin `id` in look `look` (its
+// light or dark half, as the system prefers; for a skin with no theme of its
+// own, the config's theme it paints in): read off the page it draws, so the
+// pages put it on exactly as the client does.
+async function skinAsApplied(page, server, skin, look) {
+  await useLook(page, server, look);
   await page.goto(server.entry(`?skin=${encodeURIComponent(skin.id)}&open=main.rs`), { waitUntil: "domcontentloaded" });
   await expect(page.locator("#skin-btn")).toHaveText(skin.name);
   await expect.poll(() => page.locator("link[data-skin]").count()).toBeGreaterThan(0);
   await page.evaluate(() => document.fonts.ready);
-  // A skin with an editor theme brings it when it is picked (not when the
-  // address names it): pick it, as a user does, and keep the theme's colours.
-  const themed = skin.theme !== null && skin.theme !== undefined;
-  if (themed) await pickSkin(page, server, skin);
+  // Every skin paints its theme as it goes on (the theme plugin, once the
+  // client is up).
+  await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("ground-light") || document.documentElement.classList.contains("ground-dark"))).toBe(true);
+  await page.waitForTimeout(200);
+  const themed = true;
   return page.evaluate(async (themed) => {
     const html = document.documentElement;
     // A user's skin is served through its workspace; the pages keep every
@@ -270,7 +275,7 @@ async function skinAsApplied(page, server, skin) {
       }
     }
     return {
-      classes: [...html.classList].filter((c) => c.startsWith("skin-") || c.startsWith("frame-")),
+      classes: [...html.classList].filter((c) => c.startsWith("skin-") || c.startsWith("frame-") || c.startsWith("ground-")),
       scale: html.style.getPropertyValue("--ui-scale"),
       stylesheets: [...document.querySelectorAll("link[data-skin]")].map((l) => local(l.getAttribute("href") ?? "")),
       furniture: document.querySelector("#device")?.innerHTML ?? "",
@@ -282,6 +287,26 @@ async function skinAsApplied(page, server, skin) {
 }
 
 const kept = (b64) => Buffer.from(b64 ?? "", "base64");
+
+// The looks a skin is recorded in: a skin with a light and a dark theme in
+// each (the system's preference picks one in the client); one with a single
+// theme in it alone; one with none (Classic) in the config's theme, a dark
+// and a light one, as the client paints it. Each is an entry of the
+// reference's skins: `id` the skin's, `:light` / `:dark` after it for one
+// of two.
+/** A look: the system's colour scheme, and the config's theme. */
+function looksOf(s) {
+  const pair = s.themes ?? null;
+  if (pair !== null && pair.light !== pair.dark) return [{ suffix: "", said: "", scheme: "dark", theme: null }, { suffix: ":light", said: " (light)", scheme: "light", theme: null }];
+  if (pair !== null || (s.theme !== null && s.theme !== undefined)) return [{ suffix: "", said: "", scheme: "dark", theme: null }];
+  return [{ suffix: "", said: " (high-contrast)", scheme: "dark", theme: "high-contrast" }, { suffix: ":light", said: " (light theme)", scheme: "light", theme: "light" }];
+}
+// Put look `look` on: the system's scheme, and the config's theme for a
+// skin that paints in it.
+async function useLook(page, server, look) {
+  await page.emulateMedia({ colorScheme: look.scheme });
+  await server.api("config.save", { path: "theme", value: look.theme ?? "high-contrast" });
+}
 
 // ── The pages around them ────────────────────────────────────────────────
 
@@ -359,7 +384,7 @@ ${groups.map((g) => `<h2>${esc(g)}</h2><div class="grid">${scenes.filter((s) => 
   const KEY = "skinref.skin";
   const sel = document.getElementById("skin");
   try { const k = localStorage.getItem(KEY); if (k && [...sel.options].some((o) => o.value === k)) sel.value = k; } catch {}
-  const shots = () => { for (const img of document.querySelectorAll("img[data-shot]")) img.src = "shots/" + sel.value + "/" + img.dataset.shot + ".png"; };
+  const shots = () => { for (const img of document.querySelectorAll("img[data-shot]")) img.src = "shots/" + sel.value.replace(":", "-") + "/" + img.dataset.shot + ".png"; };
   sel.addEventListener("change", () => { try { localStorage.setItem(KEY, sel.value); } catch {} shots(); });
   shots();
   document.getElementById("filter").addEventListener("input", (e) => {
@@ -418,9 +443,9 @@ test("skin reference", async ({ browser }) => {
     const page = await newPage();
     try {
       const listed = (await server.api("skin.list", { workspace: server.hello.workspaces[0].id })).skins;
-      for (const s of listed) {
-        const { files, ...applied } = await skinAsApplied(page, server, s);
-        skins.push({ id: s.id, name: s.name, description: s.description, ...applied });
+      for (const s of listed) for (const look of looksOf(s)) {
+        const { files, ...applied } = await skinAsApplied(page, server, s, look);
+        skins.push({ id: `${s.id}${look.suffix}`, skin: s.id, name: `${s.name}${look.said}`, label: s.name, look, description: s.description, ...applied });
         for (const [id, kept] of Object.entries(files)) {
           for (const [rel, b64] of Object.entries(kept)) {
             const file = join(OUT, "skins", id, rel);
@@ -439,6 +464,7 @@ test("skin reference", async ({ browser }) => {
         }
       }
     } finally {
+      await server.api("config.save", { path: "theme", value: "high-contrast" });
       await page.context().close();
       await server.stop();
     }
@@ -495,12 +521,13 @@ test("skin reference", async ({ browser }) => {
     const site = await serve(OUT);
     const page = await newPage();
     for (const skin of skins) {
-      mkdirSync(join(OUT, "shots", skin.id), { recursive: true });
+      const shotDir = skin.id.replace(":", "-");
+      mkdirSync(join(OUT, "shots", shotDir), { recursive: true });
       for (const scene of data.scenes) {
         // (A query per skin: a change of hash alone loads nothing.)
         await page.goto(`${site.url}${scene.id}.html?skin=${encodeURIComponent(skin.id)}#skin=${encodeURIComponent(skin.id)}&bar=hidden`);
         await page.waitForFunction(() => document.documentElement.dataset.skinrefReady === "1");
-        await page.screenshot({ path: join(OUT, "shots", skin.id, `${scene.id}.png`) });
+        await page.screenshot({ path: join(OUT, "shots", shotDir, `${scene.id}.png`) });
       }
     }
     await page.context().close();
@@ -509,10 +536,12 @@ test("skin reference", async ({ browser }) => {
 
   // Each scene again in the running client, in each skin asked for: the
   // skin picked, then the scene's steps, at each viewport.
-  for (const id of LIVE) {
-    const skin = skins.find((s) => s.id === id);
-    if (skin === undefined) { console.log(`no skin ${id}: not taken live`); continue; }
-    for (const vp of LIVE_VIEWPORTS) {
+  for (const asked of LIVE) {
+    // A bare id: each of the skin's looks.
+    const looks = skins.filter((s) => s.id === asked || (!asked.includes(":") && s.skin === asked));
+    if (looks.length === 0) { console.log(`no skin ${asked}: not taken live`); continue; }
+    for (const skin of looks) for (const vp of LIVE_VIEWPORTS) {
+      const id = skin.id.replace(":", "-");
       const dir = join(OUT, "live", id, vp.name);
       mkdirSync(dir, { recursive: true });
       for (const scene of scenes) {
@@ -521,20 +550,21 @@ test("skin reference", async ({ browser }) => {
         const page = await context.newPage();
         const ed = new Editor(page, server);
         try {
-          await page.goto(server.entry(`?skin=${encodeURIComponent(id)}&open=main.rs`), { waitUntil: "domcontentloaded" });
-          await expect(page.locator("#skin-btn")).toHaveText(skin.name);
-          await pickSkin(page, server, skin);
-          // The choice is kept: the scene's own address keeps the skin.
+          await useLook(page, server, skin.look);
+          await page.goto(server.entry(`?skin=${encodeURIComponent(skin.skin)}&open=main.rs`), { waitUntil: "domcontentloaded" });
+          await expect(page.locator("#skin-btn")).toHaveText(skin.label);
+          await pickSkin(page, server, { name: skin.label });
+          // The choice is kept (the config's): the scene's own address keeps the skin.
           if (scene.open) await ed.open(scene.open);
           else await ed.goto();
           await scene.run?.(ed, page);
           await page.waitForTimeout(400);
           await page.evaluate(() => document.fonts.ready);
           await page.screenshot({ path: join(dir, `${scene.id}.png`) });
-          console.log(`took ${scene.id} live in ${id} at ${vp.name}`);
+          console.log(`took ${scene.id} live in ${skin.id} at ${vp.name}`);
         } catch (e) {
           await page.screenshot({ path: join(dir, `${scene.id}.failed.png`) }).catch(() => {});
-          console.log(`did not take ${scene.id} live in ${id} at ${vp.name}: ${String(e?.message ?? e).split("\n")[0]}`);
+          console.log(`did not take ${scene.id} live in ${skin.id} at ${vp.name}: ${String(e?.message ?? e).split("\n")[0]}`);
         } finally {
           await context.close();
           await server.stop();

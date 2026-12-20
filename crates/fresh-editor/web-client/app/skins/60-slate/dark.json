@@ -1,5 +1,5 @@
 {
-  "name": "slate",
+  "name": "slate-dark",
   "extends": "builtin://dark",
   "editor": { "bg": [16, 17, 19], "fg": [226, 228, 233], "cursor": [124, 134, 240],
               "line_number_fg": [84, 88, 97], "line_number_bg": [16, 17, 19],

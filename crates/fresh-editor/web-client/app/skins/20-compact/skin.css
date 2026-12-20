@@ -1,10 +1,12 @@
 /* ==FreshSkin==
 @id           compact
 @name         Compact
-@description  A quiet, dense frame that follows your editor theme
+@description  A quiet, dense frame in Default's colours, light or dark with your system
 @author       Fresh
 @frame        full
 @scale        0.92
+@editor-theme-light skin/default/light
+@editor-theme-dark  skin/default/dark
 ==/FreshSkin== */
 
 /* A quiet, dense IDE frame. Every surface is mixed from the editor theme's

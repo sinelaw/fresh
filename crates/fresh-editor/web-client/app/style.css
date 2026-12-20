@@ -229,6 +229,10 @@ body {
 #prompt .item.sel { background: var(--sel-bg); color: var(--sel-fg); }
 #prompt .item.more { color: var(--muted); cursor: default; }
 #prompt .item.sel .d { color: inherit; opacity: .75; }
+/* A list of names each described in a sentence (the skins): the sentence
+   under the name, both at the row's start. (Over a skin's own row layout.) */
+:root #prompt.stacked .item { height: auto; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 1px; padding-block: 4px; }
+:root #prompt.stacked .item .d { max-width: 100%; text-align: start; }
 #popup { --w-font: var(--ui-font); --w-font-size: var(--ui-font-sm); --w-mono: var(--mono); --w-mono-size: var(--ui-font-sm); --w-lh: max(var(--lh), calc(var(--w-font-size) * 1.4));
   --w-small: max(11px, round(calc(var(--w-font-size) * 11 / 13), 1px)); --w-ctl-h: var(--w-lh); --fg: var(--popup-fg);
   position: fixed; max-width: 600px; max-height: 300px; overflow: auto; background: var(--popup-bg); color: var(--popup-fg); border: 1px solid var(--popup-border); box-shadow: 0 4px 12px var(--shadow); padding: 6px 8px; font: var(--w-font-size) var(--w-font); line-height: 1.45; overflow-wrap: anywhere; z-index: 9; }

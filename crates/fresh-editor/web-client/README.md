@@ -1009,10 +1009,13 @@ The themes are the editor's own (`crates/fresh-editor-core/themes`, embedded
 in the binary by the core crate): `theme.list` names them and `theme.get`
 returns one fully resolved by the editor's loader. `app/plugins/themes.js`
 maps a theme's keys onto every variable (`themeVars`), so each theme styles
-the whole UI; `Select Theme…` previews live and the choice is the editor's
-`theme` setting (`settings.set`; a skin's theme, unknown to the terminal
-editor, is kept in the browser). A plugin sets them with `fresh.setTheme(app, {"--bg": ...})`; a
-skin overrides them in its stylesheet (see Skins).
+the whole UI. Which theme paints the page is the skin's (see Skins): the
+skin is the web client's one choice of look, so it has no Select Theme…, and
+the editor's `theme` setting stays the terminal's (only Classic paints in
+it; the client never writes it). `<html>` carries `ground-light` or
+`ground-dark` by the theme's background. A plugin sets the variables with
+`fresh.setTheme(app, {"--bg": ...})`; a skin overrides them in its
+stylesheet.
 
 | Variable | What it colours |
 |---|---|
@@ -1043,20 +1046,27 @@ skin overrides them in its stylesheet (see Skins).
 
 ## Skins
 
-A theme colours the page; a **skin** dresses it: the frame around the
-editor, where the chrome goes and how it looks, its type and density, and the
-editor theme that paints the buffers. Built in: **Default** (the page's own
-look), **Compact** (a dense frame mixed from any editor theme),
-**Winamp Classic** (a brushed-metal player window with LCD content),
+A **skin** is the web client's whole look: the frame around the editor,
+where the chrome goes and how it looks, its type and density, and the editor
+theme that paints the page — designed together. Built in: **Default**
+(the page's own layout with hairlines, rounded sheets and soft shadows, in
+its own light and dark themes, as the system prefers), **Classic** (the
+plain page in the editor theme the config names: the way to use nord,
+gruvbox or your own theme in a browser), **Compact** (a dense frame in
+Default's colours),
+**Winamp Classic** (a brushed-metal player window with LCD content and
+green-on-black buffers),
 **Bridge** (a starship console, with its own editor theme and font), and
-**Slate** with **Slate Light** (calm neutrals, Inter and one indigo accent,
-the work in an inset card, each with its own editor theme), and **System Manual**
+**Slate** (calm neutrals, Inter and one indigo accent, the work in an inset
+card, with its own light and dark themes), and **System Manual**
 (a 1984 system guide in 1-bit: pinstriped windows, push buttons, stippled
 fields and a bitmap font, Unifont). Pick one
 with **Select Skin…** in the palette or the skin button at the end of the top
 bar (moving through the list tries each on; Escape puts the last one back),
-or cycle with **Ctrl+Alt+T**. The choice is per browser; `?skin=default` in
-the URL overrides it, to get back from a skin that hides the way.
+the editor's Select Theme key, Settings' **Web → Skin**, or cycle with
+**Ctrl+Alt+T**. The choice is the editor config's `web.skin`,
+so it follows you to every browser and to Fresh Desktop (unset: Default); `?skin=default` in the URL
+overrides it for the page, to get back from a skin that hides the way.
 
 A skin is a folder of plain web files and runs no code:
 
@@ -1090,6 +1100,15 @@ skin's files at `skins/<id>/`, so the stylesheet's relative `url()`s work.
 ==/FreshSkin== */
 ```
 
+A theme of your own in the browser is a two-line skin:
+
+```css
+/* ==FreshSkin==
+@extends      default
+@editor-theme nord
+==/FreshSkin== */
+```
+
 | Key | Meaning |
 |---|---|
 | `@name` | Shown in the picker (default: the id) |
@@ -1100,12 +1119,14 @@ skin's files at `skins/<id>/`, so the stylesheet's relative `url()`s work.
 | `@scale` | Density, `0.5`–`1.5`: the chrome's text and the editor's font (the editor's cell is measured again, terminals refit) |
 | `@furniture` | An HTML file built inside `#device` |
 | `@editor-theme` | A `.json` theme file in the folder (a `theme.json` is found without this line), or an editor theme's key (`nord`, `builtin://nord`) |
+| `@editor-theme-light`, `@editor-theme-dark` | A light and a dark theme, as `@editor-theme` names one: the page follows the system's `prefers-color-scheme` between them |
 
-Picking a skin with an editor theme switches the editor theme too (it is an
-ordinary choice after that: Select Theme… changes it). A skin's own theme is
-a theme like the editor's: `skin/<id>` in `theme.list`, resolved by the
-editor's loader (so `"extends": "builtin://dark"` works), and listed in
-Select Theme… as "<name> (skin)".
+The skin's theme paints the page whenever the skin is on; a skin whose chain
+names none (Classic) is painted in the config's `theme`. A skin's own theme
+is a theme like the editor's: `skin/<id>` (a pair: `skin/<id>/light`,
+`skin/<id>/dark`) in `theme.list`, resolved by the editor's loader (so
+`"extends": "builtin://dark"` works). A stylesheet tells the two grounds
+apart by `.ground-light` / `.ground-dark` on `<html>`.
 
 ### The skinning surface
 
@@ -1127,7 +1148,7 @@ frame shows. The parts:
 | `#editor-area` | `.split.h` / `.split.v` of `.pane`s with a `.sash` between them; a pane is `.tabs` (`.tab`, `.tab.active`, `.x`) over `.surface`, or over `.term-box` (the terminal's screen) for a terminal's tab (`.pane.terminal`); the focused pane is `.pane.active`; while a tab is dragged, `<html>` has `.tab-dragging` and its landing place is `.tab.drop-before` / `.tab.drop-after` or `.pane.drop-into` |
 | `.surface` | a buffer: `.gutter`, `.text` (`.row`, `.row.current`), `.carets`, `.scrollbar` / `.thumb` and `.marks` (`.mark.lane0` the scrollbar markers and gutter marks: git's, unsaved changes, `.lane1` search, `.lane2` diagnostics, `.mark.cursor`) |
 | `#status` | `#status-left` (the message), `#status-right > span` (the facts; `.click` when clickable) |
-| `#prompt` | the palette and prompts: `.bar` (`.label`, `input`), `.list` (`.item`, `.item.sel`, `.d` its detail), `.hint` |
+| `#prompt` | the palette and prompts: `.bar` (`.label`, `input`), `.list` (`.item`, `.item.sel`, `.d` its detail), `.hint`; `#prompt.stacked` for a list whose details are sentences (the skin picker): each `.d` under its `.t`, both at the start |
 | `#popup`, `.ctxmenu` | hover and other pop-ups; every menu — the menu bar's, their submenus and the context menus: `.menu-item` rows (`.check`, `.label`, `.keys`; `.hi` highlighted, `.sub`, `.disabled`), `hr` separators, `.checks` on a menu with a check column |
 | `.panel` | a plugin panel: `.panel-head` (`.t`, `.panel-actions` > `.panel-action` buttons, `.x`), `.panel-body`; placed as `.panel-sidebar`, `.panel-right`, `.panel-bar`, `.panel-dialog` (over a `.backdrop`) |
 | `.ui-*` | the client's own controls (the explorer, its dialogs): `.ui-list` / `.ui-list-row` (`.sel`, `.header`; a tree's pinned ancestor rows `.sticky`, the innermost `.last`; while a row is dragged the list is `.dragging` and its landing row (or the list) `.drop-target`), `.ui-tree-row`, `.ui-input`, `.ui-button` (`.primary`), `.ui-toggle` (`.on`), `.ui-select`, `.ui-markdown` |
@@ -1222,11 +1243,18 @@ the index; `SKIN_REF_ONLY=palette-commands,settings` takes only those pages;
 
 The static pages are laid out in Default's measures (where a menu opens,
 how far apart a list's rows are, a terminal's size), so they cannot show a
-skin's own spacing at the pixel. `SKIN_REF_LIVE=slate,slate-light` also
+skin's own spacing at the pixel. `SKIN_REF_LIVE=slate,classic` also
 takes every scene in the running client with each of those skins picked, at
 twice the pixels, into `live/<skin>/<viewport>/`, at the sizes
 `SKIN_REF_LIVE_VIEWPORTS` names (default `1280x800,390x844`, a desktop and a
 phone).
+
+Each skin is there in each of its looks, as the bar's list names them: a
+skin with a light and a dark theme in both (`slate` and `slate:light`, the
+system's light or dark emulated), one with a single theme in it, and one
+that names none (Classic) under the config theme `high-contrast` and under
+`light`. A bare id in `SKIN_REF_LIVE` takes all of its looks (the second
+into `live/<skin>-light/`); `slate:light` takes one.
 
 ## The page: strings for text rows, the tree for everything else
 

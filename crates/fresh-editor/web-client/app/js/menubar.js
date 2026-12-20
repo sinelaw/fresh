@@ -180,7 +180,6 @@ const MENUS = [
     cmd("view.zoomOut", "Zoom Out"),
     cmd("view.zoomReset", "Reset Zoom"),
     SEP,
-    cmd("theme.select", "Select Theme…"),
     cmd("skin.select", "Select Skin…"),
     sub("Keymap", [
       check("settings.keymapDefault", "Default", state("keymapDefault")),

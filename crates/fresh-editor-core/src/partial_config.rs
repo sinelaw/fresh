@@ -100,6 +100,7 @@ pub struct PartialConfig {
     /// Environment detectors — overridden wholesale (the whole detector list
     /// is replaced if provided), not merged per-detector.
     pub env: Option<crate::config::EnvConfig>,
+    pub web: Option<PartialWebConfig>,
     /// `lsp` keys whose lone server entry leaves out `auto_start` (filled by
     /// [`PartialConfig::from_layer_value`]; not part of the file format).
     /// Such an entry inherits `auto_start` from a lower layer's entry when
@@ -131,6 +132,7 @@ impl Merge for PartialConfig {
         merge_partial(&mut self.terminal, &other.terminal);
         merge_partial(&mut self.warnings, &other.warnings);
         merge_partial(&mut self.packages, &other.packages);
+        merge_partial(&mut self.web, &other.web);
         // Env detectors: higher precedence replaces the whole list.
         self.env.merge_from(&other.env);
 
@@ -570,6 +572,34 @@ impl PartialSidebarConfig {
     pub fn resolve(self, defaults: &crate::config::SidebarConfig) -> crate::config::SidebarConfig {
         crate::config::SidebarConfig {
             accordion: self.accordion.unwrap_or(defaults.accordion),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PartialWebConfig {
+    pub skin: Option<String>,
+}
+
+impl Merge for PartialWebConfig {
+    fn merge_from(&mut self, other: &Self) {
+        self.skin.merge_from(&other.skin);
+    }
+}
+
+impl From<&crate::config::WebConfig> for PartialWebConfig {
+    fn from(cfg: &crate::config::WebConfig) -> Self {
+        Self {
+            skin: cfg.skin.clone(),
+        }
+    }
+}
+
+impl PartialWebConfig {
+    pub fn resolve(self, defaults: &crate::config::WebConfig) -> crate::config::WebConfig {
+        crate::config::WebConfig {
+            skin: self.skin.or_else(|| defaults.skin.clone()),
         }
     }
 }
@@ -1476,6 +1506,7 @@ impl From<&crate::config::Config> for PartialConfig {
             },
             packages: Some(PartialPackagesConfig::from(&cfg.packages)),
             env: Some(cfg.env.clone()),
+            web: Some(PartialWebConfig::from(&cfg.web)),
             lsp_auto_start_unset: HashSet::new(),
             universal_lsp_auto_start_unset: HashSet::new(),
         }
@@ -1689,6 +1720,10 @@ impl PartialConfig {
                 .map(|e| e.resolve(&defaults.packages))
                 .unwrap_or_else(|| defaults.packages.clone()),
             env: self.env.unwrap_or_else(|| defaults.env.clone()),
+            web: self
+                .web
+                .map(|e| e.resolve(&defaults.web))
+                .unwrap_or_else(|| defaults.web.clone()),
         };
         // Treat `0` as "not set" for numeric settings where a literal zero is
         // meaningless (wrap_column, page_width, tab_size).

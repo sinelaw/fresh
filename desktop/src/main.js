@@ -7,7 +7,7 @@
 // lives here — this file only owns windows, the command line, and the few
 // places where a desktop app has to behave differently from a browser tab.
 
-const { app, BrowserWindow, Menu, dialog, screen, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, nativeTheme, screen, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
@@ -204,7 +204,10 @@ function createWindow(workingDir, files) {
     minHeight: 320,
     show: false,
     title: windowTitle(workingDir),
-    backgroundColor: '#1e1e1e',
+    // The ground of the web client's Default skin in the system's light or
+    // dark (it follows the system), so the window shows no other colour
+    // before the page paints.
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#181a1f' : '#ffffff',
     icon: process.platform === 'linux' ? path.join(__dirname, '..', 'assets', 'icon.png') : undefined,
     webPreferences: {
       contextIsolation: true,

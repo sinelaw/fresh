@@ -50,6 +50,7 @@ function previewingItem(label, detail, run, preview) { return { label, detail, r
  *   onCancel: () => Undefined,
  *   key: (Ev) => Boolean,
  *   enter: (PaletteItem | Undefined) => Boolean,
+ *   stacked: Boolean,
  * } */
 /** function promptSpec(
  *   label: String,
@@ -62,7 +63,7 @@ function previewingItem(label, detail, run, preview) { return { label, detail, r
  *   onCancel: () => Undefined,
  * ) => PromptSpec */
 function promptSpec(label, value, hint, source, onChange, onSelect, onAccept, onCancel) {
-  return { label, value, hint, start: 0, source, onChange, onSelect, onAccept, onCancel, key: noKey, enter: noEnter };
+  return { label, value, hint, start: 0, source, onChange, onSelect, onAccept, onCancel, key: noKey, enter: noEnter, stacked: false };
 }
 /** function noKey(e: Ev) => Boolean */
 function noKey(_e) { return false; }
@@ -195,6 +196,10 @@ export class Palette {
     this.hint = "";
     this.focusing = "";
     this.width = 0;
+    // Its rows' layout: a row's detail under its label, both at the start
+    // (`#prompt.stacked`: a list of names each with a sentence about it,
+    // the skins), else beside it at the row's end.
+    this.stacked = false;
     this.toolbarEl = toolbarEl;
     this.items = noItems();
     this.sel = 0;
@@ -212,7 +217,7 @@ export class Palette {
   // hint (hidden while none is open).
   /** method view(b: Builder) => Undefined */
   view(b) {
-    b.open("div", "prompt", this.isOpen ? "" : "hidden");
+    b.open("div", "prompt", [this.isOpen ? "" : "hidden", this.stacked ? "stacked" : ""].filter((c) => c !== "").join(" "));
     b.attr("id", "prompt");
     b.on("resize", (e) => { this.width = e.targetWidth; });
     // Focus moved elsewhere in the page closes it (its rows keep the focus
@@ -341,6 +346,10 @@ export class Palette {
   // Pick a value from a list (`o`: a PickOptions, types/fresh.d.js).
   /** method open(o: PickOptions<String>) => Undefined */
   open(o) { this.show(pickSpec(o, this.editor.fuzzy)); }
+  // The same, each row's detail under its label, both at the start: for
+  // items described in a sentence (the skins).
+  /** method openStacked(o: PickOptions<String>) => Undefined */
+  openStacked(o) { this.show({ ...pickSpec(o, this.editor.fuzzy), stacked: true }); }
   // Ask a question with a few answers [{label, value}]: resolves with the
   // value of the one picked, or null when cancelled.
   /** method choose(
@@ -543,6 +552,7 @@ export class Palette {
     this.specs = [spec];
     this.label = spec.label;
     this.hint = spec.hint;
+    this.stacked = spec.stacked;
     this.query = spec.value;
     this.items = [];
     this.sel = 0;

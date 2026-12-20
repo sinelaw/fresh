@@ -27,9 +27,9 @@
     }
   };
 
-  // The editor theme's colours the page was taken in: a skin without a
-  // theme of its own leaves them; one with a theme puts its own on, as
-  // picking it in the client does.
+  // The editor theme's colours the page was taken in; each skin (each of
+  // its looks: light, dark, or Classic in a config theme) puts its own on,
+  // as the client does.
   const LAYOUT = ["--ui-scale", "--lh", "--editor-zoom"];
   const taken = Object.fromEntries([...html.style].filter((k) => k.startsWith("--") && !LAYOUT.includes(k)).map((k) => [k, html.style.getPropertyValue(k)]));
 
@@ -41,7 +41,7 @@
     for (const k of Object.keys({ ...taken, ...colours })) {
       if (k in colours) html.style.setProperty(k, colours[k]); else html.style.removeProperty(k);
     }
-    for (const c of [...html.classList]) if (c.startsWith("skin-") || c.startsWith("frame-")) html.classList.remove(c);
+    for (const c of [...html.classList]) if (c.startsWith("skin-") || c.startsWith("frame-") || c.startsWith("ground-")) html.classList.remove(c);
     for (const c of skin.classes) html.classList.add(c);
     if (skin.scale) html.style.setProperty("--ui-scale", skin.scale); else html.style.removeProperty("--ui-scale");
     const old = [...document.querySelectorAll("link[data-skinref]")];

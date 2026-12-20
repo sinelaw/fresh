@@ -184,6 +184,8 @@ export const onPath = (app, event, f) => app.host.onPath(event, (p) => { f(p); }
 export const emitPath = (app, event, path) => { app.host.emitPath(event, path); };
 // The theme the page is drawn in (its key, as the server names it).
 export const themeKey = (app) => app.themeKey;
+// The theme the skin on screen paints the page in (skins.js).
+export const skinTheme = (app) => app.skins.theme();
 export const onLspStatus = (app, f) => app.host.onStatus((status) => { f(status); });
 // A language's server asks for what it said of its documents again:
 // f(language, what), `what` a feature ("inlayHint").

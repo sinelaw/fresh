@@ -119,8 +119,9 @@ test("the editor's settings are its config's, the rest this browser's", async ({
   await expect(skinBtn).not.toHaveText("Default");
   const skin = await skinBtn.innerText();
   // The keymap is in the editor's config file, where the terminal editor
-  // reads it.
+  // reads it; the skin too (`web.skin`), for every browser.
   await expect.poll(() => kept().active_keybinding_map).toBe("emacs");
+  await expect.poll(() => kept().web?.skin).toBeTruthy();
 
   await ed.reload();
   await expect(skinBtn).toHaveText(skin);
@@ -130,14 +131,17 @@ test("the editor's settings are its config's, the rest this browser's", async ({
   await expect(ed.menuItem(menu, "Current Line")).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
 
-  // Another browser (nothing kept in this one): the editor's keymap still,
-  // this browser's whitespace markers gone.
+  // Another browser (nothing kept in this one): the editor's keymap and
+  // skin still, this browser's whitespace markers gone.
   await page.evaluate(() => { localStorage.clear(); });
   await ed.reload();
   await expect(ed.hint).toHaveText("Alt+X commands · Ctrl+' files · Alt+` terminal");
+  await expect(skinBtn).toHaveText(skin);
   menu = await ed.openMenu("View");
   await expect(ed.menuItem(menu, "Whitespace")).toHaveAttribute("aria-checked", "false");
   await page.keyboard.press("Escape");
+  // (The next tests start on Default again: the config is shared.)
+  await server().api("config.save", { path: "web.skin", value: "default" });
   expect(ed.consoleErrors).toEqual([]);
 });
 
