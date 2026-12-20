@@ -194,7 +194,8 @@ async function main() {
     },
     configTheme: () => app.settings.theme,
     shown: () => { chrome.mark(); },
-    pick: (o) => { app.prompt.open(o); },
+    // (A skin's description under its name.)
+    pick: (o) => { app.prompt.openStacked(o); },
     counts: () => app.counts(),
   };
   // Macros: say something, a command's key and title, refresh the status
