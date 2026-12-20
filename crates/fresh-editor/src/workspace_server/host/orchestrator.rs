@@ -2292,7 +2292,8 @@ impl Orchestrator {
         self.hub.leave(client, id);
     }
 
-    /// A client's event stream ended: it leaves each workspace it worked
+    /// A client's event stream ended (and was not opened again in time:
+    /// `http::EventStream`): it leaves each workspace it worked
     /// in ([`Self::leave`]), and it is forgotten.
     pub fn drop_client(&self, client: u64) {
         self.composites.drop_client(client);

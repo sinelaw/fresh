@@ -293,14 +293,15 @@ function inBox(r, x, y) { return x >= r.left && x < r.right && y >= r.top && y <
 
 // The box of the element listening for `e` (its `target…` facts).
 // A list's state, by key: its selection, its scroll and height (as the
-// list last said), and where a dragged row would drop (a list of at most
-// one: none, no drag).
+// list last said), where a dragged row would drop (a list of at most
+// one: none, no drag), and the drawing its selection was taken from.
 /** type ListState = {
  *   sel: Number,
  *   scroll: Number,
  *   height: Number,
  *   drop: DropTarget[],
  *   dragging: Boolean,
+ *   from: Rows | Null,
  * } */
 /** function noLists() => Map<String, ListState> */
 function noLists() { return new Map(); }
@@ -691,12 +692,19 @@ export class PanelView {
     const rowH = this.host.rowHeight();
     const key = r.key;
     const n = r.count;
-    const st = this.lists.get(key) ?? { sel: 0, scroll: 0, height: 0, drop: [], dragging: false };
+    const st = this.lists.get(key) ?? { sel: 0, scroll: 0, height: 0, drop: [], dragging: false, from: null };
     this.lists.set(key, st);
     // A selection the plugin moves (the explorer following the active file)
-    // is scrolled into view.
-    if (r.selected.some((s) => s !== st.sel)) this.reveal.push(key);
-    for (const s of r.selected) st.sel = s;
+    // is taken, and scrolled into view, as the plugin draws the list. A
+    // frame drawn again from the same drawing (a press on a row, a key, a
+    // scroll), before the plugin has drawn the row pressed as selected,
+    // keeps the row pressed and the scroll: else the list would jump back
+    // to the row selected before, and the press's click be lost.
+    if (st.from !== r) {
+      st.from = r;
+      if (r.selected.some((s) => s !== st.sel)) this.reveal.push(key);
+      for (const s of r.selected) st.sel = s;
+    }
     st.sel = Math.max(0, Math.min(n - 1, st.sel));
     // A header is not selected: the first row past it is.
     while (st.sel < n - 1 && r.header(st.sel)) st.sel++;

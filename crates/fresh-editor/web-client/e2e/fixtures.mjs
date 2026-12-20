@@ -180,8 +180,10 @@ export async function startServer(files = {}, fakeLsp = null, config = null, { t
     project,
     /** The server's HOME (its config, data and user skins are under it). */
     home,
-    /** A request to the server's API as client `hello.client`; its answer. */
-    api: (op, args = {}) => api(op, hello.client, args),
+    /** A request to the server's API, as a client of its own (a client
+     * that never opens its event stream is dropped after 30 s, so the
+     * one greeted at start would be gone by a later test); its answer. */
+    api: async (op, args = {}) => api(op, (await api("hello", null)).client, args),
     /** The server's greeting: its client id and its workspaces. */
     hello,
     /** A project file's text on disk. */
