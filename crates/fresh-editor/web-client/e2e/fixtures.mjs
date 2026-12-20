@@ -169,6 +169,19 @@ export async function startServer(files = {}, fakeLsp = null, config = null, { t
   // about a workspace names it.)
   const hello = await api("hello", null);
   if (trusted) await api("workspace.trust", hello.client, { workspace: hello.workspaces[0].id });
+  // This client never opens an event stream, so the server forgets it once
+  // that is overdue (http.rs `UNOPENED_FOR`): a later request says hello
+  // again, as a new client, and is made once more.
+  let client = hello.client;
+  const asClient = async (op, args) => {
+    try {
+      return await api(op, client, args);
+    } catch (e) {
+      if (!String(e.message).includes('"unknown_client"')) throw e;
+      client = (await api("hello", null)).client;
+      return api(op, client, args);
+    }
+  };
   return {
     url: `http://127.0.0.1:${port}/`,
     /** The token of the running server, which a page is given in its first
@@ -180,8 +193,9 @@ export async function startServer(files = {}, fakeLsp = null, config = null, { t
     project,
     /** The server's HOME (its config, data and user skins are under it). */
     home,
-    /** A request to the server's API as client `hello.client`; its answer. */
-    api: (op, args = {}) => api(op, hello.client, args),
+    /** A request to the server's API as this suite's client (said hello
+     * again when the server has forgotten it); its answer. */
+    api: (op, args = {}) => asClient(op, args),
     /** The server's greeting: its client id and its workspaces. */
     hello,
     /** A project file's text on disk. */
