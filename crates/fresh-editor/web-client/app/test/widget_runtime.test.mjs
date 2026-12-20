@@ -91,6 +91,15 @@ test("a number cell steps with the arrows; a draft typed is committed by Enter o
   assert.deepEqual(r.heard, [["size", "change", { value: 48 }]], "a step past the bound changes nothing");
   press(mem, "Left");
   assert.deepEqual(r.heard.slice(1), [["size", "change", { value: 47 }]]);
+  // A digit typed opens a draft that replaces the value (the field then
+  // types the rest itself); a letter is not the cell's.
+  let prevented = false;
+  press(mem, "1", { preventDefault: () => { prevented = true; } });
+  assert.ok(prevented, "the first digit is the cell's");
+  assert.equal(prop(field(), "value"), "1");
+  prevented = false;
+  press(mem, "x", { preventDefault: () => { prevented = true; } });
+  assert.equal(p.drafts.get("size"), "1");
   // A draft: the vertical keys are swallowed, Enter commits it, rounded.
   type("12.4");
   press(mem, "Up");
@@ -113,6 +122,11 @@ test("a number cell steps with the arrows; a draft typed is committed by Enter o
   }
   assert.deepEqual(r.heard.slice(before).filter(([k, t]) => k === "size" && t === "change"), []);
   assert.equal(prop(field(), "value"), "6");
+  // The plugin's setNumber: clamped, any draft closed, unheard.
+  type("30");
+  r.runtime.mutate(p, { kind: "setNumber", widgetKey: "size", value: 99 });
+  assert.equal(prop(field(), "value"), "48");
+  assert.deepEqual(r.heard.slice(before).filter(([k, t]) => k === "size" && t === "change"), []);
 });
 
 test("an image is its picture, as wide as its column; without one, its rows blank; a focusable one takes the focus", () => {

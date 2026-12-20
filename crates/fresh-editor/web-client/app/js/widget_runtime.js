@@ -124,6 +124,10 @@ function samePlace(a, b) { return a.column === b.column && a.index === b.index; 
 /** function boxed(n: WNode, checked: Boolean) => WNode */
 function boxed(n, checked) { return { ...n, checked }; }
 
+// A character a number cell's text can hold.
+/** const NUMBER_CHAR: RegExp */
+const NUMBER_CHAR = /^[0-9.,+-]$/;
+
 // The keys that scroll a page (a pane's panel) when nothing in it takes
 // them: the browser's own, as on any page.
 /** const PAGE_SCROLL_KEYS: String[] */
@@ -356,6 +360,8 @@ export class PluginPanel {
     prune(this.expanded, keys);
     prune(this.fields, keys);
     prune(this.choice, keys);
+    prune(this.numbers, keys);
+    prune(this.drafts, keys);
     prune(this.completions, keys);
     prune(this.moving, keys);
     prune(this.cards, keys);
@@ -1846,7 +1852,9 @@ export class PluginPanel {
   // A key to number cell `s`, as the editor's cell takes it. While a draft
   // is open: Enter commits it, Tab commits it and moves on, Esc gives it
   // up, the vertical keys are swallowed, the field's keys edit it.
-  // Otherwise ↑/→ step it up and ↓/← down, and typing opens a draft.
+  // Otherwise ↑/→ step it up and ↓/← down, and typing a number's character
+  // (a digit, a sign, a point) opens a draft that it replaces the value with;
+  // any other character is not the cell's.
   /** method numberKey(k: String, ch: String, s: WSpec) => String */
   numberKey(k, ch, s) {
     if (s.kind !== "number") return "pass";
@@ -1855,12 +1863,19 @@ export class PluginPanel {
       if (k === "Tab" || k === "S-Tab") { this.commitNumber(s); return "pass"; }
       if (k === "Esc") { this.drafts.delete(s.key); this.redraw(); return "took"; }
       if (["Up", "Down", "PageUp", "PageDown", "Space"].includes(k)) return "took";
-      return FIELD_KEYS.has(k) || ch !== "" ? "native" : "pass";
+      if (ch !== "") return NUMBER_CHAR.test(ch) ? "native" : "took";
+      return FIELD_KEYS.has(k) ? "native" : "pass";
+    }
+    if (ch !== "") {
+      if (!NUMBER_CHAR.test(ch)) return "pass";
+      this.drafts.set(s.key, ch);
+      this.redraw();
+      return "took";
     }
     const step = k === "Up" || k === "Right" ? 1 : k === "Down" || k === "Left" ? -1 : 0;
     if (step !== 0) { this.setNumber(s, (this.numbers.get(s.key) ?? s.value) + step * s.step); return "took"; }
     if (k === "Enter") return "took";
-    return FIELD_KEYS.has(k) || ch !== "" ? "native" : "pass";
+    return FIELD_KEYS.has(k) ? "native" : "pass";
   }
 
   // A key to dropdown `key`: closed, ←/→ cycle its choice and Enter,
@@ -2232,6 +2247,18 @@ export class WidgetRuntime {
     } else if (m.kind === "setRawEntries") {
       const entries = this.host.entries(m.entries);
       p.rewrite(key, (s) => (s.kind === "raw" ? { ...s, entries } : s));
+    } else if (m.kind === "setNumber") {
+      // As the editor's: the value is the plugin's now, clamped to the
+      // cell's bounds, and any draft is closed; unheard.
+      for (const s of p.find(key)) {
+        if (s.kind !== "number" || !Number.isFinite(m.number)) continue;
+        let to = m.number;
+        for (const lo of listOf(s.min)) to = Math.max(lo, to);
+        for (const hi of listOf(s.max)) to = Math.min(hi, to);
+        p.numbers.set(key, to);
+        p.drafts.delete(key);
+        p.touched.add(key);
+      }
     } else if (m.kind === "setValue") {
       p.fields.set(key, { value: m.value, cursor: m.cursor < 0 ? byteLen(m.value) : Math.min(m.cursor, byteLen(m.value)) });
     } else if (m.kind === "setDropdown") {
@@ -2293,6 +2320,7 @@ export class WidgetRuntime {
  *   index: Number,
  *   item: String,
  *   value: String,
+ *   number: Number,
  *   cursor: Number,
  *   keys: String[],
  *   items: String[],
@@ -2335,7 +2363,7 @@ function mutationOf(v) {
   const es = entries === undefined ? null : viewOf(entries);
   const ns = newNodes === undefined ? null : viewOf(newNodes);
   return {
-    kind: str("kind"), key: str("widgetKey"), index: num("index", -1), item: str("key"), value: str("value"), cursor: num("cursorByte", -1),
+    kind: str("kind"), key: str("widgetKey"), index: num("index", -1), item: str("key"), value: str("value"), number: num("value", NaN), cursor: num("cursorByte", -1),
     keys: strs("keys"), items: strs("items"), source: str("sourceKey"), commit: c !== null && c.kind === "boolean" && c.value,
     checked: ch !== null && ch.kind === "boolean" && ch.value, entries: es !== null && es.kind === "list" ? es.items : [],
     title: str("title"), nodes: ns !== null && ns.kind === "list" ? ns.items : [], newKeys: strs("newItemKeys"),

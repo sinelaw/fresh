@@ -170,16 +170,19 @@ export async function startServer(files = {}, fakeLsp = null, config = null, { t
   const hello = await api("hello", null);
   if (trusted) await api("workspace.trust", hello.client, { workspace: hello.workspaces[0].id });
   // This client never opens an event stream, so the server forgets it once
-  // that is overdue (http.rs `UNOPENED_FOR`): a later request says hello
-  // again, as a new client, and is made once more.
-  let client = hello.client;
+  // that is overdue (http.rs `UNOPENED_FOR`), with what it owned (its
+  // scratch directories, its session settings): a later request says hello
+  // again, as a new client (`hello` then names it), and is made once more.
+  // (A held stream would keep it, but a page then finds a client already
+  // attached and starts as one that attaches.) A test that needs state the
+  // suite's client owns to outlive that window can't rely on it.
   const asClient = async (op, args) => {
     try {
-      return await api(op, client, args);
+      return await api(op, hello.client, args);
     } catch (e) {
       if (!String(e.message).includes('"unknown_client"')) throw e;
-      client = (await api("hello", null)).client;
-      return api(op, client, args);
+      Object.assign(hello, await api("hello", null));
+      return api(op, hello.client, args);
     }
   };
   return {

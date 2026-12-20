@@ -84,6 +84,12 @@ function windowsOf(ed, preparing) {
  *   message: String,
  *   failed: Boolean,
  * } */
+// How long a theme the server could not give is not asked for again (ms).
+const THEME_RETRY_MS = 30000;
+// How long `getHighlights` waits for the page's colours to be exact before
+// it answers without them (ms): a buffer closed meanwhile never gets them.
+const HIGHLIGHTS_WAIT_MS = 10000;
+
 // How often the plugins hear the user did something in the workspace
 // (`window_interaction`), in ms, as the editor tells them
 // (src/app/chrome/base.rs `INTERACTION_HOOK_EVERY`).
@@ -766,6 +772,10 @@ export class EditorPlugins {
     this.themes = new Map();
     /** this.themeAsks: Map<String, Promise<String | Null>> */
     this.themeAsks = new Map();
+    // When each theme the server had no answer for was last asked for (ms),
+    // so one that can't be read is not asked for again at every read.
+    /** this.themeMisses: Map<String, Number> */
+    this.themeMisses = new Map();
     this.homeDir = "";
     // The plugins' namespaced state (`stateGet`): namespace -> key ->
     // value, read from the server as the plugins load and written back as
@@ -1159,17 +1169,21 @@ export class EditorPlugins {
   }
 
   // Theme `name` as the server gives it, as JSON, asked of it once (null:
-  // it has none of that name, or did not answer; asked again next time).
+  // it has none of that name, or did not answer; asked again a while
+  // later). Asked as the window's (`theme.get` in its workspace), so a
+  // user skin's theme, which is read from the workspace's host, is found.
   /** method themeData(name: String) => Promise<String | Null> */
   themeData(name) {
     const had = this.themes.get(name);
     if (had !== undefined) return Promise.resolve(some(had));
     const asked = this.themeAsks.get(name);
     if (asked !== undefined) return asked;
+    const missed = this.themeMisses.get(name);
+    if (missed !== undefined && Date.now() - missed < THEME_RETRY_MS) return Promise.resolve(none());
     /** const ask: Promise<String | Null> */
-    const ask = rpc("theme.get", { key: name })
+    const ask = rpcIn(windowOf(this.editor), "theme.get", { key: name })
       .then((v) => { const text = JSON.stringify(v); this.themes.set(name, text); return some(text); })
-      .catch((_e) => none())
+      .catch((_e) => { this.themeMisses.set(name, Date.now()); return none(); })
       .finally(() => { this.themeAsks.delete(name); });
     this.themeAsks.set(name, ask);
     return ask;
@@ -3719,7 +3733,14 @@ export class EditorPlugins {
         for (const b of found(ed.buffer(bufferId))) {
           /** let runs: {start: Number, end: Number, key: String}[] */
           let runs = [];
-          try { runs = (await ed.highlightsOf(b, start, end)).runs; } catch (_e) { return []; }
+          try {
+            /** const exact: Promise<SyntaxRuns> */
+            const exact = new Promise((ok, fail) => {
+              setTimeout(() => { fail(new Error("timed out")); }, HIGHLIGHTS_WAIT_MS);
+              ed.highlightsOf(b, start, end).then(ok).catch(fail);
+            });
+            runs = (await exact).runs;
+          } catch (_e) { return []; }
           const theme = listOf(await this.themeData(ed.themeKey())).map(themeDataOf).at(0) ?? null;
           const plain = syntaxStyle(theme, "editor.fg", [212, 212, 212]).color;
           return runs.map((r) => ({ start: r.start, end: r.end, ...syntaxStyle(theme, r.key, plain) }));
