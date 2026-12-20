@@ -248,6 +248,9 @@ struct HostInner {
     cell_px: AtomicU32,
     /// What the panes painted this frame for the outer terminal to draw.
     painted: Mutex<Vec<PaintedImage>>,
+    /// What the frame painted, in paint order, since the first of
+    /// `painted` (see [`GraphicsHost::record_cover`]).
+    covers: Mutex<Vec<ratatui::layout::Rect>>,
     /// The images the panes painted this frame hold, shown or not, for an
     /// outer kitty to be sent ahead of showing them.
     held: Mutex<Vec<Arc<ImageData>>>,
@@ -269,6 +272,7 @@ impl Default for HostInner {
             advertising: AtomicU8::new(ImageAdvertising::Always as u8),
             cell_px: AtomicU32::new(0),
             painted: Mutex::new(Vec::new()),
+            covers: Mutex::new(Vec::new()),
             held: Mutex::new(Vec::new()),
             kitty_ids: Mutex::new(std::collections::HashMap::new()),
             // Ids start at a random point: the outer kitty's image ids are
@@ -288,6 +292,9 @@ pub struct PaintedImage {
     /// The cells it covers (row by row) as the pane left them, so the frame
     /// can tell which of them something later painted over.
     pub snapshot: Vec<ratatui::buffer::Cell>,
+    /// How many of the frame's covers ([`GraphicsHost::record_cover`]) were
+    /// painted before it: the ones after are over it.
+    pub covers_from: usize,
 }
 
 impl std::fmt::Debug for GraphicsHost {
@@ -427,10 +434,41 @@ impl GraphicsHost {
     }
 
     /// Note an image piece a pane painted this frame.
-    pub fn record_painted(&self, painted: PaintedImage) {
+    pub fn record_painted(&self, mut painted: PaintedImage) {
+        painted.covers_from = self.inner.covers.lock().map_or(0, |c| c.len());
         if let Ok(mut list) = self.inner.painted.lock() {
             list.push(painted);
         }
+    }
+
+    /// Note cells the frame painted over, outright, after whatever pane
+    /// painted under them: a layer's box, its text, its border.
+    ///
+    /// The cells under an image can't always say they were painted over: a
+    /// dialog's blank cell on the editor's own background is the very cell
+    /// the pane left under its picture. So what is painted is said here as
+    /// well, in paint order, and an image is cut by what came after it.
+    /// Only while some image waits to be judged: nothing painted before the
+    /// first one can be over it.
+    pub fn record_cover(&self, area: ratatui::layout::Rect) {
+        if area.is_empty() {
+            return;
+        }
+        if self.inner.painted.lock().map_or(true, |p| p.is_empty()) {
+            return;
+        }
+        if let Ok(mut covers) = self.inner.covers.lock() {
+            covers.push(area);
+        }
+    }
+
+    /// What the frame painted since the first image ([`Self::record_cover`]).
+    pub fn take_covers(&self) -> Vec<ratatui::layout::Rect> {
+        self.inner
+            .covers
+            .lock()
+            .map(|mut list| std::mem::take(&mut *list))
+            .unwrap_or_default()
     }
 
     /// The image pieces the panes painted this frame.

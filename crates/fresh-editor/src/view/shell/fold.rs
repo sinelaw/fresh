@@ -53,6 +53,14 @@ use super::frame::HostTarget;
 pub trait ProvenanceSink {
     /// One painted item: the cells `rect ∩ clip` covers, wearing `theme`.
     fn item(&mut self, rect: Rect, clip: Rect, theme: &ThemeKey);
+
+    /// Cells an item paints outright, whatever was there: a box's ground, a
+    /// rule, a border's ring, a bar, an opaque scrim. In paint order, so a
+    /// sink can tell what went over what (images over a pane: see
+    /// `GraphicsHost::record_cover`). Not text (its glyphs differ from what
+    /// they cover anyway), a wash or a dimming scrim, which keep what is
+    /// under them.
+    fn covered(&mut self, _area: Rect) {}
 }
 
 /// Content the host paints itself — a buffer split, a terminal grid, or (during
@@ -246,6 +254,12 @@ pub fn fold_band(
                     | Draw::Overflow { .. }
             ) {
                 sink.item(rect, clip, &item.theme);
+            }
+        }
+
+        if let Some(sink) = provenance.as_deref_mut() {
+            for area in covered_by(item, rect, clip, frame) {
+                sink.covered(area);
             }
         }
 
@@ -651,6 +665,34 @@ fn sides(buf: &mut Buffer, r: fresh_ui::Rect, style: Style, clip: Rect, classes:
 /// has scrolled out of view is simply not drawn; a box clamped into the window
 /// first would grow a top edge it does not have and lose the bottom one it
 /// does.
+/// What [`ProvenanceSink::covered`] is told an item paints over.
+fn covered_by(item: &fresh_ui::Item, rect: Rect, clip: Rect, frame: Rect) -> Vec<Rect> {
+    let r = item.rect;
+    match &item.draw {
+        Draw::Fill | Draw::Rule(_) | Draw::Scrollbar { .. } | Draw::Overflow { .. } => {
+            vec![rect.intersection(clip)]
+        }
+        Draw::Scrim(Scrim::Opaque) => vec![frame],
+        Draw::Border(_) if r.w >= 2 && r.h >= 2 => {
+            let right = r.x + i32::from(r.w) - 1;
+            let bottom = r.y + i32::from(r.h) - 1;
+            [
+                (r.x, r.y, r.w, 1),
+                (r.x, bottom, r.w, 1),
+                (r.x, r.y, 1, r.h),
+                (right, r.y, 1, r.h),
+            ]
+            .into_iter()
+            .map(|(x, y, w, h)| to_rect(fresh_ui::Rect { x, y, w, h }).intersection(clip))
+            .collect()
+        }
+        _ => Vec::new(),
+    }
+    .into_iter()
+    .filter(|a| !a.is_empty())
+    .collect()
+}
+
 fn border(buf: &mut Buffer, r: fresh_ui::Rect, style: Style, clip: Rect, bs: BorderStyle) {
     if r.w < 2 || r.h < 2 {
         return;
