@@ -250,8 +250,13 @@ fn flow_run_start(buffer: &crate::model::buffer::Buffer, top_byte: usize) -> usi
 /// "Open in Theme Editor" action actually consume is the *key pair*, which is
 /// exact; the label is decoration, and an honest generic one beats a confident
 /// wrong one.
+///
+/// It also tells the graphics host what each item painted over, in paint
+/// order, so an image a pane painted is cut where a layer went over it even
+/// when the layer's cells read like the pane's (`GraphicsHost::record_cover`).
 struct FoldProvenance {
     runs: Vec<crate::app::types::ThemeRun>,
+    graphics: crate::services::terminal::GraphicsHost,
 }
 
 impl crate::view::shell::fold::ProvenanceSink for FoldProvenance {
@@ -282,6 +287,10 @@ impl crate::view::shell::fold::ProvenanceSink for FoldProvenance {
                 region: Cow::Borrowed("Chrome"),
             });
         }
+    }
+
+    fn covered(&mut self, area: ratatui::layout::Rect) {
+        self.graphics.record_cover(area);
     }
 }
 
@@ -1070,6 +1079,7 @@ impl Editor {
         // editor for the painter to find. One producer, one consumer, one
         // frame — a field for that is a value that could not be threaded, and
         // it is the same map the description above already carries.
+        let graphics = self.graphics_host.clone();
         let mut body = crate::app::shell_host::BodyPainter::new(
             self,
             self.active_window.clone(),
@@ -1085,7 +1095,10 @@ impl Editor {
         // more — the terminal grid and the edge fade are the pane's own paint,
         // the placeholder page is described, the modal dimming is a scrim —
         // and what runs after this is an effect over the finished cells.
-        let mut provenance = FoldProvenance { runs: Vec::new() };
+        let mut provenance = FoldProvenance {
+            runs: Vec::new(),
+            graphics,
+        };
         crate::view::shell::fold::fold_all(
             ui.spec(),
             frame.buffer_mut(),

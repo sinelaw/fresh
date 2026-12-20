@@ -89,12 +89,17 @@ pub(crate) fn paint_pane_images(
             host.record_painted(PaintedImage {
                 draw,
                 snapshot: Vec::new(),
+                covers_from: 0,
             });
         } else {
             let snapshot = cells_of(&draw)
                 .map(|p| buf.cell(p).cloned().unwrap_or_default())
                 .collect();
-            host.record_painted(PaintedImage { draw, snapshot });
+            host.record_painted(PaintedImage {
+                draw,
+                snapshot,
+                covers_from: 0,
+            });
         }
     }
 }
@@ -266,18 +271,36 @@ fn moved_within(draw: &ImageDraw, by: (i32, i32), area: Rect) -> Option<ImageDra
 type PieceKey = (u64, u32, u32, u32);
 
 /// The parts of each painted piece nothing painted over since, as
-/// rectangles.
-fn visible_pieces(buf: &Buffer, painted: Vec<PaintedImage>) -> Vec<(PieceKey, ImageDraw)> {
+/// rectangles. Painted over: a cell that is no longer what the pane left
+/// there, or one of the frame's `covers` painted after the piece (which a
+/// cell can't always tell: see [`GraphicsHost::record_cover`]).
+fn visible_pieces(
+    buf: &Buffer,
+    painted: Vec<PaintedImage>,
+    covers: &[Rect],
+) -> Vec<(PieceKey, ImageDraw)> {
     let mut seen: HashMap<(u64, u32), u32> = HashMap::new();
     let mut out = Vec::new();
-    for PaintedImage { draw, snapshot } in painted {
+    for PaintedImage {
+        draw,
+        snapshot,
+        covers_from,
+    } in painted
+    {
         let showing = seen.entry((draw.image.key(), draw.placement)).or_insert(0);
         let base = (draw.image.key(), draw.placement, *showing);
         *showing += 1;
         let [c0, r0, cols, rows] = draw.part;
+        let over: Vec<Rect> = covers
+            .get(covers_from..)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .filter(|&c| overlaps(&draw, c))
+            .collect();
         let clear: Vec<bool> = cells_of(&draw)
             .zip(&snapshot)
-            .map(|(p, cell)| buf.cell(p) == Some(cell))
+            .map(|(p, cell)| buf.cell(p) == Some(cell) && !over.iter().any(|c| c.contains(p)))
             .collect();
         if clear.iter().all(|&v| v) {
             out.push(((base.0, base.1, base.2, 0), draw));
@@ -396,12 +419,13 @@ impl ImageCompositor {
         // Placeholder cells handed to an outer kitty as such; under sixel a
         // placeholder image is a piece like any other.
         let kitty = host.backend() == GraphicsBackend::Kitty;
+        let covers = host.take_covers();
         let (virtuals, painted): (Vec<PaintedImage>, Vec<PaintedImage>) = host
             .take_painted()
             .into_iter()
             .partition(|p| kitty && p.draw.placeholder);
         self.virtuals = virtuals.into_iter().map(|p| p.draw).collect();
-        self.pieces = visible_pieces(buf, painted);
+        self.pieces = visible_pieces(buf, painted, &covers);
         self.held = host.take_held();
     }
 
@@ -1563,6 +1587,57 @@ mod tests {
             out.contains("\x1b[3;3H\x1b_Ga=p,q=2,C=1,i=1,c=4,r=1,x=0,y=2,w=4,h=2"),
             "{out}"
         );
+    }
+
+    /// A dialog's blank cell on the editor's background is the very cell
+    /// the pane left under its picture: what the fold says it painted after
+    /// the picture cuts it all the same.
+    #[test]
+    fn a_layer_that_paints_cells_like_the_panes_still_cuts_it() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(4, 4);
+        // The right two columns (frame x 4..6), both rows, under a box
+        // whose cells read exactly like the pane's.
+        let out = frame(&host, &mut comp, &img, |_| {
+            host.record_cover(Rect::new(4, 0, 10, 6));
+        });
+        assert!(
+            out.contains("\x1b[2;3H\x1b_Ga=p,q=2,C=1,i=1,c=2,r=2,x=0,y=0,w=2,h=4"),
+            "{out}"
+        );
+        assert!(!out.contains("c=4"), "{out}");
+    }
+
+    /// What was painted before the picture is under it.
+    #[test]
+    fn what_was_painted_before_the_picture_does_not_cut_it() {
+        let host = host(GraphicsBackend::Kitty);
+        let mut comp = ImageCompositor::default();
+        let img = image(4, 4);
+        // Another pane's picture, then the box, then this one.
+        let other = image(2, 2);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 6));
+        paint_pane_images(
+            &mut buf,
+            Rect::new(14, 0, 4, 2),
+            vec![draw(other, (0, 0), (2, 1))],
+            &host,
+            true,
+            None,
+        );
+        host.record_cover(Rect::new(0, 0, 12, 6));
+        paint_pane_images(
+            &mut buf,
+            Rect::new(2, 1, 10, 4),
+            vec![draw(img, (0, 0), (4, 2))],
+            &host,
+            true,
+            None,
+        );
+        comp.collect(&buf, &host);
+        let out = String::from_utf8_lossy(&comp.finish_frame(&buf, &host)).into_owned();
+        assert!(out.contains("c=4,r=2"), "{out}");
     }
 
     #[test]
