@@ -111,7 +111,7 @@ export type FontsourceFamily = {
   weights: number[];
   styles: string[];
   subsets: string[];
-  variants: Record<string, Record<string, Record<string, { url?: { ttf?: string; woff2?: string } }>>>;
+  variants: Record<string, Record<string, Record<string, { url?: { ttf?: string; woff?: string; woff2?: string } }>>>;
   /** Each script's characters, as a CSS `unicode-range`. */
   unicodeRange?: Record<string, string>;
 };
@@ -131,27 +131,42 @@ export function familyOf(json: unknown): FontsourceFamily | null {
 
 /** A part of a file's name: lowercase letters, digits and dashes. */
 const NAME_PART = /^[a-z0-9-]+$/;
-/** A font file on Fontsource's CDN: `<family>@<version>/<file>.ttf`. */
-const FILE_URL = /^https:\/\/cdn\.jsdelivr\.net\/fontsource\/fonts\/[a-z0-9-]+@[0-9A-Za-z.-]+\/[a-z0-9-]+\.ttf$/;
+/** A font file on Fontsource's CDN: `<family>@<version>/<file>.<ext>`. */
+const fileUrl = (ext: string) =>
+  new RegExp(`^https://cdn\\.jsdelivr\\.net/fontsource/fonts/[a-z0-9-]+@[0-9A-Za-z.-]+/[a-z0-9-]+\\.${ext}$`);
+const TTF_URL = fileUrl("ttf");
+const WOFF_URL = fileUrl("woff");
+
+/** A file to fetch: `url`, saved as `name`; else, when `url` is not there
+ * (Fontsource lists a TrueType file for every family, but has one only for
+ * those from Google Fonts: CMU Serif's is a 404), `woff`, saved as
+ * `woffName` (the typesetter reads WOFF too). */
+export type FontFile = { url: string; name: string; woff?: { url: string; name: string } };
 
 /** The files to fetch for `meta`: each script's TrueType file at the
  * designs' weights (the nearest the family has), upright and italic, named
- * `<script>-<weight>-<style>.ttf`. A file not on Fontsource's CDN, or one
- * whose script or weight isn't a plain name or number, is left out. */
-export function filesOf(meta: FontsourceFamily): Array<{ url: string; name: string }> {
+ * `<script>-<weight>-<style>.ttf`, with its WOFF file in case it isn't
+ * there. A file not on Fontsource's CDN, or one whose script or weight
+ * isn't a plain name or number, is left out. */
+export function filesOf(meta: FontsourceFamily): FontFile[] {
   const have = meta.weights.filter((w) => Number.isInteger(w) && w >= 1 && w <= 1000);
   const weights = have.length === 0 ? [] : [...new Set(WEIGHTS.map((w) =>
     have.reduce((best, x) => (Math.abs(x - w) < Math.abs(best - w) ? x : best))
   ))];
-  const out: Array<{ url: string; name: string }> = [];
+  const out: FontFile[] = [];
   for (const w of weights) {
     for (const style of ["normal", "italic"]) {
       if (!meta.styles.includes(style)) continue;
       for (const subset of meta.subsets) {
         if (!NAME_PART.test(subset)) continue;
-        const url = meta.variants[String(w)]?.[style]?.[subset]?.url?.ttf;
-        if (typeof url !== "string" || !FILE_URL.test(url)) continue;
-        out.push({ url, name: `${subset}-${w}-${style}.ttf` });
+        const urls = meta.variants[String(w)]?.[style]?.[subset]?.url;
+        const url = urls?.ttf;
+        if (typeof url !== "string" || !TTF_URL.test(url)) continue;
+        const base = `${subset}-${w}-${style}`;
+        const file: FontFile = { url, name: `${base}.ttf` };
+        const woff = urls?.woff;
+        if (typeof woff === "string" && WOFF_URL.test(woff)) file.woff = { url: woff, name: `${base}.woff` };
+        out.push(file);
       }
     }
   }
