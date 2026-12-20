@@ -1,0 +1,51 @@
+{
+  "name": "focus_clamp_disabled",
+  "about": "Focusing a disabled control clamps focus the editor's way, from wherever it was: shown by activating where it landed.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "a",
+        "label": "A"
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B",
+        "disabled": true
+      },
+      {
+        "kind": "button",
+        "key": "c",
+        "label": "C"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "c"
+      }
+    },
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "b"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "a",
+      "activate",
+      {}
+    ]
+  ]
+}

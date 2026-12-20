@@ -1,0 +1,53 @@
+{
+  "name": "list_empty_without_item_keys",
+  "about": "An empty list may leave out `itemKeys`: it mounts, and Tab passes it.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "list",
+        "key": "l",
+        "items": [],
+        "focusable": true
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "l"
+      }
+    },
+    {
+      "command": {
+        "kind": "focusAdvance",
+        "delta": 1
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "b",
+      "focus",
+      {
+        "previous": "l"
+      }
+    ],
+    [
+      "b",
+      "activate",
+      {}
+    ]
+  ]
+}

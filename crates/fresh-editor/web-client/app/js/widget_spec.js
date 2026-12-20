@@ -26,6 +26,20 @@ export const REFUSED_KINDS = {
   windowEmbed: "not drawn yet: another window inside a panel",
 };
 
+// The fields a spec of each kind must have, as the editor's types require
+// them (fresh-core `WidgetSpec`: a field with no `#[serde(default)]`): a
+// spec without one is refused here as the editor refuses it, rather than
+// read at a default the editor would never draw. Every other field has a
+// default, here as in the editor. (The conformance suite's
+// `spec_requires_*` fixtures hold both clients to it.)
+/** const REQUIRED: Dict<String[]> */
+export const REQUIRED = {
+  row: ["children"], col: ["children"], scroll: ["children"],
+  hintBar: ["entries"], tabs: ["tabs"], toggle: ["label"], dropdown: ["options"], radio: ["options"],
+  button: ["label"], list: ["items"], tree: ["nodes"], board: ["columns"], labeledSection: ["child"],
+  label: ["text"], raw: ["entries"], overlay: ["child"],
+};
+
 // The fields of a kind read here that this client does not read, and why:
 // "own", a choice this client makes for itself (what has focus, whether a
 // list is open, where it scrolls); "not yet", what a plugin means that this
@@ -51,6 +65,21 @@ export const NOT_READ = {
 
 /** function bad<T>(what: String) => T */
 function bad(what) { throw new Error(`widget spec: ${what}`); }
+
+// A list's or tree's `keys` for its `n` items, as the editor checks them
+// (fresh-core `item_keys_problem`): one per item, no two alike. The keys
+// are the items' identity for selection and events.
+/** fn keysFor(kind: String, key: String, n: Number, keys: Array<String>) => Array<String> */
+function keysFor(kind, key, n, keys) {
+  const name = key === "" ? `an unkeyed ${kind}` : `${kind} ${JSON.stringify(key)}`;
+  if (keys.length !== n) bad(`${name} has ${n} items but ${keys.length} itemKeys: give each item one key`);
+  const seen = new Set();
+  for (const k of keys) {
+    if (seen.has(k)) bad(`${name} has two items keyed ${JSON.stringify(k)}: item keys must be unique`);
+    seen.add(k);
+  }
+  return keys;
+}
 
 /** function fieldsOf(v: PluginValue, what: String) => Dict<PluginValue> */
 function fieldsOf(v, what) {
@@ -149,6 +178,7 @@ function segmentOf(v) {
 export function specOf(host, v) {
   const o = fieldsOf(v, "a widget");
   const kind = text(o, "kind", "");
+  for (const k of REQUIRED[kind] ?? []) if (field(o, k).kind === "none") bad(`a ${kind} has no ${k}`);
   const key = text(o, "key", "");
   /** const child: (String) => WSpec */
   const child = (k) => specOf(host, o[k] ?? bad(`a ${kind} has no ${k}`));
@@ -188,15 +218,16 @@ export function specOf(host, v) {
   if (kind === "spacer") return { kind: "spacer", key, cols: num(o, "cols", 0), flex: flag(o, "flex", false) };
   if (kind === "divider") return { kind: "divider", key, ch: text(o, "ch", "─"), style: styleIn(o, "style"), title: text(o, "title", "") };
   if (kind === "list") {
+    const rows = host.entries(items(o, "items")), itemSpecs = items(o, "itemSpecs").map((c) => specOf(host, c));
     return {
-      kind: "list", key, items: host.entries(items(o, "items")), itemSpecs: items(o, "itemSpecs").map((c) => specOf(host, c)),
-      itemKeys: strings(o, "itemKeys"), selectedIndex: num(o, "selectedIndex", -1), visibleRows: num(o, "visibleRows", 0),
+      kind: "list", key, items: rows, itemSpecs,
+      itemKeys: keysFor("list", key, itemSpecs.length > 0 ? itemSpecs.length : rows.length, strings(o, "itemKeys")), selectedIndex: num(o, "selectedIndex", -1), visibleRows: num(o, "visibleRows", 0),
       focusable: flag(o, "focusable", true), typeAhead: flag(o, "typeAhead", false),
     };
   }
   if (kind === "tree") {
     return {
-      kind: "tree", key, nodes: items(o, "nodes").map((n) => nodeOf(host, n)), itemKeys: strings(o, "itemKeys"),
+      kind: "tree", key, nodes: items(o, "nodes").map((n) => nodeOf(host, n)), itemKeys: keysFor("tree", key, items(o, "nodes").length, strings(o, "itemKeys")),
       selectedIndex: num(o, "selectedIndex", -1), visibleRows: num(o, "visibleRows", 0), expandedKeys: strings(o, "expandedKeys"),
       checkable: flag(o, "checkable", false), itemHeight: num(o, "itemHeight", 1), cardBorders: flag(o, "cardBorders", false),
       indentCols: num(o, "indentCols", 2), toggleOnClick: flag(o, "toggleOnClick", false),

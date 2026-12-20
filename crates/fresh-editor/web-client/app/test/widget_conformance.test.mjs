@@ -22,18 +22,16 @@ import { dirname, join } from "node:path";
 import { WidgetRuntime } from "../js/widget_runtime.js";
 import { Chrome } from "../js/chrome.js";
 import { memoryBackend } from "../tree/memory.js";
+import { refusedSpec } from "../js/editor_plugins.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dir = join(here, "../../../tests/widget_conformance");
 
 // The fixtures this client does not answer as the terminal does yet, and why.
-const DISABLED = "a disabled control: the editor moves focus past it to the next control, which then takes the activation; this client keeps focus where the plugin put it and ignores the activation. Which a plugin should get is a question for the API (docs/internal/shared-plugin-code-design.md §11)";
 // Editing keys a plugin sends that this client's field does not make yet
 // (widget_runtime.js `keyEdit`: the user's own keys are the browser field's).
 const NOT_YET = "a plugin-sent editing key this client's field does not make yet (`keyEdit`): it needs a selection and an undo history of its own";
 const DIVERGES = {
-  button_disabled: DISABLED,
-  toggle_disabled: DISABLED,
   text_selection_keys: NOT_YET,
   text_word_delete: NOT_YET,
   text_undo: NOT_YET,
@@ -64,10 +62,19 @@ function rig() {
 // mounting it caused).
 function run(f) {
   const { runtime, heard } = rig();
-  const p = runtime.mount("conformance", 1, {
-    bufferId: 1, autoFocusFirst: true, page: false, place: () => "float", mode: () => "",
-    blurred: () => {}, cancelled: () => {},
-  }, f.spec);
+  let p;
+  try {
+    p = runtime.mount("conformance", 1, {
+      bufferId: 1, autoFocusFirst: true, page: false, place: () => "float", mode: () => "",
+      blurred: () => {}, cancelled: () => {},
+    }, f.spec);
+  } catch (e) {
+    // Refused, as the client's mount calls refuse an invalid spec
+    // (editor_plugins.js `refusedSpec`): that is the fixture's outcome.
+    const why = String(e.message ?? e);
+    if (why.startsWith("widget spec:") && !why.includes("is not drawn by this client")) return [["", "refused", {}]];
+    throw e;
+  }
   const mem = memoryBackend();
   const c = new Chrome();
   c.attach(mem.backend, (b) => { p.view(b, c); });
@@ -96,3 +103,20 @@ for (const f of fixtures()) {
     assert.deepEqual(got, f.events);
   });
 }
+
+// The mount and update calls answer an invalid spec as the editor does:
+// `false`, the reason in the log. Any other failure is still thrown.
+test("an invalid spec is refused with false; a kind not drawn, and other errors, thrown", () => {
+  const logged = [];
+  const was = console.error;
+  console.error = (m) => { logged.push(m); };
+  try {
+    assert.equal(refusedSpec("p", "mountWidgetPanel", () => { throw new Error("widget spec: a toggle has no label"); }), false);
+    assert.deepEqual(logged, ["[p] mountWidgetPanel: invalid spec: widget spec: a toggle has no label"]);
+    assert.equal(refusedSpec("p", "mountWidgetPanel", () => true), true);
+    assert.throws(() => refusedSpec("p", "mountWidgetPanel", () => { throw new Error("boom"); }), /boom/);
+    assert.throws(() => refusedSpec("p", "mountWidgetPanel", () => { throw new Error('widget spec: a "number" widget is not drawn by this client'); }), /not drawn/);
+  } finally {
+    console.error = was;
+  }
+});

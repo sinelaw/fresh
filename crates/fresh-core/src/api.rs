@@ -3031,6 +3031,8 @@ pub enum WidgetSpec {
     /// will own focus once the keymap layer is wired (today the
     /// plugin passes it explicitly per render).
     Toggle {
+        /// Whether it is checked; left out, it is not.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         checked: bool,
         label: String,
         #[serde(default)]
@@ -3191,8 +3193,8 @@ pub enum WidgetSpec {
     /// `label: (•) A   ( ) B   ( ) C` — every option visible in the
     /// row, the selected one filled. The right shape for a short, fixed
     /// choice a form asks about (a backend, a scope); a longer or
-    /// open-ended set is a `Dropdown`. Left/Right cycle the selection,
-    /// Home/End jump it, a click on an option selects it; Up/Down walk
+    /// open-ended set is a `Dropdown`. Left/Right cycle the selection
+    /// (wrapping at the ends), Home/End jump it, a click on an option selects it; Up/Down walk
     /// the surrounding form like Tab.
     ///
     /// Like `Dropdown`, the *selected index* is host-owned instance
@@ -3500,6 +3502,10 @@ pub enum WidgetSpec {
         /// hit. Leave empty for the classic one-row-per-`items` list.
         #[serde(default, skip_serializing_if = "collection_is_empty")]
         item_specs: Collection<WidgetSpec>,
+        /// A key for each item, in order, no two alike: the item's
+        /// identity in selection and events. May be left out when there
+        /// are no items.
+        #[serde(default, skip_serializing_if = "collection_is_empty")]
         item_keys: Collection<String>,
         #[serde(default = "default_list_selected")]
         selected_index: i32,
@@ -3569,6 +3575,10 @@ pub enum WidgetSpec {
     /// `widget_event { event_type: "activate", payload: { index, key } }`.
     Tree {
         nodes: Collection<TreeNode>,
+        /// A key for each item, in order, no two alike: the item's
+        /// identity in selection and events. May be left out when there
+        /// are no items.
+        #[serde(default, skip_serializing_if = "collection_is_empty")]
         item_keys: Collection<String>,
         #[serde(default = "default_tree_selected")]
         selected_index: i32,
@@ -4361,6 +4371,10 @@ pub enum WidgetAction {
     /// mode bindings: bind every relevant key to one handler that
     /// calls `editor.widgetCommand(panel_id, key("Tab"))` etc.
     ///
+    /// A key is named in either form: `"Shift+Tab"`, `"Ctrl+z"`,
+    /// `"Alt+x"` or the editor's own `"S-Tab"`, `"C-z"`, `"M-x"`
+    /// (modifiers combine: `"Ctrl+Shift+Left"`, `"C-S-Left"`).
+    ///
     /// Dispatch table:
     ///
     /// | Key                                   | TextInput   | TextArea          | Toggle / Button | List       | Tree                | (no focus) |
@@ -4496,11 +4510,14 @@ pub enum WidgetMutation {
     /// current with this, for the reason `SetRawEntries` exists.
     SetTitle { widget_key: String, title: String },
     /// Set the panel's focused widget to `widget_key`. Passing a key
-    /// that isn't a tabbable in the current spec is harmless — the
-    /// next render clamps focus to the first tabbable, same as for an
-    /// empty key. Use this to land initial focus on a specific widget
-    /// after mount, or to snap focus back to a "home" widget after a
-    /// navigation event.
+    /// that isn't a tabbable in the current spec (a disabled control,
+    /// or no control) is harmless — focus is clamped to the first
+    /// tabbable (to none, on a panel that doesn't focus its first
+    /// control on mount), same as for an empty key, whatever had it
+    /// before.
+    /// No `focus` event is sent: the plugin asked for the move. Use
+    /// this to land initial focus on a specific widget after mount, or
+    /// to snap focus back to a "home" widget after a navigation event.
     SetFocusKey { widget_key: String },
     /// Show a move in a `Tree` before it happens — while a row is dragged
     /// over a folder, say: an empty row opens directly under `after_key` (the
@@ -10080,11 +10097,19 @@ mod tests {
             .item_keys_problem();
         assert!(dup.unwrap().contains("two items keyed \"a\""));
 
-        let missing = serde_json::from_value::<WidgetSpec>(serde_json::json!({
-            "kind": "list",
-            "items": [{"text": "a"}],
-        }));
-        assert!(missing.is_err(), "itemKeys is required");
+        // Left out, `itemKeys` is none: fine for no items, refused for some.
+        let missing = |items: serde_json::Value| {
+            serde_json::from_value::<WidgetSpec>(serde_json::json!({
+                "kind": "list",
+                "items": items,
+            }))
+            .unwrap()
+            .item_keys_problem()
+        };
+        assert!(missing(serde_json::json!([{"text": "a"}]))
+            .unwrap()
+            .contains("1 items but 0 itemKeys"));
+        assert_eq!(missing(serde_json::json!([])), None);
 
         let append = WidgetMutation::AppendTreeNodes {
             widget_key: "t".into(),

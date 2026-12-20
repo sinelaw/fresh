@@ -1,6 +1,6 @@
 {
   "name": "toggle_disabled",
-  "about": "A disabled toggle takes no focus: focusing it focuses the next control, which then takes the activation.",
+  "about": "A disabled toggle takes no focus: focusing it clamps focus to the first control that takes it (here the one after), which then takes the activation.",
   "spec": {
     "kind": "col",
     "children": [

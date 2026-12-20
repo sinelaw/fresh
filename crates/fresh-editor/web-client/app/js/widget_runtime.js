@@ -2134,7 +2134,11 @@ export class WidgetRuntime {
     if (m.kind === "setFocusKey") {
       // Unheard, as the editor writes it. The page's focus goes there if
       // the panel has the keyboard, or is about to (a panel just mounted).
+      // A key naming no control that takes the focus (a disabled one, or
+      // none) is clamped as the editor clamps it: to the first that does
+      // (shared-plugin-code-design.md §12).
       p.focus = key;
+      p.refocus();
       p.focusNext = p.focusNext || p.active;
       p.redraw();
       return;
@@ -2292,21 +2296,43 @@ function actionOf(v) {
   };
 }
 
-// A key as `key()` of plugins/lib/widgets.ts names it ("Shift+Tab",
-// "Enter") as the page names its press ("S-Tab", "Enter").
+// A key as `key()` of plugins/lib/widgets.ts names it, as the page names
+// its press: either form the editor reads (fresh-editor-core
+// `Key::parse`), "Shift+Tab" or "S-Tab", "Ctrl+Shift+Left" or
+// "C-S-Left", any case and order, to "S-Tab", "C-S-Left" (modifiers as
+// the page orders them: C-, M-, S-). A capital letter is shifted, as the
+// editor reads it ("Ctrl+Z" is "C-S-z").
+const KEY_PREFIXES = [["shift+", "S"], ["ctrl+", "C"], ["alt+", "M"], ["c-", "C"], ["m-", "M"], ["a-", "M"], ["s-", "S"]];
+const KEY_NAMES = new Map([
+  ["left", "Left"], ["right", "Right"], ["up", "Up"], ["down", "Down"], ["home", "Home"], ["end", "End"],
+  ["pageup", "PageUp"], ["pagedown", "PageDown"], ["enter", "Enter"], ["ret", "Enter"], ["return", "Enter"], ["tab", "Tab"],
+  ["backspace", "Backspace"], ["delete", "Delete"], ["del", "Delete"], ["insert", "Insert"],
+  ["escape", "Esc"], ["esc", "Esc"], ["space", "Space"],
+]);
 /** function pageKeyOf(name: String) => String */
 function pageKeyOf(name) {
-  const parts = name.split("+");
-  const mods = parts.slice(0, -1).map((m) => {
-    if (m === "Ctrl") return "C-";
-    if (m === "Alt") return "M-";
-    if (m === "Shift") return "S-";
-    throw new Error(`widgetCommand: "${name}" is not a key`);
-  }).join("");
-  // (The one key the editor and the page name apart: keyboard.js names
-  // Escape "Esc".)
-  const base = parts.at(-1) ?? "";
-  return mods + (base === "Escape" ? "Esc" : base);
+  /** const mods: Set<String> */
+  const mods = new Set();
+  let rest = name;
+  for (let peeled = true; peeled;) {
+    peeled = false;
+    for (const [p, m] of KEY_PREFIXES) {
+      if (rest.length > p.length && rest.slice(0, p.length).toLowerCase() === p) {
+        mods.add(m);
+        rest = rest.slice(p.length);
+        peeled = true;
+        break;
+      }
+    }
+  }
+  if (rest === "") throw new Error(`widgetCommand: "${name}" is not a key`);
+  const lower = rest.toLowerCase();
+  let base = KEY_NAMES.get(lower) ?? rest;
+  if (lower === "backtab") { base = "Tab"; mods.add("S"); }
+  const fkey = /^f(\d+)$/.exec(lower);
+  if (fkey !== null) base = `F${fkey[1]}`;
+  if (/^[A-Z]$/.test(base)) { base = base.toLowerCase(); mods.add("S"); }
+  return (mods.has("C") ? "C-" : "") + (mods.has("M") ? "M-" : "") + (mods.has("S") ? "S-" : "") + base;
 }
 
 /** function objectOf(v: PluginValue, what: String) => Dict<PluginValue> */

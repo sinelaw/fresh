@@ -1,0 +1,27 @@
+{
+  "name": "spec_requires_button_label",
+  "about": "A button without its label is refused at mount, by both clients.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "b"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "",
+      "refused",
+      {}
+    ]
+  ]
+}

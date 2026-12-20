@@ -965,7 +965,7 @@
  *   | {kind: "tabs", tabs: TabEntry[], selectedIndex: Number, key: String | Null | Undefined}
  *   | {
  *       kind: "toggle",
- *       checked: Boolean,
+ *       checked: Boolean | Undefined,
  *       label: String,
  *       focused: Boolean,
  *       indeterminate: Boolean,
@@ -1082,7 +1082,7 @@
  *       kind: "list",
  *       items: TextPropertyEntry[],
  *       itemSpecs: WidgetSpec[] | Undefined,
- *       itemKeys: String[],
+ *       itemKeys: String[] | Undefined,
  *       selectedIndex: Number,
  *       visibleRows: Number | Null | Undefined,
  *       focusable: Boolean,
@@ -1092,7 +1092,7 @@
  *   | {
  *       kind: "tree",
  *       nodes: TreeNode[],
- *       itemKeys: String[],
+ *       itemKeys: String[] | Undefined,
  *       selectedIndex: Number,
  *       visibleRows: Number | Null | Undefined,
  *       expandedKeys: String[],

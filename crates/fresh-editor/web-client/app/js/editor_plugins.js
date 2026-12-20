@@ -93,6 +93,25 @@ function windowsOf(ed, preparing) {
 // (src/app/chrome/base.rs `INTERACTION_HOOK_EVERY`).
 const INTERACTION_EVERY = 30000;
 
+// `f()`, a call given a widget spec; when the spec is one the editor would
+// refuse (widget_spec.js's errors, "widget spec: …"), `false` with the
+// reason in the log, as the editor answers it, rather than a throw at the
+// plugin. Any other failure is thrown as before.
+/** function refusedSpec(plugin: String, what: String, f: () => Boolean) => Boolean */
+export function refusedSpec(plugin, what, f) {
+  try {
+    return f();
+  } catch (e) {
+    // (`String(e)` of an Error is "Error: …".)
+    // A kind this client doesn't draw is no invalid spec (the editor
+    // draws it): that is thrown, for the plugin to see.
+    const why = failure(e).replace(/^Error: /, "");
+    if (!why.startsWith("widget spec:") || why.includes("is not drawn by this client")) throw e;
+    console.error(`[${plugin}] ${what}: invalid spec: ${why}`);
+    return false;
+  }
+}
+
 // A terminal `createTerminal` opened, as the editor answers it: in no
 // buffer or split of the plugin's (the page shows it as its own).
 /** function terminalOpened(terminalId: Number) => TerminalResult */
@@ -2454,11 +2473,13 @@ export class EditorPlugins {
       // Every plugin panel is the page's own, drawn by its widget runtime
       // (widget_runtime.js): a pane's, a floating one, a sidebar section,
       // a prompt's toolbar.
-      mountWidgetPanel: (panelId, bufferId, spec, options) => this.mountPanel(plugin, panelId, bufferId, spec, options),
-      updateWidgetPanel: (panelId, spec) => {
+      // A spec the editor would refuse is refused as the editor refuses it:
+      // said in the log, and `false` (not thrown at the plugin).
+      mountWidgetPanel: (panelId, bufferId, spec, options) => refusedSpec(plugin, "mountWidgetPanel", () => this.mountPanel(plugin, panelId, bufferId, spec, options)),
+      updateWidgetPanel: (panelId, spec) => refusedSpec(plugin, "updateWidgetPanel", () => {
         for (const p of ed.runtime.get(plugin, panelId)) { p.update(ed.runtime.spec(spec)); return true; }
         return false;
-      },
+      }),
       unmountWidgetPanel: (panelId) => {
         for (const p of ed.runtime.get(plugin, panelId)) {
           ed.runtime.unmount(p);
@@ -2479,13 +2500,13 @@ export class EditorPlugins {
       // A section of the sidebar under the explorer (sections.js), and a
       // floating panel (floating.js: centred, anchored, or the left dock);
       // the floating calls answer either.
-      mountSidebarSection: (panelId, spec, title, rows, opts) => this.mountSection(plugin, panelId, spec, title, rows, opts),
-      mountFloatingWidget: (panelId, spec, widthPct, heightPct, asDock, focusMarker, title, closable, startBlurred, mode, labelAlign) => this.mountFloat(plugin, panelId, spec, widthPct, heightPct, [asDock, focusMarker, title, closable, startBlurred, mode, labelAlign]),
-      updateFloatingWidget: (panelId, spec) => {
+      mountSidebarSection: (panelId, spec, title, rows, opts) => refusedSpec(plugin, "mountSidebarSection", () => this.mountSection(plugin, panelId, spec, title, rows, opts)),
+      mountFloatingWidget: (panelId, spec, widthPct, heightPct, asDock, focusMarker, title, closable, startBlurred, mode, labelAlign) => refusedSpec(plugin, "mountFloatingWidget", () => this.mountFloat(plugin, panelId, spec, widthPct, heightPct, [asDock, focusMarker, title, closable, startBlurred, mode, labelAlign])),
+      updateFloatingWidget: (panelId, spec) => refusedSpec(plugin, "updateFloatingWidget", () => {
         for (const f of ed.floats.get(plugin, panelId)) { f.panel.update(ed.runtime.spec(spec)); return true; }
         for (const s of ed.sections.get(plugin, panelId)) { s.panel.update(ed.runtime.spec(spec)); return true; }
         return false;
-      },
+      }),
       unmountFloatingWidget: (panelId) => {
         for (const f of ed.floats.get(plugin, panelId)) { ed.floats.unmount(f); return true; }
         for (const s of ed.sections.get(plugin, panelId)) { ed.sections.unmount(s); return true; }
@@ -2494,7 +2515,7 @@ export class EditorPlugins {
       floatingPanelControl: (panelId, op, arg) => this.panelControl(plugin, panelId, op, arg),
       getPanelFocusKey: (panelId) => ed.runtime.get(plugin, panelId).map((p) => p.focusKey).at(0) ?? "",
       isSidebarSectionShown: (panelId) => ed.sections.get(plugin, panelId).some((s) => ed.sections.seen(s)),
-      setPromptToolbar: (spec) => this.promptToolbar(plugin, spec),
+      setPromptToolbar: (spec) => refusedSpec(plugin, "setPromptToolbar", () => this.promptToolbar(plugin, spec)),
       toggleOverlayToolbarWidget: (key) => {
         for (const p of listOf(this.prompt)) for (const w of p.toolbar) { ed.runtime.toggleKey(w, key); return true; }
         return false;

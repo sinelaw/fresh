@@ -465,7 +465,7 @@ TS anyway.
 | 1 (done, §7) | Full `fresh.d.js` + CI freshness check and `check-js.sh` (in the `wire-types` job); the undeclared types in `ts_export.rs`; the web typecheck reads the generated header; still open: "missing" in `unknown` results (`getViewState`: `unknown \| undefined`), and moving the translator to a shared module | 9 hand-kept API types in `web-client/types/fresh.d.js`, and the drift they hid | S |
 | 2 (done, §8) | Type `editorFor()` against the generated `EditorAPI` subset, listed in `web-client/types/editor_api.members` | drift in signatures; the ~132-method gap becomes a visible, checked list | M |
 | 3 (done, §9) | `…Async` forms of the file calls on both hosts; the sync forms deprecated; the built-ins' awaited calls moved over | the divergence for plugins that call the async forms; `plugin_sources.test.mjs` now asks for them | M |
-| 4 (revised, §11; steps 1–3 done) | 1: the spec's types generated, and the web's reader checked against them. 2: the spec's meaning separated from terminal layout hints. 3: a conformance suite (spec + user actions → the events a plugin sees) run on both clients. 4: the refused kinds drawn natively on the web, `number`, `dualList` and `popup` first | drift between the two widget readers; the refused kinds, so Export mounts in the browser | L |
+| 4 (revised, §11, §12; steps 1–3 done, API questions settled) | 1: the spec's types generated, and the web's reader checked against them. 2: the spec's meaning separated from terminal layout hints. 3: a conformance suite (spec + user actions → the events a plugin sees) run on both clients. 4: the refused kinds drawn natively on the web, `number`, `dualList` and `popup` first | drift between the two widget readers; the refused kinds, so Export mounts in the browser | L |
 | 5 | inty: thenables (`ProcessHandle`), proven cross-module types; the generator handles namespaces | the remaining 11 untranslated members | M (inty) |
 | 6 | Optional: convert single-file built-ins when they are touched; `ts2inty` if more than a handful | per-plugin TS compile for built-ins | per plugin |
 
@@ -847,30 +847,88 @@ a checked contract, and owns 3:
     - The web threw on the plugin-facing `textInputKey` action. Fixed.
     - The web didn't recognise `Escape` from a plugin: the page calls it
       `Esc`. Fixed.
-  - **Five divergences are tracked**, in the web test's `DIVERGES`, which
-    fails if one starts to agree or throws:
-    - **Two for a decision.** On a disabled button or toggle, the terminal
-      moves focus past it to the next control, which then takes the
-      activation. The web keeps focus where the plugin put it and ignores
-      the activation. Which one a plugin should get is an API question.
-    - **Three not done yet.** Plugin-sent selection (`S-Home`), word
-      delete (`C-Backspace`) and undo (`C-z`). The web's plugin-key path
-      needs a selection model and an undo history of its own for them.
-  - **API findings, from writing the fixtures:**
-    - The `key` action's key names differ between the clients. The
-      terminal parses `S-`/`C-`/`M-` prefixes (`S-Home`, `C-z`) and drops
-      `Shift+Home` or `Ctrl+z` silently. Only `Shift+Tab` is special-cased.
-      Yet the Rust docs and `widgets.ts` show the `Shift+Tab` style. The
-      web accepts both. One documented form, accepted by both, is an API
-      fix to make.
-    - The terminal rejects a spec missing a field it requires (a toggle's
-      `checked`), while the web's reader defaults it. Seen while writing
-      the fixtures, not pinned by one, because the builders always fill
-      it in.
-    - Pinned by fixtures, worth a look as API: radio groups wrap at their
-      ends; `selectMove` moves a list, not a tree; `setFocusKey` sends the
-      plugin no `focus` event, while `focusAdvance` does.
+  - **Five divergences were tracked** at first, in the web test's
+    `DIVERGES`, which fails if one starts to agree or throws. Two were
+    API questions, settled in §12: the web now clamps focus off a
+    disabled control as the terminal does. Three remain, not done yet:
+    plugin-sent selection (`S-Home`), word delete (`C-Backspace`) and
+    undo (`C-z`). The web's plugin-key path needs a selection model and
+    an undo history of its own for them.
+  - **API findings, from writing the fixtures**, all settled in §12: the
+    `key` action's key names differed between the clients; the terminal
+    required fields the web defaulted; and three behaviours (radios
+    wrap, `selectMove` is list-only, `setFocusKey` sends no `focus`
+    event) needed a decision whether to keep them.
 - **Step 4: draw the refused kinds natively**, `number`, `dualList` and
   `popup` first, with the suite keeping them honest. Then Export mounts in
   the browser.
 
+## 12. API decisions from the conformance suite
+
+The suite (§11, step 3) found five places where the two clients answered
+a plugin differently, or where the API's behaviour was an accident rather
+than a choice. Each is settled without a breaking change: no plugin,
+user plugins included, has to change. Each decision is pinned by a
+fixture both clients pass.
+
+1. **Focus can't rest on a control that doesn't take it.** `setFocusKey`
+   naming a disabled control, or a key no control has, clamps focus to
+   the first control that takes it, whatever had focus before (to none,
+   on a panel that doesn't focus its first control on mount; the clients
+   agree there too). That was
+   the terminal's rule (`rerender_widget_panel`); the web kept the key
+   and ignored the next activation. The web now clamps the same way,
+   through its existing `refocus`. Fixtures: `button_disabled`,
+   `toggle_disabled`, `focus_clamp_disabled` (focus starts elsewhere, so
+   "first" is told apart from "previous"), `focus_unknown_key`.
+2. **Key names: both forms, on both clients.** The `key` action reads
+   `Shift+Tab`, `Ctrl+z`, `Alt+x` and the editor's own `S-Tab`, `C-z`,
+   `M-x`, in any case and order (`Ctrl+Shift+Left`, `shift+ctrl+left`);
+   `+` is a key too (`Ctrl++`), and a capital letter is shifted
+   (`Ctrl+Z` is `C-S-z`). The terminal's parser (`fresh-editor-core`
+   `Key::parse`) read only the dash forms (`Shift+Tab` worked only because
+   it is also a key name), and dropped the rest without a word, although
+   its docs and `widgets.ts` showed the plus form. The plus prefixes are
+   now read as the dash ones, wherever the editor reads a key written as
+   one string (`parse_key_seq`: a plugin mode's bindings and their
+   labels, and a keybinding file's compact `chord` field, where
+   `"Ctrl+s"` used to be refused with a warning and now binds). A keybinding's separate
+   `key`/`modifiers` fields are unaffected. The web read only exact-case
+   `Ctrl+`/`Alt+`/`Shift+` in that order; it now reads keys as the
+   terminal does (`pageKeyOf`). Fixture: `key_plus_forms`; a parser unit test covers the rest.
+3. **Required fields: the terminal's set, on both clients.** A spec field
+   is required when it is content: a toggle's or button's `label`, a
+   list's `items`, a tree's `nodes`, a dropdown's or radio's `options`, a
+   container's `children`, and so on (`REQUIRED` in `widget_spec.js`).
+   The web used to default them, so a spec that drew in the browser was
+   refused in the terminal. Now it refuses them too, null or left out. Two fields the
+   terminal required are state with an obvious empty value, and now have
+   one there: a toggle's `checked` (unchecked) and a list's or tree's
+   `itemKeys` (none). A list or tree with items still needs one key per
+   item, no two alike (`item_keys_problem`); the web now checks that the
+   same way (`keysFor`). Two gaps are left, both small: the web also
+   checks a list nested in a list's `itemSpecs`, which the terminal
+   doesn't, and it doesn't yet check the keys of a `setItems` or
+   `appendTreeNodes` mutation, which the terminal does. And "left out"
+   means the property is absent: a JS `itemKeys: undefined` reaches the
+   terminal as null, which it refuses. `widgets.ts`'s `list()`/`tree()`
+   still type `itemKeys` as required, so a TS plugin using them always
+   sends it. Fixtures: `spec_requires_*`,
+   `toggle_checked_default`, `list_item_keys_required`,
+   `list_empty_without_item_keys`. (A `spec_requires_*` fixture pins that
+   both refuse, not why; the reason is in each client's log.)
+4. **An invalid spec is refused the same way.** In the terminal,
+   `mountWidgetPanel`, `updateWidgetPanel`, `mountSidebarSection`,
+   `mountFloatingWidget`, `updateFloatingWidget` and `setPromptToolbar`
+   log the reason and return `false`. The web threw from them. It now
+   logs and returns `false` too (`refusedSpec` in `editor_plugins.js`).
+   A kind the web doesn't draw yet (§11) is still thrown: the spec is
+   valid, and the terminal draws it. So is any other error. Both conformance drivers record a refused mount as the
+   event `["", "refused", {}]`, so the fixtures above pin that both
+   clients refuse, not only that neither crashes.
+5. **Kept, and now documented:** radio groups wrap at their ends;
+   `selectMove` moves a list's selection only (a tree has `key("Up")`);
+   `setFocusKey` sends no `focus` event, because the plugin asked for
+   the move, while `focusAdvance` and a user's move do. Changing any of
+   these would break plugins that rely on them for no gain the suite
+   showed.

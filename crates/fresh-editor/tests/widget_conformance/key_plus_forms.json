@@ -1,0 +1,137 @@
+{
+  "name": "key_plus_forms",
+  "about": "A key may be named `Shift+Tab` as well as `S-Tab`, in any case, or `BackTab`: each moves focus back.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "a",
+        "label": "A"
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      },
+      {
+        "kind": "button",
+        "key": "c",
+        "label": "C"
+      },
+      {
+        "kind": "button",
+        "key": "d",
+        "label": "D"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "d"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Shift+Tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "S-Tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "shift+tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "d"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "BackTab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "c",
+      "focus",
+      {
+        "previous": "d"
+      }
+    ],
+    [
+      "c",
+      "activate",
+      {}
+    ],
+    [
+      "b",
+      "focus",
+      {
+        "previous": "c"
+      }
+    ],
+    [
+      "b",
+      "activate",
+      {}
+    ],
+    [
+      "a",
+      "focus",
+      {
+        "previous": "b"
+      }
+    ],
+    [
+      "a",
+      "activate",
+      {}
+    ],
+    [
+      "c",
+      "focus",
+      {
+        "previous": "d"
+      }
+    ],
+    [
+      "c",
+      "activate",
+      {}
+    ]
+  ]
+}

@@ -55,9 +55,13 @@ async function conformance_run(): Promise<void> {
     current = id;
     heard = [];
     try {
-      // (A spec the editor refuses is said in its log, not thrown: the
-      // fixture then hears nothing, which its expected events show.)
-      editor.mountFloatingWidget(id, f.spec, 60, 40);
+      // A spec the editor refuses answers `false` (its reason in the log).
+      if (!editor.mountFloatingWidget(id, f.spec, 60, 40)) {
+        // Refused, as an invalid spec is: that is the fixture's outcome.
+        results[f.name] = [["", "refused", {}]];
+        current = -1;
+        continue;
+      }
       await settle();
       // Only what the steps cause is compared.
       heard = [];

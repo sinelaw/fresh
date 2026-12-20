@@ -2862,7 +2862,10 @@ type WidgetSpec = {
 	key?: string | null;
 } | {
 	"kind": "toggle";
-	checked: boolean;
+	/**
+	* Whether it is checked; left out, it is not.
+	*/
+	checked?: boolean;
 	label: string;
 	focused: boolean;
 	/**
@@ -3262,7 +3265,12 @@ type WidgetSpec = {
 	* hit. Leave empty for the classic one-row-per-`items` list.
 	*/
 	itemSpecs?: Array<WidgetSpec>;
-	itemKeys: Array<string>;
+	/**
+	* A key for each item, in order, no two alike: the item's
+	* identity in selection and events. May be left out when there
+	* are no items.
+	*/
+	itemKeys?: Array<string>;
 	selectedIndex: number;
 	/**
 	* Number of rows of the panel's available height the list
@@ -3300,7 +3308,12 @@ type WidgetSpec = {
 } | {
 	"kind": "tree";
 	nodes: Array<TreeNode>;
-	itemKeys: Array<string>;
+	/**
+	* A key for each item, in order, no two alike: the item's
+	* identity in selection and events. May be left out when there
+	* are no items.
+	*/
+	itemKeys?: Array<string>;
 	selectedIndex: number;
 	/**
 	* Rows of the panel's available height the tree occupies.
