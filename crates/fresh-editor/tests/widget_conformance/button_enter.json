@@ -1,0 +1,35 @@
+{
+  "name": "button_enter",
+  "about": "Enter on a focused button fires `activate`, as `activate` does.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "ok",
+        "label": "OK"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "ok"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    }
+  ],
+  "events": [
+    [
+      "ok",
+      "activate",
+      {}
+    ]
+  ]
+}

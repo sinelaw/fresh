@@ -109,3 +109,4 @@ pub mod vi_mode_autostart;
 pub mod vi_mode_input_mode;
 pub mod watch_path;
 pub mod welcome_screen;
+pub mod widget_conformance;

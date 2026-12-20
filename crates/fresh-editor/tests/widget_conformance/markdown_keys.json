@@ -1,0 +1,38 @@
+{
+  "name": "markdown_keys",
+  "about": "A multi-line markdown document takes no editing keys.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "text",
+        "key": "f",
+        "value": "# Title\n\ntext",
+        "label": "F",
+        "rows": 4,
+        "markdown": true
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "f"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Backspace"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputKey",
+        "key": "Backspace"
+      }
+    }
+  ],
+  "events": []
+}

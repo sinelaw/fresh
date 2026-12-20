@@ -1,0 +1,39 @@
+{
+  "name": "button_activate",
+  "about": "Activating a focused button fires `activate`.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "ok",
+        "label": "OK"
+      },
+      {
+        "kind": "button",
+        "key": "no",
+        "label": "No"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "ok"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "ok",
+      "activate",
+      {}
+    ]
+  ]
+}

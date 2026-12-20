@@ -1,0 +1,66 @@
+{
+  "name": "tree_select_move",
+  "about": "`selectMove` is a list's: on a focused tree it moves nothing, while Down does.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "tree",
+        "key": "tr",
+        "nodes": [
+          {
+            "text": {
+              "text": "one",
+              "properties": {}
+            },
+            "depth": 0,
+            "hasChildren": false
+          },
+          {
+            "text": {
+              "text": "two",
+              "properties": {}
+            },
+            "depth": 0,
+            "hasChildren": false
+          }
+        ],
+        "itemKeys": [
+          "n1",
+          "n2"
+        ],
+        "selectedIndex": 0
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "tr"
+      }
+    },
+    {
+      "command": {
+        "kind": "selectMove",
+        "delta": 1
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Down"
+      }
+    }
+  ],
+  "events": [
+    [
+      "tr",
+      "select",
+      {
+        "index": 1,
+        "key": "n2"
+      }
+    ]
+  ]
+}

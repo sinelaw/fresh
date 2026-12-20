@@ -1,0 +1,64 @@
+{
+  "name": "text_readonly",
+  "about": "A read-only text field takes no typing or editing keys; the editable field beside it does.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "text",
+        "key": "name",
+        "value": "ab",
+        "label": "Name",
+        "readOnly": true
+      },
+      {
+        "kind": "text",
+        "key": "other",
+        "value": "",
+        "label": "Other"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "name"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "x"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Backspace"
+      }
+    },
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "other"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "x"
+      }
+    }
+  ],
+  "events": [
+    [
+      "other",
+      "change",
+      {
+        "value": "x",
+        "cursorByte": 1
+      }
+    ]
+  ]
+}

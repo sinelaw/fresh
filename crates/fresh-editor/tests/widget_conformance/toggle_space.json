@@ -1,0 +1,38 @@
+{
+  "name": "toggle_space",
+  "about": "Space on a focused toggle flips it.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "toggle",
+        "key": "t",
+        "label": "Wrap",
+        "checked": true
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "t"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Space"
+      }
+    }
+  ],
+  "events": [
+    [
+      "t",
+      "toggle",
+      {
+        "checked": false
+      }
+    ]
+  ]
+}

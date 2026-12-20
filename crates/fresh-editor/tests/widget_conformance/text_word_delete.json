@@ -1,0 +1,39 @@
+{
+  "name": "text_word_delete",
+  "about": "C-Backspace deletes the word before the caret.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "text",
+        "key": "f",
+        "value": "ab cd",
+        "label": "F"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "f"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "C-Backspace"
+      }
+    }
+  ],
+  "events": [
+    [
+      "f",
+      "change",
+      {
+        "value": "ab ",
+        "cursorByte": 3
+      }
+    ]
+  ]
+}

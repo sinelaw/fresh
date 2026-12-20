@@ -1,0 +1,53 @@
+{
+  "name": "text_selection_keys",
+  "about": "S-Home selects to the line's start, and Backspace deletes the selection.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "text",
+        "key": "f",
+        "value": "abc",
+        "label": "F"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "f"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "S-Home"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Backspace"
+      }
+    }
+  ],
+  "events": [
+    [
+      "f",
+      "change",
+      {
+        "value": "abc",
+        "cursorByte": 0
+      }
+    ],
+    [
+      "f",
+      "change",
+      {
+        "value": "",
+        "cursorByte": 0
+      }
+    ]
+  ]
+}

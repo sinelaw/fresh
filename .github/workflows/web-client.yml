@@ -8,6 +8,7 @@ on:
     paths:
       - 'crates/fresh-editor/web-client/**'
       - 'crates/fresh-editor/plugins/lib/fresh.d.js'
+      - 'crates/fresh-editor/tests/widget_conformance/**'
       - 'crates/fresh-editor/src/workspace_server/**'
       - 'crates/fresh-editor/src/app/shared_docs.rs'
       - 'crates/fresh-editor/src/services/remote/**'

@@ -1,0 +1,54 @@
+{
+  "name": "text_multiline_keys",
+  "about": "In a multi-line field Home goes to the caret's line's start, and Enter inserts a new line.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "text",
+        "key": "f",
+        "value": "ab\ncd",
+        "label": "F",
+        "rows": 3
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "f"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Home"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    }
+  ],
+  "events": [
+    [
+      "f",
+      "change",
+      {
+        "value": "ab\ncd",
+        "cursorByte": 3
+      }
+    ],
+    [
+      "f",
+      "change",
+      {
+        "value": "ab\n\ncd",
+        "cursorByte": 4
+      }
+    ]
+  ]
+}

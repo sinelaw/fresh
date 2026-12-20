@@ -1,0 +1,51 @@
+{
+  "name": "button_disabled",
+  "about": "A disabled button takes no focus: focusing it focuses the next control, which then takes the activation.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "ok",
+        "label": "OK",
+        "disabled": true
+      },
+      {
+        "kind": "button",
+        "key": "x",
+        "label": "X"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "ok"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    }
+  ],
+  "events": [
+    [
+      "x",
+      "activate",
+      {}
+    ],
+    [
+      "x",
+      "activate",
+      {}
+    ]
+  ]
+}

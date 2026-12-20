@@ -1,0 +1,52 @@
+{
+  "name": "toggle_disabled",
+  "about": "A disabled toggle takes no focus: focusing it focuses the next control, which then takes the activation.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "toggle",
+        "key": "t",
+        "label": "T",
+        "checked": false,
+        "disabled": true
+      },
+      {
+        "kind": "button",
+        "key": "x",
+        "label": "X"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "t"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Space"
+      }
+    }
+  ],
+  "events": [
+    [
+      "x",
+      "activate",
+      {}
+    ],
+    [
+      "x",
+      "activate",
+      {}
+    ]
+  ]
+}

@@ -1714,6 +1714,50 @@ export class PluginPanel {
     }
   }
 
+  // An editing key a plugin sent (`widgetCommand`'s `key`, or
+  // `textInputKey`) to the focused field, made as the editor's field makes
+  // it (fresh-editor-core text_edit: a character, a Unicode scalar value,
+  // at a time): Backspace, Delete, Space, and in a multi-line field Enter,
+  // edit; Left, Right, Home and End (a line's, in a multi-line field) move
+  // the caret. The user's own keys are the browser field's. Whether it was
+  // one of these keys: the others the editor's field takes (a selection,
+  // a word's move, undo) are not made here yet (the conformance suite's
+  // `DIVERGES`). A markdown document takes none, as in the editor.
+  /** method keyEdit(k: String) => Boolean */
+  keyEdit(k) {
+    for (const s of this.find(this.focus)) {
+      if (s.kind !== "text" || s.readOnly || s.markdown) continue;
+      const f = this.fields.get(s.key) ?? { value: s.value, cursor: byteLen(s.value) };
+      const v = f.value;
+      const at = byteToIdx(v, f.cursor);
+      const multi = s.rows > 1 || s.maxRows > 1;
+      // Where the caret's line starts and ends (the value's, single-line).
+      const lineStart = multi ? v.lastIndexOf("\n", at - 1) + 1 : 0;
+      const lineEnd = multi && v.indexOf("\n", at) >= 0 ? v.indexOf("\n", at) : v.length;
+      // The UTF-16 index a character before or after `i` starts at.
+      const before = (i) => (i >= 2 && /[\uDC00-\uDFFF]/.test(v[i - 1]) && /[\uD800-\uDBFF]/.test(v[i - 2]) ? i - 2 : Math.max(0, i - 1));
+      const after = (i) => (i < v.length && /[\uD800-\uDBFF]/.test(v[i]) && /[\uDC00-\uDFFF]/.test(v[i + 1] ?? "") ? i + 2 : Math.min(v.length, i + 1));
+      let value = v, caret = at;
+      if (k === "Backspace") { caret = before(at); value = v.slice(0, caret) + v.slice(at); }
+      else if (k === "Delete") value = v.slice(0, at) + v.slice(after(at));
+      else if (k === "Left") caret = before(at);
+      else if (k === "Right") caret = after(at);
+      else if (k === "Home") caret = lineStart;
+      else if (k === "End") caret = lineEnd;
+      else if (k === "Space" || (k === "Enter" && multi)) {
+        const t = k === "Space" ? " " : "\n";
+        value = v.slice(0, at) + t + v.slice(at);
+        caret = at + 1;
+      } else return false;
+      // A move that moved nothing is no change; a caret move is one (the
+      // editor tells its plugin where the caret is).
+      if (value !== v || caret !== at) this.edited(s.key, value, caret);
+      this.redraw();
+      return true;
+    }
+    return false;
+  }
+
   // Key `k` (typing `ch`) to the focused control: "took" it, left it to
   // the browser's own field ("native"), or "pass".
   /** method controlKey(k: String, ch: String) => String */
@@ -2158,11 +2202,18 @@ export class WidgetRuntime {
       return;
     }
     if (a.kind === "textInputChar") { p.typed(a.text); return; }
+    // An editing key to the focused field, by its name ("Backspace").
+    if (a.kind === "textInputKey") { p.keyEdit(pageKeyOf(a.key)); return; }
     // A key to the panel's controls, as a press of it is (not to its
     // mode: the mode's binding is what sends it).
     if (a.kind === "key") {
       const k = pageKeyOf(a.key);
-      if (p.controlKey(k, "") === "pass") p.panelKey(k);
+      const done = p.controlKey(k, "");
+      // A key the browser's own field would edit with: no browser event
+      // carries one a plugin sent, so the edit is made here, as the
+      // editor's field makes it.
+      if (done === "native") p.keyEdit(k);
+      else if (done === "pass") p.panelKey(k);
       return;
     }
     throw new Error(`widgetCommand: "${a.kind}" is not an action this client takes`);
@@ -2252,7 +2303,10 @@ function pageKeyOf(name) {
     if (m === "Shift") return "S-";
     throw new Error(`widgetCommand: "${name}" is not a key`);
   }).join("");
-  return mods + (parts.at(-1) ?? "");
+  // (The one key the editor and the page name apart: keyboard.js names
+  // Escape "Esc".)
+  const base = parts.at(-1) ?? "";
+  return mods + (base === "Escape" ? "Esc" : base);
 }
 
 /** function objectOf(v: PluginValue, what: String) => Dict<PluginValue> */

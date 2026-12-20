@@ -1,7 +1,7 @@
 # Sharing code between the terminal editor and the web client
 
 Status: design, proof of concept, stages 1–3, the stage-4 spike, and the
-first two steps of stage 4 as revised (branch `claude/shared-plugin-js`, PR
+first three steps of stage 4 as revised (branch `claude/shared-plugin-js`, PR
 #4027). Results: §7 (stage 1), §8 (stage 2), §9 (stage 3), §10 (the
 spike), §11 (stage 4 revised: the widget contract).
 
@@ -465,7 +465,7 @@ TS anyway.
 | 1 (done, §7) | Full `fresh.d.js` + CI freshness check and `check-js.sh` (in the `wire-types` job); the undeclared types in `ts_export.rs`; the web typecheck reads the generated header; still open: "missing" in `unknown` results (`getViewState`: `unknown \| undefined`), and moving the translator to a shared module | 9 hand-kept API types in `web-client/types/fresh.d.js`, and the drift they hid | S |
 | 2 (done, §8) | Type `editorFor()` against the generated `EditorAPI` subset, listed in `web-client/types/editor_api.members` | drift in signatures; the ~132-method gap becomes a visible, checked list | M |
 | 3 (done, §9) | `…Async` forms of the file calls on both hosts; the sync forms deprecated; the built-ins' awaited calls moved over | the divergence for plugins that call the async forms; `plugin_sources.test.mjs` now asks for them | M |
-| 4 (revised, §11; steps 1–2 done) | 1: the spec's types generated, and the web's reader checked against them. 2: the spec's meaning separated from terminal layout hints. 3: a conformance suite (spec + user actions → the events a plugin sees) run on both clients. 4: the refused kinds drawn natively on the web, `number`, `dualList` and `popup` first | drift between the two widget readers; the refused kinds, so Export mounts in the browser | L |
+| 4 (revised, §11; steps 1–3 done) | 1: the spec's types generated, and the web's reader checked against them. 2: the spec's meaning separated from terminal layout hints. 3: a conformance suite (spec + user actions → the events a plugin sees) run on both clients. 4: the refused kinds drawn natively on the web, `number`, `dualList` and `popup` first | drift between the two widget readers; the refused kinds, so Export mounts in the browser | L |
 | 5 | inty: thenables (`ProcessHandle`), proven cross-module types; the generator handles namespaces | the remaining 11 untranslated members | M (inty) |
 | 6 | Optional: convert single-file built-ins when they are touched; `ts2inty` if more than a handful | per-plugin TS compile for built-ins | per plugin |
 
@@ -815,11 +815,61 @@ a checked contract, and owns 3:
   - **"own" fields.** `focused` and a dropdown's `open`/`scrollOffset` are
     state a plugin sets or reads back, not intent. They may belong in
     events rather than in the spec; that is also an API change, for later.
-- **Step 3: a conformance suite.** Fixtures of a spec, a series of user
-  actions and the plugin-visible events expected, run against the Rust
-  runtime and against `widget_runtime.js`. Actions should be semantic
-  ("choose item 3", "type 'ab'"), not keys or cells, so each client maps
-  them to its own input.
+- **Step 3 (done): a conformance suite.** 27 fixtures in
+  `crates/fresh-editor/tests/widget_conformance/*.json`. Each holds a spec,
+  steps as a plugin sends them, and the `widget_event`s the plugin must
+  hear. A step is a `widgetMutate` mutation, or a `widgetCommand` action:
+  `activate`, `selectMove`, `focusAdvance`, `textInputChar`,
+  `textInputKey`, or `key`. Each client routes `key` to the focused control
+  and then the panel's own key handling, not to the mode's bindings.
+  - **Both clients run the same files.** The terminal
+    (`tests/e2e/plugins/widget_conformance.rs`, with
+    `tests/plugins/test_widget_conformance.ts`) mounts each spec as a
+    plugin would, applies the steps through the plugin API, and records
+    what the plugin hears; a fixture that throws is named in the results.
+    The web (`web-client/app/test/widget_conformance.test.mjs`) does the
+    same against its widget runtime on the tree library's memory backend,
+    calling `mutate`/`command` as its `widgetMutate`/`widgetCommand` do.
+  - **The terminal is the reference.** `FRESH_CONFORMANCE_RECORD=1`
+    records its events into the fixtures, for review. The steps are
+    plugin-level, so each client stays free in how a user produces them
+    (a click, a tap, a key). A fixture whose steps should do nothing also
+    has a step that does something, so "nothing" is not a broken run.
+  - **What the first runs found and fixed on the web:**
+    - Ten of the first eleven agreed at once.
+    - The web ignored editing keys a plugin sends to a text field. It
+      leaves those to the browser's own field, and no browser event
+      carries a plugin's key. Now the web makes the edit itself, one
+      Unicode scalar at a time as the terminal does: Backspace, Delete,
+      Space, caret moves (Left/Right, and Home/End of the line) reported
+      as a `change`, and Enter in a multi-line field. A markdown document
+      takes none of them, as in the terminal.
+    - The web threw on the plugin-facing `textInputKey` action. Fixed.
+    - The web didn't recognise `Escape` from a plugin: the page calls it
+      `Esc`. Fixed.
+  - **Five divergences are tracked**, in the web test's `DIVERGES`, which
+    fails if one starts to agree or throws:
+    - **Two for a decision.** On a disabled button or toggle, the terminal
+      moves focus past it to the next control, which then takes the
+      activation. The web keeps focus where the plugin put it and ignores
+      the activation. Which one a plugin should get is an API question.
+    - **Three not done yet.** Plugin-sent selection (`S-Home`), word
+      delete (`C-Backspace`) and undo (`C-z`). The web's plugin-key path
+      needs a selection model and an undo history of its own for them.
+  - **API findings, from writing the fixtures:**
+    - The `key` action's key names differ between the clients. The
+      terminal parses `S-`/`C-`/`M-` prefixes (`S-Home`, `C-z`) and drops
+      `Shift+Home` or `Ctrl+z` silently. Only `Shift+Tab` is special-cased.
+      Yet the Rust docs and `widgets.ts` show the `Shift+Tab` style. The
+      web accepts both. One documented form, accepted by both, is an API
+      fix to make.
+    - The terminal rejects a spec missing a field it requires (a toggle's
+      `checked`), while the web's reader defaults it. Seen while writing
+      the fixtures, not pinned by one, because the builders always fill
+      it in.
+    - Pinned by fixtures, worth a look as API: radio groups wrap at their
+      ends; `selectMove` moves a list, not a tree; `setFocusKey` sends the
+      plugin no `focus` event, while `focusAdvance` does.
 - **Step 4: draw the refused kinds natively**, `number`, `dualList` and
   `popup` first, with the suite keeping them honest. Then Export mounts in
   the browser.
