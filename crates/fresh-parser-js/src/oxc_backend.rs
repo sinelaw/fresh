@@ -232,7 +232,7 @@ fn collect_modules(
     }
 
     // Generate variable name for this module
-    let var_name = path_to_module_var(path);
+    let var_name = unique_module_var(path, path_to_var);
     path_to_var.insert(canonical.clone(), var_name.clone());
 
     // Strip imports/exports and transpile
@@ -252,7 +252,24 @@ fn collect_modules(
     Ok(())
 }
 
-/// Generate a unique variable name from a path
+/// The variable `path`'s module is bound to: its name from the path, with a
+/// number after it when a module already bundled has that name. The names
+/// are top-level `const`s of one script, and two files of one stem whose
+/// paths' 16-bit hashes meet (`lib/typst.ts` and `markdown_compose/typst.ts`
+/// in a temporary folder, now and then) would otherwise be declared twice,
+/// which fails the whole plugin.
+fn unique_module_var(path: &Path, taken: &std::collections::HashMap<PathBuf, String>) -> String {
+    let base = path_to_module_var(path);
+    let mut name = base.clone();
+    let mut n = 1;
+    while taken.values().any(|v| *v == name) {
+        name = format!("{base}_{n}");
+        n += 1;
+    }
+    name
+}
+
+/// Generate a variable name from a path
 fn path_to_module_var(path: &Path) -> String {
     let name = path
         .file_stem()
@@ -730,4 +747,30 @@ fn line_col(source: &str, offset: usize) -> (u32, u32) {
         .map(|s| s.chars().count())
         .unwrap_or(0);
     (line as u32, col as u32)
+}
+
+#[cfg(test)]
+mod module_var_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn a_module_var_already_taken_gets_a_number() {
+        let lib = Path::new("/p/lib/typst.ts");
+        let other = Path::new("/p/markdown_compose/typst.ts");
+        // As if the two paths' hashes met: `lib`'s name is taken by another
+        // module already bundled.
+        let mut taken = HashMap::new();
+        taken.insert(other.to_path_buf(), path_to_module_var(lib));
+        let name = unique_module_var(lib, &taken);
+        assert_eq!(name, format!("{}_1", path_to_module_var(lib)));
+        taken.insert(lib.to_path_buf(), name);
+        let third = unique_module_var(lib, &taken);
+        assert_eq!(third, format!("{}_2", path_to_module_var(lib)));
+        // Nothing taken: the plain name.
+        assert_eq!(
+            unique_module_var(lib, &HashMap::new()),
+            path_to_module_var(lib)
+        );
+    }
 }

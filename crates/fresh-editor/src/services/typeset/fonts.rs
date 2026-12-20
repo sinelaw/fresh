@@ -100,6 +100,9 @@ pub struct Fonts {
     last_resort: Option<fontdb::ID>,
     /// The font files read from Fresh's own folder.
     own_files: HashSet<PathBuf>,
+    /// The faces of the WOFF files there, by file: read into memory, as
+    /// their tables are unpacked, so the face doesn't name its file.
+    woff_faces: HashMap<PathBuf, Vec<fontdb::ID>>,
     /// Each font file's data, read once: the faces of a collection, and a
     /// variable face at each weight, share it.
     file_data: HashMap<PathBuf, Arc<Vec<u8>>>,
@@ -145,6 +148,7 @@ impl Fonts {
             fallback_for: HashMap::new(),
             last_resort,
             own_files: HashSet::new(),
+            woff_faces: HashMap::new(),
             file_data: HashMap::new(),
             coverage: None,
         }
@@ -163,12 +167,13 @@ impl Fonts {
         for path in &gone {
             self.own_files.remove(path);
             self.file_data.remove(path);
-            let ids: Vec<_> = self
+            let mut ids: Vec<_> = self
                 .db
                 .faces()
                 .filter(|f| source_path(&f.source) == Some(path.as_path()))
                 .map(|f| f.id)
                 .collect();
+            ids.extend(self.woff_faces.remove(path).unwrap_or_default());
             for id in ids {
                 self.db.remove_face(id);
             }
@@ -176,7 +181,18 @@ impl Fonts {
         let mut new: Vec<&PathBuf> = found.difference(&self.own_files).collect();
         new.sort();
         for path in new.into_iter().cloned().collect::<Vec<_>>() {
-            changed |= self.db.load_font_file(&path).is_ok();
+            if is_woff(&path) {
+                let sfnt = std::fs::read(&path).ok().and_then(|w| woff_to_sfnt(&w));
+                if let Some(sfnt) = sfnt {
+                    let ids = self
+                        .db
+                        .load_font_source(fontdb::Source::Binary(Arc::new(sfnt)));
+                    changed |= !ids.is_empty();
+                    self.woff_faces.insert(path.clone(), ids.to_vec());
+                }
+            } else {
+                changed |= self.db.load_font_file(&path).is_ok();
+            }
             self.own_files.insert(path);
         }
         if changed {
@@ -284,11 +300,7 @@ impl Fonts {
         let parsed = face.parse()?;
         // Outlines are needed, to draw and to embed: a face of bitmaps
         // alone (a color emoji font) is no use here.
-        let raw = parsed.raw_face();
-        let has_outlines = [b"glyf", b"CFF ", b"CFF2"]
-            .iter()
-            .any(|t| raw.table(ttf_parser::Tag::from_bytes(t)).is_some());
-        if !has_outlines {
+        if !has_outlines(&parsed) || symbol_encoded(&parsed) {
             return None;
         }
         let upem = f32::from(parsed.units_per_em().max(1));
@@ -471,12 +483,7 @@ impl Fonts {
             for (_, id, family) in ids {
                 let ranges = self.db.with_face_data(id, |data, index| {
                     let face = ttf_parser::Face::parse(data, index).ok()?;
-                    let outlines = [b"glyf", b"CFF ", b"CFF2"].iter().any(|t| {
-                        face.raw_face()
-                            .table(ttf_parser::Tag::from_bytes(t))
-                            .is_some()
-                    });
-                    if !outlines {
+                    if !has_outlines(&face) || symbol_encoded(&face) {
                         return None;
                     }
                     let mut cps = Vec::new();
@@ -517,6 +524,119 @@ fn ranges_of(mut cps: Vec<u32>) -> Vec<(u32, u32)> {
     out
 }
 
+/// Whether `face` has outlines (a `glyf`, `CFF ` or `CFF2` table).
+fn has_outlines(face: &ttf_parser::Face) -> bool {
+    [b"glyf", b"CFF ", b"CFF2"].iter().any(|t| {
+        face.raw_face()
+            .table(ttf_parser::Tag::from_bytes(t))
+            .is_some()
+    })
+}
+
+/// Whether `face` has a Windows Symbol character map: the shaper
+/// (rustybuzz, as HarfBuzz) prefers it to any Unicode one, so text set in
+/// the face comes out in whatever its symbols are at those codes — the
+/// Greek of a Symbol font, for Latin letters — though its Unicode map says
+/// it has them. Such a face is never set text in.
+fn symbol_encoded(face: &ttf_parser::Face) -> bool {
+    face.tables().cmap.is_some_and(|cmap| {
+        cmap.subtables
+            .into_iter()
+            .any(|t| t.platform_id == ttf_parser::PlatformId::Windows && t.encoding_id == 0)
+    })
+}
+
+fn is_woff(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("woff"))
+}
+
+/// The largest font a WOFF file is unpacked to.
+const WOFF_MAX: usize = 64 << 20;
+
+/// A WOFF (1.0) file's font, as the TrueType or OpenType file it packs:
+/// each table unpacked (zlib) and laid out after a table directory. None
+/// when `woff` isn't one, or would unpack past `WOFF_MAX`. Fontsource has
+/// some families (CMU Serif) only as WOFF and WOFF2.
+fn woff_to_sfnt(woff: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let u16_at = |o: usize| Some(u16::from_be_bytes(woff.get(o..o + 2)?.try_into().ok()?));
+    let u32_at = |o: usize| Some(u32::from_be_bytes(woff.get(o..o + 4)?.try_into().ok()?));
+    if woff.get(0..4)? != b"wOFF" {
+        return None;
+    }
+    // A single font, TrueType or CFF: a collection's header isn't an sfnt
+    // directory, and would be read as one of thousands of faces.
+    let flavor = u32_at(4)?;
+    if ![
+        0x0001_0000,
+        u32::from_be_bytes(*b"OTTO"),
+        u32::from_be_bytes(*b"true"),
+    ]
+    .contains(&flavor)
+    {
+        return None;
+    }
+    let count = usize::from(u16_at(12)?);
+    if count == 0 {
+        return None;
+    }
+    // The table directory: tag, offset, packed and unpacked lengths, checksum.
+    let mut tables = Vec::with_capacity(count);
+    let mut total = 12 + 16 * count;
+    for i in 0..count {
+        let e = 44 + 20 * i;
+        let (tag, offset, packed, length, sum) = (
+            u32_at(e)?,
+            u32_at(e + 4)? as usize,
+            u32_at(e + 8)? as usize,
+            u32_at(e + 12)? as usize,
+            u32_at(e + 16)?,
+        );
+        total = total.checked_add(length.checked_add(3)? & !3)?;
+        if total > WOFF_MAX || packed > length {
+            return None;
+        }
+        let data = woff.get(offset..offset.checked_add(packed)?)?;
+        tables.push((tag, sum, length, data));
+    }
+    // The sfnt's own directory, its tables in tag order (as WOFF's are).
+    tables.sort_by_key(|t| t.0);
+    let mut out = Vec::with_capacity(total);
+    let pow = 1usize << (usize::BITS - 1 - count.leading_zeros());
+    let range = (pow * 16) as u16;
+    out.extend_from_slice(&flavor.to_be_bytes());
+    out.extend_from_slice(&(count as u16).to_be_bytes());
+    out.extend_from_slice(&range.to_be_bytes());
+    out.extend_from_slice(&(pow.trailing_zeros() as u16).to_be_bytes());
+    out.extend_from_slice(&((count * 16) as u16).wrapping_sub(range).to_be_bytes());
+    let mut at = 12 + 16 * count;
+    for &(tag, sum, length, _) in &tables {
+        out.extend_from_slice(&tag.to_be_bytes());
+        out.extend_from_slice(&sum.to_be_bytes());
+        out.extend_from_slice(&(at as u32).to_be_bytes());
+        out.extend_from_slice(&(length as u32).to_be_bytes());
+        at += (length + 3) & !3;
+    }
+    for (_, _, length, data) in tables {
+        let start = out.len();
+        if data.len() == length {
+            out.extend_from_slice(data);
+        } else {
+            flate2::read::ZlibDecoder::new(data)
+                .take(length as u64)
+                .read_to_end(&mut out)
+                .ok()?;
+            if out.len() - start != length {
+                return None;
+            }
+        }
+        out.resize((out.len() + 3) & !3, 0);
+    }
+    Some(out)
+}
+
 /// The file a face was read from, if it was.
 fn source_path(source: &fontdb::Source) -> Option<&Path> {
     match source {
@@ -547,7 +667,7 @@ fn font_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
                 font_files(&path, out, depth + 1);
             }
         } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-            ["ttf", "otf", "ttc", "otc"].contains(&e.to_ascii_lowercase().as_str())
+            ["ttf", "otf", "ttc", "otc", "woff"].contains(&e.to_ascii_lowercase().as_str())
         }) {
             out.push(path);
         }
@@ -672,6 +792,129 @@ pub(super) mod tests {
             &fonts.faces[a].data,
             fonts.file_data.values().next().unwrap()
         ));
+    }
+
+    /// `sfnt` as a WOFF file, each table packed with zlib (as Fontsource's).
+    fn woff_of(sfnt: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let u16_at = |o: usize| u16::from_be_bytes(sfnt[o..o + 2].try_into().unwrap());
+        let u32_at = |o: usize| u32::from_be_bytes(sfnt[o..o + 4].try_into().unwrap());
+        let count = usize::from(u16_at(4));
+        let mut head = Vec::new();
+        let mut body = Vec::new();
+        let start = 44 + 20 * count;
+        for i in 0..count {
+            let r = 12 + 16 * i;
+            let (offset, length) = (u32_at(r + 8) as usize, u32_at(r + 12) as usize);
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+            z.write_all(&sfnt[offset..offset + length]).unwrap();
+            let packed = z.finish().unwrap();
+            let data = if packed.len() < length {
+                packed
+            } else {
+                sfnt[offset..offset + length].to_vec()
+            };
+            head.extend_from_slice(&sfnt[r..r + 4]);
+            head.extend_from_slice(&((start + body.len()) as u32).to_be_bytes());
+            head.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            head.extend_from_slice(&(length as u32).to_be_bytes());
+            head.extend_from_slice(&sfnt[r + 4..r + 8]);
+            body.extend_from_slice(&data);
+            body.resize((body.len() + 3) & !3, 0);
+        }
+        let mut out = b"wOFF".to_vec();
+        out.extend_from_slice(&sfnt[0..4]);
+        out.extend_from_slice(&((start + body.len()) as u32).to_be_bytes());
+        out.extend_from_slice(&(count as u16).to_be_bytes());
+        out.extend_from_slice(&[0; 2]);
+        out.extend_from_slice(&(sfnt.len() as u32).to_be_bytes());
+        out.extend_from_slice(&[0; 24]);
+        out.extend_from_slice(&head);
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn a_woff_file_is_read_as_the_font_it_packs() {
+        let sfnt = woff_to_sfnt(&woff_of(HEBREW)).expect("unpacked");
+        let face = ttf_parser::Face::parse(&sfnt, 0).expect("a font");
+        assert!(face.glyph_index('ש').is_some());
+        assert_eq!(
+            face.number_of_glyphs(),
+            ttf_parser::Face::parse(HEBREW, 0)
+                .unwrap()
+                .number_of_glyphs()
+        );
+        assert!(woff_to_sfnt(HEBREW).is_none(), "not a WOFF file");
+        assert!(woff_to_sfnt(&woff_of(HEBREW)[..200]).is_none(), "cut short");
+        let mut collection = woff_of(HEBREW);
+        collection[4..8].copy_from_slice(b"ttcf");
+        assert!(woff_to_sfnt(&collection).is_none(), "a collection's flavor");
+
+        // In Fresh's folder, found; removed, gone.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("hebrew-400-normal.woff"), woff_of(HEBREW)).unwrap();
+        let mut fonts = Fonts::only(&[]);
+        let faces = fonts.db.len();
+        fonts.use_dir(dir.path());
+        assert_eq!(fonts.db.len(), faces + 1);
+        let family = hebrew_family(&fonts);
+        let chain = fonts.chain(&Want {
+            families: vec![family],
+            weight: 400,
+            italic: false,
+        });
+        assert!(fonts.covers(chain[0], 'ש'));
+        std::fs::remove_file(dir.path().join("hebrew-400-normal.woff")).unwrap();
+        fonts.use_dir(dir.path());
+        assert_eq!(fonts.db.len(), faces);
+    }
+
+    /// `font` with its Windows Unicode character map relabelled a Symbol
+    /// one: what the shaper reads instead of any other.
+    fn as_symbol_font(font: &[u8]) -> Vec<u8> {
+        let mut out = font.to_vec();
+        let u16_at = |d: &[u8], o: usize| u16::from_be_bytes(d[o..o + 2].try_into().unwrap());
+        let count = usize::from(u16_at(font, 4));
+        let cmap = (0..count)
+            .map(|i| 12 + 16 * i)
+            .find(|&r| &font[r..r + 4] == b"cmap")
+            .map(|r| u32::from_be_bytes(font[r + 8..r + 12].try_into().unwrap()) as usize)
+            .unwrap();
+        let mut relabelled = false;
+        for i in 0..usize::from(u16_at(font, cmap + 2)) {
+            let rec = cmap + 4 + 8 * i;
+            if u16_at(font, rec) == 3 && u16_at(font, rec + 2) == 1 {
+                out[rec + 3] = 0;
+                relabelled = true;
+            }
+        }
+        assert!(relabelled);
+        out
+    }
+
+    #[test]
+    fn a_symbol_font_is_never_set_text_in() {
+        let symbol = as_symbol_font(HEBREW);
+        assert!(symbol_encoded(
+            &ttf_parser::Face::parse(&symbol, 0).unwrap()
+        ));
+        assert!(!symbol_encoded(
+            &ttf_parser::Face::parse(HEBREW, 0).unwrap()
+        ));
+        let mut fonts = Fonts::only(&[&symbol]);
+        let family = hebrew_family(&fonts);
+        // Asked for by name, it is passed over: the last resort sets it.
+        let chain = fonts.chain(&Want {
+            families: vec![family],
+            weight: 400,
+            italic: false,
+        });
+        assert_eq!(chain.len(), 1);
+        assert!(fonts.faces[chain[0]].info.name.contains("JetBrains"));
+        // Nor is it the fallback for a character nothing else has.
+        let found = fonts.face_for(&chain, 'ש', 400, false);
+        assert_eq!(found, chain[0]);
     }
 
     #[test]
