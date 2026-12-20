@@ -1,0 +1,103 @@
+{
+  "name": "dual_list_add",
+  "about": "Space adds the Available column's item under the cursor to the end of Included; excluded options are never offered.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "dualList",
+        "key": "d",
+        "options": [
+          {
+            "value": "a",
+            "label": "A"
+          },
+          {
+            "value": "b",
+            "label": "B"
+          },
+          {
+            "value": "c",
+            "label": "C"
+          },
+          {
+            "value": "d",
+            "label": "D"
+          }
+        ],
+        "included": [
+          "b"
+        ],
+        "excluded": [
+          "d"
+        ]
+      },
+      {
+        "kind": "button",
+        "key": "z",
+        "label": "Z"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "d"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Space"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Down"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Space"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Down"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Space"
+      }
+    }
+  ],
+  "events": [
+    [
+      "d",
+      "change",
+      {
+        "included": [
+          "b",
+          "a"
+        ]
+      }
+    ],
+    [
+      "d",
+      "change",
+      {
+        "included": [
+          "b",
+          "a",
+          "c"
+        ]
+      }
+    ]
+  ]
+}

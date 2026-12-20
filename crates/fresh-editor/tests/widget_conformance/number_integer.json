@@ -1,0 +1,56 @@
+{
+  "name": "number_integer",
+  "about": "An integer number rounds what is typed into it.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "number",
+        "key": "n",
+        "label": "Size",
+        "value": 3,
+        "integer": true
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "n"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "4.6"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    }
+  ],
+  "events": [
+    [
+      "n",
+      "change",
+      {
+        "value": 5
+      }
+    ]
+  ]
+}

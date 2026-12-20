@@ -13,16 +13,10 @@
 
 import { viewOf } from "#plugin-scope";
 
-// The kinds this client does not draw yet, and why (the runtime draws the
-// kinds the orchestrator and workboard plugins use, decided 2026-12-04,
-// docs/internal/workspace-server.md "Plugin panels").
+// The kinds this client does not draw yet, and why (it draws every other:
+// docs/internal/shared-plugin-code-design.md §13).
 /** const REFUSED_KINDS: Dict<String> */
 export const REFUSED_KINDS = {
-  number: "not drawn yet (the Export dialog needs it)",
-  dualList: "not drawn yet (the Export dialog needs it)",
-  popup: "not drawn yet (the Export dialog needs it)",
-  image: "not drawn yet",
-  component: "not drawn yet: a plugin's own component",
   windowEmbed: "not drawn yet: another window inside a panel",
 };
 
@@ -38,6 +32,7 @@ export const REQUIRED = {
   hintBar: ["entries"], tabs: ["tabs"], toggle: ["label"], dropdown: ["options"], radio: ["options"],
   button: ["label"], list: ["items"], tree: ["nodes"], board: ["columns"], labeledSection: ["child"],
   label: ["text"], raw: ["entries"], overlay: ["child"],
+  dualList: ["options"], popup: ["child"], component: ["child"], image: ["handle", "rows"],
 };
 
 // The fields of a kind read here that this client does not read, and why:
@@ -49,6 +44,13 @@ export const REQUIRED = {
 /** const NOT_READ: Dict<Dict<String>> */
 export const NOT_READ = {
   button: { focused: "own: focus is this client's" },
+  number: { focused: "own: focus is this client's" },
+  dualList: {
+    focused: "own: focus is this client's",
+    activeIncluded: "own: the editor's keys start on Available's first item whatever this says, and so do this client's (shared-plugin-code-design.md §13)",
+    availableCursor: "own: as activeIncluded",
+    includedCursor: "own: as activeIncluded",
+  },
   radio: { focused: "own: focus is this client's" },
   toggle: { focused: "own: focus is this client's", mnemonic: "not yet: no access keys" },
   dropdown: { focused: "own: focus is this client's", open: "own: the menu opens as the user opens it", scrollOffset: "own: the menu scrolls as the page does" },
@@ -204,6 +206,15 @@ export function specOf(host, v) {
   if (kind === "toggle") {
     return { kind: "toggle", key, checked: flag(o, "checked", false), label: text(o, "label", ""), labelFirst: flag(o, "labelFirst", false), labelWidth: num(o, "labelWidth", 0), disabled: flag(o, "disabled", false), indeterminate: flag(o, "indeterminate", false) };
   }
+  if (kind === "number") {
+    // (An absent bound is none, as the editor's `Option`.)
+    const min = field(o, "min").kind === "none" ? null : num(o, "min", 0);
+    const max = field(o, "max").kind === "none" ? null : num(o, "max", 0);
+    return {
+      kind: "number", key, value: num(o, "value", 0), min, max, step: num(o, "step", 1),
+      integer: flag(o, "integer", false), percent: flag(o, "percent", false), label: text(o, "label", ""), labelWidth: num(o, "labelWidth", 0),
+    };
+  }
   if (kind === "dropdown") {
     return { kind: "dropdown", key, options: strings(o, "options"), selectedIndex: num(o, "selectedIndex", 0), label: text(o, "label", ""), labelWidth: num(o, "labelWidth", 0), placeholder: text(o, "placeholder", "") };
   }
@@ -258,6 +269,16 @@ export function specOf(host, v) {
     return { kind: "labeledSection", key, label: text(o, "label", ""), child: child("child"), widthPct: num(o, "widthPct", 0), widthCols: num(o, "widthCols", 0), hoverStyle: styleIn(o, "hoverStyle") };
   }
   if (kind === "overlay") return { kind: "overlay", key, child: child("child") };
+  if (kind === "popup") return { kind: "popup", key, child: child("child"), anchor: items(o, "anchor").map((v) => { const w = viewOf(v); return w.kind === "number" ? w.value : bad("a popup's anchor is not two numbers"); }), screenSpace: flag(o, "screenSpace", false) };
+  if (kind === "component") return { kind: "component", key, child: child("child") };
+  if (kind === "image") return { kind: "image", key, handle: num(o, "handle", 0), rows: num(o, "rows", 1), focusable: flag(o, "focusable", false) };
+  if (kind === "dualList") {
+    const options = items(o, "options").map((v) => { const f = fieldsOf(v, "a dual list's option"); return { value: text(f, "value", ""), label: text(f, "label", "") }; });
+    return {
+      kind: "dualList", key, options, included: strings(o, "included"), excluded: strings(o, "excluded"),
+      label: text(o, "label", ""), hint: text(o, "hint", ""), visibleRows: num(o, "visibleRows", 6),
+    };
+  }
   const why = REFUSED_KINDS[kind];
   return bad(`a ${JSON.stringify(kind)} widget is not drawn by this client${why === undefined ? "" : `: ${why}`}`);
 }

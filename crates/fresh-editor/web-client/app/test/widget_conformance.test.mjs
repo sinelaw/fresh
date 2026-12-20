@@ -54,6 +54,8 @@ function rig() {
     typed: (e) => (e.key.length === 1 && !e.ctrlKey ? e.key : ""),
     editorKey: () => {},
     textWidth: (t) => t.length * 0.6,
+    picture: (h) => (h === 7 ? [{ url: "blob:seven", cols: 10, rows: 4, placed: false }] : []),
+    words: (k) => ({ "settings.dual_list_available": "Available", "settings.dual_list_included": "Included" })[k] ?? k,
   });
   return { runtime, heard };
 }

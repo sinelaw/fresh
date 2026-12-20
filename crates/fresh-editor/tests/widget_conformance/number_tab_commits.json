@@ -1,0 +1,72 @@
+{
+  "name": "number_tab_commits",
+  "about": "Tab commits an edit, then moves focus on.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "number",
+        "key": "n",
+        "label": "Size",
+        "value": 5
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "n"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "3"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "n",
+      "change",
+      {
+        "value": 3
+      }
+    ],
+    [
+      "b",
+      "focus",
+      {
+        "previous": "n"
+      }
+    ],
+    [
+      "b",
+      "activate",
+      {}
+    ]
+  ]
+}

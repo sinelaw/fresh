@@ -1,0 +1,123 @@
+{
+  "name": "dual_list_reorder",
+  "about": "PageUp and PageDown reorder Included's item, and do nothing in Available.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "dualList",
+        "key": "d",
+        "options": [
+          {
+            "value": "a",
+            "label": "A"
+          },
+          {
+            "value": "b",
+            "label": "B"
+          },
+          {
+            "value": "c",
+            "label": "C"
+          },
+          {
+            "value": "d",
+            "label": "D"
+          }
+        ],
+        "included": [
+          "a",
+          "b",
+          "c"
+        ],
+        "excluded": [
+          "d"
+        ]
+      },
+      {
+        "kind": "button",
+        "key": "z",
+        "label": "Z"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "d"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "PageDown"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Right"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "PageDown"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "PageDown"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "PageDown"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "PageUp"
+      }
+    }
+  ],
+  "events": [
+    [
+      "d",
+      "change",
+      {
+        "included": [
+          "b",
+          "a",
+          "c"
+        ]
+      }
+    ],
+    [
+      "d",
+      "change",
+      {
+        "included": [
+          "b",
+          "c",
+          "a"
+        ]
+      }
+    ],
+    [
+      "d",
+      "change",
+      {
+        "included": [
+          "b",
+          "a",
+          "c"
+        ]
+      }
+    ]
+  ]
+}

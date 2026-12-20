@@ -1,0 +1,104 @@
+{
+  "name": "number_edit_keys",
+  "about": "In an edit, Backspace deletes the selection or the character before the caret, and Up and Down do nothing.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "number",
+        "key": "n",
+        "label": "Size",
+        "value": 25
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "n"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "End"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Backspace"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "9"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Up"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputKey",
+        "key": "Backspace"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "1"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    }
+  ],
+  "events": [
+    [
+      "n",
+      "change",
+      {
+        "value": 29
+      }
+    ],
+    [
+      "n",
+      "change",
+      {
+        "value": 1
+      }
+    ]
+  ]
+}

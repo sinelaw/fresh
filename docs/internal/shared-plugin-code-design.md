@@ -465,7 +465,7 @@ TS anyway.
 | 1 (done, §7) | Full `fresh.d.js` + CI freshness check and `check-js.sh` (in the `wire-types` job); the undeclared types in `ts_export.rs`; the web typecheck reads the generated header; still open: "missing" in `unknown` results (`getViewState`: `unknown \| undefined`), and moving the translator to a shared module | 9 hand-kept API types in `web-client/types/fresh.d.js`, and the drift they hid | S |
 | 2 (done, §8) | Type `editorFor()` against the generated `EditorAPI` subset, listed in `web-client/types/editor_api.members` | drift in signatures; the ~132-method gap becomes a visible, checked list | M |
 | 3 (done, §9) | `…Async` forms of the file calls on both hosts; the sync forms deprecated; the built-ins' awaited calls moved over | the divergence for plugins that call the async forms; `plugin_sources.test.mjs` now asks for them | M |
-| 4 (revised, §11, §12; steps 1–3 done, API questions settled) | 1: the spec's types generated, and the web's reader checked against them. 2: the spec's meaning separated from terminal layout hints. 3: a conformance suite (spec + user actions → the events a plugin sees) run on both clients. 4: the refused kinds drawn natively on the web, `number`, `dualList` and `popup` first | drift between the two widget readers; the refused kinds, so Export mounts in the browser | L |
+| 4 (revised, §11–§13; done but `windowEmbed`) | 1: the spec's types generated, and the web's reader checked against them. 2: the spec's meaning separated from terminal layout hints. 3: a conformance suite (spec + user actions → the events a plugin sees) run on both clients. 4: the refused kinds drawn natively on the web, `number`, `dualList` and `popup` first | drift between the two widget readers; the refused kinds, so Export mounts in the browser | L |
 | 5 | inty: thenables (`ProcessHandle`), proven cross-module types; the generator handles namespaces | the remaining 11 untranslated members | M (inty) |
 | 6 | Optional: convert single-file built-ins when they are touched; `ts2inty` if more than a handful | per-plugin TS compile for built-ins | per plugin |
 
@@ -859,9 +859,10 @@ a checked contract, and owns 3:
     required fields the web defaulted; and three behaviours (radios
     wrap, `selectMove` is list-only, `setFocusKey` sends no `focus`
     event) needed a decision whether to keep them.
-- **Step 4: draw the refused kinds natively**, `number`, `dualList` and
-  `popup` first, with the suite keeping them honest. Then Export mounts in
-  the browser.
+- **Step 4 (done, §13): the refused kinds drawn natively.** `number`,
+  `dualList`, `popup`, `image` and `component` are drawn by the web in its
+  own terms, with the suite keeping them honest; Export now opens in the
+  browser. Only `windowEmbed` is still refused.
 
 ## 12. API decisions from the conformance suite
 
@@ -932,3 +933,71 @@ fixture both clients pass.
    the move, while `focusAdvance` and a user's move do. Changing any of
    these would break plugins that rely on them for no gain the suite
    showed.
+
+## 13. Stage 4, step 4: the refused kinds drawn on the web
+
+Five of the six kinds the web refused are now drawn, each as the page's
+own control, and each held to the terminal by fixtures recorded there
+first (the suite now has 59). The only built-in that used any of them was
+Export (`number`, and an `image` for its preview); `dualList`, `popup` and
+`component` are used by no built-in, but a user plugin may send them.
+
+- **`number`**: the value between a − and a + that step it (disabled at a
+  bound), in the browser's own field. Not being edited, the field shows
+  the value; a press on it, Enter or a digit typed opens an edit, which
+  Enter or Tab commits and Esc or leaving abandons. The rules the plugin
+  hears are the editor's to the digit: how the value is shown and what an
+  edit opens on (`0.25` as `25%`, edited as `25`), how a draft is read
+  back (as Rust reads an `f64`, scaled and rounded half away from zero),
+  and the clamping (`js/number_field.js`). Its unit test holds it to what
+  rustc printed for 25 values, among them the ones where JavaScript's
+  own formatting differs: an exact tie at the fourth place (Rust rounds
+  to even, `toFixed` up), a negative zero, an integer past the i64 range
+  (Rust saturates), 1e21 and up, infinities and NaN. What is typed or
+  pasted keeps only a number's characters, as the editor types only
+  those. A stepper is off where a step would move nothing. Eleven fixtures: stepping, clamping, the edit's
+  keys, typing to begin one, Esc, Tab, integers, percents, `setNumber`.
+- **`dualList`**: the two columns side by side, headed in the editor's
+  words (`settings.dual_list_*`, fetched as the status bar's are), with
+  buttons between them that move the cursor's item across and reorder the
+  chosen ones; a press on a row puts the cursor there, a double press
+  moves it. (The buttons and the double press are the page's own
+  gestures, which the terminal has no counterpart for; each sends a
+  `change` the keys could make.) The keys are the editor's (`dual_list::apply_op`, ported
+  move for move). Seven fixtures.
+- **`image`**: a program's picture by its handle (`captureProgramImage`'s,
+  which the web already kept) as the page's image at its own size; with
+  none, a blank that holds its rows where there is room and gives them up
+  where there is not. A Tab stop when it asks, scrolled by the keys that
+  scroll what holds it.
+- **`popup`**: a layer over the panel, at its anchor (rows and columns
+  read as the page's lines and characters), over the page when
+  `screenSpace`. **`component`**: only what it holds.
+- **`windowEmbed`** stays refused: another window inside a panel is a
+  different piece of work (the web would need to draw a second editor
+  window in place).
+
+**What drawing them found:**
+
+- **A component's focus trap is not implemented in the terminal.** Its
+  docs say Tab cycles inside a component; `focus_trap` is set on its box
+  and read nowhere, so Tab goes round the whole panel. The web does the
+  same, and `component_tab_passes` pins it. Making the trap real is an
+  API change to decide, in both clients at once.
+- **A dual list's seed is drawn but not used.** The terminal draws the
+  cursor where the spec's `activeIncluded` and cursors say, but its keys
+  start on Available's first item regardless (`apply_op` seeds from
+  `false, 0, 0`; `dual_list_seed` pins it). The web follows the keys and
+  draws its cursor where they act, held to its column as the editor
+  holds it before a key acts, so what it shows is what a key does.
+  The terminal should do one or the other; either is a small fix there.
+- **A dialog sized in the editor's cells.** Export lays itself out in
+  terminal cells (`getScreenSize`): its preview's blank was 32 rows, and
+  the web's rows are taller than a cell (controls, gaps), so its buttons
+  started below the dialog's edge. Rather than make the plugin know, the
+  web lays out a dialog that fills its height (`"fill"`) its own way: the
+  form and what is beside it share the room the buttons leave, each
+  scrolling on its own. A Playwright test opens Export, checks the
+  buttons are in view, and drives the font size by click, arrows and
+  typing. The `rows` hints did what §11 meant them to: the web was free
+  to read them its own way.

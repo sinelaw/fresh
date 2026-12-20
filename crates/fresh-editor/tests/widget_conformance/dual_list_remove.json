@@ -1,0 +1,104 @@
+{
+  "name": "dual_list_remove",
+  "about": "Right makes Included the active column; Space there removes its item; Left goes back.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "dualList",
+        "key": "d",
+        "options": [
+          {
+            "value": "a",
+            "label": "A"
+          },
+          {
+            "value": "b",
+            "label": "B"
+          },
+          {
+            "value": "c",
+            "label": "C"
+          },
+          {
+            "value": "d",
+            "label": "D"
+          }
+        ],
+        "included": [
+          "b"
+        ],
+        "excluded": [
+          "d"
+        ]
+      },
+      {
+        "kind": "button",
+        "key": "z",
+        "label": "Z"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "d"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Right"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Space"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Space"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Left"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Down"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Space"
+      }
+    }
+  ],
+  "events": [
+    [
+      "d",
+      "change",
+      {
+        "included": []
+      }
+    ],
+    [
+      "d",
+      "change",
+      {
+        "included": [
+          "b"
+        ]
+      }
+    ]
+  ]
+}

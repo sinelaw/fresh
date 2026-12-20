@@ -1,0 +1,84 @@
+{
+  "name": "dual_list_set_included",
+  "about": "`setDualIncluded` replaces the included set, unknown values dropped, and is not heard.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "dualList",
+        "key": "d",
+        "options": [
+          {
+            "value": "a",
+            "label": "A"
+          },
+          {
+            "value": "b",
+            "label": "B"
+          },
+          {
+            "value": "c",
+            "label": "C"
+          },
+          {
+            "value": "d",
+            "label": "D"
+          }
+        ],
+        "included": [
+          "b"
+        ],
+        "excluded": [
+          "d"
+        ]
+      },
+      {
+        "kind": "button",
+        "key": "z",
+        "label": "Z"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setDualIncluded",
+        "widgetKey": "d",
+        "included": [
+          "c",
+          "zz",
+          "a"
+        ]
+      }
+    },
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "d"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Right"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Space"
+      }
+    }
+  ],
+  "events": [
+    [
+      "d",
+      "change",
+      {
+        "included": [
+          "a"
+        ]
+      }
+    ]
+  ]
+}

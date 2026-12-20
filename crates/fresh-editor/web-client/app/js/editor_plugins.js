@@ -1914,6 +1914,14 @@ export class EditorPlugins {
   // updates it. The prompt's input keeps the keyboard: a press on a
   // control is the control's, and Esc in one goes back to the input.
   // False when none of its prompts is open.
+  // The picture a program drew, kept by `handle` (none: no such picture,
+  // or one released).
+  /** method picture(handle: Number) => ProgramImage[] */
+  picture(handle) {
+    const img = this.programImages.get(handle);
+    return img === undefined ? [] : [img];
+  }
+
   /** method promptToolbar(plugin: String, spec: PluginValue) => Boolean */
   promptToolbar(plugin, spec) {
     const ed = this.editor;

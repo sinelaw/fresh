@@ -1,0 +1,117 @@
+{
+  "name": "component_tab_passes",
+  "about": "Tab and Shift+Tab go round the whole panel, a component's controls among the rest: the editor does not keep Tab inside a component, though its docs say so (shared-plugin-code-design.md \u00a713).",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "a",
+        "label": "A"
+      },
+      {
+        "kind": "component",
+        "key": "c",
+        "child": {
+          "kind": "row",
+          "children": [
+            {
+              "kind": "button",
+              "key": "x",
+              "label": "X"
+            },
+            {
+              "kind": "button",
+              "key": "y",
+              "label": "Y"
+            }
+          ]
+        }
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "x"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "S-Tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "y",
+      "focus",
+      {
+        "previous": "x"
+      }
+    ],
+    [
+      "y",
+      "activate",
+      {}
+    ],
+    [
+      "b",
+      "focus",
+      {
+        "previous": "y"
+      }
+    ],
+    [
+      "b",
+      "activate",
+      {}
+    ],
+    [
+      "y",
+      "focus",
+      {
+        "previous": "b"
+      }
+    ],
+    [
+      "y",
+      "activate",
+      {}
+    ]
+  ]
+}

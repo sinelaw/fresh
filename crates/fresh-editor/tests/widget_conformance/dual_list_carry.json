@@ -1,0 +1,121 @@
+{
+  "name": "dual_list_carry",
+  "about": "Shift+Right carries an item into Included and follows it; Shift+Up reorders it; Shift+Left carries it back.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "dualList",
+        "key": "d",
+        "options": [
+          {
+            "value": "a",
+            "label": "A"
+          },
+          {
+            "value": "b",
+            "label": "B"
+          },
+          {
+            "value": "c",
+            "label": "C"
+          },
+          {
+            "value": "d",
+            "label": "D"
+          }
+        ],
+        "included": [
+          "b"
+        ],
+        "excluded": [
+          "d"
+        ]
+      },
+      {
+        "kind": "button",
+        "key": "z",
+        "label": "Z"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "d"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "S-Right"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "S-Up"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "S-Up"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "S-Left"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Space"
+      }
+    }
+  ],
+  "events": [
+    [
+      "d",
+      "change",
+      {
+        "included": [
+          "b",
+          "a"
+        ]
+      }
+    ],
+    [
+      "d",
+      "change",
+      {
+        "included": [
+          "a",
+          "b"
+        ]
+      }
+    ],
+    [
+      "d",
+      "change",
+      {
+        "included": [
+          "b"
+        ]
+      }
+    ],
+    [
+      "d",
+      "change",
+      {
+        "included": [
+          "b",
+          "a"
+        ]
+      }
+    ]
+  ]
+}

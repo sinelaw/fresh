@@ -1,0 +1,71 @@
+{
+  "name": "popup_controls",
+  "about": "A popup's controls take focus and activation like any other.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "a",
+        "label": "A"
+      },
+      {
+        "kind": "popup",
+        "key": "p",
+        "child": {
+          "kind": "col",
+          "children": [
+            {
+              "kind": "button",
+              "key": "x",
+              "label": "X"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "x"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "x",
+      "activate",
+      {}
+    ],
+    [
+      "a",
+      "focus",
+      {
+        "previous": "x"
+      }
+    ],
+    [
+      "a",
+      "activate",
+      {}
+    ]
+  ]
+}

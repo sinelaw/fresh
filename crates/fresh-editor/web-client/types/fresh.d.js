@@ -29,8 +29,8 @@
  * } */
 
 // A plugin's widget panel as this client's widget runtime reads it
-// (widget_spec.js, from `plugins/lib/widgets.ts`' builders): the kinds the
-// orchestrator and workboard plugins use. `key` is "" for a widget given none.
+// (widget_spec.js, from `plugins/lib/widgets.ts`' builders): every kind but
+// `windowEmbed`. `key` is "" for a widget given none.
 /** type WSpec =
  *   | {kind: "row", key: String, children: WSpec[], wrap: Boolean, justifyEnd: Boolean}
  *   | {kind: "col", key: String, children: WSpec[], scroll: Boolean}
@@ -39,6 +39,7 @@
  *   | {kind: "raw", key: String, entries: Entry[]}
  *   | {kind: "toggle", key: String, checked: Boolean, label: String, labelFirst: Boolean, labelWidth: Number, disabled: Boolean, indeterminate: Boolean}
  *   | {kind: "dropdown", key: String, options: String[], selectedIndex: Number, label: String, labelWidth: Number, placeholder: String}
+ *   | {kind: "number", key: String, value: Number, min: Number | Null, max: Number | Null, step: Number, integer: Boolean, percent: Boolean, label: String, labelWidth: Number}
  *   | {kind: "radio", key: String, options: String[], selectedIndex: Number, label: String, labelWidth: Number}
  *   | {kind: "button", key: String, label: String, intent: String, disabled: Boolean, focusable: Boolean, bare: Boolean, fullWidth: Boolean, style: Style | Null, hoverStyle: Style | Null, hint: String}
  *   | {kind: "spacer", key: String, cols: Number, flex: Boolean}
@@ -49,7 +50,13 @@
  *   | {kind: "labeledSection", key: String, label: String, child: WSpec, widthPct: Number, widthCols: Number, hoverStyle: Style | Null}
  *   | {kind: "board", key: String, columns: WColumn[], selected: String}
  *   | {kind: "overlay", key: String, child: WSpec}
+ *   | {kind: "popup", key: String, child: WSpec, anchor: Number[], screenSpace: Boolean}
+ *   | {kind: "component", key: String, child: WSpec}
+ *   | {kind: "image", key: String, handle: Number, rows: Number, focusable: Boolean}
+ *   | {kind: "dualList", key: String, options: WDualOption[], included: String[], excluded: String[], label: String, hint: String, visibleRows: Number}
  *   | {kind: "tabs", key: String, tabs: WTab[], selectedIndex: Number} */
+// A dual list's option: the value the plugin hears, and what it says.
+/** type WDualOption = {value: String, label: String} */
 // A tab of a `tabs` widget: what it says, and its key ("" for none).
 /** type WTab = {label: String, hint: String} */
 // A board's column: its key (what `move` names it by), its heading, the
