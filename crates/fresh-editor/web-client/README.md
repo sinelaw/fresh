@@ -392,13 +392,18 @@ made; reads, searches and language-server requests are not held back. Which
 they are is declared with each operation (`ordered` in `msg.rs`'s `requests!` table), and `hello` gives the list
 (`ordered`). `hello` registers a client and returns its id; the
 client then opens `GET /events?client=ID`, a Server-Sent Events stream of
-JSON events, each numbered (its SSE `id`). A stream that drops (a network
-blip, a laptop's sleep) can be opened again for 30 seconds: the browser
-reconnects with the last event it got (`Last-Event-ID`), and the stream
-goes on from there, what the page missed sent first (of the last 4096
-events). A client whose stream stays closed past that, or that missed more,
-is forgotten: its documents are closed, its watches removed and its
-processes killed.
+JSON events, each numbered (its SSE `id`). A client that opens it with
+`resume=true` (the web client, whose `EventSource` reconnects) can open it
+again for 30 seconds after it drops (a network blip, a laptop's sleep):
+the browser reconnects with the last event it got (`Last-Event-ID`), and
+the stream goes on from there, what the page missed sent first (of the
+last events, up to 1024 of them and 1 MiB). A reconnection that finds the
+stream before still held (the server has not yet seen its connection go)
+ends that one and takes its place. A client whose stream stays closed past
+that, that missed more, or that did not ask to resume is forgotten: its
+documents are closed, its watches removed and its processes killed. A page
+that is going (closed, reloaded) says so (`POST /bye?client=ID`), and is
+forgotten at once.
 
 A workspace's id is its durable identity (`ws-<nanos hex>-<seq hex>`, the
 editor's `WindowId`): the same id names the editor's window on it. The

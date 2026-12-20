@@ -5,7 +5,7 @@
 
 use super::host::assets::{self, asset, content_type};
 use super::host::error;
-use super::host::hub::{Message, Sent, RECONNECT_GRACE};
+use super::host::hub::{Message, Opened, Sent, RECONNECT_GRACE};
 use super::host::orchestrator::Orchestrator;
 use super::host::skins;
 use anyhow::{anyhow, Result};
@@ -262,6 +262,7 @@ pub(crate) fn router(orch: Arc<Orchestrator>) -> axum::Router {
         // file; axum's default was 2 MB): see `api`.
         .route("/api", post(api))
         .route("/events", get(events))
+        .route("/bye", post(bye))
         .route("/skins/{id}/{*path}", get(builtin_skin_file))
         .route("/workspaces/{ws}/skins/{id}/{*path}", get(skin_file))
         .route("/hl/highlight.wasm", get(highlight_wasm))
@@ -382,28 +383,42 @@ fn request(body: &[u8]) -> anyhow::Result<(String, Option<u64>, Value)> {
 #[derive(serde::Deserialize)]
 struct EventsQuery {
     client: u64,
+    /// The client opens its stream again if it drops (a browser's
+    /// `EventSource` does): it is kept for that ([`RECONNECT_GRACE`]).
+    /// Without it, the client is dropped as its stream goes.
+    #[serde(default)]
+    resume: bool,
 }
 
-/// Forgets the client when its event stream goes away.
 /// A remote client's open stream. Once its connection goes, what it holds
-/// goes back to the hub, for the client to open it again (it reconnects);
-/// a client that has not by [`RECONNECT_GRACE`] is dropped.
+/// goes back to the hub; a client that reconnects (`resume`) has
+/// [`RECONNECT_GRACE`] to open it again, and is dropped if it has not.
+/// Another is dropped then and there.
 struct EventStream {
     orch: Arc<Orchestrator>,
     client: u64,
+    resume: bool,
     rx: Option<Receiver<Message>>,
     sent: Sent,
     missed: VecDeque<(u64, Message)>,
+    superseded: Arc<tokio::sync::Notify>,
 }
 
 impl EventStream {
-    /// The next event to send, numbered: what the client missed first.
-    async fn next(&mut self) -> Option<(u64, Message)> {
-        if let Some(m) = self.missed.pop_front() {
-            return Some(m);
+    /// The next event to send, numbered, as sent: what the client missed
+    /// first. None once the client opened its stream again elsewhere.
+    async fn next(&mut self) -> Option<(u64, String)> {
+        if let Some((id, m)) = self.missed.pop_front() {
+            return Some((id, m.to_string()));
         }
-        let msg = self.rx.as_mut()?.recv().await?;
-        Some((self.sent.record(msg.clone()), msg))
+        let rx = self.rx.as_mut()?;
+        let msg = tokio::select! {
+            biased;
+            _ = self.superseded.notified() => return None,
+            msg = rx.recv() => msg?,
+        };
+        let text = msg.to_string();
+        Some((self.sent.record(msg, text.len()), text))
     }
 }
 
@@ -411,6 +426,10 @@ impl Drop for EventStream {
     fn drop(&mut self) {
         let Some(rx) = self.rx.take() else { return };
         let (orch, client) = (self.orch.clone(), self.client);
+        if !self.resume {
+            orch.drop_client(client);
+            return;
+        }
         let Some(opening) = orch
             .hub
             .close_stream(client, rx, std::mem::take(&mut self.sent))
@@ -426,13 +445,36 @@ impl Drop for EventStream {
         }
         tokio::spawn(async move {
             tokio::time::sleep(RECONNECT_GRACE).await;
-            if !orch.hub.reopened(client, opening) {
+            if orch.hub.expire(client, opening) {
                 tracing::info!("client {client} did not open its event stream again: dropped");
                 tokio::task::spawn_blocking(move || orch.drop_client(client));
             }
         });
     }
 }
+
+/// `POST /bye?client=ID`: the page is going (closed, reloaded): the client
+/// is dropped now, not kept for its stream to come back.
+async fn bye(
+    axum::extract::State(orch): State,
+    headers: axum::http::HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<EventsQuery>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if !allowed(&headers, true) {
+        return forbidden();
+    }
+    let client = q.client;
+    tracing::info!("client {client} is going: dropped");
+    if let Err(e) = tokio::task::spawn_blocking(move || orch.drop_client(client)).await {
+        tracing::warn!("client {client}: dropping it failed: {e}");
+    }
+    axum::http::StatusCode::NO_CONTENT.into_response()
+}
+
+/// How long a client opening its stream waits for the one before, told
+/// to end, to give back what it holds.
+const SUPERSEDE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 async fn events(
     axum::extract::State(orch): State,
@@ -449,22 +491,34 @@ async fn events(
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
-    let Some(open) = orch.hub.open_stream(q.client, seen) else {
-        return (axum::http::StatusCode::NOT_FOUND, "no such client").into_response();
+    // The connection before may still be held here (the client saw it go,
+    // the server not yet): it is told to end, and this one waits for it.
+    let waited = tokio::time::Instant::now();
+    let open = loop {
+        match orch.hub.open_stream(q.client, seen) {
+            Opened::Open(open) => break open,
+            Opened::Busy(before) if waited.elapsed() < SUPERSEDE_WAIT => {
+                before.notify_one();
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Opened::Busy(_) | Opened::Refused => {
+                return (axum::http::StatusCode::NOT_FOUND, "no such client").into_response();
+            }
+        }
     };
     let es = EventStream {
         orch,
         client: q.client,
+        resume: q.resume,
         rx: Some(open.rx),
         sent: open.sent,
         missed: open.missed,
+        superseded: open.superseded,
     };
     let stream = futures_util::stream::unfold(es, |mut es| async move {
-        let (id, msg) = es.next().await?;
+        let (id, text) = es.next().await?;
         Some((
-            Ok::<_, std::convert::Infallible>(
-                Event::default().id(id.to_string()).data(msg.to_string()),
-            ),
+            Ok::<_, std::convert::Infallible>(Event::default().id(id.to_string()).data(text)),
             es,
         ))
     });

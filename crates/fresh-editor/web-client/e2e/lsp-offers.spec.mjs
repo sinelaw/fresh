@@ -1,10 +1,10 @@
 // What a language server does not offer is not asked of it: the fake
-// server below leaves out inlay hints and folding ranges (it would answer
-// them all the same, as a server that does not check), so nothing of them
-// shows.
+// server below leaves inlay hints out of its capabilities (it would answer
+// them all the same, as a server that does not check), so none show.
+// (lsp.spec.mjs shows them where the server offers them.)
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
-const server = useServer({ "hints.py": "x = 1\n" }, { inlayHintProvider: null, foldingRangeProvider: null });
+const server = useServer({ "hints.py": "x = 1\n" }, { inlayHintProvider: null });
 
 test("inlay hints are not asked of a server that does not offer them", async ({ page }) => {
   const ed = new Editor(page, server());

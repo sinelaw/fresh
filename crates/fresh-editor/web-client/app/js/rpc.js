@@ -88,9 +88,16 @@ function refused(code, detail) { return { kind: "refused", code, detail }; }
 // requests it still has out are cut off by the browser, on purpose.
 /** const page: {leaving: Boolean} */
 const page = { leaving: false };
-// The page is going (app.js says so on `pagehide`).
+// The page is going (app.js says so on `pagehide`). The server is told,
+// so that it lets go of what the page held now rather than keep it for
+// the page's stream to come back (`/bye`).
 /** function leave() => Undefined */
-export function leave() { page.leaving = true; }
+export function leave() {
+  page.leaving = true;
+  const c = session.client;
+  if (c === null) return;
+  fetch(`/bye?client=${c}`, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: "{}" }).then((_r) => {}, (_e) => {});
+}
 
 // The answer is `{ok: result}` or `{error: {code, message}}`. A request
 // names the workspace `args` name (`rpcIn`), else none. A request the
@@ -132,7 +139,8 @@ async function send(op, args) {
  *   onLost: () => Undefined,
  * ) => EventSource */
 export function connectEvents(onEvent, onLost) {
-  const es = new EventSource(`/events?client=${clientId()}`);
+  // (`resume`: it is opened again if it drops, as an EventSource is.)
+  const es = new EventSource(`/events?client=${clientId()}&resume=true`);
   es.onmessage = (m) => {
     // (Read twice: as the event, and for the tag every event may carry.)
     /** const ev: ServerEvent */
