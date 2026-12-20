@@ -1,7 +1,7 @@
 # Sharing code between the terminal editor and the web client
 
 Status: design, proof of concept, stages 1–3, the stage-4 spike, and the
-first step of stage 4 as revised (branch `claude/shared-plugin-js`, PR
+first two steps of stage 4 as revised (branch `claude/shared-plugin-js`, PR
 #4027). Results: §7 (stage 1), §8 (stage 2), §9 (stage 3), §10 (the
 spike), §11 (stage 4 revised: the widget contract).
 
@@ -465,7 +465,7 @@ TS anyway.
 | 1 (done, §7) | Full `fresh.d.js` + CI freshness check and `check-js.sh` (in the `wire-types` job); the undeclared types in `ts_export.rs`; the web typecheck reads the generated header; still open: "missing" in `unknown` results (`getViewState`: `unknown \| undefined`), and moving the translator to a shared module | 9 hand-kept API types in `web-client/types/fresh.d.js`, and the drift they hid | S |
 | 2 (done, §8) | Type `editorFor()` against the generated `EditorAPI` subset, listed in `web-client/types/editor_api.members` | drift in signatures; the ~132-method gap becomes a visible, checked list | M |
 | 3 (done, §9) | `…Async` forms of the file calls on both hosts; the sync forms deprecated; the built-ins' awaited calls moved over | the divergence for plugins that call the async forms; `plugin_sources.test.mjs` now asks for them | M |
-| 4 (revised, §11; step 1 done) | 1: the spec's types generated, and the web's reader checked against them. 2: the spec's meaning separated from terminal layout hints. 3: a conformance suite (spec + user actions → the events a plugin sees) run on both clients. 4: the refused kinds drawn natively on the web, `number`, `dualList` and `popup` first | drift between the two widget readers; the refused kinds, so Export mounts in the browser | L |
+| 4 (revised, §11; steps 1–2 done) | 1: the spec's types generated, and the web's reader checked against them. 2: the spec's meaning separated from terminal layout hints. 3: a conformance suite (spec + user actions → the events a plugin sees) run on both clients. 4: the refused kinds drawn natively on the web, `number`, `dualList` and `popup` first | drift between the two widget readers; the refused kinds, so Export mounts in the browser | L |
 | 5 | inty: thenables (`ProcessHandle`), proven cross-module types; the generator handles namespaces | the remaining 11 untranslated members | M (inty) |
 | 6 | Optional: convert single-file built-ins when they are touched; `ts2inty` if more than a handful | per-plugin TS compile for built-ins | per plugin |
 
@@ -786,13 +786,35 @@ a checked contract, and owns 3:
     `elide`, and a tree's `wheelStep`;
   - **not yet**, something a plugin means that the web doesn't do: a text
     field's selection (`selStart`/`selEnd`) and a toggle's `mnemonic`.
-- **Step 2: separate meaning from layout hints in the spec.** The "layout"
-  fields above, and others the web reads only to scale (`labelWidth`,
-  `fieldWidth`, `cols`, `visibleRows`, `indentCols`), are measured in
-  cells. Marking them as hints in the Rust types, for instance by grouping
-  them under one field, would let each client lay out as it likes while
-  plugins describe intent. "own" fields that a plugin only reads back
-  (focus) may belong in events rather than in the spec.
+- **Step 2 (done): meaning is separated from layout hints in the
+  contract.** The wire format doesn't change, so no plugin, user plugins
+  included, has to. The contract says which fields are hints instead:
+  - 27 fields of the Rust `WidgetSpec` carry `@layoutHint` in their docs
+    ("a hint in the terminal's terms: a client may lay it out its own
+    way"). The tag reaches `fresh.d.ts` and the plugin API reference, so
+    plugin authors see it too.
+  - The tagged fields are sizes and spacing in cells or rows
+    (`labelWidth` on six kinds, `fieldWidth`, `visibleRows` on three
+    kinds, `itemHeight`, `indentCols`, `minRows`/`maxRows`,
+    `maxVisibleChars`, `completionsVisibleRows`, `widthCols`/`widthPct`,
+    the `rows` of an image or an embedded window), and terminal paint
+    choices (`blockCaret`, `cardBorders`, a divider's glyph `ch`, how a line
+    too long is marked, `elide`, and the wheel's step).
+  - The generator emits them as a type, `WidgetLayoutHint`
+    (`"text.fieldWidth" | …`).
+  - The contract test now takes a hint as needing no reason to go unread.
+    It also refuses a "layout" reason for a field the contract doesn't
+    mark, so the web can't quietly ignore meaning by calling it layout.
+    The web's `NOT_READ` shrank from 15 entries to 10: what remains is its
+    own choices (focus, a menu's open state) and real gaps.
+  - **Meaning and size mixed in one field.** A text field's `rows` is a
+    size, but `1` also means single-line (Enter submits) and `2` or more
+    multi-line. So it is not marked a hint. Splitting it (a `multiline`
+    flag, with `rows` a hint) would change the wire format, so it is left
+    for a deliberate API change.
+  - **"own" fields.** `focused` and a dropdown's `open`/`scrollOffset` are
+    state a plugin sets or reads back, not intent. They may belong in
+    events rather than in the spec; that is also an API change, for later.
 - **Step 3: a conformance suite.** Fixtures of a spec, a series of user
   actions and the plugin-visible events expected, run against the Rust
   runtime and against `widget_runtime.js`. Actions should be semantic

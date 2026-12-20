@@ -390,6 +390,20 @@ pub fn declarations(dts: &str, roots: &[String]) -> Header {
             }
         }
     }
+    // The widget fields the contract marks as layout hints (`@layoutHint`
+    // in fresh.d.ts), as `"kind.field"` names: what a client may lay out its
+    // own way (web-client/app/test/widget_contract.test.mjs reads it).
+    if reached.contains("WidgetSpec") {
+        let hints = layout_hints(dts);
+        if !hints.is_empty() {
+            let names: Vec<String> = hints.iter().map(|h| format!("\"{h}\"")).collect();
+            out.push_str(&format!(
+                "\n// The widget fields marked as layout hints (`@layoutHint`): a client\n\
+                 // may lay these out its own way.\n/** type WidgetLayoutHint = {} */\n",
+                names.join(" | ")
+            ));
+        }
+    }
     out.push_str("\n/** type EditorAPI = {\n");
     for (n, m) in &members {
         let mark = if m.optional { "?" } else { "" };
@@ -598,6 +612,80 @@ fn brief(why: &str) -> String {
         // said as it is so that it is seen and fixed.
         format!("translator error: {why}")
     }
+}
+
+/// The fields of `WidgetSpec` whose doc comment carries `@layoutHint`, as
+/// `kind.field`, in the order they are declared. Read from the declaration's
+/// text, which keeps the comments the type translator drops.
+fn layout_hints(dts: &str) -> Vec<String> {
+    let Some(start) = dts.find("\ntype WidgetSpec = ") else {
+        return Vec::new();
+    };
+    let decl = &dts[start..];
+    // The declaration ends at the first `;` at depth 0 outside comments.
+    let mut depth = 0i32;
+    let mut in_comment = false;
+    let bytes: Vec<char> = decl.chars().collect();
+    let mut i = 0;
+    let mut text = String::new();
+    while i < bytes.len() {
+        let c = bytes[i];
+        if !in_comment && c == '/' && bytes.get(i + 1) == Some(&'*') {
+            in_comment = true;
+        } else if in_comment && c == '*' && bytes.get(i + 1) == Some(&'/') {
+            in_comment = false;
+            text.push_str("*/");
+            i += 2;
+            continue;
+        }
+        if !in_comment {
+            match c {
+                '{' | '(' | '[' | '<' => depth += 1,
+                '}' | ')' | ']' | '>' => depth -= 1,
+                ';' if depth == 0 => break,
+                _ => {}
+            }
+        }
+        text.push(c);
+        i += 1;
+    }
+    let mut hints = Vec::new();
+    let mut kind = String::new();
+    let mut pending_hint = false;
+    let mut comment = String::new();
+    let mut in_doc = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("/**") {
+            in_doc = true;
+            comment.clear();
+        }
+        if in_doc {
+            comment.push_str(t);
+            comment.push('\n');
+            if t.ends_with("*/") {
+                in_doc = false;
+                pending_hint = comment.contains("@layoutHint");
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("\"kind\": \"") {
+            kind = rest.split('"').next().unwrap_or_default().to_string();
+            pending_hint = false;
+            continue;
+        }
+        let name: String = t
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !name.is_empty() && t[name.len()..].starts_with(['?', ':']) {
+            if pending_hint && !kind.is_empty() {
+                hints.push(format!("{kind}.{name}"));
+            }
+            pending_hint = false;
+        }
+    }
+    hints
 }
 
 /// Names inty knows without a declaration.
@@ -1069,5 +1157,27 @@ interface EditorAPI {
         assert!(refused("getDiff sometimes\n").contains("`exact` or `unchecked`"));
         // A tab before a comment is a comment's start too.
         assert!(host_subset(DTS, "Host", "getViewState unchecked\t// tab\n").is_ok());
+    }
+
+    #[test]
+    fn layout_hints_are_read_from_the_widget_spec_docs() {
+        let dts = "\ntype WidgetSpec = {\n\
+                   \t\"kind\": \"text\";\n\
+                   \t/**\n\t* The value.\n\t*/\n\
+                   \tvalue: string;\n\
+                   \t/**\n\t* Width.\n\t*\n\t* @layoutHint In cells.\n\t*/\n\
+                   \tfieldWidth: number;\n\
+                   } | {\n\
+                   \t\"kind\": \"tree\";\n\
+                   \t/** @layoutHint */\n\
+                   \tindentCols?: number;\n\
+                   \tkey?: string | null;\n\
+                   };\n\
+                   type After = {\n\t/** @layoutHint */\n\tnot: number;\n};\n";
+        assert_eq!(
+            layout_hints(dts),
+            vec!["text.fieldWidth", "tree.indentCols"]
+        );
+        assert!(layout_hints("type Other = {};").is_empty());
     }
 }

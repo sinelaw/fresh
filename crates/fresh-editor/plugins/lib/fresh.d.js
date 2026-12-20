@@ -1220,6 +1220,38 @@
  *   activeSplitId: Number,
  * } */
 
+// The widget fields marked as layout hints (`@layoutHint`): a client
+// may lay these out its own way.
+/** type WidgetLayoutHint =
+ *   | "toggle.labelWidth"
+ *   | "number.labelWidth"
+ *   | "dropdown.labelWidth"
+ *   | "radio.labelWidth"
+ *   | "dualList.visibleRows"
+ *   | "spacer.cols"
+ *   | "divider.ch"
+ *   | "list.visibleRows"
+ *   | "tree.visibleRows"
+ *   | "tree.itemHeight"
+ *   | "tree.cardBorders"
+ *   | "tree.indentCols"
+ *   | "tree.wheelStep"
+ *   | "text.fieldWidth"
+ *   | "text.maxVisibleChars"
+ *   | "text.completionsVisibleRows"
+ *   | "text.minRows"
+ *   | "text.maxRows"
+ *   | "text.blockCaret"
+ *   | "text.labelWidth"
+ *   | "text.elide"
+ *   | "labeledSection.widthPct"
+ *   | "labeledSection.widthCols"
+ *   | "windowEmbed.rows"
+ *   | "image.rows"
+ *   | "label.labelWidth"
+ *   | "label.elide"
+ */
+
 /** type EditorAPI = {
  *   activeWindow: () => WindowId,
  *   addConceal: (bufferId: Number, namespace: String, start: Number, end: Number, replacement: String | Null, activation?: String | Null, scopeStart?: Number | Null, scopeEnd?: Number | Null, composeOnly?: Boolean, replacementOverlays?: VirtualLineTextOverlay[] | Null) => Boolean,

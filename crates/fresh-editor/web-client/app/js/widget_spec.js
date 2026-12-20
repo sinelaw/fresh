@@ -28,9 +28,10 @@ export const REFUSED_KINDS = {
 
 // The fields of a kind read here that this client does not read, and why:
 // "own", a choice this client makes for itself (what has focus, whether a
-// list is open, where it scrolls); "layout", a hint in the terminal's terms
-// (cells, rows) this client lays out its own way; "not yet", what a plugin
-// means that this client doesn't do yet.
+// list is open, where it scrolls); "not yet", what a plugin means that this
+// client doesn't do yet. (A layout hint, a field the contract marks
+// `@layoutHint`, `WidgetLayoutHint`, needs no entry: this client may lay it
+// out its own way, reading it or not.)
 /** const NOT_READ: Dict<Dict<String>> */
 export const NOT_READ = {
   button: { focused: "own: focus is this client's" },
@@ -39,14 +40,9 @@ export const NOT_READ = {
   dropdown: { focused: "own: focus is this client's", open: "own: the menu opens as the user opens it", scrollOffset: "own: the menu scrolls as the page does" },
   text: {
     focused: "own: focus is this client's",
-    blockCaret: "layout: the caret is the page's",
-    maxVisibleChars: "layout: the field is as wide as the page lays it out",
-    completionsVisibleRows: "layout: the completion list is as tall as the page lays it out",
-    elide: "layout: a value too long scrolls in its field",
     selStart: "not yet: a plugin's selection is not shown",
     selEnd: "not yet: a plugin's selection is not shown",
   },
-  tree: { wheelStep: "layout: the wheel scrolls as the page does" },
 };
 
 // What the reader asks of the plugin host: entries (`TextPropertyEntry`s)

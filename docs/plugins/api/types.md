@@ -6593,6 +6593,9 @@ type WidgetSpec = {
   * chip-first toggle in a panel that sets a `label_width` therefore
   * moves right by that much plus the `: ` its siblings spend;
   * before this field was read on that path it stayed flush left.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   labelWidth: number;
   /**
@@ -6654,6 +6657,9 @@ type WidgetSpec = {
   /**
   * Pad the label to this display width so a column of
   * controls aligns their value cells. `0` = no padding.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   labelWidth: number;
   key?: string | null;
@@ -6682,6 +6688,9 @@ type WidgetSpec = {
   /**
   * Pad the label to this display width so a column of
   * controls aligns their value buttons. `0` = no padding.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   labelWidth: number;
   /**
@@ -6728,6 +6737,9 @@ type WidgetSpec = {
   /**
   * Pad the label to this display width so a column of controls
   * aligns their option cells. `0` = no padding.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   labelWidth: number;
   key?: string | null;
@@ -6785,6 +6797,9 @@ type WidgetSpec = {
   /**
   * Number of body rows the columns occupy. Plugin computes
   * from its viewport.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   visibleRows: number;
   key?: string | null;
@@ -6902,6 +6917,10 @@ type WidgetSpec = {
   hint?: string;
 } | {
   "kind": "spacer";
+  /**
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
+  */
   cols: number;
   flex: boolean;
   key?: string | null;
@@ -6909,6 +6928,9 @@ type WidgetSpec = {
   "kind": "divider";
   /**
   * Glyph repeated across the full width. Defaults to `─`.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   ch: string;
   /**
@@ -6951,6 +6973,9 @@ type WidgetSpec = {
   * value pins the window to that many rows, exactly as
   * before. (Legacy fallback when the host has no height for
   * the surface: 20 rows.)
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   visibleRows?: number | null;
   /**
@@ -6983,6 +7008,9 @@ type WidgetSpec = {
   * Omitted = auto from the host-known panel height;
   * an explicit value pins the window as before. (Legacy
   * fallback when the host has no height: 20 rows.)
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   visibleRows?: number | null;
   /**
@@ -7012,6 +7040,9 @@ type WidgetSpec = {
   * to this height. Windowing/scroll stay node-based (the node
   * budget becomes `visible_rows / item_height`), so all
   * existing single-line trees are unaffected.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   itemHeight: number;
   /**
@@ -7025,6 +7056,9 @@ type WidgetSpec = {
   * bordered-pill look the Orchestrator dock's card density
   * had before it moved to a tree (issue #2703). Scroll and
   * selection stay node-based; rows per node just vary.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   cardBorders: boolean;
   /**
@@ -7033,6 +7067,9 @@ type WidgetSpec = {
   * that nests several levels deep can drop to `1` and spend those
   * columns on node text instead — each level is still marked by
   * the disclosure glyph (or the blank standing in for one).
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   indentCols: number;
   /**
@@ -7048,6 +7085,9 @@ type WidgetSpec = {
   * at a time. Set (`1`) for a surface read row by row — a board of
   * cards, a table — where three rows a notch skip what was being
   * followed.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   wheelStep?: number | null;
   /**
@@ -7105,11 +7145,17 @@ type WidgetSpec = {
   * panel width (multi-line). When set, single-line
   * head-truncates with `…` and multi-line tail-truncates
   * per-line.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   fieldWidth: number;
   /**
   * Single-line soft cap on visible chars after the
   * `field_width` pad. `0` = no cap. Ignored when `rows > 1`.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   maxVisibleChars: number;
   /**
@@ -7156,12 +7202,18 @@ type WidgetSpec = {
   * in view) or the mouse wheel; a thumb glyph paints
   * in the right edge of the popup whenever there's
   * more to scroll. `0` (default) falls back to `5`.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   completionsVisibleRows: number;
   /**
   * A multi-line field that **grows with its text**: the smallest
   * number of editing rows it shows (`rows` when `0`). Only read when
   * `max_rows` is set.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   minRows: number;
   /**
@@ -7170,6 +7222,9 @@ type WidgetSpec = {
   * layout actually gives it — between `min_rows` and this, and
   * scrolls (keeping its caret in view) past it. `0` (default): the
   * region is `rows` tall, as before.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   maxRows: number;
   /**
@@ -7178,6 +7233,9 @@ type WidgetSpec = {
   * Modal form surfaces (e.g. Settings) use this — a hardware
   * cursor isn't shown over a modal, so the block cell is the
   * only visible caret. Defaults to `false`.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   blockCaret: boolean;
   /**
@@ -7199,6 +7257,9 @@ type WidgetSpec = {
   * width). `0` (default) keeps the compact `label [value]` form
   * plugins get by default. Clamped to keep the cell on-screen on
   * narrow surfaces.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   labelWidth: number;
   /**
@@ -7239,6 +7300,9 @@ type WidgetSpec = {
   * component is the part worth seeing. Otherwise the field shows the
   * value's start. A focused field's window follows its caret either
   * way.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   elide: Elide;
   key?: string | null;
@@ -7262,6 +7326,9 @@ type WidgetSpec = {
   * equally among siblings without an explicit width.
   * Out-of-range values (0 or > 100) fall back to the
   * equal-split path.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   widthPct?: number | null;
   /**
@@ -7274,6 +7341,9 @@ type WidgetSpec = {
   * line of its own — or leave a ragged remainder that all lands
   * on one side. Columns are what a caller with a measure in mind
   * actually has, and asking in them is exact.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   widthCols?: number | null;
   key?: string | null;
@@ -7297,6 +7367,9 @@ type WidgetSpec = {
   windowId: WindowId;
   /**
   * Number of visible rows the embed should occupy.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   rows: number;
   key?: string | null;
@@ -7308,6 +7381,9 @@ type WidgetSpec = {
   handle: number;
   /**
   * Number of rows the widget occupies.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   rows: number;
   key?: string | null;
@@ -7322,6 +7398,9 @@ type WidgetSpec = {
   /**
   * Indent into the field column of a form whose controls share
   * this label width. `0` = flush left.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   labelWidth: number;
   /**
@@ -7354,6 +7433,9 @@ type WidgetSpec = {
   /**
   * How the row marks itself when it does not fit. See `Elide`.
   * Ignored when `wrap` is set.
+  *
+  * @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+  * may lay it out its own way.
   */
   elide: Elide;
   /**

@@ -3,7 +3,8 @@
 // (js/widget_spec.js `specOf`). This client draws widgets its own way, but
 // reads what plugins send as the editor does: so every kind in the
 // contract is read or refused with why (`REFUSED_KINDS`), every field of a
-// kind read is read or left with why (`NOT_READ`), and nothing is read that
+// kind read is read, a layout hint (`WidgetLayoutHint`: the contract's
+// `@layoutHint`), or left with why (`NOT_READ`), and nothing is read that
 // the contract doesn't have (a typo, or a field the editor renamed).
 //
 // Run: node --test crates/fresh-editor/web-client/app/test/
@@ -49,6 +50,16 @@ function contract() {
   return kinds;
 }
 
+// The fields the contract marks as layout hints (`WidgetLayoutHint`, from
+// `@layoutHint` in the Rust types): `kind.field` names.
+function layoutHints() {
+  const src = readFileSync(join(here, "../../../plugins/lib/fresh.d.js"), "utf8");
+  const at = src.indexOf("/** type WidgetLayoutHint =");
+  assert.ok(at >= 0, "plugins/lib/fresh.d.js declares WidgetLayoutHint (scripts/gen_schema.sh)");
+  const decl = src.slice(at, src.indexOf("*/", at));
+  return new Set([...decl.matchAll(/"(\w+\.\w+)"/g)].map((m) => m[1]));
+}
+
 // The reader: each kind `specOf` reads, and the fields it reads of it.
 function reader() {
   const src = readFileSync(join(here, "../js/widget_spec.js"), "utf8");
@@ -70,7 +81,12 @@ function reader() {
 
 test("the widget reader reads every kind and field of the editor's contract, or says why not", () => {
   const want = contract();
+  const hints = layoutHints();
   const { kinds: got, common } = reader();
+  for (const h of hints) {
+    const [kind, field] = h.split(".");
+    assert.ok(want.get(kind)?.has(field), `the layout hint ${h} is not a field of the contract`);
+  }
   assert.ok(want.size >= 20, `only ${want.size} kinds found in WidgetSpec`);
   const problems = [];
   for (const [kind, fields] of want) {
@@ -80,7 +96,8 @@ test("the widget reader reads every kind and field of the editor's contract, or 
     }
     const left = NOT_READ[kind] ?? {};
     for (const f of fields) {
-      if (!got.get(kind).has(f) && !(f in left)) problems.push(`${kind}.${f}: neither read nor in NOT_READ`);
+      const hint = hints.has(`${kind}.${f}`);
+      if (!got.get(kind).has(f) && !(f in left) && !hint) problems.push(`${kind}.${f}: neither read nor in NOT_READ (nor a layout hint)`);
     }
     for (const f of got.get(kind)) {
       if (!fields.has(f) && !common.includes(f)) problems.push(`${kind}.${f}: read, but not in the contract`);
@@ -88,6 +105,9 @@ test("the widget reader reads every kind and field of the editor's contract, or 
     for (const f of Object.keys(left)) {
       if (!fields.has(f)) problems.push(`${kind}.${f}: in NOT_READ, but not in the contract`);
       if (got.get(kind).has(f)) problems.push(`${kind}.${f}: in NOT_READ, but read`);
+      // Not read as "layout" is for the contract to say, not this client.
+      if (hints.has(`${kind}.${f}`)) problems.push(`${kind}.${f}: a layout hint, so it needs no NOT_READ entry`);
+      if (/^layout\b/.test(left[f])) problems.push(`${kind}.${f}: left as layout, but the contract does not mark it @layoutHint`);
     }
   }
   for (const kind of got.keys()) if (!want.has(kind)) problems.push(`kind ${kind}: read, but not in the contract`);
