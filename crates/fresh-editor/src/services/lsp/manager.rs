@@ -2165,13 +2165,11 @@ impl LspManager {
             .map(|sh| (sh.handle.scope().label().to_string(), sh.name.clone()))
             .collect();
         self.pending_restarts.clear();
-        if let Some(shared) = self.shared.clone() {
-            let mut languages: Vec<&str> = stopped.iter().map(|(l, _)| l.as_str()).collect();
-            languages.sort();
-            languages.dedup();
-            for language in languages {
-                shared.shutdown(language);
-            }
+        if self.shared.is_some() {
+            // The workspace server's servers: it shares this trust and stops
+            // them itself on the same change. Only the handles go here;
+            // `SharedServers::shutdown` is a person's stop, which would keep
+            // them stopped once the workspace is trusted again.
             self.handles.clear();
         } else {
             self.shutdown_all();
