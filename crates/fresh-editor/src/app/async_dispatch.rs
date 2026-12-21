@@ -1902,10 +1902,14 @@ impl Editor {
             .unwrap_or_else(|| std::path::PathBuf::from("/"));
         // The session's folder, found: its own decision, kept for that host
         // (a machine handle has no folder, and stays Blocked).
-        if !matches!(
+        #[cfg(feature = "plugins")]
+        let for_folder = !matches!(
             mode,
             crate::services::async_bridge::RemoteAttachMode::Machine
-        ) {
+        );
+        #[cfg(not(feature = "plugins"))]
+        let for_folder = true;
+        if for_folder {
             crate::services::workspace_trust::anchor(
                 &authority.workspace_trust,
                 &self.dir_context.data_dir,
