@@ -306,13 +306,13 @@ export async function unarchiveOne(e: ArchivedSession): Promise<LifecycleResult>
 
   const moved = e.original_root !== e.root;
   if (moved) {
-    if (!(await editor.fileExists(editor.localPath(e.root)))) {
+    if (!(await editor.fileExistsAsync(editor.localPath(e.root)))) {
       return { ok: false, err: `archived worktree is gone: ${e.root}`, repoRoot };
     }
     // Refuse rather than clobber: something else already occupies the path
     // this worktree wants back, and `git worktree move` would fail anyway —
     // with a message about a destination the user never named.
-    if (await editor.fileExists(editor.localPath(e.original_root))) {
+    if (await editor.fileExistsAsync(editor.localPath(e.original_root))) {
       return {
         ok: false,
         err: `something already exists at ${e.original_root}`,
@@ -320,7 +320,7 @@ export async function unarchiveOne(e: ArchivedSession): Promise<LifecycleResult>
       };
     }
     const parent = editor.pathDirname(e.original_root);
-    if (!(await editor.createDir(editor.localPath(parent)))) {
+    if (!(await editor.createDirAsync(editor.localPath(parent)))) {
       return { ok: false, err: editor.t("err.could_not_create", { path: parent }), repoRoot };
     }
     const res = await spawnCollect(
@@ -482,7 +482,7 @@ export async function archiveOneNow(lc: Lifecycle, dock: DockView, id: WindowId)
     if (!repoRoot) return { ok: false, err: editor.t("err.not_git_repo") };
     const archivedRoot = await archivedPathFor(repoRoot, s);
     const parent = editor.pathDirname(archivedRoot);
-    if (!(await editor.createDir(editor.localPath(parent)))) {
+    if (!(await editor.createDirAsync(editor.localPath(parent)))) {
       return { ok: false, err: editor.t("err.could_not_create", { path: parent }), repoRoot };
     }
     const moveRes = await spawnCollect(

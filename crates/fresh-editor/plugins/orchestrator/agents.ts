@@ -86,7 +86,7 @@ export function agentPresets(): AgentPreset[] {
 // `resolveAgentLaunch` with this editor's environment and home folder.
 export async function resolveAgentLaunch(argv: string[], opts: AgentLaunchOptions) {
   const env = new Map<string, string>();
-  for (const n of agentEnvNames()) env.set(n, (await editor.getEnv(n)) ?? "");
+  for (const n of agentEnvNames()) env.set(n, (await editor.getEnvAsync(n)) ?? "");
   return resolveAgentArgv(argv, opts, { env: (n) => env.get(n) ?? "", home: homeDir() });
 }
 

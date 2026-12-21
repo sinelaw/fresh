@@ -1,0 +1,96 @@
+{
+  "name": "number_step",
+  "about": "Up and Right step a number up, Down and Left down, by `step`: each a `change` with the new value.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "number",
+        "key": "n",
+        "label": "Size",
+        "value": 5,
+        "step": 1
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "n"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Up"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Up"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Down"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Right"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Left"
+      }
+    }
+  ],
+  "events": [
+    [
+      "n",
+      "change",
+      {
+        "value": 6
+      }
+    ],
+    [
+      "n",
+      "change",
+      {
+        "value": 7
+      }
+    ],
+    [
+      "n",
+      "change",
+      {
+        "value": 6
+      }
+    ],
+    [
+      "n",
+      "change",
+      {
+        "value": 7
+      }
+    ],
+    [
+      "n",
+      "change",
+      {
+        "value": 6
+      }
+    ]
+  ]
+}

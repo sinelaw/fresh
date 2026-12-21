@@ -2685,7 +2685,11 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
             // Transparent to layout, so it is transparent to the axis too:
             // a `component()` wrapping a `flexSpacer()` sits wherever the
             // component sits.
-            let n = fresh_ui::focusable(node_in(child, width, cx, site)).focus_scope();
+            // The scope is a registration, not a stop: Tab inside it goes
+            // round its controls, never onto the component itself.
+            let n = fresh_ui::focusable(node_in(child, width, cx, site))
+                .focus_scope()
+                .skip_traversal();
             match key.as_deref().filter(|k| !k.is_empty()) {
                 Some(k) => n.key(fresh_ui::Key::Str(k.into())),
                 None => n,

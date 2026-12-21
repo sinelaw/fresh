@@ -2654,6 +2654,88 @@ type TreeNode = {
 	cells?: Array<TableCell>;
 };
 /**
+* One cell of a table row (`TreeNode.cells`).
+*/
+type TableCell = {
+	text: string;
+	/**
+	* The cell's ink (a theme key or colour), e.g. dimmed secondary cells.
+	*/
+	style?: Partial<OverlayOptions>;
+};
+/**
+* One tab of a `Tabs` widget.
+*/
+type TabEntry = {
+	/**
+	* What the tab says.
+	*/
+	label: string;
+	/**
+	* The key that chooses it, as the editor names it (`"Alt+1"`), shown
+	* on the tab after its name.
+	*/
+	hint?: string;
+};
+/**
+* One candidate row in a Text widget's completion popup. `value` is
+* what gets sent back to the plugin as the `completion_accept`
+* payload when the user picks the row. `kind` is an optional
+* presentation hint the renderer reads to style certain rows
+* differently from the rest — e.g. `"history"` rows render with
+* a leading marker glyph + italic so the user can tell at-a-glance
+* that the entry came from their submission history rather than
+* from the live completion source. Without a `kind`, a row is a
+* regular candidate.
+*
+* Serializes from JS either as a bare string (treated as
+* `{ value: <string>, kind: null }` for the legacy
+* `string[]` setCompletions signature) or as a full object.
+*/
+type CompletionItem = {
+	value: string;
+	kind?: string;
+};
+/**
+* One node in a `Tree` widget's flat-list spec. The plugin walks
+* its hierarchy depth-first and emits one `TreeNode` per node;
+* `depth` controls indent, `has_children` controls whether the
+* disclosure glyph (and its hit area) is rendered. The host filters
+* the visible window — descendants of collapsed nodes are skipped.
+*
+* `text` is the pre-rendered row content. The host prepends the
+* indent + disclosure glyph at render time and shifts the entry's
+* inline overlays accordingly; plugins emit `text` (and overlays)
+* in the row's own coordinate space, starting at column 0.
+* One option in a `DualList` widget's universe: a stable `value`
+* (what the plugin stores in `included` / `excluded`) plus the
+* human-readable `label` shown in the columns.
+*/
+type DualListOption = {
+	value: string;
+	label: string;
+};
+/**
+* One column of a table (`Tree.columns`).
+*/
+type TableColumn = {
+	/**
+	* The header row's title over this column. A table whose columns
+	* are all untitled has no header row.
+	*/
+	title: string;
+	/**
+	* Which end of a cell too wide for its column goes: `head` keeps the
+	* tail (a path), `tail` keeps the head (a name). The default keeps the
+	* head.
+	*/
+	elide: Elide;
+	/**
+	* The widest this column grows, in display columns; `0` for no cap.
+	*/
+	maxWidth: number;
+};
+/**
 * One column of a `Board` widget.
 */
 type BoardColumn = {
@@ -2780,7 +2862,10 @@ type WidgetSpec = {
 	key?: string | null;
 } | {
 	"kind": "toggle";
-	checked: boolean;
+	/**
+	* Whether it is checked; left out, it is not.
+	*/
+	checked?: boolean;
 	label: string;
 	focused: boolean;
 	/**
@@ -2810,6 +2895,9 @@ type WidgetSpec = {
 	* chip-first toggle in a panel that sets a `label_width` therefore
 	* moves right by that much plus the `: ` its siblings spend;
 	* before this field was read on that path it stayed flush left.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	labelWidth: number;
 	/**
@@ -2871,6 +2959,9 @@ type WidgetSpec = {
 	/**
 	* Pad the label to this display width so a column of
 	* controls aligns their value cells. `0` = no padding.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	labelWidth: number;
 	key?: string | null;
@@ -2899,6 +2990,9 @@ type WidgetSpec = {
 	/**
 	* Pad the label to this display width so a column of
 	* controls aligns their value buttons. `0` = no padding.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	labelWidth: number;
 	/**
@@ -2945,6 +3039,9 @@ type WidgetSpec = {
 	/**
 	* Pad the label to this display width so a column of controls
 	* aligns their option cells. `0` = no padding.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	labelWidth: number;
 	key?: string | null;
@@ -3002,6 +3099,9 @@ type WidgetSpec = {
 	/**
 	* Number of body rows the columns occupy. Plugin computes
 	* from its viewport.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	visibleRows: number;
 	key?: string | null;
@@ -3119,6 +3219,10 @@ type WidgetSpec = {
 	hint?: string;
 } | {
 	"kind": "spacer";
+	/**
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
+	*/
 	cols: number;
 	flex: boolean;
 	key?: string | null;
@@ -3126,6 +3230,9 @@ type WidgetSpec = {
 	"kind": "divider";
 	/**
 	* Glyph repeated across the full width. Defaults to `─`.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	ch: string;
 	/**
@@ -3158,7 +3265,12 @@ type WidgetSpec = {
 	* hit. Leave empty for the classic one-row-per-`items` list.
 	*/
 	itemSpecs?: Array<WidgetSpec>;
-	itemKeys: Array<string>;
+	/**
+	* A key for each item, in order, no two alike: the item's
+	* identity in selection and events. May be left out when there
+	* are no items.
+	*/
+	itemKeys?: Array<string>;
 	selectedIndex: number;
 	/**
 	* Number of rows of the panel's available height the list
@@ -3168,6 +3280,9 @@ type WidgetSpec = {
 	* value pins the window to that many rows, exactly as
 	* before. (Legacy fallback when the host has no height for
 	* the surface: 20 rows.)
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	visibleRows?: number | null;
 	/**
@@ -3193,13 +3308,21 @@ type WidgetSpec = {
 } | {
 	"kind": "tree";
 	nodes: Array<TreeNode>;
-	itemKeys: Array<string>;
+	/**
+	* A key for each item, in order, no two alike: the item's
+	* identity in selection and events. May be left out when there
+	* are no items.
+	*/
+	itemKeys?: Array<string>;
 	selectedIndex: number;
 	/**
 	* Rows of the panel's available height the tree occupies.
 	* Omitted = auto from the host-known panel height;
 	* an explicit value pins the window as before. (Legacy
 	* fallback when the host has no height: 20 rows.)
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	visibleRows?: number | null;
 	/**
@@ -3229,6 +3352,9 @@ type WidgetSpec = {
 	* to this height. Windowing/scroll stay node-based (the node
 	* budget becomes `visible_rows / item_height`), so all
 	* existing single-line trees are unaffected.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	itemHeight: number;
 	/**
@@ -3242,6 +3368,9 @@ type WidgetSpec = {
 	* bordered-pill look the Orchestrator dock's card density
 	* had before it moved to a tree (issue #2703). Scroll and
 	* selection stay node-based; rows per node just vary.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	cardBorders: boolean;
 	/**
@@ -3250,6 +3379,9 @@ type WidgetSpec = {
 	* that nests several levels deep can drop to `1` and spend those
 	* columns on node text instead — each level is still marked by
 	* the disclosure glyph (or the blank standing in for one).
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	indentCols: number;
 	/**
@@ -3265,6 +3397,9 @@ type WidgetSpec = {
 	* at a time. Set (`1`) for a surface read row by row — a board of
 	* cards, a table — where three rows a notch skip what was being
 	* followed.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	wheelStep?: number | null;
 	/**
@@ -3322,11 +3457,17 @@ type WidgetSpec = {
 	* panel width (multi-line). When set, single-line
 	* head-truncates with `…` and multi-line tail-truncates
 	* per-line.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	fieldWidth: number;
 	/**
 	* Single-line soft cap on visible chars after the
 	* `field_width` pad. `0` = no cap. Ignored when `rows > 1`.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	maxVisibleChars: number;
 	/**
@@ -3373,12 +3514,18 @@ type WidgetSpec = {
 	* in view) or the mouse wheel; a thumb glyph paints
 	* in the right edge of the popup whenever there's
 	* more to scroll. `0` (default) falls back to `5`.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	completionsVisibleRows: number;
 	/**
 	* A multi-line field that **grows with its text**: the smallest
 	* number of editing rows it shows (`rows` when `0`). Only read when
 	* `max_rows` is set.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	minRows: number;
 	/**
@@ -3387,6 +3534,9 @@ type WidgetSpec = {
 	* layout actually gives it — between `min_rows` and this, and
 	* scrolls (keeping its caret in view) past it. `0` (default): the
 	* region is `rows` tall, as before.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	maxRows: number;
 	/**
@@ -3395,6 +3545,9 @@ type WidgetSpec = {
 	* Modal form surfaces (e.g. Settings) use this — a hardware
 	* cursor isn't shown over a modal, so the block cell is the
 	* only visible caret. Defaults to `false`.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	blockCaret: boolean;
 	/**
@@ -3416,6 +3569,9 @@ type WidgetSpec = {
 	* width). `0` (default) keeps the compact `label [value]` form
 	* plugins get by default. Clamped to keep the cell on-screen on
 	* narrow surfaces.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	labelWidth: number;
 	/**
@@ -3456,6 +3612,9 @@ type WidgetSpec = {
 	* component is the part worth seeing. Otherwise the field shows the
 	* value's start. A focused field's window follows its caret either
 	* way.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	elide: Elide;
 	key?: string | null;
@@ -3479,6 +3638,9 @@ type WidgetSpec = {
 	* equally among siblings without an explicit width.
 	* Out-of-range values (0 or > 100) fall back to the
 	* equal-split path.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	widthPct?: number | null;
 	/**
@@ -3491,6 +3653,9 @@ type WidgetSpec = {
 	* line of its own — or leave a ragged remainder that all lands
 	* on one side. Columns are what a caller with a measure in mind
 	* actually has, and asking in them is exact.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	widthCols?: number | null;
 	key?: string | null;
@@ -3514,6 +3679,9 @@ type WidgetSpec = {
 	windowId: WindowId;
 	/**
 	* Number of visible rows the embed should occupy.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	rows: number;
 	key?: string | null;
@@ -3525,6 +3693,9 @@ type WidgetSpec = {
 	handle: number;
 	/**
 	* Number of rows the widget occupies.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	rows: number;
 	key?: string | null;
@@ -3539,6 +3710,9 @@ type WidgetSpec = {
 	/**
 	* Indent into the field column of a form whose controls share
 	* this label width. `0` = flush left.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	labelWidth: number;
 	/**
@@ -3571,6 +3745,9 @@ type WidgetSpec = {
 	/**
 	* How the row marks itself when it does not fit. See `Elide`.
 	* Ignored when `wrap` is set.
+	*
+	* @layoutHint A hint in the terminal's terms (cells, rows, glyphs): a client
+	* may lay it out its own way.
 	*/
 	elide: Elide;
 	/**
@@ -7157,9 +7334,9 @@ interface EditorAPI {
 	/**
 	* Get an environment variable
 	* 
-	* The web client answers with a promise of the same value (the
-	* workspace server's environment, where its programs run), so a plugin
-	* that runs there awaits it; awaiting the editor's answer costs nothing.
+	* @deprecated Use `getEnvAsync`: the same answer as a promise, as the web
+	* client gives it too (its environment is the workspace server's, where
+	* its programs run).
 	*/
 	getEnv(name: string): string | null;
 	/**
@@ -7372,12 +7549,11 @@ interface EditorAPI {
 	* Check if a file exists on the path's filesystem (a window's authority,
 	* or the local host for a `LocalPath`).
 	* 
-	* The path may be a file or a directory. Use `fileStat` for more detailed
-	* information.
+	* The path may be a file or a directory. Use `fileStatAsync` for more
+	* detailed information.
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `fileExistsAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	fileExists(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
 	/**
@@ -7387,9 +7563,8 @@ interface EditorAPI {
 	* exist, cannot be read, or is not valid UTF-8, so binary files cannot be
 	* read this way.
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `readFileAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	readFile(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
 	/**
@@ -7397,6 +7572,9 @@ interface EditorAPI {
 	* alphabet, padded): how a plugin takes a binary file, a picture a
 	* program drew, into a document it writes (a `data:` URL in an HTML
 	* export). Returns `null` if the file does not exist or cannot be read.
+	* 
+	* @deprecated Use `readFileBase64Async`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	readFileBase64(path: string | LocalPath | WindowPath | AuthorityPath): string | null;
 	/**
@@ -7406,9 +7584,8 @@ interface EditorAPI {
 	* 
 	* @param content - UTF-8 string to write
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `writeFileAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	writeFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
 	/**
@@ -7422,9 +7599,8 @@ interface EditorAPI {
 	* file which is renamed over the destination, so a reader sees either the
 	* old file or the new one, never a partial one.
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `replaceFileAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	replaceFile(path: string | LocalPath | WindowPath | AuthorityPath, content: string): boolean;
 	/**
@@ -7435,9 +7611,8 @@ interface EditorAPI {
 	* printed, where the user asked for it. Returns false if `base64` is
 	* not base64 or the file cannot be written.
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `replaceFileBase64Async`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	replaceFileBase64(path: string | LocalPath | WindowPath | AuthorityPath, base64: string): boolean;
 	/**
@@ -7455,9 +7630,8 @@ interface EditorAPI {
 	* }
 	* ```
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `readDirAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	readDir(path: string | LocalPath | WindowPath | AuthorityPath): DirEntry[];
 	/**
@@ -7482,9 +7656,8 @@ interface EditorAPI {
 	* path's filesystem. Returns true if the directory was created or already
 	* exists.
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `createDirAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	createDir(path: string | LocalPath | WindowPath | AuthorityPath): boolean;
 	/**
@@ -7493,6 +7666,9 @@ interface EditorAPI {
 	* either publish it with `installScratch` or drop it with
 	* `scratchDiscard`. `label` only makes the directory recognisable to a
 	* human; it does not decide where the directory goes.
+	* 
+	* @deprecated Use `scratchCreateAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	scratchCreate(label: string): string | null;
 	/**
@@ -7503,6 +7679,9 @@ interface EditorAPI {
 	/**
 	* Discard a staging directory. The path is looked up from the token, so
 	* an unknown, forged or already-spent token removes nothing.
+	* 
+	* @deprecated Use `scratchDiscardAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	scratchDiscard(token: string): boolean;
 	/**
@@ -7928,9 +8107,8 @@ interface EditorAPI {
 	* throwing. Otherwise returns `{ isFile, isDir, size, readonly }`, with `size`
 	* in bytes.
 	* 
-	* The web client answers with a promise of the same value (its files
-	* are the workspace server's), so a plugin that runs there awaits it;
-	* awaiting the editor's answer costs nothing.
+	* @deprecated Use `fileStatAsync`: the same answer as a promise, as the web
+	* client gives it too (its files are the workspace server's).
 	*/
 	fileStat(path: string | LocalPath | WindowPath | AuthorityPath): unknown;
 	/**
@@ -11259,4 +11437,56 @@ interface EditorAPI {
 	createBufferGroup(name: string, mode: string, layout: unknown, options?: {
 		inTabOf?: number;
 	}): Promise<BufferGroupResult>;
+}
+/**
+* The async forms of the file calls. They answer what the sync call
+* answers, as a promise (a failure: rejected). The web client can only
+* answer later, as its files are the workspace server's, so these read the
+* same in both clients; the sync forms are deprecated. (Declared here: the
+* runtime makes them from the sync calls, `ASYNC_FILE_CALLS` in
+* quickjs_backend.rs.)
+*/
+interface EditorAPI {
+	/** `readFile`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	readFileAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<string | null>;
+	/** `readFileBase64`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	readFileBase64Async(path: string | LocalPath | WindowPath | AuthorityPath): Promise<string | null>;
+	/** `fileExists`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	fileExistsAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<boolean>;
+	/** `fileStat`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). Its answer:
+	* `null` when there is no such path. */
+	fileStatAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<{
+		isFile: boolean;
+		isDir: boolean;
+		size: number;
+		readonly: boolean;
+	} | null>;
+	/** `readDir`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	readDirAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<DirEntry[]>;
+	/** `writeFile`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	writeFileAsync(path: string | LocalPath | WindowPath | AuthorityPath, content: string): Promise<boolean>;
+	/** `replaceFile`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	replaceFileAsync(path: string | LocalPath | WindowPath | AuthorityPath, content: string): Promise<boolean>;
+	/** `replaceFileBase64`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	replaceFileBase64Async(path: string | LocalPath | WindowPath | AuthorityPath, base64: string): Promise<boolean>;
+	/** `createDir`, answered as a promise: the form to call, as the web client
+	* answers it so too (its files are the workspace server's). */
+	createDirAsync(path: string | LocalPath | WindowPath | AuthorityPath): Promise<boolean>;
+	/** `getEnv`, answered as a promise: the form to call, as the web client
+	* answers it so too (its environment is the workspace server's, where its programs run). */
+	getEnvAsync(name: string): Promise<string | null>;
+	/** `scratchCreate`, answered as a promise: the form to call, as the web client
+	* answers it so too (its staging folders are the workspace server's). */
+	scratchCreateAsync(label: string): Promise<string | null>;
+	/** `scratchDiscard`, answered as a promise: the form to call, as the web client
+	* answers it so too (its staging folders are the workspace server's). */
+	scratchDiscardAsync(token: string): Promise<boolean>;
 }

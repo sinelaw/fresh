@@ -1,0 +1,69 @@
+{
+  "name": "dropdown_choose",
+  "about": "Enter opens a focused dropdown, Down chooses the next option (a `change` at once), and Enter closes it.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "dropdown",
+        "key": "d",
+        "options": [
+          "x",
+          "y",
+          "z"
+        ],
+        "selectedIndex": 0
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "d"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Down"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    }
+  ],
+  "events": [
+    [
+      "d",
+      "dropdown_open",
+      {
+        "open": true
+      }
+    ],
+    [
+      "d",
+      "change",
+      {
+        "index": 1,
+        "value": "y"
+      }
+    ],
+    [
+      "d",
+      "dropdown_open",
+      {
+        "open": false
+      }
+    ]
+  ]
+}

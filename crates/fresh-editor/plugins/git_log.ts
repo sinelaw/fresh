@@ -367,8 +367,8 @@ async function isCommitDiffComplete(hash: string): Promise<boolean> {
   // Awaited: a client that asks its server answers later (the terminal
   // editor answers at once, which `await` reads the same).
   return (
-    (await editor.fileExists(editor.localPath(cachePathForHash(hash)))) &&
-    (await editor.fileExists(editor.localPath(donePathForHash(hash))))
+    (await editor.fileExistsAsync(editor.localPath(cachePathForHash(hash)))) &&
+    (await editor.fileExistsAsync(editor.localPath(donePathForHash(hash))))
   );
 }
 

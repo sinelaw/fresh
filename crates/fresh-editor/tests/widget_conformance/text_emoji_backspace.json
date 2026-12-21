@@ -1,0 +1,45 @@
+{
+  "name": "text_emoji_backspace",
+  "about": "Backspace deletes one character, an emoji included, not one UTF-16 unit.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "text",
+        "key": "name",
+        "value": "a😀",
+        "label": "Name"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "name"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "End"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Backspace"
+      }
+    }
+  ],
+  "events": [
+    [
+      "name",
+      "change",
+      {
+        "value": "a",
+        "cursorByte": 1
+      }
+    ]
+  ]
+}

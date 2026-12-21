@@ -21,6 +21,7 @@ import { handle, handleIndex } from "#tree-ids";
  *   dump: () => String,
  *   ops: () => Number,
  *   fire: (String, String, Ev) => Boolean,
+ *   fireWhere: ((MemNode) => Boolean, String, Ev) => Boolean,
  *   nodes: () => MemNode[],
  * } */
 
@@ -201,6 +202,17 @@ export function memoryBackend() {
         if (n.alive && hd.event === event && n.cls.split(" ").includes(cls)) {
           // As in a browser, the text typed is the field's before its input event.
           if (event === "input") setKS(n.props, "value", e.value);
+          hd.fn(e);
+          return true;
+        }
+      }
+      return false;
+    },
+    /** Dispatch an event to the first live node `pick` chooses that has a handler for it. */
+    fireWhere: (pick, event, e) => {
+      for (const hd of handlers) {
+        const n = node(hd.handle);
+        if (n.alive && hd.event === event && pick(n)) {
           hd.fn(e);
           return true;
         }

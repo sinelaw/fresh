@@ -1,0 +1,43 @@
+{
+  "name": "radio_move",
+  "about": "Right on a focused radio group chooses the next option.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "radio",
+        "key": "r",
+        "options": [
+          "x",
+          "y",
+          "z"
+        ],
+        "selectedIndex": 0
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "r"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Right"
+      }
+    }
+  ],
+  "events": [
+    [
+      "r",
+      "change",
+      {
+        "index": 1,
+        "value": "y"
+      }
+    ]
+  ]
+}

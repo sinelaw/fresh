@@ -1,0 +1,83 @@
+{
+  "name": "image_tab_stop",
+  "about": "An image is a Tab stop only when it is keyed and focusable; it hears no activation.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "button",
+        "key": "a",
+        "label": "A"
+      },
+      {
+        "kind": "image",
+        "key": "i",
+        "handle": 0,
+        "rows": 3,
+        "focusable": true
+      },
+      {
+        "kind": "image",
+        "key": "j",
+        "handle": 0,
+        "rows": 3
+      },
+      {
+        "kind": "button",
+        "key": "b",
+        "label": "B"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "a"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Tab"
+      }
+    },
+    {
+      "command": {
+        "kind": "activate"
+      }
+    }
+  ],
+  "events": [
+    [
+      "i",
+      "focus",
+      {
+        "previous": "a"
+      }
+    ],
+    [
+      "b",
+      "focus",
+      {
+        "previous": "i"
+      }
+    ],
+    [
+      "b",
+      "activate",
+      {}
+    ]
+  ]
+}

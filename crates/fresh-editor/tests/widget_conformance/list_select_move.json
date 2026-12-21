@@ -1,0 +1,78 @@
+{
+  "name": "list_select_move",
+  "about": "Moving a focused list's selection fires `select` per move, and none when clamped at the end.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "list",
+        "key": "l",
+        "items": [
+          {
+            "text": "a",
+            "properties": {}
+          },
+          {
+            "text": "b",
+            "properties": {}
+          },
+          {
+            "text": "c",
+            "properties": {}
+          }
+        ],
+        "itemKeys": [
+          "ka",
+          "kb",
+          "kc"
+        ],
+        "selectedIndex": 0,
+        "focusable": true
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "l"
+      }
+    },
+    {
+      "command": {
+        "kind": "selectMove",
+        "delta": 1
+      }
+    },
+    {
+      "command": {
+        "kind": "selectMove",
+        "delta": 1
+      }
+    },
+    {
+      "command": {
+        "kind": "selectMove",
+        "delta": 1
+      }
+    }
+  ],
+  "events": [
+    [
+      "l",
+      "select",
+      {
+        "index": 1,
+        "key": "kb"
+      }
+    ],
+    [
+      "l",
+      "select",
+      {
+        "index": 2,
+        "key": "kc"
+      }
+    ]
+  ]
+}

@@ -653,6 +653,40 @@ test("markdown_compose draws a Markdown file as a document: a sized heading, emp
   expect(ed.consoleErrors).toEqual([]);
 });
 
+test("markdown_compose's Export dialog opens in the page: its font size a number field the steppers and keys change, Esc closing it", async ({ page }) => {
+  const ed = new Editor(page, server());
+  await ed.open("composed.md");
+  await ed.command("Export…");
+  const box = page.locator(".float-layer .float-box");
+  await expect(box).toHaveCount(1);
+  // Its buttons in view, under the form and the preview, however many
+  // of the editor's rows the plugin gave them.
+  const run = box.locator("button.wbutton", { hasText: "Export" });
+  await expect(run).toBeInViewport({ ratio: 1 });
+  const boxBottom = await box.evaluate((el) => el.getBoundingClientRect().bottom);
+  expect(await run.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(boxBottom);
+  const size = box.locator(".wnumber");
+  await expect(size).toHaveCount(1);
+  const field = size.locator("input.wfield");
+  const before = Number(await field.inputValue());
+  await size.locator("button[aria-label=Increase]").click();
+  await expect(field).toHaveValue(String(before + 1));
+  await expect(size).toHaveClass(/focused/);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(field).toHaveValue(String(before - 1));
+  // Typed in place: the value replaced, committed by Enter.
+  await page.keyboard.press("Enter");
+  await expect(size).toHaveClass(/editing/);
+  await page.keyboard.type("14");
+  await page.keyboard.press("Enter");
+  await expect(field).toHaveValue("14");
+  await expect(size).not.toHaveClass(/editing/);
+  await page.keyboard.press("Escape");
+  await expect(box).toHaveCount(0);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
 test("markdown_compose lays out a document longer than one offer: its lines go to the plugin a screenful at a time, and all of them are drawn", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.open("long.md");

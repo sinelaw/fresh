@@ -1,0 +1,53 @@
+{
+  "name": "text_typing",
+  "about": "Typing into a focused text field changes its value, one event per character.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "text",
+        "key": "name",
+        "value": "",
+        "label": "Name"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "name"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "a"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "b"
+      }
+    }
+  ],
+  "events": [
+    [
+      "name",
+      "change",
+      {
+        "value": "a",
+        "cursorByte": 1
+      }
+    ],
+    [
+      "name",
+      "change",
+      {
+        "value": "ab",
+        "cursorByte": 2
+      }
+    ]
+  ]
+}

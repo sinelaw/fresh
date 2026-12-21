@@ -4,12 +4,57 @@
 // field missing is at the builder's default; a field of the wrong type, or
 // a kind the runtime does not draw, is refused with what it was.
 //
-// The runtime draws the kinds the orchestrator and workboard plugins use
-// (decided 2026-12-04, docs/internal/workspace-server.md "Plugin
-// panels"), and the number and image kinds the Export dialog uses; the
-// others (dualList, popup, component, windowEmbed) are refused here.
+// The contract is the editor's: `WidgetSpec` in plugins/lib/fresh.d.js,
+// generated from its Rust types. app/test/widget_contract.test.mjs holds
+// this reader to it: every kind there is read here or in `REFUSED_KINDS`,
+// every field of a kind read is read or in `NOT_READ`, and nothing is
+// read that the contract doesn't have. So a kind or field the editor adds
+// fails that test until this client reads it or says why not.
 
 import { viewOf } from "#plugin-scope";
+
+// The kinds this client does not draw yet, and why (it draws every other:
+// docs/internal/shared-plugin-code-design.md §13).
+/** const REFUSED_KINDS: Dict<String> */
+export const REFUSED_KINDS = {
+  windowEmbed: "not drawn yet: another window inside a panel",
+};
+
+// The fields a spec of each kind must have, as the editor's types require
+// them (fresh-core `WidgetSpec`: a field with no `#[serde(default)]`): a
+// spec without one is refused here as the editor refuses it, rather than
+// read at a default the editor would never draw. Every other field has a
+// default, here as in the editor. (The conformance suite's
+// `spec_requires_*` fixtures hold both clients to it.)
+/** const REQUIRED: Dict<String[]> */
+export const REQUIRED = {
+  row: ["children"], col: ["children"], scroll: ["children"],
+  hintBar: ["entries"], tabs: ["tabs"], toggle: ["label"], dropdown: ["options"], radio: ["options"],
+  button: ["label"], list: ["items"], tree: ["nodes"], board: ["columns"], labeledSection: ["child"],
+  label: ["text"], raw: ["entries"], overlay: ["child"],
+  dualList: ["options"], popup: ["child"], component: ["child"], image: ["handle", "rows"],
+};
+
+// The fields of a kind read here that this client does not read, and why:
+// "own", a choice this client makes for itself (what has focus, whether a
+// list is open, where it scrolls); "not yet", what a plugin means that this
+// client doesn't do yet. (A layout hint, a field the contract marks
+// `@layoutHint`, `WidgetLayoutHint`, needs no entry: this client may lay it
+// out its own way, reading it or not.)
+/** const NOT_READ: Dict<Dict<String>> */
+export const NOT_READ = {
+  button: { focused: "own: focus is this client's" },
+  number: { focused: "own: focus is this client's" },
+  dualList: { focused: "own: focus is this client's" },
+  radio: { focused: "own: focus is this client's" },
+  toggle: { focused: "own: focus is this client's", mnemonic: "not yet: no access keys" },
+  dropdown: { focused: "own: focus is this client's", open: "own: the menu opens as the user opens it", scrollOffset: "own: the menu scrolls as the page does" },
+  text: {
+    focused: "own: focus is this client's",
+    selStart: "not yet: a plugin's selection is not shown",
+    selEnd: "not yet: a plugin's selection is not shown",
+  },
+};
 
 // What the reader asks of the plugin host: entries (`TextPropertyEntry`s)
 // laid out as the editor lays them out (`normalizeEntries`).
@@ -17,6 +62,21 @@ import { viewOf } from "#plugin-scope";
 
 /** function bad<T>(what: String) => T */
 function bad(what) { throw new Error(`widget spec: ${what}`); }
+
+// A list's or tree's `keys` for its `n` items, as the editor checks them
+// (fresh-core `item_keys_problem`): one per item, no two alike. The keys
+// are the items' identity for selection and events.
+/** fn keysFor(kind: String, key: String, n: Number, keys: Array<String>) => Array<String> */
+function keysFor(kind, key, n, keys) {
+  const name = key === "" ? `an unkeyed ${kind}` : `${kind} ${JSON.stringify(key)}`;
+  if (keys.length !== n) bad(`${name} has ${n} items but ${keys.length} itemKeys: give each item one key`);
+  const seen = new Set();
+  for (const k of keys) {
+    if (seen.has(k)) bad(`${name} has two items keyed ${JSON.stringify(k)}: item keys must be unique`);
+    seen.add(k);
+  }
+  return keys;
+}
 
 /** function fieldsOf(v: PluginValue, what: String) => Dict<PluginValue> */
 function fieldsOf(v, what) {
@@ -35,13 +95,6 @@ function text(o, k, dflt) {
 function num(o, k, dflt) {
   const w = field(o, k);
   if (w.kind === "none") return dflt;
-  return w.kind === "number" ? w.value : bad(`${k} is not a number`);
-}
-// A number the builder may leave out (a bound): none, null.
-/** function maybeNum(o: Dict<PluginValue>, k: String) => Number | Null */
-function maybeNum(o, k) {
-  const w = field(o, k);
-  if (w.kind === "none") return null;
   return w.kind === "number" ? w.value : bad(`${k} is not a number`);
 }
 /** function flag(o: Dict<PluginValue>, k: String, dflt: Boolean) => Boolean */
@@ -122,6 +175,7 @@ function segmentOf(v) {
 export function specOf(host, v) {
   const o = fieldsOf(v, "a widget");
   const kind = text(o, "kind", "");
+  for (const k of REQUIRED[kind] ?? []) if (field(o, k).kind === "none") bad(`a ${kind} has no ${k}`);
   const key = text(o, "key", "");
   /** const child: (String) => WSpec */
   const child = (k) => specOf(host, o[k] ?? bad(`a ${kind} has no ${k}`));
@@ -147,6 +201,15 @@ export function specOf(host, v) {
   if (kind === "toggle") {
     return { kind: "toggle", key, checked: flag(o, "checked", false), label: text(o, "label", ""), labelFirst: flag(o, "labelFirst", false), labelWidth: num(o, "labelWidth", 0), disabled: flag(o, "disabled", false), indeterminate: flag(o, "indeterminate", false) };
   }
+  if (kind === "number") {
+    // (An absent bound is none, as the editor's `Option`.)
+    const min = field(o, "min").kind === "none" ? null : num(o, "min", 0);
+    const max = field(o, "max").kind === "none" ? null : num(o, "max", 0);
+    return {
+      kind: "number", key, value: num(o, "value", 0), min, max, step: num(o, "step", 1),
+      integer: flag(o, "integer", false), percent: flag(o, "percent", false), label: text(o, "label", ""), labelWidth: num(o, "labelWidth", 0),
+    };
+  }
   if (kind === "dropdown") {
     return { kind: "dropdown", key, options: strings(o, "options"), selectedIndex: num(o, "selectedIndex", 0), label: text(o, "label", ""), labelWidth: num(o, "labelWidth", 0), placeholder: text(o, "placeholder", "") };
   }
@@ -161,15 +224,16 @@ export function specOf(host, v) {
   if (kind === "spacer") return { kind: "spacer", key, cols: num(o, "cols", 0), flex: flag(o, "flex", false) };
   if (kind === "divider") return { kind: "divider", key, ch: text(o, "ch", "─"), style: styleIn(o, "style"), title: text(o, "title", "") };
   if (kind === "list") {
+    const rows = host.entries(items(o, "items")), itemSpecs = items(o, "itemSpecs").map((c) => specOf(host, c));
     return {
-      kind: "list", key, items: host.entries(items(o, "items")), itemSpecs: items(o, "itemSpecs").map((c) => specOf(host, c)),
-      itemKeys: strings(o, "itemKeys"), selectedIndex: num(o, "selectedIndex", -1), visibleRows: num(o, "visibleRows", 0),
+      kind: "list", key, items: rows, itemSpecs,
+      itemKeys: keysFor("list", key, itemSpecs.length > 0 ? itemSpecs.length : rows.length, strings(o, "itemKeys")), selectedIndex: num(o, "selectedIndex", -1), visibleRows: num(o, "visibleRows", 0),
       focusable: flag(o, "focusable", true), typeAhead: flag(o, "typeAhead", false),
     };
   }
   if (kind === "tree") {
     return {
-      kind: "tree", key, nodes: items(o, "nodes").map((n) => nodeOf(host, n)), itemKeys: strings(o, "itemKeys"),
+      kind: "tree", key, nodes: items(o, "nodes").map((n) => nodeOf(host, n)), itemKeys: keysFor("tree", key, items(o, "nodes").length, strings(o, "itemKeys")),
       selectedIndex: num(o, "selectedIndex", -1), visibleRows: num(o, "visibleRows", 0), expandedKeys: strings(o, "expandedKeys"),
       checkable: flag(o, "checkable", false), itemHeight: num(o, "itemHeight", 1), cardBorders: flag(o, "cardBorders", false),
       indentCols: num(o, "indentCols", 2), toggleOnClick: flag(o, "toggleOnClick", false),
@@ -182,18 +246,9 @@ export function specOf(host, v) {
       placeholder: text(o, "placeholder", ""), rows: num(o, "rows", 1), minRows: num(o, "minRows", 0), maxRows: num(o, "maxRows", 0),
       fieldWidth: num(o, "fieldWidth", 0), fullWidth: flag(o, "fullWidth", false), completions: strings(o, "completions"),
       labelWidth: num(o, "labelWidth", 0), readOnly: flag(o, "readOnly", false), combo: flag(o, "combo", false),
-      markdown: flag(o, "markdown", false), elide: text(o, "elide", "none"),
+      markdown: flag(o, "markdown", false),
     };
   }
-  if (kind === "number") {
-    return {
-      kind: "number", key, value: num(o, "value", 0), min: maybeNum(o, "min"), max: maybeNum(o, "max"), step: num(o, "step", 1),
-      integer: flag(o, "integer", false), percent: flag(o, "percent", false), label: text(o, "label", ""), labelWidth: num(o, "labelWidth", 0),
-    };
-  }
-  // A picture a plugin holds by its handle (`loadImageFile`,
-  // `captureProgramImage`; 0: none yet, its rows left blank).
-  if (kind === "image") return { kind: "image", key, handle: num(o, "handle", 0), rows: num(o, "rows", 1), focusable: flag(o, "focusable", false) };
   if (kind === "board") {
     const columns = items(o, "columns").map((c) => {
       const f = fieldsOf(c, "a board column");
@@ -209,7 +264,19 @@ export function specOf(host, v) {
     return { kind: "labeledSection", key, label: text(o, "label", ""), child: child("child"), widthPct: num(o, "widthPct", 0), widthCols: num(o, "widthCols", 0), hoverStyle: styleIn(o, "hoverStyle") };
   }
   if (kind === "overlay") return { kind: "overlay", key, child: child("child") };
-  return bad(`a ${JSON.stringify(kind)} widget is not drawn by this client`);
+  if (kind === "popup") return { kind: "popup", key, child: child("child"), anchor: items(o, "anchor").map((v) => { const w = viewOf(v); return w.kind === "number" ? w.value : bad("a popup's anchor is not two numbers"); }), screenSpace: flag(o, "screenSpace", false) };
+  if (kind === "component") return { kind: "component", key, child: child("child") };
+  if (kind === "image") return { kind: "image", key, handle: num(o, "handle", 0), rows: num(o, "rows", 1), focusable: flag(o, "focusable", false) };
+  if (kind === "dualList") {
+    const options = items(o, "options").map((v) => { const f = fieldsOf(v, "a dual list's option"); return { value: text(f, "value", ""), label: text(f, "label", "") }; });
+    return {
+      kind: "dualList", key, options, included: strings(o, "included"), excluded: strings(o, "excluded"),
+      label: text(o, "label", ""), hint: text(o, "hint", ""), visibleRows: num(o, "visibleRows", 6),
+      activeIncluded: flag(o, "activeIncluded", false), availableCursor: num(o, "availableCursor", 0), includedCursor: num(o, "includedCursor", 0),
+    };
+  }
+  const why = REFUSED_KINDS[kind];
+  return bad(`a ${JSON.stringify(kind)} widget is not drawn by this client${why === undefined ? "" : `: ${why}`}`);
 }
 
 // Plugin value `v` as JSON, for what the server reads (a sidebar

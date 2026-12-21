@@ -98,17 +98,17 @@ async function scanHostKeyFingerprints(host: string, port: string): Promise<stri
   // `ssh-keygen -l` reads a *file*, and `spawnHostProcess` execs rather than
   // running a shell, so there is no pipe to hand it — the scan goes through a
   // staging directory the editor hands out and takes back.
-  const token = editor.scratchCreate("hostkey");
+  const token = await editor.scratchCreateAsync("hostkey");
   if (!token) return [];
   const dir = editor.scratchPath(token);
   if (!dir) return [];
   const tmp = editor.pathJoin(dir, "keys");
-  if (!(await editor.writeFile(editor.localPath(tmp), `${keys.join("\n")}\n`))) {
-    editor.scratchDiscard(token);
+  if (!(await editor.writeFileAsync(editor.localPath(tmp), `${keys.join("\n")}\n`))) {
+    void editor.scratchDiscardAsync(token);
     return [];
   }
   const fp = await editor.spawnHostProcess("ssh-keygen", ["-l", "-f", tmp]);
-  editor.scratchDiscard(token);
+  void editor.scratchDiscardAsync(token);
   if (fp.exit_code !== 0) return [];
   return (fp.stdout || "")
     .split(/\r?\n/)
@@ -185,7 +185,7 @@ export interface SshConfigHost {
 // too). A workspace's terminal can only start in one of these.
 export async function isLocalDir(p: string): Promise<boolean> {
   if (!p) return false;
-  const st = (await editor.fileStat(editor.localPath(p))) as { isDir?: boolean } | null;
+  const st = (await editor.fileStatAsync(editor.localPath(p))) as { isDir?: boolean } | null;
   return !!st?.isDir;
 }
 
@@ -206,10 +206,10 @@ async function sshIncludeFiles(pattern: string): Promise<string[]> {
   const slash = full.lastIndexOf("/");
   const dir = slash >= 0 ? full.slice(0, slash) : ".";
   const leaf = slash >= 0 ? full.slice(slash + 1) : full;
-  if (!/[*?]/.test(leaf)) return (await editor.fileExists(editor.localPath(full))) ? [full] : [];
+  if (!/[*?]/.test(leaf)) return (await editor.fileExistsAsync(editor.localPath(full))) ? [full] : [];
   const re = new RegExp("^" + leaf.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
   try {
-    return (await editor.readDir(editor.localPath(dir)))
+    return (await editor.readDirAsync(editor.localPath(dir)))
       .filter((e) => !e.is_dir && re.test(e.name))
       .map((e) => `${dir}/${e.name}`)
       .sort();
@@ -237,9 +237,9 @@ async function parseSshConfig(
   if (depth > 8 || seen.has(path)) return;
   seen.add(path);
   // The config lives on this machine even when the active window is a
-  // remote one, hence `localPath`. A missing file reads back as null or
-  // undefined depending on the path form; either way nothing to parse.
-  const text = await editor.readFile(editor.localPath(path));
+  // remote one, hence `localPath`. A missing file reads back as null:
+  // nothing to parse.
+  const text = await editor.readFileAsync(editor.localPath(path));
   if (!text) return;
   let block: SshConfigHost[] = [];
   for (const raw of text.split(/\r?\n/)) {

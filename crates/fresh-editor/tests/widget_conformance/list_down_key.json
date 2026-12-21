@@ -1,0 +1,53 @@
+{
+  "name": "list_down_key",
+  "about": "Down on a focused list moves its selection.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "list",
+        "key": "l",
+        "items": [
+          {
+            "text": "a",
+            "properties": {}
+          },
+          {
+            "text": "b",
+            "properties": {}
+          }
+        ],
+        "itemKeys": [
+          "ka",
+          "kb"
+        ],
+        "selectedIndex": 0,
+        "focusable": true
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "l"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Down"
+      }
+    }
+  ],
+  "events": [
+    [
+      "l",
+      "select",
+      {
+        "index": 1,
+        "key": "kb"
+      }
+    ]
+  ]
+}

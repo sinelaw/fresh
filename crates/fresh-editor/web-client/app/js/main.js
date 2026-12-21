@@ -162,6 +162,8 @@ async function main() {
     lspStrings: rpc("i18n.strings", { prefix: "lsp." }),
     statusStrings: rpc("i18n.strings", { prefix: "status." }),
     linesStrings: rpc("i18n.strings", { prefix: "lines." }),
+    // A dual list's column headings, as the editor's.
+    dualStrings: rpc("i18n.strings", { prefix: "settings.dual_list_" }),
   };
   const editorSettings = await editorAsks.settings;
   const editorKeymap = await editorAsks.keymap;
@@ -173,8 +175,9 @@ async function main() {
   // The editor's UI direction is the page's: an RTL locale mirrors it.
   document.documentElement.dir = statusStrings.rtl ? "rtl" : "ltr";
   const linesStrings = await editorAsks.linesStrings;
+  const dualStrings = await editorAsks.dualStrings;
   /** const editorStrings: Dict<String> */
-  const editorStrings = Object.fromEntries([...Object.entries(lspStrings.strings), ...Object.entries(statusStrings.strings), ...Object.entries(linesStrings.strings)]);
+  const editorStrings = Object.fromEntries([...Object.entries(lspStrings.strings), ...Object.entries(statusStrings.strings), ...Object.entries(linesStrings.strings), ...Object.entries(dualStrings.strings)]);
   // What each part asks of the editor: the few functions it needs, not the
   // whole application. Skins: the workspace shown, report a failure, say
   // something, measure the editor's cell again (a skin's fonts are in),
@@ -360,6 +363,8 @@ async function main() {
     measured.set(k, em);
     return em;
   };
+  /** const noArgs: Dict<String> */
+  const noArgs = {};
   const runtime = new WidgetRuntime({
     window: () => app.win.id,
     hear: (plugin, args) => {
@@ -373,9 +378,8 @@ async function main() {
     typed: (e) => typedBy(e.key, e.ctrlKey || e.metaKey, e.altKey),
     editorKey: (k) => { keyboard.editorKey(k); },
     textWidth,
-    // A plugin's picture (`loadImageFile`, `captureProgramImage`) by its
-    // handle, as the plugins hold them.
-    picture: (handle) => editorPlugins.pictureUrl(handle),
+    picture: (handle) => editorPlugins.picture(handle),
+    words: (key) => app.t(key, noArgs),
   });
   // The sidebar's sections the editor's plugins mount (sections.js): drawn
   // after the sidebar's own panels, each a panel of the widget runtime.
@@ -448,6 +452,8 @@ async function main() {
     editorConfig: () => app.editorConfig,
     // The theme the page is painted in (its key).
     themeKey: () => app.themeKey,
+    highlightsOf: (b, start, end) => app.highlightsOf(b, start, end),
+    terminalText: (term) => app.win.terminals.text(term),
     // The configuration with this session's over it, as the server
     // answered a change of the session (`config.set`, `config.declare`).
     useConfig: (config) => { app.editorConfig = config; app.updateStatus(); },
@@ -463,9 +469,6 @@ async function main() {
     published: () => app.win.published,
     metrics: () => app.metrics,
     areaBox: () => app.areaBox,
-    highlightsOf: (b, start, end) => app.highlightsOf(b, start, end),
-    themeKey: () => app.themeKey,
-    terminalText: (term) => app.win.terminals.text(term),
     wasm,
     host,
     prompt,

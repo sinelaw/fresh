@@ -1,0 +1,60 @@
+{
+  "name": "dropdown_escape",
+  "about": "Escape closes an open dropdown without choosing.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "dropdown",
+        "key": "d",
+        "options": [
+          "x",
+          "y"
+        ],
+        "selectedIndex": 0
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "d"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Enter"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Down"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Escape"
+      }
+    }
+  ],
+  "events": [
+    [
+      "d",
+      "dropdown_open",
+      {
+        "open": true
+      }
+    ],
+    [
+      "d",
+      "dropdown_open",
+      {
+        "open": false
+      }
+    ]
+  ]
+}

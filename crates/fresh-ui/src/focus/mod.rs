@@ -382,12 +382,13 @@ impl<M: 'static> Ui<M> {
     /// The focusables traversal can reach right now.
     ///
     /// Read from the focus tree, so the cost is the size of the focusable set
-    /// rather than the size of the element tree. A modal layer confines
-    /// traversal to itself; otherwise the nearest enclosing scope applies;
-    /// otherwise the whole tree.
+    /// rather than the size of the element tree. The nearest scope above
+    /// where focus is confines traversal, a modal layer at the widest (a
+    /// scope inside the modal narrower still: [`Self::traversal_scope`]);
+    /// with neither, the whole tree.
     pub fn focus_scope(&self) -> FocusScope {
         let mut nodes = Vec::new();
-        match self.active_scope() {
+        match self.traversal_scope() {
             Some(f) => {
                 let kids = self
                     .focus_tree
@@ -605,6 +606,44 @@ impl<M: 'static> Ui<M> {
         None
     }
 
+    /// The scope Tab goes round: [`Self::active_scope`], except that **a
+    /// scope inside the topmost modal, above where focus is, is narrower
+    /// still** (a `Component` in a dialog traps Tab among its own controls).
+    /// The walk is the focus tree's, so a modal that names its scope
+    /// elsewhere (`scope_at`) is met where its content hangs.
+    ///
+    /// Only traversal reads it. What confines focus *itself* (autofocus, the
+    /// marks a scope remembers, the fallback when nothing is wanted) stays
+    /// the modal's: a host moving focus out of the inner scope on its own
+    /// (a plugin's `setFocusKey`) must not be held inside it.
+    fn traversal_scope(&self) -> Option<crate::focus::FocusId> {
+        let modal = self
+            .topmost_modal()
+            .and_then(|e| self.arena.get(e))
+            .and_then(|el| el.focus);
+        let Some(modal) = modal else {
+            return self.active_scope();
+        };
+        let mut cur = self
+            .focus
+            .and_then(|e| self.arena.get(e))
+            .and_then(|el| el.focus);
+        let mut inner = None;
+        while let Some(f) = cur {
+            if f == modal {
+                return Some(inner.unwrap_or(modal));
+            }
+            let Some(n) = self.focus_tree.get(f) else {
+                break;
+            };
+            if n.reg.scope && inner.is_none() {
+                inner = Some(f);
+            }
+            cur = n.parent;
+        }
+        Some(modal)
+    }
+
     fn collect_focus(&self, f: crate::focus::FocusId, out: &mut Vec<FocusEntry>) {
         self.collect_focus_in(f, None, out);
     }
@@ -680,7 +719,7 @@ impl<M: 'static> Ui<M> {
         // The policy is the one governing where focus is — or, with nothing
         // focused, the scope traversal is confined to.
         let site = self.focus.or_else(|| {
-            self.active_scope()
+            self.traversal_scope()
                 .and_then(|f| self.focus_tree.get(f))
                 .map(|n| n.element)
         });

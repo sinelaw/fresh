@@ -85,7 +85,7 @@ export async function scanSessionContent(sy: SessionSync): Promise<void> {
   const dir = editor.pathJoin(editor.getDataDir(), "workspaces");
   let entries: DirEntry[];
   try {
-    entries = await editor.readDir(editor.localPath(dir));
+    entries = await editor.readDirAsync(editor.localPath(dir));
   } catch {
     return;
   }
@@ -93,7 +93,7 @@ export async function scanSessionContent(sy: SessionSync): Promise<void> {
   sy.sessionContentByRoot.clear();
   for (const e of entries) {
     if (!e.is_file || !e.name.endsWith(".json")) continue;
-    const raw = await editor.readFile(editor.localPath(editor.pathJoin(dir, e.name)));
+    const raw = await editor.readFileAsync(editor.localPath(editor.pathJoin(dir, e.name)));
     if (!raw) continue;
     let ws: Record<string, unknown>;
     try {

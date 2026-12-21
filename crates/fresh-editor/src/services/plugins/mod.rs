@@ -19,6 +19,8 @@ pub mod owned_store;
 
 #[cfg(feature = "embed-plugins")]
 pub mod embedded;
+#[cfg(feature = "ts")]
+pub mod inty_header;
 pub mod plugin_dev_workspace;
 
 // Re-export the main interface

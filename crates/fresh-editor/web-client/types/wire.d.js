@@ -3,7 +3,8 @@
 //   cargo run -p fresh-editor --features ts --bin generate_wire_types \
 //     > crates/fresh-editor/web-client/types/wire.d.js
 // Do not edit: change the Rust types and generate it again (CI checks it
-// is current).
+// is current). `Json` (`serde_json::Value`) is declared with the plugin
+// API's types, in plugins/lib/fresh.d.js.
 
 // What a [`Call`] answers when it succeeds.
 /** type Answer =
@@ -309,9 +310,6 @@
 /** type InlineValues = {values: SettingControl[], blank: SettingControl} */
 
 /** type Installed = {installed: Boolean} */
-
-// A JSON value (`serde_json::Value`).
-/** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */
 
 /** type Killed = {killed: Boolean} */
 

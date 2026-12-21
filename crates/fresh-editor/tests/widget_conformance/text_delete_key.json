@@ -1,0 +1,53 @@
+{
+  "name": "text_delete_key",
+  "about": "Home moves the caret (a `change` with the new caret), and Delete removes the character after it.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "text",
+        "key": "name",
+        "value": "abc",
+        "label": "Name"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "name"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Home"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "Delete"
+      }
+    }
+  ],
+  "events": [
+    [
+      "name",
+      "change",
+      {
+        "value": "abc",
+        "cursorByte": 0
+      }
+    ],
+    [
+      "name",
+      "change",
+      {
+        "value": "bc",
+        "cursorByte": 0
+      }
+    ]
+  ]
+}

@@ -1464,7 +1464,7 @@ function thisComputer(): Promise<HostPlatform | null> {
       }
     },
     readLocalFile: async (path) => {
-      const text = await editor.readFile(editor.localPath(path));
+      const text = await editor.readFileAsync(editor.localPath(path));
       return typeof text === "string" ? text : null;
     },
   })
@@ -2749,7 +2749,7 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
   pictureCache.set(key, request);
   // No file there: no picture (asked before it is read or a program run on it).
   const draw = async (): Promise<Picture | null> => {
-    if (!(await editor.fileExists(path))) return null;
+    if (!(await editor.fileExistsAsync(path))) return null;
     if (inProcess) {
       try {
         return await editor.loadImageFile(path, width, IMAGE_MAX_ROWS);
@@ -2805,14 +2805,14 @@ const BLOCK_PICTURE_MAX_ROWS = 24;
  * taken for another's: a TeX run that makes no page has no earlier PDF to
  * find. */
 async function inToolDir<T>(run: (dir: string, name: string) => Promise<T>): Promise<T> {
-  const token = await editor.scratchCreate("markdown-compose");
+  const token = await editor.scratchCreateAsync("markdown-compose");
   if (token === null) throw new Error("cannot make a directory to run the tool in");
   try {
     const dir = await editor.scratchPath(token);
     if (dir === null) throw new Error("cannot make a directory to run the tool in");
     return await run(dir, `draw-${token.replace(/[^A-Za-z0-9_-]/g, "_")}`);
   } finally {
-    await editor.scratchDiscard(token);
+    await editor.scratchDiscardAsync(token);
   }
 }
 
@@ -2821,7 +2821,7 @@ async function inToolDir<T>(run: (dir: string, name: string) => Promise<T>): Pro
 async function withInputFile<T>(lang: string, input: string, run: (file: string) => Promise<T>): Promise<T> {
   return inToolDir(async (dir, name) => {
     const file = editor.pathJoin(dir, `${name}.${inputExtension(lang)}`);
-    if (!(await editor.replaceFile(editor.localPath(file), input))) throw new Error(`cannot write ${file}`);
+    if (!(await editor.replaceFileAsync(editor.localPath(file), input))) throw new Error(`cannot write ${file}`);
     return await run(file);
   });
 }
@@ -2902,7 +2902,7 @@ function drawPng<T>(
       source: toolText, lang, width: String(width), dir, name, theme_fg: colors.fg, theme_bg: colors.bg,
       file: tool.legacy ? file : input, out: tool.legacy ? out : `${name}.png`,
     };
-    if (!(await editor.replaceFile(editor.localPath(file), toolText))) throw new Error(`cannot write ${file}`);
+    if (!(await editor.replaceFileAsync(editor.localPath(file), toolText))) throw new Error(`cannot write ${file}`);
     if (tool.server === "lilypond") await lilypondDraw(t, dir, values.file, values.out);
     else await runToolSteps(tool, values, tool.legacy ? undefined : dir);
     return await read(out);
@@ -7799,7 +7799,7 @@ async function exportCss(bufferId: number): Promise<string | undefined> {
   if (name === "") return undefined;
   const doc = editor.getBufferPath(bufferId);
   const path = editor.pathIsAbsolute(name) ? name : editor.pathJoin(doc ? editor.pathDirname(doc) : editor.getCwd(), name);
-  return (await editor.readFile(path)) ?? undefined;
+  return (await editor.readFileAsync(path)) ?? undefined;
 }
 
 /** The tools that draw `lang` in an export, in order: as `toolsFor`, but a
@@ -7858,7 +7858,7 @@ async function exportDrawing(req: DrawRequest, ink: InkColors): Promise<Drawing 
         const toolText = toolInput(t.tool, lang, source, EXPORT_WIDTH, [], ink);
         const data = await drawPng(
           lang, t, toolText, EXPORT_WIDTH, ink,
-          async (out) => await editor.readFileBase64(editor.localPath(out)),
+          async (out) => await editor.readFileBase64Async(editor.localPath(out)),
         );
         const info = data ? pngInfo(data) : null;
         if (!data || !info) continue;
@@ -7894,7 +7894,7 @@ async function exportImage(bufferId: number, src: string): Promise<string | null
     const doc = editor.getBufferPath(bufferId);
     path = editor.pathJoin(doc ? editor.pathDirname(doc) : editor.getCwd(), path);
   }
-  const data = await editor.readFileBase64(path);
+  const data = await editor.readFileBase64Async(path);
   return data ? `data:${type};base64,${data}` : null;
 }
 
@@ -8052,7 +8052,7 @@ async function terminalText(bufferId: number): Promise<string> {
   const plain = screen?.lines ?? [];
   const rows = screen && screen.styled.length === plain.length ? [...screen.styled] : [...plain];
   while (rows.length > 0 && ansiListing(rows[rows.length - 1]).source.trim() === "") rows.pop();
-  const file = screen?.file ? await editor.readFile(screen.file) : null;
+  const file = screen?.file ? await editor.readFileAsync(screen.file) : null;
   const lines = (file ?? "").split("\n");
   const blank = (l: string) => ansiListing(l).source.trim() === "";
   while (lines.length > 0 && blank(lines[lines.length - 1])) lines.pop();
@@ -8151,21 +8151,21 @@ async function drawPreview(pv: ExportPreview, options: ExportOptions, room: Prev
   });
   if (!current()) return;
   void offerFonts(pv, page.page, current);
-  const token = await editor.scratchCreate("markdown-export-preview");
+  const token = await editor.scratchCreateAsync("markdown-export-preview");
   const dir = token ? await editor.scratchPath(token) : null;
   if (!token || !dir) {
-    if (token) void editor.scratchDiscard(token);
+    if (token) void editor.scratchDiscardAsync(token);
     return;
   }
   const png = editor.pathJoin(dir, "page.png");
   const px = Math.max(PREVIEW_PAGE_PX, room.cols * PREVIEW_PX_PER_COL);
   const failed = await typesetPreview(page.blocks, page.page, png, px);
   if (!current()) {
-    void editor.scratchDiscard(token);
+    void editor.scratchDiscardAsync(token);
     return;
   }
   if (failed !== null) {
-    void editor.scratchDiscard(token);
+    void editor.scratchDiscardAsync(token);
     showExportPreview({ message: editor.t("export.preview_failed", { reason: failed }) });
     return;
   }
@@ -8175,16 +8175,16 @@ async function drawPreview(pv: ExportPreview, options: ExportOptions, room: Prev
     // than the room: the dialog scrolls it.
     picture = await editor.loadImageFile(png, room.cols, room.cols * PREVIEW_ROWS_PER_COL);
   } catch (e) {
-    void editor.scratchDiscard(token);
+    void editor.scratchDiscardAsync(token);
     if (current()) showExportPreview({ message: editor.t("export.preview_failed", { reason: String(e) }) });
     return;
   }
   if (!current()) {
     editor.releaseProgramImage(picture.handle);
-    void editor.scratchDiscard(token);
+    void editor.scratchDiscardAsync(token);
     return;
   }
-  if (pv.token) void editor.scratchDiscard(pv.token);
+  if (pv.token) void editor.scratchDiscardAsync(pv.token);
   pv.token = token;
   showExportPreview({ handle: picture.handle, cols: picture.cols, rows: picture.rows });
 }
@@ -8210,7 +8210,7 @@ function schedulePreview(options: ExportOptions, room: PreviewRoom): void {
 function endPreview(): void {
   const pv = exportPreview;
   exportPreview = null;
-  if (pv?.token) void editor.scratchDiscard(pv.token);
+  if (pv?.token) void editor.scratchDiscardAsync(pv.token);
   // The drawings were kept for the dialog and its export: once neither is
   // left, let them go. (The export the dialog closes for starts in this
   // same turn, so it is under way by then; it lets them go when done.)
@@ -8274,7 +8274,7 @@ registerHandler("markdownExport", markdownExport);
 async function freeStem(stem: string): Promise<string> {
   for (let n = 1; n < 100; n++) {
     const s = n === 1 ? stem : `${stem}-${n}`;
-    if (!(await editor.fileExists(`${s}.html`)) && !(await editor.fileExists(`${s}.pdf`))) return s;
+    if (!(await editor.fileExistsAsync(`${s}.html`)) && !(await editor.fileExistsAsync(`${s}.pdf`))) return s;
   }
   return stem;
 }
@@ -8296,7 +8296,7 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
       // The page links to its fonts' stylesheets on Fontsource's CDN.
       const links = fontLinks(page.page, scriptsOf(await editor.getBufferText(bufferId)));
       const html = renderHtml(page.blocks, { ...page.page, fontLinks: links });
-      if (!(await editor.replaceFile(out, html))) {
+      if (!(await editor.replaceFileAsync(out, html))) {
         editor.setStatus(editor.t("status.export_failed", { reason: `cannot write ${out}` }));
         return;
       }

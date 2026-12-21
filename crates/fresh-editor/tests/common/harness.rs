@@ -93,11 +93,15 @@ pub fn copy_plugin(plugins_dir: &Path, plugin_name: &str) {
     // Use CARGO_MANIFEST_DIR to find plugins regardless of current working directory
     let source_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins");
 
-    // Copy the .ts file
-    let ts_src = source_dir.join(format!("{}.ts", plugin_name));
-    let ts_dest = plugins_dir.join(format!("{}.ts", plugin_name));
-    fs::copy(&ts_src, &ts_dest)
-        .unwrap_or_else(|e| panic!("Failed to copy {}.ts: {}", plugin_name, e));
+    // Copy its source: TypeScript, or annotated JavaScript (`diff_nav.js`).
+    let ext = if source_dir.join(format!("{plugin_name}.js")).is_file() {
+        "js"
+    } else {
+        "ts"
+    };
+    let src = source_dir.join(format!("{plugin_name}.{ext}"));
+    let dest = plugins_dir.join(format!("{plugin_name}.{ext}"));
+    fs::copy(&src, &dest).unwrap_or_else(|e| panic!("Failed to copy {plugin_name}.{ext}: {e}"));
 
     // Copy the sidecars that exist.
     for sidecar in ["i18n.json", "manifest.json"] {

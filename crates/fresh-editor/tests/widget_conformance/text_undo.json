@@ -1,0 +1,53 @@
+{
+  "name": "text_undo",
+  "about": "C-z undoes the last edit.",
+  "spec": {
+    "kind": "col",
+    "children": [
+      {
+        "kind": "text",
+        "key": "f",
+        "value": "ab",
+        "label": "F"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "mutate": {
+        "kind": "setFocusKey",
+        "widgetKey": "f"
+      }
+    },
+    {
+      "command": {
+        "kind": "textInputChar",
+        "text": "c"
+      }
+    },
+    {
+      "command": {
+        "kind": "key",
+        "key": "C-z"
+      }
+    }
+  ],
+  "events": [
+    [
+      "f",
+      "change",
+      {
+        "value": "abc",
+        "cursorByte": 3
+      }
+    ],
+    [
+      "f",
+      "change",
+      {
+        "value": "ab",
+        "cursorByte": 2
+      }
+    ]
+  ]
+}

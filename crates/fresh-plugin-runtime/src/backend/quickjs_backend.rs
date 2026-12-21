@@ -2852,9 +2852,9 @@ impl JsEditorApi {
     #[plugin_api(section = "Environment")]
     /// Get an environment variable
     ///
-    /// The web client answers with a promise of the same value (the
-    /// workspace server's environment, where its programs run), so a plugin
-    /// that runs there awaits it; awaiting the editor's answer costs nothing.
+    /// @deprecated Use `getEnvAsync`: the same answer as a promise, as the web
+    /// client gives it too (its environment is the workspace server's, where
+    /// its programs run).
     pub fn get_env(&self, name: String) -> Option<String> {
         std::env::var(&name).ok()
     }
@@ -3219,12 +3219,11 @@ impl JsEditorApi {
     /// Check if a file exists on the path's filesystem (a window's authority,
     /// or the local host for a `LocalPath`).
     ///
-    /// The path may be a file or a directory. Use `fileStat` for more detailed
-    /// information.
+    /// The path may be a file or a directory. Use `fileStatAsync` for more
+    /// detailed information.
     ///
-    /// The web client answers with a promise of the same value (its files
-    /// are the workspace server's), so a plugin that runs there awaits it;
-    /// awaiting the editor's answer costs nothing.
+    /// @deprecated Use `fileExistsAsync`: the same answer as a promise, as the web
+    /// client gives it too (its files are the workspace server's).
     pub fn file_exists(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3239,9 +3238,8 @@ impl JsEditorApi {
     /// exist, cannot be read, or is not valid UTF-8, so binary files cannot be
     /// read this way.
     ///
-    /// The web client answers with a promise of the same value (its files
-    /// are the workspace server's), so a plugin that runs there awaits it;
-    /// awaiting the editor's answer costs nothing.
+    /// @deprecated Use `readFileAsync`: the same answer as a promise, as the web
+    /// client gives it too (its files are the workspace server's).
     pub fn read_file(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3256,6 +3254,9 @@ impl JsEditorApi {
     /// alphabet, padded): how a plugin takes a binary file, a picture a
     /// program drew, into a document it writes (a `data:` URL in an HTML
     /// export). Returns `null` if the file does not exist or cannot be read.
+    ///
+    /// @deprecated Use `readFileBase64Async`: the same answer as a promise, as the web
+    /// client gives it too (its files are the workspace server's).
     pub fn read_file_base64(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3273,9 +3274,8 @@ impl JsEditorApi {
     ///
     /// @param content - UTF-8 string to write
     ///
-    /// The web client answers with a promise of the same value (its files
-    /// are the workspace server's), so a plugin that runs there awaits it;
-    /// awaiting the editor's answer costs nothing.
+    /// @deprecated Use `writeFileAsync`: the same answer as a promise, as the web
+    /// client gives it too (its files are the workspace server's).
     pub fn write_file(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3296,9 +3296,8 @@ impl JsEditorApi {
     /// file which is renamed over the destination, so a reader sees either the
     /// old file or the new one, never a partial one.
     ///
-    /// The web client answers with a promise of the same value (its files
-    /// are the workspace server's), so a plugin that runs there awaits it;
-    /// awaiting the editor's answer costs nothing.
+    /// @deprecated Use `replaceFileAsync`: the same answer as a promise, as the web
+    /// client gives it too (its files are the workspace server's).
     pub fn replace_file(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3316,9 +3315,8 @@ impl JsEditorApi {
     /// printed, where the user asked for it. Returns false if `base64` is
     /// not base64 or the file cannot be written.
     ///
-    /// The web client answers with a promise of the same value (its files
-    /// are the workspace server's), so a plugin that runs there awaits it;
-    /// awaiting the editor's answer costs nothing.
+    /// @deprecated Use `replaceFileBase64Async`: the same answer as a promise, as the web
+    /// client gives it too (its files are the workspace server's).
     pub fn replace_file_base64(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3348,9 +3346,8 @@ impl JsEditorApi {
     /// }
     /// ```
     ///
-    /// The web client answers with a promise of the same value (its files
-    /// are the workspace server's), so a plugin that runs there awaits it;
-    /// awaiting the editor's answer costs nothing.
+    /// @deprecated Use `readDirAsync`: the same answer as a promise, as the web
+    /// client gives it too (its files are the workspace server's).
     #[plugin_api(ts_return = "DirEntry[]")]
     pub fn read_dir<'js>(
         &self,
@@ -3397,9 +3394,8 @@ impl JsEditorApi {
     /// path's filesystem. Returns true if the directory was created or already
     /// exists.
     ///
-    /// The web client answers with a promise of the same value (its files
-    /// are the workspace server's), so a plugin that runs there awaits it;
-    /// awaiting the editor's answer costs nothing.
+    /// @deprecated Use `createDirAsync`: the same answer as a promise, as the web
+    /// client gives it too (its files are the workspace server's).
     pub fn create_dir(
         &self,
         #[plugin_api(ts_type = "string | LocalPath | WindowPath | AuthorityPath")]
@@ -3429,6 +3425,9 @@ impl JsEditorApi {
     /// either publish it with `installScratch` or drop it with
     /// `scratchDiscard`. `label` only makes the directory recognisable to a
     /// human; it does not decide where the directory goes.
+    ///
+    /// @deprecated Use `scratchCreateAsync`: the same answer as a promise, as the web
+    /// client gives it too (its files are the workspace server's).
     pub fn scratch_create(&self, label: String) -> Option<String> {
         self.services.scratch_create(&label)
     }
@@ -3443,6 +3442,9 @@ impl JsEditorApi {
 
     /// Discard a staging directory. The path is looked up from the token, so
     /// an unknown, forged or already-spent token removes nothing.
+    ///
+    /// @deprecated Use `scratchDiscardAsync`: the same answer as a promise, as the web
+    /// client gives it too (its files are the workspace server's).
     pub fn scratch_discard(&self, token: String) -> bool {
         self.services.scratch_discard(&token)
     }
@@ -4342,9 +4344,8 @@ impl JsEditorApi {
     /// throwing. Otherwise returns `{ isFile, isDir, size, readonly }`, with `size`
     /// in bytes.
     ///
-    /// The web client answers with a promise of the same value (its files
-    /// are the workspace server's), so a plugin that runs there awaits it;
-    /// awaiting the editor's answer costs nothing.
+    /// @deprecated Use `fileStatAsync`: the same answer as a promise, as the web
+    /// client gives it too (its files are the workspace server's).
     pub fn file_stat<'js>(
         &self,
         ctx: fresh_js::Ctx<'js>,
@@ -10892,6 +10893,25 @@ const EDITOR_ON_OFF_SHIM: &str = r#"
                 })();
                 "#;
 
+/// The calls that have an `…Async` form (`readFileAsync`, …), which the
+/// bootstrap makes from them: the web client can only answer them later, so
+/// the async forms are what a plugin calls, and these are deprecated.
+/// ts_export.rs declares the forms (a test checks every one is declared).
+pub const ASYNC_FILE_CALLS: &[&str] = &[
+    "readFile",
+    "readFileBase64",
+    "fileExists",
+    "fileStat",
+    "readDir",
+    "writeFile",
+    "replaceFile",
+    "replaceFileBase64",
+    "createDir",
+    "getEnv",
+    "scratchCreate",
+    "scratchDiscard",
+];
+
 /// Promise infrastructure plus the per-method async wrappers (`_wrapAsync`,
 /// `spawnProcess`, `beginSearch`, …) that turn the host's callback-id returning
 /// `_*Start` methods into promise-returning `editor.*` methods.
@@ -11231,6 +11251,24 @@ const EDITOR_PROMISE_BOOTSTRAP: &str = r#"
                         obj = Object.getPrototypeOf(obj);
                     }
                 })();
+                // The async forms of the file calls (`readFileAsync`, …):
+                // the sync call's answer as a promise (a throw: rejected),
+                // "none" as the declared `null` (the sync calls answer
+                // `Option::None` as `undefined`).
+                // The web client's files are the workspace server's, so it
+                // can only answer them later; a plugin that calls these
+                // reads the same in both. The sync forms are deprecated.
+                for (const name of ASYNC_FILE_CALLS) {
+                    const sync = editor[name];
+                    editor[name + "Async"] = function(...args) {
+                        try {
+                            const answer = sync.apply(editor, args);
+                            return Promise.resolve(answer === undefined ? null : answer);
+                        } catch (e) {
+                            return Promise.reject(e);
+                        }
+                    };
+                }
                 editor.grepProject = _wrapAsync("_grepProjectStart", "grepProject");
                 // Unpack the optional `regex` search into the positional
                 // arguments `_replaceInFileStart` takes.
@@ -11559,6 +11597,13 @@ impl QuickJsBackend {
                 ctx.eval::<(), _>(EDITOR_GLOBALS_BOOTSTRAP)?;
                 ctx.eval::<(), _>(EDITOR_ON_OFF_SHIM)?;
                 install_console(&ctx, &globals)?;
+                // The calls that have an `…Async` form, for the bootstrap.
+                let names = ASYNC_FILE_CALLS
+                    .iter()
+                    .map(|n| format!("\"{n}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ctx.eval::<(), _>(format!("const ASYNC_FILE_CALLS = [{names}];"))?;
                 ctx.eval::<(), _>(EDITOR_PROMISE_BOOTSTRAP.as_bytes())?;
 
                 Ok::<_, fresh_js::Error>(())
@@ -15330,6 +15375,62 @@ mod tests {
                 let result: bool = global.get("_exists").unwrap();
                 assert!(result);
             });
+    }
+
+    /// The async forms answer what the sync calls answer, as promises, and
+    /// a sync call's throw is a rejection.
+    #[test]
+    fn test_api_async_file_calls_answer_as_the_sync_ones() {
+        let (mut backend, _rx) = create_test_backend();
+        let dir = std::env::temp_dir().join(format!("fresh-async-fs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "hello").unwrap();
+        let file = file.to_string_lossy().replace('\\', "/");
+        backend
+            .execute_js(
+                &format!(
+                    r#"
+            const editor = getEditor();
+            globalThis._isPromise = editor.readFileAsync("{file}") instanceof Promise;
+            editor.readFileAsync("{file}").then((t) => {{ globalThis._read = t; }});
+            editor.fileExistsAsync("{file}").then((e) => {{ globalThis._exists = e; }});
+            editor.readFileAsync("{file}.missing").then((t) => {{ globalThis._missing = t === null; }});
+            editor.fileStatAsync(42).then(
+                () => {{ globalThis._rejected = false; }},
+                () => {{ globalThis._rejected = true; }},
+            );
+            globalThis._sameAsSync = editor.readFile("{file}");
+            globalThis._allFormed = ASYNC_FILE_CALLS.length === 12 && ASYNC_FILE_CALLS.every(
+                (n) => typeof editor[n] === "function" && typeof editor[n + "Async"] === "function");
+            // (The sync call answers "none" as `undefined`; its async form
+            // as the declared `null`.)
+            globalThis._syncMissing = editor.readFile("{file}.missing") === undefined;
+        "#
+                ),
+                "test.js",
+            )
+            .unwrap();
+
+        backend
+            .plugin_contexts
+            .borrow()
+            .get("test")
+            .unwrap()
+            .clone()
+            .with(|ctx| {
+                while ctx.execute_pending_job() {}
+                let global = ctx.globals();
+                assert!(global.get::<_, bool>("_isPromise").unwrap());
+                assert!(global.get::<_, bool>("_allFormed").unwrap());
+                assert_eq!(global.get::<_, String>("_read").unwrap(), "hello");
+                assert_eq!(global.get::<_, String>("_sameAsSync").unwrap(), "hello");
+                assert!(global.get::<_, bool>("_exists").unwrap());
+                assert!(global.get::<_, bool>("_syncMissing").unwrap());
+                assert!(global.get::<_, bool>("_missing").unwrap());
+                assert!(global.get::<_, bool>("_rejected").unwrap());
+            });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

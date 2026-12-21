@@ -29,22 +29,19 @@ test.describe("Export…", () => {
     for (const caption of ["Format", "Save to", "Style", "Text font", "Code font", "Size (px)", "Colors"]) {
       await expect(dialog.locator(".wcaption", { hasText: new RegExp(`^${caption.replace(/[()]/g, "\\$&")}$`) })).toBeVisible();
     }
-    // The size is a number cell: the arrows step it within its bounds.
+    // The size is a number cell, as the editor's: a click opens it for
+    // typing, its value selected, so what is typed replaces it (a letter
+    // is not a number's) and Enter commits it; then the arrows step it,
+    // within its bounds.
     const size = dialog.locator(".wnumber input");
     await size.click();
-    const was = Number(await size.inputValue());
-    await ed.press("ArrowUp");
-    await expect(size).toHaveValue(String(Math.min(48, was + 1)));
-    await ed.press("ArrowDown");
-    await expect(size).toHaveValue(String(was));
-    // Clicked and typed into, the value typed replaces it (a letter is not
-    // a number's), committed by Enter.
-    await dialog.locator(".float-title").click();
-    await size.click();
-    // (Once its value shows selected, as a person sees it before typing.)
     await expect.poll(() => size.evaluate((el) => el.selectionEnd - el.selectionStart)).toBe(2);
     await page.keyboard.type("2x0");
     await ed.press("Enter");
+    await expect(size).toHaveValue("20");
+    await ed.press("ArrowUp");
+    await expect(size).toHaveValue("21");
+    await ed.press("ArrowDown");
     await expect(size).toHaveValue("20");
     // The buttons stay in the dialog, under the form and the preview.
     await expect(dialog.locator("button.wbutton.primary")).toBeInViewport();

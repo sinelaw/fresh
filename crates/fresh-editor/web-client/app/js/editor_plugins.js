@@ -58,17 +58,23 @@ function windowOf(ed) { return ed.windowId(); }
 // no workspace for yet.
 /** function windowsOf(ed: PluginsEditor, preparing: Map<WindowId, Preparing>) => WindowInfo[] */
 function windowsOf(ed, preparing) {
-  /** const kept: WindowInfo[] */
-  const kept = ed.workspaces().map((w) => {
+  // Built where their type (the plugin API's, generated) is known: inty
+  // does not widen a callback's result through `map`. A window on no
+  // other machine has no `remote`, as the editor leaves it out (`None`,
+  // `skip_serializing_if`): a plugin reads `undefined`.
+  /** const out: WindowInfo[] */
+  const out = [];
+  for (const w of ed.workspaces()) {
     const worktree = w.worktree, remote = w.remote;
-    return { id: w.id, base: false, label: w.name, root: w.root, project_path: worktree === null ? w.root : worktree.repo, remote: remote === null ? undefined : remote };
-  });
+    const project_path = worktree === null ? w.root : worktree.repo;
+    if (remote === null) out.push({ id: w.id, base: false, label: w.name, root: w.root, project_path });
+    else out.push({ id: w.id, base: false, label: w.name, root: w.root, project_path, remote });
+  }
   // (On no machine yet.)
-  /** const nowhere: RemoteBackend? */
-  const nowhere = undefined;
-  /** const made: WindowInfo[] */
-  const made = [...preparing.values()].map((p) => ({ id: p.id, base: false, label: p.label, root: p.root, project_path: p.root, remote: nowhere }));
-  return [...kept, ...made];
+  for (const p of preparing.values()) {
+    out.push({ id: p.id, base: false, label: p.label, root: p.root, project_path: p.root });
+  }
+  return out;
 }
 
 // A window being prepared: a placeholder the orchestrator shows while it
@@ -94,6 +100,30 @@ const HIGHLIGHTS_WAIT_MS = 10000;
 // (`window_interaction`), in ms, as the editor tells them
 // (src/app/chrome/base.rs `INTERACTION_HOOK_EVERY`).
 const INTERACTION_EVERY = 30000;
+
+// `f()`, a call given a widget spec; when the spec is one the editor would
+// refuse (widget_spec.js's errors, "widget spec: …"), `false` with the
+// reason in the log, as the editor answers it, rather than a throw at the
+// plugin. Any other failure is thrown as before.
+/** function refusedSpec(plugin: String, what: String, f: () => Boolean) => Boolean */
+export function refusedSpec(plugin, what, f) {
+  try {
+    return f();
+  } catch (e) {
+    // (`String(e)` of an Error is "Error: …".)
+    // A kind this client doesn't draw is no invalid spec (the editor
+    // draws it): that is thrown, for the plugin to see.
+    const why = failure(e).replace(/^Error: /, "");
+    if (!why.startsWith("widget spec:") || why.includes("is not drawn by this client")) throw e;
+    console.error(`[${plugin}] ${what}: invalid spec: ${why}`);
+    return false;
+  }
+}
+
+// A terminal `createTerminal` opened, as the editor answers it: in no
+// buffer or split of the plugin's (the page shows it as its own).
+/** function terminalOpened(terminalId: Number) => TerminalResult */
+function terminalOpened(terminalId) { return { terminalId, bufferId: 0, splitId: null }; }
 
 // A word for a POSIX shell, quoted when it needs to be; an argument list
 // as the command line the server runs in the user's shell.
@@ -1189,11 +1219,6 @@ export class EditorPlugins {
     return ask;
   }
 
-  // The URL of the picture a plugin holds by `handle` ("" for none): what
-  // its `image` widget draws.
-  /** method pictureUrl(handle: Number) => String */
-  pictureUrl(handle) { return this.programImages.get(handle)?.url ?? ""; }
-
   // Window `id`'s plugin state, read the first time (as the editor's
   // window has it when it starts; a server that keeps no workspaces
   // refuses it).
@@ -1255,7 +1280,7 @@ export class EditorPlugins {
     const win = windowOf(ed);
     const id = ++this.lastSearch;
     /** const s: SearchFound */
-    const s = { matches: [], done: false, truncated: false, error: null, ended };
+    const s = { matches: [], seen: 0, done: false, truncated: false, error: null, ended };
     this.searches.set(id, s);
     /** const replica: (Number) => Replica */
     const replica = (bufferId) => {
@@ -1276,11 +1301,11 @@ export class EditorPlugins {
       });
     };
     start().catch((e) => { s.error = failure(e); s.done = true; s.ended(); });
-    /** const take: () => SearchTake */
+    /** const take: () => SearchTakeResult */
     const take = () => {
       const matches = s.matches.splice(0).map((m) => ({ ...m, bufferId: m.bufferId === 0 ? 0 : ed.bufferOfDoc(win, m.bufferId).at(0)?.id ?? 0 }));
       if (s.done) this.searches.delete(id);
-      return { matches, done: s.done, truncated: s.truncated, error: s.error ?? undefined };
+      return { matches, done: s.done, totalSeen: s.seen, truncated: s.truncated, error: s.error };
     };
     /** const cancel: () => Undefined */
     const cancel = () => {
@@ -1295,6 +1320,7 @@ export class EditorPlugins {
   searchFound(ev) {
     for (const s of found(this.searches.get(ev.search))) {
       s.matches.push(...ev.matches);
+      s.seen += ev.matches.length;
       if (ev.done) { s.done = true; s.truncated = ev.truncated; s.error = ev.error; s.ended(); }
     }
   }
@@ -1306,11 +1332,11 @@ export class EditorPlugins {
    *   pattern: String,
    *   o: SearchOptions,
    *   max: Number,
-   * ) => Promise<SearchTake> */
+   * ) => Promise<SearchTakeResult> */
   searchBuffer(b, pattern, o, max) {
     return new Promise((resolve) => {
-      /** let take: () => SearchTake */
-      let take = () => ({ matches: [], done: true, truncated: false, error: undefined });
+      /** let take: () => SearchTakeResult */
+      let take = () => ({ matches: [], done: true, totalSeen: 0, truncated: false, error: null });
       let ended = false;
       const h = this.beginSearch(pattern, { ...o, bufferId: b.id, maxResults: max }, max, () => { ended = true; resolve(take()); });
       take = h.take;
@@ -1938,6 +1964,14 @@ export class EditorPlugins {
   // updates it. The prompt's input keeps the keyboard: a press on a
   // control is the control's, and Esc in one goes back to the input.
   // False when none of its prompts is open.
+  // The picture a program drew, kept by `handle` (none: no such picture,
+  // or one released).
+  /** method picture(handle: Number) => ProgramImage[] */
+  picture(handle) {
+    const img = this.programImages.get(handle);
+    return img === undefined ? [] : [img];
+  }
+
   /** method promptToolbar(plugin: String, spec: PluginValue) => Boolean */
   promptToolbar(plugin, spec) {
     const ed = this.editor;
@@ -2254,7 +2288,7 @@ export class EditorPlugins {
   editorFor(plugin, strings, scope) {
     const ed = this.editor;
     const own = new Map(Object.entries(strings));
-    /** const t: (String, Dict<String> | Undefined) => String */
+    /** const t: (key: String, args?: Dict<String>) => String */
     const t = (key, args) => interpolate(own.get(key) ?? key, args === undefined ? noArgs() : args);
     // A name the editor resolves as one of the plugin's strings ("%cmd.x").
     const named = (s) => (s.startsWith("%") ? t(s.slice(1), noArgs()) : s);
@@ -2317,11 +2351,15 @@ export class EditorPlugins {
     };
     // Where the buffer differs from its saved file (the marks of its
     // unsaved changes, unsaved.js, as they are now).
-    /** const getBufferSavedDiff: (Number) => {equal: Boolean, byte_ranges: Number[][]} | Null */
+    /** const getBufferSavedDiff: (Number) => BufferSavedDiff | Null */
     const getBufferSavedDiff = (bufferId) => {
       if (ed.buffer(bufferId) === undefined) return null;
       const ranges = ed.unsavedRanges(bufferId);
-      return { equal: ranges.length === 0, byte_ranges: ranges.map((x) => [x.start, x.end]) };
+      // Pairs, as the editor gives them (built where their type is known).
+      /** const pairs: [Number, Number][] */
+      const pairs = [];
+      for (const x of ranges) pairs.push([x.start, x.end]);
+      return { equal: ranges.length === 0, byte_ranges: pairs };
     };
     // A settings field declared (`defineConfigX(name, options)`, `method`
     // naming which): read as the editor reads it (fresh-core
@@ -2412,7 +2450,8 @@ export class EditorPlugins {
       return null;
     };
     const names = newHandlerNames();
-    return {
+    /** const api: WebEditorAPI */
+    const api = {
       // ---------------------------------------------------------- strings and logs
       t,
       debug: (msg) => { console.debug(`[${plugin}] ${msg}`); },
@@ -2500,11 +2539,13 @@ export class EditorPlugins {
       // Every plugin panel is the page's own, drawn by its widget runtime
       // (widget_runtime.js): a pane's, a floating one, a sidebar section,
       // a prompt's toolbar.
-      mountWidgetPanel: (panelId, bufferId, spec, options) => this.mountPanel(plugin, panelId, bufferId, spec, options),
-      updateWidgetPanel: (panelId, spec) => {
+      // A spec the editor would refuse is refused as the editor refuses it:
+      // said in the log, and `false` (not thrown at the plugin).
+      mountWidgetPanel: (panelId, bufferId, spec, options) => refusedSpec(plugin, "mountWidgetPanel", () => this.mountPanel(plugin, panelId, bufferId, spec, options)),
+      updateWidgetPanel: (panelId, spec) => refusedSpec(plugin, "updateWidgetPanel", () => {
         for (const p of ed.runtime.get(plugin, panelId)) { p.update(ed.runtime.spec(spec)); return true; }
         return false;
-      },
+      }),
       unmountWidgetPanel: (panelId) => {
         for (const p of ed.runtime.get(plugin, panelId)) {
           ed.runtime.unmount(p);
@@ -2525,13 +2566,13 @@ export class EditorPlugins {
       // A section of the sidebar under the explorer (sections.js), and a
       // floating panel (floating.js: centred, anchored, or the left dock);
       // the floating calls answer either.
-      mountSidebarSection: (panelId, spec, title, rows, opts) => this.mountSection(plugin, panelId, spec, title, rows, opts),
-      mountFloatingWidget: (panelId, spec, widthPct, heightPct, asDock, focusMarker, title, closable, startBlurred, mode, labelAlign) => this.mountFloat(plugin, panelId, spec, widthPct, heightPct, [asDock, focusMarker, title, closable, startBlurred, mode, labelAlign]),
-      updateFloatingWidget: (panelId, spec) => {
+      mountSidebarSection: (panelId, spec, title, rows, opts) => refusedSpec(plugin, "mountSidebarSection", () => this.mountSection(plugin, panelId, spec, title, rows, opts)),
+      mountFloatingWidget: (panelId, spec, widthPct, heightPct, asDock, focusMarker, title, closable, startBlurred, mode, labelAlign) => refusedSpec(plugin, "mountFloatingWidget", () => this.mountFloat(plugin, panelId, spec, widthPct, heightPct, [asDock, focusMarker, title, closable, startBlurred, mode, labelAlign])),
+      updateFloatingWidget: (panelId, spec) => refusedSpec(plugin, "updateFloatingWidget", () => {
         for (const f of ed.floats.get(plugin, panelId)) { f.panel.update(ed.runtime.spec(spec)); return true; }
         for (const s of ed.sections.get(plugin, panelId)) { s.panel.update(ed.runtime.spec(spec)); return true; }
         return false;
-      },
+      }),
       unmountFloatingWidget: (panelId) => {
         for (const f of ed.floats.get(plugin, panelId)) { ed.floats.unmount(f); return true; }
         for (const s of ed.sections.get(plugin, panelId)) { ed.sections.unmount(s); return true; }
@@ -2540,7 +2581,7 @@ export class EditorPlugins {
       floatingPanelControl: (panelId, op, arg) => this.panelControl(plugin, panelId, op, arg),
       getPanelFocusKey: (panelId) => ed.runtime.get(plugin, panelId).map((p) => p.focusKey).at(0) ?? "",
       isSidebarSectionShown: (panelId) => ed.sections.get(plugin, panelId).some((s) => ed.sections.seen(s)),
-      setPromptToolbar: (spec) => this.promptToolbar(plugin, spec),
+      setPromptToolbar: (spec) => refusedSpec(plugin, "setPromptToolbar", () => this.promptToolbar(plugin, spec)),
       toggleOverlayToolbarWidget: (key) => {
         for (const p of listOf(this.prompt)) for (const w of p.toolbar) { ed.runtime.toggleKey(w, key); return true; }
         return false;
@@ -2595,25 +2636,39 @@ export class EditorPlugins {
       // "This computer" is the browser's: the file is read from the
       // workspace and handed to the browser (hand_over.js), which shows a
       // PDF or a picture in a tab of its own and downloads anything else.
-      openInSystemApp: (path) => inOrderIn(this, plugin, "openInSystemApp", async (win) => {
+      openInSystemApp: (given) => inOrderIn(this, plugin, "openInSystemApp", async (win) => {
+        // (A path is a string here, whatever kind of path it names.)
+        const w = viewOf(given);
+        const path = w.kind === "string" ? w.value : "";
+        /** let done: OpenInSystemAppResult */
+        let done = { kind: "opened" };
         try {
+          if (path === "") throw new Error("openInSystemApp: the path is not a string");
           const { data64 } = await rpcIn(win, "fs.read_bytes", { path });
           handOver(path, bytesOf(data64));
-          return { kind: "opened", error: "" };
         } catch (e) {
-          return { kind: "failed", error: failure(e) };
+          /** const failed: OpenInSystemAppResult */
+          const failed = { kind: "failed", error: failure(e) };
+          done = failed;
         }
+        return done;
       }),
       // The files are the server's: these answer with a promise of what
       // the editor answers at once (a plugin awaits them), each made in
       // the order the plugin made its calls, as the editor makes them, in
       // the window shown as the plugin made it.
       readFile: (path) => inOrderIn(this, plugin, "readFile", async (win) => {
-        try { return (await rpcIn(win, "fs.read", { path })).text; } catch (_e) { return null; }
+        /** let text: String | Null */
+        let text = null;
+        try { text = (await rpcIn(win, "fs.read", { path })).text; } catch (_e) { /* none */ }
+        return text;
       }),
       // A file's bytes, as base64 (`fs.read_bytes` answers them so).
       readFileBase64: (path) => inOrderIn(this, plugin, "readFileBase64", async (win) => {
-        try { return (await rpcIn(win, "fs.read_bytes", { path })).data64; } catch (_e) { return null; }
+        /** let data64: String | Null */
+        let data64 = null;
+        try { data64 = (await rpcIn(win, "fs.read_bytes", { path })).data64; } catch (_e) { /* none */ }
+        return data64;
       }),
       fileExists: (path) => inOrderIn(this, plugin, "fileExists", async (win) => {
         try { return (await rpcIn(win, "fs.stat", { path })).exists === true; } catch (_e) { return false; }
@@ -2660,7 +2715,12 @@ export class EditorPlugins {
       getCurrentLocale: () => this.locale,
       getHomeDir: () => this.homeDir,
       // The server's environment, where this client's programs run.
-      getEnv: (name) => inOrder(this, plugin, "getEnv", async () => (await rpc("env.get", { name })).value),
+      // (Unset: `null`, as the editor's `getEnvAsync` answers it.)
+      getEnv: (name) => inOrder(this, plugin, "getEnv", async () => {
+        /** const value: String | Null | Undefined */
+        const value = (await rpc("env.get", { name })).value;
+        return value === undefined ? null : value;
+      }),
       // The host the workspace is on, as the editor's window names it.
       getAuthorityLabel: () => ed.authorityLabel(),
       // The window's Workspace Trust, as the editor's snapshot gives it.
@@ -2839,10 +2899,10 @@ export class EditorPlugins {
         const name = opts.title ?? null;
         if (windowOf(ed) === target) {
           const id = await ed.runInTerminal(name, command.length > 0 ? shLine(command) : null, resume.length > 0 ? shLine(resume) : null);
-          return { terminalId: id, bufferId: 0, splitId: null };
+          return terminalOpened(id);
         }
         const { term } = await rpcIn(target, "term.open", { name, command: command.length > 0 ? shLine(command) : null, resume: resume.length > 0 ? shLine(resume) : null });
-        return { terminalId: term, bufferId: 0, splitId: null };
+        return terminalOpened(term);
       })()),
       // A workspace on another machine, opened as a new window, in front
       // (`spec.window`; a window re-pointed elsewhere is the editor's own).
@@ -3751,7 +3811,12 @@ export class EditorPlugins {
           } catch (_e) { return []; }
           const theme = listOf(await this.themeData(ed.themeKey())).map(themeDataOf).at(0) ?? null;
           const plain = syntaxStyle(theme, "editor.fg", [212, 212, 212]).color;
-          return runs.map((r) => ({ start: r.start, end: r.end, ...syntaxStyle(theme, r.key, plain) }));
+          return runs.map((r) => {
+            const st = syntaxStyle(theme, r.key, plain), c = st.color;
+            /** const color: [Number, Number, Number] */
+            const color = [c[0] ?? 0, c[1] ?? 0, c[2] ?? 0];
+            return { start: r.start, end: r.end, color, bold: st.bold, italic: st.italic };
+          });
         }
         return [];
       },
@@ -4033,7 +4098,11 @@ export class EditorPlugins {
         if (where.length === 0) return fail(`httpFetch: ${targetPath} is not in a staging directory (scratchCreate): this client fetches only into one`);
         /** const sent: [String, String][] */
         const sent = [];
-        for (const [k, v] of Object.entries(headers ?? {})) if (typeof v === "string") sent.push([k, v]);
+        for (const h of found(headers)) {
+          const w = viewOf(h);
+          if (w.kind !== "object") continue;
+          for (const [k, v] of Object.entries(w.fields)) { const x = viewOf(v); if (x.kind === "string") sent.push([k, x.value]); }
+        }
         try {
           const { status, error } = await rpc("scratch.fetch", { token: where[0].token, path: where[0].path, url, headers: sent });
           for (const code of listOf(status)) return { stdout: "", stderr: code >= 200 && code < 300 ? "" : `HTTP ${code}`, exit_code: code >= 200 && code < 300 ? 0 : code };
@@ -4151,6 +4220,23 @@ export class EditorPlugins {
         w.stop();
         return true;
       },
+      // ---------------------------------------------------------- the async file calls
+      // The forms the editor's plugins call (`readFileAsync`, …): the same
+      // answers as the calls above, which are promises here (the files are
+      // the server's); the editor's sync forms are deprecated.
+      readFileAsync: (path) => api.readFile(path),
+      readFileBase64Async: (path) => api.readFileBase64(path),
+      fileExistsAsync: (path) => api.fileExists(path),
+      fileStatAsync: (path) => api.fileStat(path),
+      readDirAsync: (path) => api.readDir(path),
+      writeFileAsync: (path, content) => api.writeFile(path, content),
+      replaceFileAsync: (path, content) => api.replaceFile(path, content),
+      replaceFileBase64Async: (path, data64) => api.replaceFileBase64(path, data64),
+      createDirAsync: (path) => api.createDir(path),
+      getEnvAsync: (name) => api.getEnv(name),
+      scratchCreateAsync: (label) => api.scratchCreate(label),
+      scratchDiscardAsync: (token) => api.scratchDiscard(token),
     };
+    return api;
   }
 }
