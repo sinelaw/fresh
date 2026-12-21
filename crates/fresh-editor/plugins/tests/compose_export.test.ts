@@ -81,6 +81,9 @@ eq(imageSources(blocks), ["cat.png"], "images");
 eq(formulaLanguages("Energy: $E = mc^2$, as Einstein had it."), ["math"], "an inline formula is drawn");
 eq(formulaLanguages("$$\n\\int_0^1 x\\,dx\n$$"), ["math"], "a display formula is drawn");
 eq(formulaLanguages("It costs $5 or so.\n\n```\n$x$\n```\n\nSay `$x$`."), [], "a dollar sign, or one in code, is no formula");
+eq(formulaLanguages("From $5-$10, or \\$x\\$."), [], "nor a range of prices, nor escaped dollars");
+eq(formulaLanguages("GitLab's $`x^2`$ and $x$ too"), ["math"], "GitLab's inline math is drawn");
+eq(formulaLanguages("$x ".repeat(30000)), [], "a long line of dollars is read once, not once a dollar");
 const pic = (src: string): Drawing => ({ kind: "picture", src, width: 100, height: 20 });
 const drawings = new Map<string, Drawing>([
   [drawKey("math", "e^{i\\pi}+1=0", true), pic("data:image/png;base64,AA")],
@@ -213,6 +216,8 @@ eq(textDirection("abcd שלום"), null, "as many each way: the page's");
 eq(textDirection("שלום רב לצוות של Northwind Readers,"), "rtl",
   "a Hebrew greeting to an English name: most of its words read right to left, though most of its letters are English");
 eq(textDirection("The word שלום is how you greet a friend"), "ltr", "an English sentence with a Hebrew word in it");
+eq(textDirection("שלום U.S.A."), "rtl", "initials are one word");
+eq(readingOrder("שלום רב לצוות של Northwind Readers,", {}, "en").dir, "rtl", "a page reads the way its paragraphs do");
 eq(readingOrder("# כותרת\n\nזו פסקה בעברית עם `some_code()` ו-[קישור](https://example.com/long/english/path).\n", {}, "en"),
   { dir: "rtl", joined: false, lang: "he" }, "a Hebrew document: right to left, in Hebrew");
 eq(readingOrder("# مرحبا\n\nهذه فقرة بالعربية.\n\n```rust\nfn main() { println!(\"a long english line of code\"); }\n```\n", {}, "en"),
@@ -239,6 +244,9 @@ eq(mirrorCss("@page { @bottom-right { content: counter(page); } } a { border-rad
   has(page, `<p dir="ltr">An English paragraph.</p>`, "an English paragraph on a Hebrew page reads left to right");
   has(renderHtml(parseMarkdown("שלום רב לצוות של Northwind Readers,"), { ...opts, style: "book" }),
     `<p>שלום רב לצוות של Northwind Readers,</p>`, "a Hebrew greeting to an English name reads the page's way");
+  const technical = renderHtml(parseMarkdown("הנוסחה $a^2 + b^2 = c^2$ ידועה.\n\nקראו לפונקציה `get_user_by_id(user_id)` עם המזהה."), { ...opts, style: "book" });
+  eq(technical.includes(`<p dir="ltr">`), false, "a Hebrew paragraph with a formula or code in it reads the page's way: they are not counted");
+  has(renderHtml(parseMarkdown("`get_user_by_id(user_id)`"), { ...opts, style: "book" }), `<p dir="ltr">`, "a paragraph of only code reads its way");
   has(page, `<li><bdi dir="ltr">an item</bdi></li>`, "an English item too, beside its bullet on the right");
   has(renderHtml(parseMarkdown("- פריט\n\n- an item."), { ...opts, style: "book" }), `<li><p><bdi dir="ltr">an item.</bdi></p></li>`,
     "a loose list's English item too");

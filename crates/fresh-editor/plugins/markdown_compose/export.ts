@@ -825,6 +825,24 @@ function literal(items: Item[]): Inline[] {
   return out;
 }
 
+/** Which way inline markup reads: its prose's way, code and formulas left
+ * out, since `get_user_by_id(user_id)` or `a^2 + b^2` would outweigh the
+ * words around them; failing that (all code, say), the way all of it does. */
+export function inlineDirection(nodes: Inline[]): TextDirection | null {
+  return textDirection(proseText(nodes)) ?? textDirection(plainText(nodes));
+}
+
+/** `plainText` without code spans and formulas. */
+function proseText(nodes: Inline[]): string {
+  return nodes.map((n) => {
+    switch (n.t) {
+      case "code": case "math": return " ";
+      case "text": case "soft": case "br": case "html": case "img": return plainText([n]);
+      default: return proseText(n.c);
+    }
+  }).join("");
+}
+
 /** The text of inline markup, markup taken off (an image's alt text, a
  * heading's anchor). */
 export function plainText(nodes: Inline[]): string {
@@ -885,8 +903,22 @@ export function drawRequests(blocks: Block[], drawn: (lang: string) => boolean):
  * fences name leave formulas out, so the install help and the trust
  * notice would not know of them. */
 export function formulaLanguages(text: string): string[] {
-  return drawRequests(parseMarkdown(text), () => false).length > 0 ? ["math"] : [];
+  // A line at a time, as compose finds them, and stopping at the first: it
+  // is asked after each edit, and parsing the whole document for it would
+  // hold up the plugin thread.
+  for (const line of withoutFences(text.replace(/\r\n?/g, "\n")).split("\n")) {
+    if (!line.includes("$") && !line.includes("\\[")) continue;
+    if (/\$`[^`\n]+`\$/.test(line)) return ["math"];
+    const prose = line.replace(/`+[^`]*`+/g, "");
+    if (/^\s*(?:\$\$|\\\[)/.test(prose) || DISPLAY_MATH.test(prose) || INLINE_MATH.test(prose)) return ["math"];
+  }
+  return [];
 }
+/** `$$…$$` on one line. */
+const DISPLAY_MATH = /(?<!\\)\$\$[^$\n]+\$\$/;
+/** `$…$`: not opened by a space, nor closed after one or before a digit,
+ * so that "$5 or $10" and "$5-$10" are prices. */
+const INLINE_MATH = /(?<![\\$])\$(?=[^\s$])(?:\\.|[^$\\\n])*?[^\s\\$]\$(?![\d$])|(?<![\\$])\$[^\s$\\]\$(?![\d$])/;
 
 /** The images the page shows (`![alt](src)`), each once. */
 export function imageSources(blocks: Block[]): string[] {
@@ -1145,9 +1177,11 @@ export function textDirection(s: string): TextDirection | null {
   const rtl = n.hebrew + n.joined;
   return rtl === n.ltr ? null : rtl > n.ltr ? "rtl" : "ltr";
 }
-/** A word: a run of letters (and the marks on them), read the way its
+/** A word: from a letter, a run of letters (and the marks on them), digits
+ * and underscores, with an apostrophe, a dot or a geresh between two of
+ * them ("isn't", "U.S.A", "צה״ל" are one word each); read the way its
  * first letter is. */
-const WORD = /\p{L}[\p{L}\p{M}]*/gu;
+const WORD = /\p{L}[\p{L}\p{M}\p{N}_]*(?:['’.\u05F3\u05F4"][\p{L}\p{M}\p{N}_]+)*/gu;
 const RTL_LETTER = new RegExp(`^(?:${HEBREW.source}|${JOINED.source})`, "u");
 
 /** `text` without its fenced code blocks: from a fence to the fence that
@@ -1168,8 +1202,9 @@ function withoutFences(text: string): string {
 }
 
 /** Which way a document reads, whether its letters join, and its language.
- * The front matter's `dir`, or its `lang`, says; otherwise most of the
- * prose's letters do (not its code, links' addresses or formulas). A page
+ * The front matter's `dir`, or its `lang`, says; otherwise the prose does,
+ * as a paragraph's direction is found (`textDirection`; not its code,
+ * links' addresses or formulas). A page
  * in Hebrew or Arabic is in that language unless `locale` (the editor's)
  * is another written in the same script; a left-to-right page is not in a
  * right-to-left `locale`. */
@@ -1187,7 +1222,7 @@ export function readingOrder(text: string, meta: FrontMatter, locale: string): {
   const said = primary(meta.lang);
   const dir: TextDirection = asked === "rtl" || asked === "ltr" ? asked
     : said !== "" ? (RTL_LANGS.has(said) ? "rtl" : "ltr")
-    : n.hebrew + n.joined > n.ltr ? "rtl" : "ltr";
+    : textDirection(prose) === "rtl" ? "rtl" : "ltr";
   const joined = dir === "rtl" && (said !== "" ? JOINED_LANGS.has(said) : n.joined > n.hebrew);
   const own = primary(locale);
   let lang: string | undefined = meta.lang ?? locale;
@@ -1315,8 +1350,8 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
   const pic = (d: Extract<Drawing, { kind: "picture" }>, alt: string, cls: string) => pictureTag(d, alt, cls, size);
   const pageDir: TextDirection = opts.dir ?? "ltr";
   /** ` dir="…"` for a block that reads the other way from the page. */
-  const dirOf = (text: string): string => {
-    const d = textDirection(text);
+  const dirOf = (text: Inline[] | string): string => {
+    const d = typeof text === "string" ? textDirection(text) : inlineDirection(text);
     return d && d !== pageDir ? ` dir="${d}"` : "";
   };
 
@@ -1374,12 +1409,12 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
     switch (b.t) {
       case "heading": {
         const id = slug(plainText(b.c), used);
-        return `<h${b.level} id="${escapeHtml(id)}"${dirOf(plainText(b.c))}>${inl(b.c)}</h${b.level}>`;
+        return `<h${b.level} id="${escapeHtml(id)}"${dirOf(b.c)}>${inl(b.c)}</h${b.level}>`;
       }
       case "para": {
         // An image on its own: a figure.
         if (b.c.length === 1 && b.c[0].t === "img") return `<p class="figure">${inl(b.c)}</p>`;
-        return tight ? inl(b.c) : `<p${dirOf(plainText(b.c))}>${inl(b.c)}</p>`;
+        return tight ? inl(b.c) : `<p${dirOf(b.c)}>${inl(b.c)}</p>`;
       }
       case "code": {
         const d = b.lang !== "" ? opts.drawings.get(drawKey(b.lang, b.source, false)) : undefined;
@@ -1419,7 +1454,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
           // An item's text reads its own way, but sits beside its marker,
           // on the page's side: isolated, not turned the other way.
           const body = it.c.map((x) => {
-            const d = x.t === "para" && !(x.c.length === 1 && x.c[0].t === "img") ? dirOf(plainText(x.c)) : "";
+            const d = x.t === "para" && !(x.c.length === 1 && x.c[0].t === "img") ? dirOf(x.c) : "";
             if (d === "" || x.t !== "para") return block(x, b.tight, cols - indent);
             const text = `<bdi${d}>${inl(x.c)}</bdi>`;
             return b.tight ? text : `<p>${text}</p>`;
@@ -1431,7 +1466,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
       case "table": {
         if (term) return boxTable(b);
         const cell = (tag: string, c: Inline[], k: number) =>
-          `<${tag}${b.align[k] ? ` style="text-align:${b.align[k]}"` : ""}${dirOf(plainText(c))}>${inl(c)}</${tag}>`;
+          `<${tag}${b.align[k] ? ` style="text-align:${b.align[k]}"` : ""}${dirOf(c)}>${inl(c)}</${tag}>`;
         const head = `<tr>${b.head.map((c, k) => cell("th", c, k)).join("")}</tr>`;
         const rows = b.rows.map((r) => `<tr>${r.map((c, k) => cell("td", c, k)).join("")}</tr>`).join("\n");
         return `<table>\n<thead>\n${head}\n</thead>\n<tbody>\n${rows}\n</tbody>\n</table>`;

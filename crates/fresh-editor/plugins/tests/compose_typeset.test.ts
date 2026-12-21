@@ -226,6 +226,10 @@ const run = async () => {
     // words still read right to left.
     const greeting = await typesetDocument(parseMarkdown("שלום רב לצוות של Northwind Readers,"), opts({ style: "article", dir: "rtl" }), fakeMeasure);
     ok(linesOf(greeting.pages[0]).includes(", Northwind Readers לש תווצל בר םולש"), "a greeting to an English name reads right to left");
+    // Code in a Hebrew sentence is not counted for its direction.
+    const code = await typesetDocument(parseMarkdown("קראו לפונקציה `get_user_by_id(user_id)` עם המזהה."), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const cg = glyphTexts(code.pages[0]);
+    ok(cg.find((x) => x.text === "קראו")!.x > cg.find((x) => x.text === "עם")!.x, "a Hebrew sentence with code in it reads right to left");
   }
 
   // A drop capital opens a section's first paragraph, but not one shorter

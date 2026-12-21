@@ -78,7 +78,7 @@ function prepareParagraph(c: Inline[], doc: Doc, ctx: Ctx): Prep {
     }
   }
   const justify = spec.justify && !ctx.plain;
-  const id = doc.c.para(spans, { lang: doc.lang, hyphenate: spec.hyphenate && justify, dir: paraDir(plainText(c), doc) });
+  const id = doc.c.para(spans, { lang: doc.lang, hyphenate: spec.hyphenate && justify, dir: paraDir(c, doc) });
   // A paragraph shorter than the capital, such as a byline under the
   // title, is set without it.
   const uncapped = capId >= 0 ? prepareParagraph(c, doc, { ...ctx, top: false }) : null;
@@ -135,7 +135,7 @@ function prepareHeading(level: number, c: Inline[], doc: Doc, ctx: Ctx): Prep {
   const spec = doc.spec;
   const hs = ctx.first && level === 1 && spec.firstHeading ? spec.firstHeading : spec.headings[Math.min(6, Math.max(1, level)) - 1];
   const look = headLook(hs, spec.body);
-  const id = doc.c.para(inlineSpans(c, look, doc), { lang: doc.lang, dir: paraDir(plainText(c), doc) });
+  const id = doc.c.para(inlineSpans(c, look, doc), { lang: doc.lang, dir: paraDir(c, doc) });
   const title = inlineText(c);
   const anchor = slug(plainText(c), doc.anchors);
   const wide = spec.columns > 1 && level === 1 && ctx.top;

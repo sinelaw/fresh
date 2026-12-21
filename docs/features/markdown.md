@@ -337,9 +337,9 @@ dir: ltr                 # or rtl; usually left out
 
 `title` names the page; without it, the document's first top-level heading does, or else its file name. `lang` is the language words are hyphenated by, and it is the editor's language when not given.
 
-A document in Hebrew, Arabic or another language written right to left is exported as a right-to-left page. The page's direction comes from `dir` in the front matter, or else from `lang`, or else from the letters most of the text is written in; code, links' addresses and formulas are not counted. On a right-to-left page:
+A document in Hebrew, Arabic or another language written right to left is exported as a right-to-left page. The page's direction comes from `dir` in the front matter, or else from `lang`, or else from the way most of its words read; code, links' addresses and formulas are not counted. On a right-to-left page:
 - **Layout:** the page is mirrored. Lists, quotations, drop capitals, columns and page numbers move to the other side.
-- **Mixed text:** a paragraph, heading, list item or table cell written the other way, such as an English paragraph on a Hebrew page, reads its own way: the way most of its words read. So a Hebrew greeting to an English name, `שלום רב לצוות של Northwind Readers,`, reads right to left. A list item stays beside its bullet or number, on the page's side.
+- **Mixed text:** a paragraph, heading, list item or table cell written the other way, such as an English paragraph on a Hebrew page, reads its own way: the way most of its words read, code and formulas aside. So a Hebrew greeting to an English name, `שלום רב לצוות של Northwind Readers,`, reads right to left. A list item stays beside its bullet or number, on the page's side.
 - **Code:** it still reads left to right.
 - **Arabic script:** drop capitals and letter spacing are left out, because they would break the joined letters apart.
 - **Language:** without a `lang`, the page is in Hebrew or Arabic, as its letters say. It is in the editor's language instead when that language uses the same script, such as Persian for an Arabic-script page.
