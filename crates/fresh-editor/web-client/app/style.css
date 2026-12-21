@@ -449,8 +449,17 @@ body {
 .wtoggle { display: inline-flex; align-items: center; gap: var(--wgap); cursor: pointer; white-space: pre; }
 .wtoggle.disabled { color: var(--muted); cursor: default; }
 .wtoggle input { margin: 0; accent-color: var(--accent); }
+/* A label longer than its row wraps, as the terminal's does. */
+.wtoggle { max-width: 100%; box-sizing: border-box; }
+.wtoggle.infield { max-width: calc(100% - var(--wlabel) - var(--wgap)); }
+.wtoggle > .wcaption:not(.column) { white-space: pre-wrap; min-width: 0; flex: 0 1 auto; }
 .wtoggle input:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .wradio { display: inline-flex; align-items: center; gap: var(--wgap); outline: none; }
+/* Options too many for the row wrap under the first, in the field
+   column: the caption sits in the room the row keeps for it. */
+.wradio { flex-wrap: wrap; row-gap: 2px; max-width: 100%; box-sizing: border-box; }
+.wradio:has(> .wcaption.column) { padding-inline-start: calc(var(--wlabel) + var(--wgap)); }
+.wradio > .wcaption.column { margin-inline-start: calc(-1 * (var(--wlabel) + var(--wgap))); }
 /* An option's mark is drawn, not a character (one would be set in whichever
    face has it, on that face's line, off the label's): a ring the text's
    size, a dot in it when chosen, centred on the label. */
@@ -495,6 +504,9 @@ body {
 /* A picture a program drew, at its own size, no wider than its column. */
 .wimage { outline: none; min-width: 0; }
 .wimage img { display: block; max-width: 100%; height: auto; }
+/* A ring at a picture's edge: a page in the dialog's own colours (a light
+   page in a light skin) still shows where it ends. */
+.wimage img { box-shadow: 0 0 0 1px var(--border); }
 .wimage.focused { outline: 1px solid var(--accent); outline-offset: 1px; }
 .wimage.blank { flex: 0 1 auto; min-height: 0; }
 /* A dialog that fills its height ("fill"): its form and what is beside it

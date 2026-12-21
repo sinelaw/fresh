@@ -123,6 +123,7 @@ getBufferPath
 getBufferSavedDiff
 getBufferText
 getCompositeCursorInfo
+getCurrentLocale
 getCursorLine
 getCursorPosition
 getCwd
@@ -130,6 +131,7 @@ getDataDir
 getEnv: (name: String) => Promise<String | Null>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
 getGlobalState
 getGlobalStateKeys
+getHighlights
 getHomeDir
 getKeybindingLabel: (command: String, mode: String | Undefined | Null) => String | Null  // takes a mode left out too; the editor's takes `String | Null`
 getLineStartPosition
@@ -139,13 +141,16 @@ getPluginApi
 getPluginConfig
 getPrimaryCursor
 getScreenSize
+getTerminalScreens
 getTextPropertiesAtCursor
 getThemeData
 getViewState
 getViewport
 getWindowState
+httpFetch: (url: String, targetPath: String, headers?: PluginValue) => Promise<SpawnResult>  // answers a promise of the result, not the editor's ProcessHandle: the fetch is the server's, into a staging directory of this client's, and has no process to kill
 info
 insertText
+installScratch: (token: String, kind: String, name: String, subpath: String) => Promise<Boolean>  // async, as scratchCreate: the server installs it
 isProcessRunning
 isSidebarSectionShown
 killBackgroundProcess
@@ -164,6 +169,7 @@ on
 openFile
 openFileInSplit
 openFileStreaming
+openInSystemApp
 pathBasename
 pathDirname
 pathExtname
@@ -276,6 +282,7 @@ warn
 watchPath
 widgetCommand
 widgetMutate
+windowPath: (windowId: WindowId, path: String) => String  // answers the path itself, not the editor's tagged {kind, value}: this client's paths are all the server's
 workspaceServer: <A, B>(op: String, args: A) => Promise<B>  // passes the request to the server as given; its answer is the server's (rpc is untyped)
 workspaceTrustChosen
 workspaceTrustLevel

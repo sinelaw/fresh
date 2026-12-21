@@ -112,6 +112,7 @@
  *   getBufferSavedDiff: (bufferId: Number) => BufferSavedDiff | Null,
  *   getBufferText: (bufferId: Number, start?: Number, end?: Number) => Promise<String>,
  *   getCompositeCursorInfo: () => Promise<{focusedPane: Number, paneCount: Number, lines: (Number | Null)[]} | Null>,
+ *   getCurrentLocale: () => String,
  *   getCursorLine: () => Number,
  *   getCursorPosition: () => Number,
  *   getCwd: () => String,
@@ -119,6 +120,7 @@
  *   getEnv: (name: String) => Promise<String | Null>,
  *   getGlobalState: <A>(key: String) => A,
  *   getGlobalStateKeys: () => String[],
+ *   getHighlights: (bufferId: Number, start: Number, end: Number) => Promise<TsHighlightSpan[]>,
  *   getHomeDir: () => String,
  *   getKeybindingLabel: (command: String, mode: String | Undefined | Null) => String | Null,
  *   getLineStartPosition: (line: Number) => Promise<Number | Null>,
@@ -128,13 +130,16 @@
  *   getPluginConfig: <A>() => A,
  *   getPrimaryCursor: () => CursorInfo | Null,
  *   getScreenSize: () => ScreenSize,
+ *   getTerminalScreens: (windowId?: WindowId) => Promise<TerminalScreen[]>,
  *   getTextPropertiesAtCursor: (bufferId: Number) => TextPropertiesAtCursor,
  *   getThemeData: <A>(name: String) => A,
  *   getViewState: <A>(bufferId: Number, key: String) => A,
  *   getViewport: () => ViewportInfo | Null,
  *   getWindowState: <A>(key: String) => A,
+ *   httpFetch: (url: String, targetPath: String, headers?: PluginValue) => Promise<SpawnResult>,
  *   info: (msg: String) => Undefined,
  *   insertText: (bufferId: Number, position: Number, text: String) => Boolean,
+ *   installScratch: (token: String, kind: String, name: String, subpath: String) => Promise<Boolean>,
  *   isProcessRunning: (processId: Number) => Boolean,
  *   isSidebarSectionShown: (panelId: Number) => Boolean,
  *   killBackgroundProcess: (processId: Number) => Boolean,
@@ -153,6 +158,7 @@
  *   openFile: (path: String, line?: Number | Null, column?: Number | Null) => Boolean,
  *   openFileInSplit: (splitId: Number, path: String, line?: Number, column?: Number) => Boolean,
  *   openFileStreaming: (path: String) => Promise<Number | Null>,
+ *   openInSystemApp: (path: PluginValue) => Promise<OpenInSystemAppResult>,
  *   pathBasename: (path: String) => String,
  *   pathDirname: (path: String) => String,
  *   pathExtname: (path: String) => String,
@@ -265,6 +271,7 @@
  *   watchPath: (path: String, recursive?: Boolean) => Promise<Number>,
  *   widgetCommand: <A>(panelId: Number, actionObj: A) => Boolean,
  *   widgetMutate: <A>(panelId: Number, mutationObj: A) => Boolean,
+ *   windowPath: (windowId: WindowId, path: String) => String,
  *   workspaceServer: <A, B>(op: String, args: A) => Promise<B>,
  *   workspaceTrustChosen: () => Boolean,
  *   workspaceTrustLevel: () => String,
@@ -319,12 +326,15 @@
 //   getAllDiagnostics: () => JsDiagnostic[]
 //   getEnv: (name: String) => String | Null
 //   getKeybindingLabel: (action: String, mode: String | Null) => String | Null
+//   httpFetch: (left out of the header)
+//   installScratch: (token: String, kind: String, name: String, subpath: String) => Boolean
 //   listSplits: () => SplitSnapshot[]
 //   localPath: (path: String) => LocalPath
 //   mountFloatingWidget: <A>(panelId: Number, specObj: A, widthPct: Number, heightPct: Number, asDock?: Boolean, focusMarker?: Boolean, title?: String, closable?: Boolean, startBlurred?: Boolean, mode?: String, labelAlign?: String) => Boolean
 //   mountSidebarSection: <A>(panelId: Number, specObj: A, title: String, rows: Number, opts?: {closable?: Boolean, startBlurred?: Boolean, scope?: {buffer: Number} | {window: WindowId} | "editor"}) => Boolean
 //   mountWidgetPanel: <A>(panelId: Number, bufferId: Number, specObj: A, optionsObj?: WidgetPanelOptions) => Boolean
 //   off: <A>(eventName: String, handler: A) => Undefined
+//   openInSystemApp: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<OpenInSystemAppResult>
 //   pathJoin: (a?: String, b?: String, c?: String, d?: String, e?: String, f?: String) => String
 //   readDir: (path: String | LocalPath | WindowPath | AuthorityPath) => DirEntry[]
 //   readFile: (path: String | LocalPath | WindowPath | AuthorityPath) => String | Null
@@ -344,6 +354,7 @@
 //   typesetMeasure: (request: TypesetMeasureRequest) => Promise<TypesetMeasureResult>
 //   typesetRender: (request: TypesetRenderRequest) => Promise<TypesetRenderResult>
 //   updateCompositeAlignment: (bufferId: Number, hunks: TsCompositeHunk[]) => Boolean
+//   windowPath: (windowId: WindowId, path: String) => WindowPath
 //   workspaceServer: (op: String, args: Dict<Json>) => Promise<Json>
 //   writeFile: (path: String | LocalPath | WindowPath | AuthorityPath, content: String) => Boolean
 //   defineConfigEnum: (left out of the header)

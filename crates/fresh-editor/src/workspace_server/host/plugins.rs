@@ -61,6 +61,7 @@ pub fn list(dirs: &DirectoryContext, config: &Config, file_launch: bool) -> msg:
         data_dir: dirs.data_dir.to_string_lossy().into_owned(),
         home_dir: home_dir(dirs),
         dock_open,
+        locale,
     }
 }
 
@@ -81,5 +82,6 @@ pub fn list(dirs: &DirectoryContext, _config: &Config, _file_launch: bool) -> ms
         data_dir: dirs.data_dir.to_string_lossy().into_owned(),
         home_dir: home_dir(dirs),
         dock_open: false,
+        locale: fresh_i18n::locale(),
     }
 }

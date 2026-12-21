@@ -104,8 +104,6 @@ export type ExportDialogContext = {
   /** The buffer isn't Markdown: it is exported as a listing, which has
    * nothing to draw and no images. */
   listing: boolean;
-  /** The document's files are on this computer (a PDF can be made). */
-  local: boolean;
   /** This build of Fresh has the typesetter (a PDF and the preview can be
    * made). */
   typesetter: boolean;
@@ -305,12 +303,11 @@ async function downloadFonts(): Promise<void> {
 }
 
 /** Why a PDF can't be made, as a message key, when the format is PDF and
- * it can't: this Fresh has no typesetter, or the document isn't on this
- * computer. */
+ * it can't: this Fresh has no typesetter. (Where the document is doesn't
+ * matter: the typesetter hands back the PDF's bytes, written through the
+ * document's own filesystem as an HTML page is, on another machine too.) */
 function pdfBlocked(s: State): string | null {
-  if (s.format !== "pdf") return null;
-  if (!s.ctx.typesetter) return "export.no_pdf";
-  return s.ctx.local ? null : "export.pdf_remote";
+  return s.format === "pdf" && !s.ctx.typesetter ? "export.no_pdf" : null;
 }
 
 function options(s: State): ExportOptions {

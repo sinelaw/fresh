@@ -32,6 +32,8 @@ import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
 import { CompositeView, CompositeIn, Composites } from "./composite.js";
 import { plainStyle } from "./paint.js";
 import { bytesOf } from "./pictures.js";
+import { handOver } from "./hand_over.js";
+import { themeDataOf, syntaxStyle } from "./theme_data.js";
 import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed, hostApi } from "#plugin-scope";
 
 // Pictures programs drew kept for their handles (the editor's
@@ -88,6 +90,12 @@ function windowsOf(ed, preparing) {
  *   message: String,
  *   failed: Boolean,
  * } */
+// How long a theme the server could not give is not asked for again (ms).
+const THEME_RETRY_MS = 30000;
+// How long `getHighlights` waits for the page's colours to be exact before
+// it answers without them (ms): a buffer closed meanwhile never gets them.
+const HIGHLIGHTS_WAIT_MS = 10000;
+
 // How often the plugins hear the user did something in the workspace
 // (`window_interaction`), in ms, as the editor tells them
 // (src/app/chrome/base.rs `INTERACTION_HOOK_EVERY`).
@@ -695,6 +703,9 @@ function commandHandle(started, as) {
  *   applyEdit: (Buffer, Op[]) => Undefined,
  *   saveBuffer: (Buffer, Boolean) => Promise<Undefined>,
  *   syntaxOf: (Buffer) => LineSyntax,
+ *   highlightsOf: (Buffer, Number, Number) => Promise<SyntaxRuns>,
+ *   themeKey: () => String,
+ *   terminalText: (Number) => {lines: String[], styled: String[]}[],
  *   wantColours: (Buffer, Number, Number) => Undefined,
  *   setSyntaxRegions: (Buffer, SyntaxRegion[]) => Promise<RegionStatus[]>,
  *   loadFile: (WindowId, String) => Promise<Buffer>,
@@ -782,6 +793,19 @@ export class EditorPlugins {
     // The editor's data folder (`getDataDir`) and the user's home folder
     // (`getHomeDir`), from the server.
     this.dataDir = "";
+    // The locale the plugins' strings are in, as the server gave them.
+    this.locale = "en";
+    // The themes the plugins read (`getThemeData`), by name, as the server
+    // gave them (as JSON: each read is a copy of its own, which the plugin
+    // may change), and each one being asked for.
+    /** this.themes: Map<String, String> */
+    this.themes = new Map();
+    /** this.themeAsks: Map<String, Promise<String | Null>> */
+    this.themeAsks = new Map();
+    // When each theme the server had no answer for was last asked for (ms),
+    // so one that can't be read is not asked for again at every read.
+    /** this.themeMisses: Map<String, Number> */
+    this.themeMisses = new Map();
     this.homeDir = "";
     // The plugins' namespaced state (`stateGet`): namespace -> key ->
     // value, read from the server as the plugins load and written back as
@@ -1142,8 +1166,13 @@ export class EditorPlugins {
     // them, as the editor's are its active window's; that window's state
     // read for them.)
     const first = windowOf(ed);
-    const { plugins, errors, data_dir, home_dir, dock_open } = await rpcIn(first, "plugins.list", { file_launch: ed.fileLaunch() });
+    const { plugins, errors, data_dir, home_dir, dock_open, locale } = await rpcIn(first, "plugins.list", { file_launch: ed.fileLaunch() });
     this.dataDir = data_dir;
+    this.locale = locale;
+    // The theme shown, read now and whenever another is shown: a plugin
+    // reads it at once.
+    await this.themeData(ed.themeKey());
+    ed.host.on("theme.changed", () => { void this.themeData(ed.themeKey()); });
     this.homeDir = home_dir;
     this.dockReserved = dock_open;
     for (const e of errors) ed.report(`plugins: ${e}`);
@@ -1167,6 +1196,27 @@ export class EditorPlugins {
     // The editor's `editor_initialized`, which it fires once its plugins
     // are loaded and it is made.
     this.fire({ hook: "editor_initialized", args: {} });
+  }
+
+  // Theme `name` as the server gives it, as JSON, asked of it once (null:
+  // it has none of that name, or did not answer; asked again a while
+  // later). Asked as the window's (`theme.get` in its workspace), so a
+  // user skin's theme, which is read from the workspace's host, is found.
+  /** method themeData(name: String) => Promise<String | Null> */
+  themeData(name) {
+    const had = this.themes.get(name);
+    if (had !== undefined) return Promise.resolve(some(had));
+    const asked = this.themeAsks.get(name);
+    if (asked !== undefined) return asked;
+    const missed = this.themeMisses.get(name);
+    if (missed !== undefined && Date.now() - missed < THEME_RETRY_MS) return Promise.resolve(none());
+    /** const ask: Promise<String | Null> */
+    const ask = rpcIn(windowOf(this.editor), "theme.get", { key: name })
+      .then((v) => { const text = JSON.stringify(v); this.themes.set(name, text); return some(text); })
+      .catch((_e) => { this.themeMisses.set(name, Date.now()); return none(); })
+      .finally(() => { this.themeAsks.delete(name); });
+    this.themeAsks.set(name, ask);
+    return ask;
   }
 
   // Window `id`'s plugin state, read the first time (as the editor's
@@ -2581,6 +2631,28 @@ export class EditorPlugins {
       // Paths are the server's, whichever filesystem a plugin names.
       authorityPath: (p) => p,
       localPath: (p) => p,
+      // A path of a window: its workspace's, as every path here is.
+      windowPath: (_win, p) => p,
+      // "This computer" is the browser's: the file is read from the
+      // workspace and handed to the browser (hand_over.js), which shows a
+      // PDF or a picture in a tab of its own and downloads anything else.
+      openInSystemApp: (given) => inOrderIn(this, plugin, "openInSystemApp", async (win) => {
+        // (A path is a string here, whatever kind of path it names.)
+        const w = viewOf(given);
+        const path = w.kind === "string" ? w.value : "";
+        /** let done: OpenInSystemAppResult */
+        let done = { kind: "opened" };
+        try {
+          if (path === "") throw new Error("openInSystemApp: the path is not a string");
+          const { data64 } = await rpcIn(win, "fs.read_bytes", { path });
+          handOver(path, bytesOf(data64));
+        } catch (e) {
+          /** const failed: OpenInSystemAppResult */
+          const failed = { kind: "failed", error: failure(e) };
+          done = failed;
+        }
+        return done;
+      }),
       // The files are the server's: these answer with a promise of what
       // the editor answers at once (a plugin awaits them), each made in
       // the order the plugin made its calls, as the editor makes them, in
@@ -2640,6 +2712,7 @@ export class EditorPlugins {
         }
       }),
       getDataDir: () => this.dataDir,
+      getCurrentLocale: () => this.locale,
       getHomeDir: () => this.homeDir,
       // The server's environment, where this client's programs run.
       // (Unset: `null`, as the editor's `getEnvAsync` answers it.)
@@ -3706,7 +3779,47 @@ export class EditorPlugins {
       // The themes are the server's, read here only as the page's colours
       // (`theme.get`, answered later): none to give at once, and a caller
       // takes its own default for a theme it can't read.
-      getThemeData: () => null,
+      // The window's terminals' text, as the editor gives it: each one's
+      // scrollback and screen (its emulator here holds both; there is no
+      // backing file to read), plain and in its colours.
+      // (Unlike the editor's, `lines` hold the scrollback too, as `file`
+      // would.) Another window's: none, as its terminals are not here.
+      getTerminalScreens: async (windowId) => (windowId !== undefined && windowId !== windowOf(ed) ? [] : ed.buffers().flatMap((b) => terminalOf(b.source).flatMap((term) =>
+        ed.terminalText(term).map((t) => ({ bufferId: b.id, lines: t.lines, styled: t.styled, file: "", name: b.name }))))),
+      getThemeData: (name) => {
+        // (One not read yet is asked for, and is there the next time.)
+        const had = this.themes.get(name);
+        if (had !== undefined) return some(themeDataOf(had));
+        void this.themeData(name);
+        return none();
+      },
+      // The syntax colours of bytes [start, end) of a buffer, as the editor
+      // gives them: the page's own highlighting, once exact, each run's
+      // theme key resolved in the theme shown (its colour, bold, italic).
+      // None for a buffer with no colours, or bytes not held here.
+      getHighlights: async (bufferId, start, end) => {
+        for (const b of found(ed.buffer(bufferId))) {
+          /** let runs: {start: Number, end: Number, key: String}[] */
+          let runs = [];
+          try {
+            /** const exact: Promise<SyntaxRuns> */
+            const exact = new Promise((ok, fail) => {
+              setTimeout(() => { fail(new Error("timed out")); }, HIGHLIGHTS_WAIT_MS);
+              ed.highlightsOf(b, start, end).then(ok).catch(fail);
+            });
+            runs = (await exact).runs;
+          } catch (_e) { return []; }
+          const theme = listOf(await this.themeData(ed.themeKey())).map(themeDataOf).at(0) ?? null;
+          const plain = syntaxStyle(theme, "editor.fg", [212, 212, 212]).color;
+          return runs.map((r) => {
+            const st = syntaxStyle(theme, r.key, plain), c = st.color;
+            /** const color: [Number, Number, Number] */
+            const color = [c[0] ?? 0, c[1] ?? 0, c[2] ?? 0];
+            return { start: r.start, end: r.end, color, bold: st.bold, italic: st.italic };
+          });
+        }
+        return [];
+      },
 
       // ---------------------------------------------------------- virtual lines
       addVirtualLine: (bufferId, position, text, options, above, namespace, priority) => {
@@ -3962,6 +4075,42 @@ export class EditorPlugins {
         return made;
       },
       scratchPath: (token) => this.scratch.get(token) ?? null,
+      // Installed as a package of the editor's, as the editor installs one
+      // (`scratch.install`: a font for the typesetter, say).
+      installScratch: async (token, kind, name, subpath) => {
+        const { installed } = await rpc("scratch.install", { token, kind, name, subpath: subpath ?? "" });
+        if (installed && (subpath ?? "") === "") this.scratch.delete(token);
+        return installed;
+      },
+      // A URL fetched by the server into a staging directory of this
+      // client's (`scratch.fetch`), answered as the editor answers it: exit
+      // code 0 for a 2xx answer, the status for another, -1 with why in
+      // `stderr` for none. A file anywhere else is refused: the server
+      // writes only inside its own directories.
+      httpFetch: async (url, targetPath, headers) => {
+        const fail = (why) => ({ stdout: "", stderr: why, exit_code: -1 });
+        /** let where: {token: String, path: String}[] */
+        let where = [];
+        for (const [token, dir] of this.scratch) {
+          const head = dir.endsWith("/") ? dir : `${dir}/`;
+          if (targetPath.startsWith(head)) where = [{ token, path: targetPath.slice(head.length) }];
+        }
+        if (where.length === 0) return fail(`httpFetch: ${targetPath} is not in a staging directory (scratchCreate): this client fetches only into one`);
+        /** const sent: [String, String][] */
+        const sent = [];
+        for (const h of found(headers)) {
+          const w = viewOf(h);
+          if (w.kind !== "object") continue;
+          for (const [k, v] of Object.entries(w.fields)) { const x = viewOf(v); if (x.kind === "string") sent.push([k, x.value]); }
+        }
+        try {
+          const { status, error } = await rpc("scratch.fetch", { token: where[0].token, path: where[0].path, url, headers: sent });
+          for (const code of listOf(status)) return { stdout: "", stderr: code >= 200 && code < 300 ? "" : `HTTP ${code}`, exit_code: code >= 200 && code < 300 ? 0 : code };
+          return fail(error ?? "no answer");
+        } catch (e) {
+          return fail(failure(e));
+        }
+      },
       scratchDiscard: async (token) => {
         this.scratch.delete(token);
         const { discarded } = await rpc("scratch.discard", { token });

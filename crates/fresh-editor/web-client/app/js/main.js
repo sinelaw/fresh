@@ -452,6 +452,8 @@ async function main() {
     editorConfig: () => app.editorConfig,
     // The theme the page is painted in (its key).
     themeKey: () => app.themeKey,
+    highlightsOf: (b, start, end) => app.highlightsOf(b, start, end),
+    terminalText: (term) => app.win.terminals.text(term),
     // The configuration with this session's over it, as the server
     // answered a change of the session (`config.set`, `config.declare`).
     useConfig: (config) => { app.editorConfig = config; app.updateStatus(); },

@@ -306,9 +306,9 @@ shortcuts, the focused control, the panel's own keys, its mode's other
 keys, then the editor), the events its plugin hears, its mutations and
 commands. It draws the kinds the orchestrator and workboard plugins use
 (row, col, hint bar, label, raw rows, toggle, dropdown, radio, button,
-spacer, divider, list, tree, text, labelled section, overlay, board);
-another kind (dualList, number, popup, component, windowEmbed) is
-refused. A board is the editor's: its columns side by side, each
+spacer, divider, list, tree, text, labelled section, overlay, board),
+and the rest of the editor's but `windowEmbed`, which is refused
+(`widget_spec.js` `REFUSED_KINDS`). A board is the editor's: its columns side by side, each
 scrolling its cards; one selection across them that stays on its card
 wherever the plugin moves it (↑/↓, Home/End, PgUp/PgDn in a column,
 ←/→ to the nearest card of the next column with cards and back to the
