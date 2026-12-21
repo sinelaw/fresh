@@ -1,7 +1,7 @@
 {
   "ar": {
-    "cmd.toggle_toc": "Markdown: تبديل جدول المحتويات",
-    "cmd.toggle_toc_desc": "إظهار قسم المحتويات أو إخفاؤه في الشريط الجانبي لمخزن Markdown المؤقت النشط",
+    "cmd.toggle_toc": "Markdown: المحتويات",
+    "cmd.toggle_toc_desc": "إظهار أو إخفاء مخطط عناوين المستند في الشريط الجانبي للانتقال إلى قسم",
     "cmd.toggle_follow": "Markdown: المحتويات — تتبُّع المؤشر/التمرير",
     "cmd.toggle_follow_desc": "تبديل ما إذا كان العنوان المحدد يتبع المؤشر أو أعلى منطقة العرض",
     "panel.title": "المحتويات",
@@ -15,8 +15,8 @@
     "cmd.focus_toc_desc": "إظهار قسم المحتويات ونقل تركيز لوحة المفاتيح إليه"
   },
   "bg": {
-    "cmd.toggle_toc": "Markdown: Превключване на съдържанието",
-    "cmd.toggle_toc_desc": "Показване или скриване на секцията „Съдържание“ в страничната лента за активния Markdown буфер",
+    "cmd.toggle_toc": "Markdown: Съдържание",
+    "cmd.toggle_toc_desc": "Показва или скрива плана на заглавията на документа в страничната лента, за да преминете към раздел",
     "cmd.toggle_follow": "Markdown: Съдържание — следване на курсора/превъртането",
     "cmd.toggle_follow_desc": "Превключване дали избраният ред следва курсора или горния край на изгледа",
     "panel.title": "Съдържание",
@@ -30,8 +30,8 @@
     "cmd.focus_toc_desc": "Показване на секцията „Съдържание“ и преместване на клавиатурата в нея"
   },
   "cs": {
-    "cmd.toggle_toc": "Markdown: Prepnout obsah",
-    "cmd.toggle_toc_desc": "Zobrazit nebo skryt sekci Obsah v postrannim panelu pro aktualni Markdown buffer",
+    "cmd.toggle_toc": "Markdown: Obsah",
+    "cmd.toggle_toc_desc": "Zobrazí nebo skryje osnovu nadpisů dokumentu v postranním panelu, pro skok na oddíl",
     "cmd.toggle_follow": "Markdown: Obsah — sledovat kurzor/posun",
     "cmd.toggle_follow_desc": "Prepnout, zda vybrany radek sleduje kurzor nebo horni okraj zobrazeni",
     "panel.title": "Obsah",
@@ -45,8 +45,8 @@
     "cmd.focus_toc_desc": "Zobrazit sekci Obsah a přesunout do ní klávesnici"
   },
   "de": {
-    "cmd.toggle_toc": "Markdown: Inhaltsverzeichnis umschalten",
-    "cmd.toggle_toc_desc": "Den Abschnitt „Inhalt“ in der Seitenleiste für den aktiven Markdown-Buffer ein- oder ausblenden",
+    "cmd.toggle_toc": "Markdown: Inhalt",
+    "cmd.toggle_toc_desc": "Zeigt oder verbirgt die Gliederung der Überschriften in der Seitenleiste, um zu einem Abschnitt zu springen",
     "cmd.toggle_follow": "Markdown: Inhalt — Cursor/Scrollen folgen",
     "cmd.toggle_follow_desc": "Umschalten, ob die ausgewählte Zeile dem Cursor oder dem oberen Rand des Sichtbereichs folgt",
     "panel.title": "Inhalt",
@@ -60,8 +60,8 @@
     "cmd.focus_toc_desc": "Den Abschnitt „Inhalt“ anzeigen und die Tastatur hineinbewegen"
   },
   "en": {
-    "cmd.toggle_toc": "Markdown: Toggle Table of Contents",
-    "cmd.toggle_toc_desc": "Show or hide the Contents section in the sidebar for the active Markdown buffer",
+    "cmd.toggle_toc": "Markdown: Contents",
+    "cmd.toggle_toc_desc": "Show or hide the outline of the document's headings in the sidebar, to jump to a section",
     "cmd.toggle_follow": "Markdown: Contents — Follow Cursor/Scroll",
     "cmd.toggle_follow_desc": "Toggle whether the selected heading follows the cursor or the top of the viewport",
     "panel.title": "Contents",
@@ -75,8 +75,8 @@
     "cmd.focus_toc_desc": "Show the Contents section and move the keyboard into it"
   },
   "es": {
-    "cmd.toggle_toc": "Markdown: Alternar índice de contenidos",
-    "cmd.toggle_toc_desc": "Mostrar u ocultar la sección Contenido en la barra lateral para el búfer Markdown activo",
+    "cmd.toggle_toc": "Markdown: Contenido",
+    "cmd.toggle_toc_desc": "Muestra u oculta el esquema de los títulos del documento en la barra lateral, para ir a una sección",
     "cmd.toggle_follow": "Markdown: Contenido — Seguir cursor/desplazamiento",
     "cmd.toggle_follow_desc": "Alternar si la fila seleccionada sigue al cursor o a la parte superior de la vista",
     "panel.title": "Contenido",
@@ -90,8 +90,8 @@
     "cmd.focus_toc_desc": "Mostrar la sección Contenido y llevar el teclado a ella"
   },
   "fr": {
-    "cmd.toggle_toc": "Markdown : Afficher/masquer la table des matières",
-    "cmd.toggle_toc_desc": "Afficher ou masquer la section Sommaire dans la barre latérale pour le tampon Markdown actif",
+    "cmd.toggle_toc": "Markdown : Sommaire",
+    "cmd.toggle_toc_desc": "Affiche ou masque le plan des titres du document dans la barre latérale, pour aller à une section",
     "cmd.toggle_follow": "Markdown : Sommaire — Suivre le curseur/le défilement",
     "cmd.toggle_follow_desc": "Basculer entre suivre le curseur ou le haut de la zone visible",
     "panel.title": "Sommaire",
@@ -105,8 +105,8 @@
     "cmd.focus_toc_desc": "Afficher la section Sommaire et y placer le clavier"
   },
   "he": {
-    "cmd.toggle_toc": "Markdown: הצגה/הסתרה של תוכן העניינים",
-    "cmd.toggle_toc_desc": "הצגה או הסתרה של מקטע תוכן העניינים בסרגל הצד עבור חוצץ ה-Markdown הפעיל",
+    "cmd.toggle_toc": "Markdown: תוכן עניינים",
+    "cmd.toggle_toc_desc": "הצגה או הסתרה של מתאר הכותרות של המסמך בסרגל הצד, כדי לקפוץ לפרק",
     "cmd.toggle_follow": "Markdown: תוכן העניינים — מעקב אחר הסמן/הגלילה",
     "cmd.toggle_follow_desc": "הפעלה/כיבוי של מעקב הכותרת הנבחרת אחר הסמן או אחר ראש אזור התצוגה",
     "panel.title": "תוכן העניינים",
@@ -120,8 +120,8 @@
     "cmd.focus_toc_desc": "הצגת מקטע תוכן העניינים והעברת המקלדת אליו"
   },
   "it": {
-    "cmd.toggle_toc": "Markdown: Attiva/disattiva indice",
-    "cmd.toggle_toc_desc": "Mostra o nascondi la sezione Indice nella barra laterale per il buffer Markdown attivo",
+    "cmd.toggle_toc": "Markdown: Indice",
+    "cmd.toggle_toc_desc": "Mostra o nasconde la struttura dei titoli del documento nella barra laterale, per passare a una sezione",
     "cmd.toggle_follow": "Markdown: Indice — Segui cursore/scorrimento",
     "cmd.toggle_follow_desc": "Scegli se la riga selezionata segue il cursore o la parte superiore della vista",
     "panel.title": "Indice",
@@ -135,8 +135,8 @@
     "cmd.focus_toc_desc": "Mostra la sezione Indice e sposta la tastiera al suo interno"
   },
   "ja": {
-    "cmd.toggle_toc": "Markdown: 目次の切り替え",
-    "cmd.toggle_toc_desc": "アクティブな Markdown バッファの目次セクションをサイドバーに表示/非表示",
+    "cmd.toggle_toc": "Markdown: 目次",
+    "cmd.toggle_toc_desc": "文書の見出しのアウトラインをサイドバーに表示または非表示にし、節へ移動できます",
     "cmd.toggle_follow": "Markdown: 目次 — カーソル/スクロールに追従",
     "cmd.toggle_follow_desc": "選択行がカーソルに追従するか、表示領域の先頭に追従するかを切り替え",
     "panel.title": "目次",
@@ -150,8 +150,8 @@
     "cmd.focus_toc_desc": "目次セクションを表示してキーボードフォーカスを移動します"
   },
   "ko": {
-    "cmd.toggle_toc": "Markdown: 목차 전환",
-    "cmd.toggle_toc_desc": "활성 Markdown 버퍼의 목차 섹션을 사이드바에 표시하거나 숨깁니다",
+    "cmd.toggle_toc": "Markdown: 목차",
+    "cmd.toggle_toc_desc": "사이드바에 문서 제목의 개요를 표시하거나 숨겨 섹션으로 이동할 수 있습니다",
     "cmd.toggle_follow": "Markdown: 목차 — 커서/스크롤 따라가기",
     "cmd.toggle_follow_desc": "선택된 행이 커서를 따를지 표시 영역 상단을 따를지 전환합니다",
     "panel.title": "목차",
@@ -165,8 +165,8 @@
     "cmd.focus_toc_desc": "목차 섹션을 표시하고 키보드 포커스를 이동합니다"
   },
   "pt-BR": {
-    "cmd.toggle_toc": "Markdown: Alternar sumário",
-    "cmd.toggle_toc_desc": "Mostrar ou ocultar a seção Sumário na barra lateral para o buffer Markdown ativo",
+    "cmd.toggle_toc": "Markdown: Sumário",
+    "cmd.toggle_toc_desc": "Mostra ou oculta o esquema dos títulos do documento na barra lateral, para ir a uma seção",
     "cmd.toggle_follow": "Markdown: Sumário — Seguir cursor/rolagem",
     "cmd.toggle_follow_desc": "Alternar se a linha selecionada segue o cursor ou o topo da área visível",
     "panel.title": "Sumário",
@@ -180,8 +180,8 @@
     "cmd.focus_toc_desc": "Mostrar a seção Sumário e mover o teclado para ela"
   },
   "ru": {
-    "cmd.toggle_toc": "Markdown: Переключить оглавление",
-    "cmd.toggle_toc_desc": "Показать или скрыть секцию «Оглавление» в боковой панели для активного Markdown-буфера",
+    "cmd.toggle_toc": "Markdown: Оглавление",
+    "cmd.toggle_toc_desc": "Показать или скрыть структуру заголовков документа на боковой панели, чтобы перейти к разделу",
     "cmd.toggle_follow": "Markdown: Оглавление — следовать за курсором/прокруткой",
     "cmd.toggle_follow_desc": "Переключить, следует ли выбранная строка за курсором или за верхом видимой области",
     "panel.title": "Оглавление",
@@ -195,8 +195,8 @@
     "cmd.focus_toc_desc": "Показать секцию «Содержание» и перевести в неё фокус клавиатуры"
   },
   "th": {
-    "cmd.toggle_toc": "Markdown: สลับสารบัญ",
-    "cmd.toggle_toc_desc": "แสดงหรือซ่อนส่วนสารบัญในแถบด้านข้างสำหรับบัฟเฟอร์ Markdown ที่ใช้งานอยู่",
+    "cmd.toggle_toc": "Markdown: สารบัญ",
+    "cmd.toggle_toc_desc": "แสดงหรือซ่อนเค้าโครงหัวข้อของเอกสารในแถบด้านข้าง เพื่อข้ามไปยังส่วนต่าง ๆ",
     "cmd.toggle_follow": "Markdown: สารบัญ — ตามเคอร์เซอร์/การเลื่อน",
     "cmd.toggle_follow_desc": "สลับว่าแถวที่เลือกจะตามเคอร์เซอร์หรือด้านบนของพื้นที่แสดงผล",
     "panel.title": "สารบัญ",
@@ -210,8 +210,8 @@
     "cmd.focus_toc_desc": "แสดงส่วนสารบัญและย้ายโฟกัสแป้นพิมพ์ไปที่นั่น"
   },
   "uk": {
-    "cmd.toggle_toc": "Markdown: Перемкнути зміст",
-    "cmd.toggle_toc_desc": "Показати або сховати секцію «Зміст» у бічній панелі для активного Markdown-буфера",
+    "cmd.toggle_toc": "Markdown: Зміст",
+    "cmd.toggle_toc_desc": "Показати або сховати структуру заголовків документа на бічній панелі, щоб перейти до розділу",
     "cmd.toggle_follow": "Markdown: Зміст — слідувати за курсором/прокруткою",
     "cmd.toggle_follow_desc": "Перемкнути, чи вибраний рядок слідує за курсором або за верхом видимої області",
     "panel.title": "Зміст",
@@ -225,8 +225,8 @@
     "cmd.focus_toc_desc": "Показати секцію «Зміст» і перевести в неї фокус клавіатури"
   },
   "vi": {
-    "cmd.toggle_toc": "Markdown: Bật/tắt mục lục",
-    "cmd.toggle_toc_desc": "Hiện hoặc ẩn phần Mục lục trong thanh bên cho bộ đệm Markdown đang hoạt động",
+    "cmd.toggle_toc": "Markdown: Mục lục",
+    "cmd.toggle_toc_desc": "Hiện hoặc ẩn dàn ý các tiêu đề của tài liệu ở thanh bên, để chuyển đến một phần",
     "cmd.toggle_follow": "Markdown: Mục lục — Theo con trỏ/cuộn",
     "cmd.toggle_follow_desc": "Chuyển đổi giữa việc hàng được chọn theo con trỏ hay theo đầu vùng hiển thị",
     "panel.title": "Mục lục",
@@ -240,8 +240,8 @@
     "cmd.focus_toc_desc": "Hiện phần Mục lục và chuyển bàn phím vào đó"
   },
   "zh-CN": {
-    "cmd.toggle_toc": "Markdown: 切换目录",
-    "cmd.toggle_toc_desc": "在侧边栏中显示或隐藏当前 Markdown 缓冲区的目录部分",
+    "cmd.toggle_toc": "Markdown: 目录",
+    "cmd.toggle_toc_desc": "在侧边栏显示或隐藏文档标题大纲，以便跳转到某一节",
     "cmd.toggle_follow": "Markdown: 目录 — 跟随光标/滚动",
     "cmd.toggle_follow_desc": "切换选中行是跟随光标还是跟随视口顶部",
     "panel.title": "目录",

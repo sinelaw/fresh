@@ -53,8 +53,10 @@ fn composed(content: &str, width: u16, height: u16) -> (EditorTestHarness, tempf
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     harness.wait_for_prompt().unwrap();
-    harness.type_text("Toggle Compose").unwrap();
-    harness.wait_for_screen_contains("Toggle Compose").unwrap();
+    harness.type_text("Markdown: Rendered View").unwrap();
+    harness
+        .wait_for_screen_contains("Markdown: Rendered View")
+        .unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -352,8 +354,10 @@ fn test_fold_indicators_are_hidden_while_composing() {
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     harness.wait_for_prompt().unwrap();
-    harness.type_text("Toggle Compose").unwrap();
-    harness.wait_for_screen_contains("Toggle Compose").unwrap();
+    harness.type_text("Markdown: Rendered View").unwrap();
+    harness
+        .wait_for_screen_contains("Markdown: Rendered View")
+        .unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -706,8 +710,10 @@ fn test_list_spacers_are_removed_when_compose_is_disabled() {
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     harness.wait_for_prompt().unwrap();
-    harness.type_text("Toggle Compose").unwrap();
-    harness.wait_for_screen_contains("Toggle Compose").unwrap();
+    harness.type_text("Markdown: Rendered View").unwrap();
+    harness
+        .wait_for_screen_contains("Markdown: Rendered View")
+        .unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();

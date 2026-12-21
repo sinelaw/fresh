@@ -4433,29 +4433,6 @@ function clearComposeDecorations(bufferId: number): void {
 }
 
 // Toggle markdown compose mode for current buffer
-function markdownToggleCompose() : void {
-  const bufferId = editor.getActiveBufferId();
-  const info = editor.getBufferInfo(bufferId);
-
-  if (!info) return;
-
-  // Only work with files compose mode reads
-  if (!isComposableFile(info.path)) {
-    editor.setStatus(editor.t("status.not_markdown_file"));
-    return;
-  }
-
-  if (isComposing(bufferId)) {
-    disableMarkdownCompose(bufferId);
-    editor.setStatus(editor.t("status.compose_off"));
-  } else {
-    enableMarkdownCompose(bufferId);
-    // Trigger a re-render to apply the transform
-    editor.refreshLines(bufferId);
-    editor.setStatus(editor.t("status.compose_on"));
-  }
-}
-registerHandler("markdownToggleCompose", markdownToggleCompose);
 
 // Toggle compose/preview mode for ALL open (and future) markdown buffers.
 function markdownToggleComposeAll(): void {
@@ -4473,6 +4450,10 @@ function markdownToggleComposeAll(): void {
     }
   }
 
+  const active = editor.getActiveBufferId();
+  const info = editor.getBufferInfo(active);
+  updateViewContexts(!info || !isComposableFile(info.path) ? null
+    : dualHere(active) ? "dual" : newValue ? "rendered" : "source");
   if (newValue) {
     editor.setStatus(editor.t("status.compose_all_on"));
   } else {
@@ -4545,9 +4526,31 @@ async function leaveDual(bufferId: number): Promise<void> {
   if (!isComposingInAnySplit(bufferId)) clearComposeDecorations(bufferId);
 }
 
-function currentViewMode(bufferId: number): "source" | "rendered" | "dual" {
+type ViewMode = "source" | "rendered" | "dual";
+
+function currentViewMode(bufferId: number): ViewMode {
   if (dualHere(bufferId)) return "dual";
   return isComposing(bufferId) ? "rendered" : "source";
+}
+
+/** The contexts the View menu's Markdown rows read (`addMenuItem`): a row
+ * is enabled in a document compose reads, and the view the active one is
+ * in is checked. `mode`: the view just chosen (the buffer's info may not
+ * say so yet), else read from the active buffer; null for no document. */
+const VIEW_CONTEXTS: Record<ViewMode, string> = {
+  source: "markdown-view-source",
+  rendered: "markdown-view-rendered",
+  dual: "markdown-view-dual",
+};
+const DOCUMENT_CONTEXT = "markdown-document";
+function updateViewContexts(mode?: ViewMode | null): void {
+  if (mode === undefined) {
+    const bufferId = editor.getActiveBufferId();
+    const info = editor.getBufferInfo(bufferId);
+    mode = info && isComposableFile(info.path) ? currentViewMode(bufferId) : null;
+  }
+  editor.setContext(DOCUMENT_CONTEXT, mode !== null);
+  for (const [m, name] of Object.entries(VIEW_CONTEXTS)) editor.setContext(name, m === mode);
 }
 
 /** The active buffer, if it is a markdown file; otherwise says so and returns null. */
@@ -4567,63 +4570,71 @@ async function markdownModeSource(): Promise<void> {
   if (bufferId === null) return;
   await leaveDual(bufferId);
   disableMarkdownCompose(bufferId);
-  editor.setStatus(editor.t("status.mode_source"));
+  updateViewContexts("source");
+  editor.setStatus(editor.t("cmd.mode_source"));
 }
 registerHandler("markdownModeSource", markdownModeSource);
 
+/** The rendered view; chosen in it, back to the source (as its View menu
+ * row, checked, is unchecked). */
 async function markdownModeRendered(): Promise<void> {
   const bufferId = activeMarkdownBuffer();
   if (bufferId === null) return;
+  if (currentViewMode(bufferId) === "rendered") return markdownModeSource();
   await leaveDual(bufferId);
   enableMarkdownCompose(bufferId);
-  editor.setStatus(editor.t("status.mode_rendered"));
+  editor.refreshLines(bufferId);
+  updateViewContexts("rendered");
+  editor.setStatus(editor.t("cmd.mode_rendered"));
 }
 registerHandler("markdownModeRendered", markdownModeRendered);
 
+/** The source and rendered views side by side; chosen in them, back to the
+ * source alone. */
 async function markdownModeDual(): Promise<void> {
   const bufferId = activeMarkdownBuffer();
   if (bufferId === null) return;
-  if (!dualHere(bufferId)) {
-    // Dual mode opens in the pane in focus, which leaves compose first if it
-    // was composing.
-    disableMarkdownCompose(bufferId);
-    const name = editor.getBufferInfo(bufferId)?.name ?? "";
-    // The group opens in this pane.
-    const hostSplit = editor.getActiveSplitId();
-    const panel = (id: string) => ({ type: "scrollable", id, bufferId });
-    // Shown in the file's own tab, not a tab of its own.
-    const group = await editor.createBufferGroup(
-      editor.t("dual.tab_name", { name }),
-      "",
-      JSON.stringify({ type: "split", direction: "h", ratio: 0.5, first: panel("source"), second: panel("preview") }),
-      { inTabOf: bufferId },
-    );
-    duals.push({
-      groupId: group.groupId,
-      windowId: editor.getBufferInfo(bufferId)?.window_id ?? editor.activeWindow(),
-      bufferId,
-      hostSplit,
-    });
-    // Compose the preview panel. The settings that name no pane apply to
-    // the one in focus, so it takes the focus while they are made.
-    editor.focusBufferGroupPanel(group.groupId, "preview");
-    enableMarkdownCompose(bufferId, group.panelSplits.preview);
-    // Indentation guides are a setting of the buffer, not of a pane, so
-    // compose's opinion would hide them in the source panel too. Withdraw
-    // it: the source panel is where the user edits.
-    editor.setIndentationGuide(bufferId, null);
-    // The preview panel's split id names the sync group: unique while the
-    // panel lives, which is as long as the group does, so a reloaded plugin
-    // never reuses an id an earlier dual view still holds.
-    const { source, preview } = group.panelSplits;
-    editor.createScrollSyncGroup(preview, source, preview);
-    editor.focusBufferGroupPanel(group.groupId, "source");
-  }
-  editor.setStatus(editor.t("status.mode_dual"));
+  if (dualHere(bufferId)) return markdownModeSource();
+  // Dual mode opens in the pane in focus, which leaves compose first if it
+  // was composing.
+  disableMarkdownCompose(bufferId);
+  const name = editor.getBufferInfo(bufferId)?.name ?? "";
+  // The group opens in this pane.
+  const hostSplit = editor.getActiveSplitId();
+  const panel = (id: string) => ({ type: "scrollable", id, bufferId });
+  // Shown in the file's own tab, not a tab of its own.
+  const group = await editor.createBufferGroup(
+    editor.t("dual.tab_name", { name }),
+    "",
+    JSON.stringify({ type: "split", direction: "h", ratio: 0.5, first: panel("source"), second: panel("preview") }),
+    { inTabOf: bufferId },
+  );
+  duals.push({
+    groupId: group.groupId,
+    windowId: editor.getBufferInfo(bufferId)?.window_id ?? editor.activeWindow(),
+    bufferId,
+    hostSplit,
+  });
+  // Compose the preview panel. The settings that name no pane apply to
+  // the one in focus, so it takes the focus while they are made.
+  editor.focusBufferGroupPanel(group.groupId, "preview");
+  enableMarkdownCompose(bufferId, group.panelSplits.preview);
+  // Indentation guides are a setting of the buffer, not of a pane, so
+  // compose's opinion would hide them in the source panel too. Withdraw
+  // it: the source panel is where the user edits.
+  editor.setIndentationGuide(bufferId, null);
+  // The preview panel's split id names the sync group: unique while the
+  // panel lives, which is as long as the group does, so a reloaded plugin
+  // never reuses an id an earlier dual view still holds.
+  const { source, preview } = group.panelSplits;
+  editor.createScrollSyncGroup(preview, source, preview);
+  editor.focusBufferGroupPanel(group.groupId, "source");
+  updateViewContexts("dual");
+  editor.setStatus(editor.t("cmd.mode_dual"));
 }
 registerHandler("markdownModeDual", markdownModeDual);
 
-// Source → Rendered → Source/Compose dual → Source.
+// Source → Rendered → side by side → Source.
 async function markdownCycleMode(): Promise<void> {
   const bufferId = activeMarkdownBuffer();
   if (bufferId === null) return;
@@ -4634,14 +4645,6 @@ async function markdownCycleMode(): Promise<void> {
 }
 registerHandler("markdownCycleMode", markdownCycleMode);
 
-// Dual mode on, or back to a single source pane.
-async function markdownToggleDual(): Promise<void> {
-  const bufferId = activeMarkdownBuffer();
-  if (bufferId === null) return;
-  if (currentViewMode(bufferId) === "dual") await markdownModeSource();
-  else await markdownModeDual();
-}
-registerHandler("markdownToggleDual", markdownToggleDual);
 
 /**
  * Extract text content from incoming tokens
@@ -7575,6 +7578,9 @@ editor.on("cursor_moved", (data) => {
   }
 });
 
+// The View menu's rows follow the document in focus.
+editor.on("buffer_activated", () => updateViewContexts());
+
 // The source pane or the compose pane taking the keyboard shows, or stops
 // showing, what the source pane's cursors are on.
 editor.on("buffer_activated", (data) => {
@@ -8263,13 +8269,6 @@ registerExportDialog();
 
 // Register commands
 editor.registerCommand(
-  "%cmd.toggle_compose",
-  "%cmd.toggle_compose_desc",
-  "markdownToggleCompose",
-  null
-);
-
-editor.registerCommand(
   "%cmd.toggle_compose_all",
   "%cmd.toggle_compose_all_desc",
   "markdownToggleComposeAll",
@@ -8312,13 +8311,6 @@ editor.registerCommand(
 );
 
 editor.registerCommand(
-  "%cmd.toggle_dual",
-  "%cmd.toggle_dual_desc",
-  "markdownToggleDual",
-  null
-);
-
-editor.registerCommand(
   "%cmd.toggle_pictures",
   "%cmd.toggle_pictures_desc",
   "markdownTogglePictures",
@@ -8339,6 +8331,28 @@ editor.registerCommand(
   null
 );
 
+// View ▸ the document's views, after the line-wrap toggle: enabled in a
+// Markdown document, the view it is in checked. Choosing the checked one
+// goes back to the source, as its command does. Each row follows the one
+// before it, so they keep this order.
+{
+  let after = "toggle_line_wrap";
+  for (const [mode, action] of [
+    ["source", "markdownModeSource"], ["rendered", "markdownModeRendered"], ["dual", "markdownModeDual"],
+  ] as Array<[ViewMode, string]>) {
+    editor.addMenuItem({
+      menu: "View",
+      label: editor.t(`cmd.mode_${mode}`),
+      action,
+      when: DOCUMENT_CONTEXT,
+      checkbox: VIEW_CONTEXTS[mode],
+      after,
+    });
+    after = action;
+  }
+}
+updateViewContexts();
+
 // File ▸ Export…, under Reload with Encoding: a row any buffer has (one
 // that isn't Markdown goes out as a listing: a program's source, text, a
 // terminal). The anchor is the neighbouring row's action, so the placement
@@ -8352,4 +8366,4 @@ editor.addMenuItem({
 });
 
 // Initialization
-editor.debug("Markdown Compose plugin loaded - use 'Markdown: Toggle Compose/Preview' command");
+editor.debug("Markdown Compose plugin loaded");

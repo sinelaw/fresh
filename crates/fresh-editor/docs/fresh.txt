@@ -87,6 +87,34 @@
   via the command palette.
 
 [1m[96m╔════════════════════════════════════════════════════════════╗[0m
+[1m[96m║[0m                     [1m[93mWRITING DOCUMENTS[0m                      [1m[96m║[0m
+[1m[96m╚════════════════════════════════════════════════════════════╝[0m
+
+[1m[92mMarkdown Views[0m
+[2m────────────────────────────────────────────────────────────[0m
+  A Markdown file opens as its source. The View menu shows it in
+  three views, and the command palette has the same commands:
+
+  [1mMarkdown: Source View[0m       the text as written, markup and all
+  [1mMarkdown: Rendered View[0m     the document formatted: a preview
+  [1mMarkdown: Source and Rendered Side by Side[0m
+                              write on the left, see it on the right
+
+  Choosing the view a file is in again goes back to the source, and
+  "Markdown: Next View" steps through the three. View ▸ Markdown:
+  Contents shows the outline of the document's headings, to jump to
+  a section.
+
+[1m[95mExport: PDF and HTML[0m
+[2m────────────────────────────────────────────────────────────[0m
+  File ▸ Export… makes a PDF or an HTML page of the document, with
+  a preview of the page. Choose a style (Book, Article, Modern,
+  Magazine or Terminal), the fonts and the size. Diagrams, formulas
+  and music are drawn by their programs where they are installed;
+  without one, a formula is set as text. "Markdown: Install Help
+  for Renderers" says which programs a document's blocks need.
+
+[1m[96m╔════════════════════════════════════════════════════════════╗[0m
 [1m[96m║[0m                  [1m[93mINTEGRATED TERMINAL[0m                       [1m[96m║[0m
 [1m[96m╚════════════════════════════════════════════════════════════╝[0m
 

@@ -109,12 +109,14 @@ type AddMenuItemOptions = {
   action: string;
   /**
   * Menu-context key whose boolean value renders the row's checkmark
-  * (e.g. `"dock"`). Omit for a plain action row.
+  * (e.g. `"dock"`), or a context the plugin sets with `setContext`,
+  * checked while set. Omit for a plain action row.
   */
   checkbox?: string;
   /**
-  * Menu-context key gating whether the row is enabled. Omit for a row
-  * that is always available.
+  * Menu-context key gating whether the row is enabled, or a context the
+  * plugin sets with `setContext`, enabled while set. Omit for a row that
+  * is always available.
   */
   when?: string;
   /**

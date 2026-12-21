@@ -34,21 +34,21 @@ If you had turned off the old `markdown_source` plugin (`"plugins": {"markdown_s
 
 ## Compose Mode
 
-"Markdown: Toggle Compose/Preview" from the command palette turns the current file into a distraction-free, preview-style page: markup is hidden and headings, lists, quotes, code blocks (highlighted in their own language) and tables are styled, in a centered column; adjust its width with "Markdown: Set Compose Width" (or **Page Width** in Settings, 80 columns by default). Headings are also marked on the scrollbar. "Markdown: Toggle Compose/Preview (All Files)" does the same for every open and future Markdown file.
+**View ▸ Markdown: Rendered View** (or the same command in the palette) turns the current file into a distraction-free, preview-style page: markup is hidden and headings, lists, quotes, code blocks (highlighted in their own language) and tables are styled, in a centered column; adjust its width with "Markdown: Set Compose Width" (or **Page Width** in Settings, 80 columns by default). Headings are also marked on the scrollbar. "Markdown: Rendered View for Every File" does the same for every open and future Markdown file.
 
 Compose mode reads the document the way markdown defines it, so a paragraph, list item or quote written across several source lines is re-flowed into one block at the page width — a hard-wrapped file reads as prose rather than as its source layout. The things markdown treats as their own block still are: a blank line, a heading, a thematic break, a table row, a fenced code block, a new list marker, and a hard break (two trailing spaces or a trailing backslash).
 
-## Source, Compose and Dual Mode
+## Source, Rendered and Side by Side
 
-Three commands switch the pane in focus between views of a Markdown file:
+Three commands switch the pane in focus between views of a Markdown file. They are in the **View** menu, the view the file is in checked, and in the command palette:
 
 | Command | View |
 |---------|------|
-| Markdown: Source Mode | The raw Markdown |
-| Markdown: Rendered Mode | The composed document |
-| Markdown: Source/Compose Dual Mode | The source and the composed document side by side, in the file's tab; the two scroll together |
+| Markdown: Source View | The raw Markdown |
+| Markdown: Rendered View | The composed document |
+| Markdown: Source and Rendered Side by Side | The source and the composed document side by side (dual mode), in the file's tab; the two scroll together |
 
-"Markdown: Cycle View Mode" steps through Source, Rendered and dual mode, and "Markdown: Toggle Source/Compose Dual Mode" switches dual mode on and off. Dual mode shows in the file's own tab, so the file still has one tab, and you can edit it in either side. Leaving dual mode brings the tab back to the plain file; closing the tab closes the file, as usual. Other panes you have open on the file are left alone.
+Choosing the view the file is in again goes back to the source, and "Markdown: Next View" steps through the three. Dual mode shows in the file's own tab, so the file still has one tab, and you can edit it in either side. Leaving dual mode brings the tab back to the plain file; closing the tab closes the file, as usual. Other panes you have open on the file are left alone.
 
 ## Diagrams and Math
 
@@ -413,7 +413,7 @@ A block that doesn't compile alone, such as one using a package, is shown as wri
 
 ## Contents Panel
 
-The `markdown_toc` plugin adds a **Contents** section to the sidebar, under the file explorer, listing the headings of the active Markdown or Typst file as a tree — one row per heading, indented by level, with the `#` markers (Typst's `=`) stripped. Headings inside fenced code blocks are not listed, nor, in Typst, inside raw blocks, comments or formulas. The section belongs to the file it lists: it shows while that file is the active one in its window, waits out of sight while another file or workspace is active, and goes away when the file closes — another workspace's outline never appears in yours. "Markdown: Toggle Table of Contents" opens or closes it by hand, showing the sidebar if it was hidden; "Markdown: Focus Contents" shows it and moves the keyboard into it, and `Alt+Shift+N` / `Alt+Shift+P` cycle the keyboard through the sidebar's sections from anywhere.
+The `markdown_toc` plugin adds a **Contents** section to the sidebar (**View ▸ Markdown: Contents**, or the command of that name, shows or hides it), under the file explorer, listing the headings of the active Markdown or Typst file as a tree — one row per heading, indented by level, with the `#` markers (Typst's `=`) stripped. Headings inside fenced code blocks are not listed, nor, in Typst, inside raw blocks, comments or formulas. The section belongs to the file it lists: it shows while that file is the active one in its window, waits out of sight while another file or workspace is active, and goes away when the file closes — another workspace's outline never appears in yours. "Markdown: Toggle Table of Contents" opens or closes it by hand, showing the sidebar if it was hidden; "Markdown: Focus Contents" shows it and moves the keyboard into it, and `Alt+Shift+N` / `Alt+Shift+P` cycle the keyboard through the sidebar's sections from anywhere.
 
 - The highlighted row is the heading whose section contains the cursor. When the pane showing the file does not have the keyboard (you are in the file explorer or a sidebar section, or reading the file in another split), the row follows the top of the viewport instead. "Markdown: Contents — Follow Cursor/Scroll" pins one or the other for the session.
 - Click a row to put the cursor on that heading and centre it in the pane; focus stays in the sidebar. Press Enter on a row to jump and move focus to the pane. Up/Down browse the rows, Left/Right fold and unfold them.

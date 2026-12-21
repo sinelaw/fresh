@@ -249,10 +249,10 @@ fn setup_compose_harness(
         .wait_for_prompt()
         .map_err(|e| format!("wait prompt: {e}"))?;
     harness
-        .type_text("Toggle Compose")
+        .type_text("Markdown: Rendered View")
         .map_err(|e| format!("type Toggle Compose: {e}"))?;
     harness
-        .wait_for_screen_contains("Toggle Compose")
+        .wait_for_screen_contains("Markdown: Rendered View")
         .map_err(|e| format!("wait Toggle Compose entry: {e}"))?;
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
