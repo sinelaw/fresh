@@ -277,11 +277,23 @@ impl Workspace {
         // Its trust, the folder's record, is the one gate: what it allows
         // runs, whichever client asks. Every client hears when it changes
         // or something wants it, and asks the person then.
+        //
+        // A change of the level gets the same answer whoever made it (a
+        // browser, the terminal editor sharing the trust, a recorded
+        // decision read again): trusted, its documents get their language
+        // servers; lowered, the servers and the project's environment stop.
         {
             let me = Arc::downgrade(&session);
-            session.trust().on_change(move |_| match me.upgrade() {
+            let seen = Mutex::new(session.trust().level());
+            session.trust().on_change(move |trust| match me.upgrade() {
                 Some(s) => {
+                    // The level first, then what follows from it.
                     s.room.broadcast(&s.trust_state());
+                    let now = trust.level();
+                    let was = std::mem::replace(&mut *seen.lock().unwrap(), now);
+                    if was != now {
+                        s.trust_level_changed(was, now);
+                    }
                     true
                 }
                 None => false,
@@ -291,6 +303,43 @@ impl Workspace {
         Workspace::follow_disk(&session);
         Workspace::follow_status(&session);
         session
+    }
+
+    /// What a change of the trust's level does here, whoever changed it.
+    /// Trusted: documents opened while it was not get their language
+    /// servers, and every client hears which languages it has
+    /// (`workspace.trusted`). Below Trusted: the language servers stop, and
+    /// a project environment that was active (direnv, a venv) is cleared,
+    /// so nothing the project chose keeps running or keeps shaping what
+    /// runs.
+    fn trust_level_changed(
+        &self,
+        was: crate::services::workspace_trust::TrustLevel,
+        now: crate::services::workspace_trust::TrustLevel,
+    ) {
+        use crate::services::workspace_trust::TrustLevel;
+        if now == TrustLevel::Trusted {
+            let mut docs = self.docs.lock().unwrap();
+            let ids: Vec<u64> = docs.docs.keys().copied().collect();
+            for id in ids {
+                if let Ok(d) = docs.get(id) {
+                    if let Err(e) = self.lsp_open(d) {
+                        tracing::warn!("language server for a trusted workspace: {e}");
+                    }
+                }
+            }
+            drop(docs);
+            self.room
+                .broadcast(&json!({"ev": "workspace.trusted", "lsp": self.lsp.languages()}));
+        } else if was == TrustLevel::Trusted {
+            self.lsp.stop_all();
+            let env = &self.ws.authority.editor().env_provider;
+            if env.is_active() {
+                env.clear();
+            }
+        }
+        // Every client's list says so now, not at the next look.
+        self.publish_status();
     }
 
     /// The workspace's trust: its authority's Workspace Trust, the one the
@@ -1028,30 +1077,16 @@ impl Workspace {
                 };
                 // The project's trust, kept where the editor keeps it, recorded
                 // as the person's choice: what waits for one (Markdown
-                // code-block tools) may run now, and the asking stops.
-                let was_trusted = self.trusted();
+                // code-block tools) may run now, and the asking stops. What
+                // the change does here (language servers, the project's
+                // environment) follows from the trust itself, as for a
+                // change made anywhere else.
+                if r.unless_chosen && self.trust().is_chosen() {
+                    return Ok(json!(msg::Empty {}));
+                }
                 if self.trust().level() != level || !self.trust().is_chosen() {
                     self.trust().set_level(level);
                 }
-                if level != TrustLevel::Trusted {
-                    self.publish_status();
-                    return Ok(json!(msg::Empty {}));
-                }
-                if !was_trusted {
-                    // Documents opened while restricted get their language
-                    // servers now.
-                    let mut docs = self.docs.lock().unwrap();
-                    let ids: Vec<u64> = docs.docs.keys().copied().collect();
-                    for id in ids {
-                        if let Ok(d) = docs.get(id) {
-                            self.lsp_open(d)?;
-                        }
-                    }
-                }
-                self.room
-                    .broadcast(&json!({"ev": "workspace.trusted", "lsp": self.lsp.languages()}));
-                // Every client's list says so now, not at the next look.
-                self.publish_status();
                 json!(msg::Empty {})
             }
             msg::WorkspaceTrustLater::OP => {
@@ -3529,6 +3564,65 @@ mod tests {
             .ask(&c, "workspace.trust", &json!({"level": "sort of"}))
             .unwrap_err();
         assert_eq!(code_of(&bad), Code::BadRequest);
+    }
+
+    /// Lowering a workspace's trust, from any client, stops what the
+    /// project chose from shaping what runs: its environment (direnv, a
+    /// venv) is cleared, as the terminal editor clears it.
+    #[test]
+    fn lowering_the_trust_clears_the_project_environment() {
+        let (_dir, orch, s) = app(true);
+        let env = s.ws.authority.editor().env_provider.clone();
+        env.set("export FROM_THE_PROJECT=1".into(), None);
+        assert!(env.is_active());
+        let (c, rx) = client(&orch);
+        let mut rx = Events::new(rx);
+        orch.ask(&c, "workspace.trust", &json!({"level": "restricted"}))
+            .unwrap();
+        assert!(rx
+            .find(|e| e["ev"] == "workspace.trust_state" && e["level"] == "restricted")
+            .is_some());
+        assert!(!env.is_active(), "the project's environment is cleared");
+    }
+
+    /// A change of the trust made outside any client's request (the
+    /// terminal editor sharing it, a decision read again) gets the answer a
+    /// client's `workspace.trust` gets: the level first, then the language
+    /// servers.
+    #[test]
+    fn a_trust_change_made_elsewhere_starts_the_language_servers() {
+        let (_dir, orch, s) = app(false);
+        let (_c, rx) = client(&orch);
+        let mut rx = Events::new(rx);
+        s.trust()
+            .set_level(crate::services::workspace_trust::TrustLevel::Trusted);
+        let trusted = rx.find(|e| e["ev"] == "workspace.trusted").unwrap();
+        assert!(trusted["lsp"].is_array(), "{trusted}");
+        assert!(
+            rx.passed
+                .iter()
+                .any(|e| e["ev"] == "workspace.trust_state" && e["level"] == "trusted"),
+            "the level came first: {:?}",
+            rx.passed
+        );
+    }
+
+    /// An editor that trusted its own window asks the server's workspace
+    /// to be trusted only where nobody decided: a folder a person blocked
+    /// stays blocked.
+    #[test]
+    fn a_trust_unless_chosen_keeps_a_decision() {
+        let (_dir, orch, s) = app(false);
+        let (c, _rx) = client(&orch);
+        let level = || s.trust().level().as_str();
+        orch.ask(&c, "workspace.trust", &json!({"unless_chosen": true}))
+            .unwrap();
+        assert_eq!(level(), "trusted", "nobody had decided");
+        orch.ask(&c, "workspace.trust", &json!({"level": "blocked"}))
+            .unwrap();
+        orch.ask(&c, "workspace.trust", &json!({"unless_chosen": true}))
+            .unwrap();
+        assert_eq!(level(), "blocked", "the person's decision stands");
     }
 
     /// A Blocked workspace runs nothing of its own, not even a terminal,

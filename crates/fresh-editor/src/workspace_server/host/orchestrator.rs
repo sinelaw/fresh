@@ -1534,11 +1534,18 @@ impl Orchestrator {
         self.hub
             .broadcast(&json!({"ev": "workspace.removed", "workspace": id}));
         if let (true, Some(wt)) = (remove_worktree, worktree) {
-            // The person asked for it, as for making one (`open`): under
-            // the server's own trust, not the workspace's.
+            // The person asked for it, as for making one (`open`), and as
+            // there: on this machine under the server's own trust, on
+            // another under the repository's own decision there (never the
+            // server's level, which is no remote folder's).
             let host = HostSpec::of(&session.meta().host);
-            let authority = authority::connect(&host, None, &self.host_env.own_trust(None))
+            let reach = match host {
+                HostSpec::Ssh { .. } | HostSpec::Agent => self.host_env.undecided_anywhere(),
+                _ => self.host_env.own_trust(None),
+            };
+            let authority = authority::connect(&host, None, &reach)
                 .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+            self.anchor_remote_trust(&authority, Path::new(&wt.repo));
             let root = session.ws.root.to_string_lossy().into_owned();
             git(
                 &authority,

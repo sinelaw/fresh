@@ -1043,6 +1043,28 @@ impl Editor {
         true
     }
 
+    /// Stop the active window's language servers because its workspace is
+    /// no longer trusted ([`LspManager::stop_for_trust`]), and clear what
+    /// they showed: their status, their diagnostics, their progress.
+    ///
+    /// [`LspManager::stop_for_trust`]: crate::services::lsp::manager::LspManager::stop_for_trust
+    pub(crate) fn stop_language_servers_for_trust(&mut self) {
+        let id = self.active_window.clone();
+        let stopped = match self.windows.get_mut(&id) {
+            Some(w) => w.lsp.stop_for_trust(),
+            None => return,
+        };
+        for (language, name) in &stopped {
+            self.active_window_mut()
+                .lsp_server_statuses
+                .remove(&(language.clone(), name.clone()));
+            self.clear_diagnostics_for_server(name);
+        }
+        if !stopped.is_empty() {
+            self.active_window_mut().lsp_progress.clear();
+        }
+    }
+
     /// Disable LSP for a specific buffer and clear all LSP-related data
     pub(crate) fn disable_lsp_for_buffer(&mut self, buffer_id: crate::model::event::BufferId) {
         // Send didClose to the LSP server so it removes the document from its

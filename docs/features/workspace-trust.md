@@ -22,7 +22,7 @@ Opening a folder asks nothing. The first time something needs trust in a folder 
 
 **Cancel** (`Esc`) puts the question off: the folder stays Restricted and undecided, and Fresh doesn't ask again until you restart it or open the dialog yourself. **Keep Restricted** is an answer: it is remembered, and Fresh stops asking.
 
-Once you trust a folder, what waited starts: language servers for the files already open, git's status in the status bar, file explorer and gutter, the project's environment.
+Once you trust a folder, what waited starts: language servers for the files already open, git's status in the status bar, file explorer and gutter, the project's environment. Lowering a folder's trust, in the terminal or in a browser on the same folder, stops its language servers and deactivates the project's environment in both; trusting it again starts them again.
 
 You can change the level any time:
 
@@ -33,7 +33,7 @@ In the browser (`fresh --web`), the same question comes up the same way, with th
 
 The decision is remembered per folder across restarts. Changing the level resets only the active workspace, not the whole editor.
 
-A folder on another machine (`fresh user@host:path`, an SSH session from the Orchestrator, a workspace on an SSH host in the browser) has a decision of its own, remembered for that host. Trusting `/home/me/proj` on your machine does not trust `/home/me/proj` on a server, and a session opened from a trusted project does not inherit its trust. Each remote folder is asked about the first time something needs it there. Decisions made by earlier versions for remote folders are not carried over, so those folders ask once more.
+A folder on another machine (`fresh user@host:path`, an SSH session from the Orchestrator, a workspace on an SSH host in the browser) has a decision of its own, remembered for that host. Trusting `/home/me/proj` on your machine does not trust `/home/me/proj` on a server, and a session opened from a trusted project does not inherit its trust. Each remote folder is asked about the first time something needs it there. Until it is trusted, git does not run there under Restricted, since this machine can't tell whether the folder is in a repository. Opening a file (`fresh user@host:path/file.rs`) decides for the folder that holds it. Decisions made by earlier versions for remote folders are not carried over, so those folders ask once more.
 
 ::: tip
 Plugins can *ask* for trust (`editor.requestWorkspaceTrust`) but can never grant it themselves — only you can.

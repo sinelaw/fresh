@@ -1463,12 +1463,12 @@ impl Editor {
     /// already-trusted instead of re-asking. Idempotent: re-anchoring the same
     /// store is a no-op.
     pub fn anchor_workspace_trust(&mut self) {
-        let store = crate::services::workspace_trust::store_for_workspace(
-            &self.dir_context,
+        crate::services::workspace_trust::anchor(
+            &self.authority().workspace_trust,
+            &self.dir_context.data_dir,
             self.authority().filesystem.as_ref(),
             self.working_dir(),
         );
-        self.authority().workspace_trust.set_store(Some(store));
     }
 
     /// Ask the trust question when something was refused for want of one

@@ -884,6 +884,7 @@ impl Editor {
             clipboard: crate::services::clipboard::Clipboard::new(),
             should_quit: false,
             workspace_trust_wanted: Vec::new(),
+            workspace_trust_seen: Default::default(),
             workspace_trust_markers: Vec::new(),
             should_detach: false,
             adopting_recovery: false,

@@ -141,6 +141,10 @@ pub struct WorkspaceTrust {
     /// stays undecided and Restricted, and isn't asked about again in this
     /// session. The status bar's trust button still asks.
     not_now: AtomicBool,
+    /// The folder is on another machine (an SSH host, a pod): whether git
+    /// would find a repository there cannot be told from this machine's
+    /// disk, so under Restricted git is refused there wherever it runs.
+    remote: AtomicBool,
     /// Told of every change of the level, of whether a person chose it, and
     /// of what is wanted ([`Self::on_change`]): each client of the folder
     /// shows the question, or stops showing it, as the trust is now.
@@ -202,8 +206,20 @@ impl WorkspaceTrust {
             store: RwLock::new(store),
             requests: std::sync::Mutex::new((Vec::new(), 0)),
             not_now: AtomicBool::new(false),
+            remote: AtomicBool::new(false),
             observers: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    /// Say whether the folder is on another machine ([`Self::is_remote`]).
+    pub fn set_remote(&self, remote: bool) {
+        self.remote.store(remote, Ordering::Relaxed);
+    }
+
+    /// Whether the folder is on another machine: under Restricted, git is
+    /// refused there wherever it runs.
+    pub fn is_remote(&self) -> bool {
+        self.remote.load(Ordering::Relaxed)
     }
 
     /// Current trust level.
@@ -359,6 +375,17 @@ impl WorkspaceTrust {
     /// project's stored level (if any). Called on a working-directory change,
     /// since trust is per-project. Passing `None` detaches persistence.
     pub fn set_store(&self, store: Option<TrustStore>) {
+        // Another folder's record: what this one wanted, and its question put
+        // off, are not that folder's. The same record again (a window
+        // switched back to) keeps them.
+        let same = match (self.store.read().ok().as_deref(), &store) {
+            (Some(Some(old)), Some(new)) => old.path == new.path,
+            _ => false,
+        };
+        if !same {
+            self.not_now.store(false, Ordering::Relaxed);
+            self.clear_requests();
+        }
         if let Some(store) = &store {
             // Adopt the new project's level (the safe default when it has no
             // recorded decision) — never inherit the previous project's level.
@@ -372,14 +399,22 @@ impl WorkspaceTrust {
     }
 
     /// Decide whether spawning `command` (with the child's `cwd`) may proceed.
+    /// Without its arguments: see [`Self::decide_with`].
     pub fn decide(&self, command: &str, cwd: Option<&str>) -> SpawnDecision {
+        self.decide_with(command, &[], cwd)
+    }
+
+    /// Decide whether running `command` with `args` (in the child's `cwd`)
+    /// may proceed. The arguments matter for git, which can be pointed at a
+    /// repository other than its folder (`-C`, `--git-dir`, `--work-tree`).
+    pub fn decide_with(&self, command: &str, args: &[String], cwd: Option<&str>) -> SpawnDecision {
         match self.level() {
             TrustLevel::Trusted => SpawnDecision::Allow,
             TrustLevel::Blocked => SpawnDecision::Deny(
                 "workspace trust is set to Blocked — no processes may run".to_string(),
             ),
             TrustLevel::Restricted => {
-                let decision = self.decide_restricted(command, cwd);
+                let decision = self.decide_restricted(command, args, cwd);
                 if matches!(decision, SpawnDecision::Deny(_)) {
                     self.request(program_name(command));
                 }
@@ -388,7 +423,12 @@ impl WorkspaceTrust {
         }
     }
 
-    fn decide_restricted(&self, command: &str, cwd: Option<&str>) -> SpawnDecision {
+    fn decide_restricted(
+        &self,
+        command: &str,
+        args: &[String],
+        cwd: Option<&str>,
+    ) -> SpawnDecision {
         // git reads the configuration of the repository it runs in, and that
         // names programs git runs: `core.fsmonitor` and the hooks on `git
         // status`, filter drivers on `git status` and `git diff`, textconv on
@@ -404,7 +444,15 @@ impl WorkspaceTrust {
                 (None, Some(base)) => Some(base.clone()),
                 _ => None,
             };
-            if dir.is_some_and(|d| in_git_repository(&d)) {
+            // On another machine, this disk says nothing about whether git
+            // finds a repository there; and git pointed elsewhere (`-C`,
+            // `--git-dir`, `--work-tree`) runs that repository's config.
+            let pointed = git_pointed_at(dir.as_deref(), args);
+            if self.is_remote()
+                || pointed.explicit_repository
+                || dir.is_some_and(|d| in_git_repository(&d))
+                || pointed.dirs.iter().any(|d| in_git_repository(d))
+            {
                 return SpawnDecision::Deny(
                     "workspace trust is Restricted — git runs programs the repository's \
                      configuration names; trust this folder to run git in it"
@@ -484,6 +532,49 @@ fn is_git(command: &str) -> bool {
         .filter(|ext| ext.eq_ignore_ascii_case(".exe"))
         .map_or(name, |_| &name[..name.len() - 4]);
     name.eq_ignore_ascii_case("git")
+}
+
+/// Where git's options point it, before its subcommand: each `-C <dir>`
+/// (relative to the one before it, and to `dir`), and whether a repository
+/// was named outright (`--git-dir`, `--work-tree`, which need no `.git`
+/// above the folder to find one).
+struct GitPointed {
+    dirs: Vec<PathBuf>,
+    explicit_repository: bool,
+}
+
+fn git_pointed_at(dir: Option<&Path>, args: &[String]) -> GitPointed {
+    let mut at = dir.map(Path::to_path_buf);
+    let mut pointed = GitPointed {
+        dirs: Vec::new(),
+        explicit_repository: false,
+    };
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let arg = arg.as_str();
+        if arg == "-C" {
+            let Some(next) = args.next() else { break };
+            let next = Path::new(next);
+            let d = match &at {
+                Some(base) if !next.is_absolute() => base.join(next),
+                _ => next.to_path_buf(),
+            };
+            pointed.dirs.push(d.clone());
+            at = Some(d);
+        } else if arg == "--git-dir" || arg == "--work-tree" {
+            pointed.explicit_repository = true;
+            args.next();
+        } else if arg.starts_with("--git-dir=") || arg.starts_with("--work-tree=") {
+            pointed.explicit_repository = true;
+        } else if arg == "-c" || arg == "--namespace" || arg == "--config-env" {
+            // An option that takes the next argument as its value.
+            args.next();
+        } else if !arg.starts_with('-') {
+            // The subcommand: what follows is its own.
+            break;
+        }
+    }
+    pointed
 }
 
 /// Whether git, run in `dir`, would find a repository: `dir` or a folder
@@ -714,6 +805,7 @@ pub fn anchor(
     root: &Path,
 ) {
     trust.set_root(Some(root.to_path_buf()));
+    trust.set_remote(fs.trust_place().is_some());
     trust.set_store(Some(TrustStore::for_project_dir(&trust_state_dir(
         data_dir, fs, root,
     ))));
@@ -950,8 +1042,13 @@ pub fn probe_env(
 /// shared one-liner every spawner impl calls at the top of each spawn method,
 /// so the Allow/Deny→error policy lives in exactly one place even though the
 /// *check site* is per-backend.
-pub fn gate(trust: &WorkspaceTrust, command: &str, cwd: Option<&str>) -> Result<(), SpawnError> {
-    match trust.decide(command, cwd) {
+pub fn gate(
+    trust: &WorkspaceTrust,
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> Result<(), SpawnError> {
+    match trust.decide_with(command, args, cwd) {
         SpawnDecision::Allow => Ok(()),
         SpawnDecision::Deny(reason) => Err(SpawnError::Process(reason)),
     }
@@ -1428,6 +1525,83 @@ mod tests {
 
         let t = WorkspaceTrust::new(Some(repo.path().to_path_buf()), TrustLevel::Trusted);
         assert_eq!(t.decide("git", None), SpawnDecision::Allow);
+    }
+
+    /// Git can be pointed at a repository other than the folder it runs in
+    /// (`-C`, `--git-dir`, `--work-tree`); that repository's configuration
+    /// is what it would read, so it is what decides.
+    #[test]
+    fn restricted_git_pointed_at_a_repository_is_refused() {
+        let plain = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo.path().join(".git")).unwrap();
+        std::fs::create_dir(repo.path().join("src")).unwrap();
+        let t = WorkspaceTrust::new(Some(plain.path().to_path_buf()), TrustLevel::Restricted);
+        let r = repo.path().to_str().unwrap().to_string();
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            t.decide_with("git", &args(&["status"]), None),
+            SpawnDecision::Allow,
+            "outside any repository"
+        );
+        for a in [
+            args(&["-C", &r, "status"]),
+            args(&["-C", &r, "-C", "src", "status"]),
+            args(&["--git-dir", "/elsewhere/.git", "log"]),
+            args(&["--git-dir=/elsewhere/.git", "log"]),
+            args(&["--work-tree", &r, "status"]),
+            args(&["-c", "core.pager=cat", "-C", &r, "log"]),
+        ] {
+            assert!(
+                matches!(t.decide_with("git", &a, None), SpawnDecision::Deny(_)),
+                "git {a:?}"
+            );
+        }
+        // After the subcommand, `-C` is the subcommand's own.
+        assert_eq!(
+            t.decide_with("git", &args(&["grep", "-C", &r, "x"]), None),
+            SpawnDecision::Allow
+        );
+    }
+
+    /// A folder on another machine is not looked at on this one's disk: git
+    /// there may be in a repository whatever this computer holds at the
+    /// same path, so a restricted one does not run it.
+    #[test]
+    fn restricted_git_in_a_folder_on_another_machine_is_refused() {
+        let plain = tempfile::tempdir().unwrap();
+        let t = WorkspaceTrust::new(Some(plain.path().to_path_buf()), TrustLevel::Restricted);
+        assert_eq!(t.decide("git", None), SpawnDecision::Allow);
+        t.set_remote(true);
+        assert!(matches!(t.decide("git", None), SpawnDecision::Deny(_)));
+        assert_eq!(t.decide("rg", None), SpawnDecision::Allow);
+        t.set_level(TrustLevel::Trusted);
+        assert_eq!(t.decide("git", None), SpawnDecision::Allow);
+    }
+
+    /// A question put off, and what was wanted, are about one folder: the
+    /// trust pointed at another one asks about that one afresh. Pointed at
+    /// the same one again, nothing changes.
+    #[test]
+    fn set_store_to_another_folder_forgets_the_put_off_question() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        let trust = WorkspaceTrust::new(Some(a.clone()), TrustLevel::Restricted);
+        trust.set_store(Some(TrustStore::for_project_dir(&a)));
+        trust.request("git");
+        trust.not_now();
+        assert!(trust.is_put_off());
+
+        trust.set_store(Some(TrustStore::for_project_dir(&a)));
+        assert!(trust.is_put_off(), "the same folder");
+
+        trust.set_root(Some(b.clone()));
+        trust.set_store(Some(TrustStore::for_project_dir(&b)));
+        assert!(!trust.is_put_off());
+        assert!(trust.wanted().is_empty());
+        trust.request("pylsp");
+        assert_eq!(trust.wanted(), ["pylsp"]);
     }
 
     /// What is refused for want of a decision is noted, once each, for the

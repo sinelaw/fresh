@@ -732,6 +732,9 @@ impl Editor {
         // Something this pass ran (or tried to) was refused for want of a
         // trust decision: ask now, while the user can see what wanted to run.
         let asked = self.ask_for_workspace_trust_if_needed();
+        // A decision made in another client of the folder is followed here
+        // as one made in this window is.
+        let asked = self.follow_workspace_trust() || asked;
 
         // Trigger render if any async messages, plugin commands were processed, or plugin requested render
         //

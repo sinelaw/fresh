@@ -229,12 +229,96 @@ fn putting_it_off_in_another_client_closes_the_question_here() {
     assert!(!harness.editor().authority().workspace_trust.is_chosen());
 }
 
+/// A change of the trust made in another client of the folder (a browser
+/// on its workspace server, which shares the window's trust) gets the answer
+/// a change made here gets: the status bar says so, and lowered, the
+/// project's environment no longer reaches what runs.
+#[test]
+fn a_trust_change_in_another_client_is_followed_here() {
+    let mut harness = undecided_repository();
+    let trust = harness.editor().authority().workspace_trust.clone();
+    let env = harness.editor().authority().env_provider.clone();
+    // The editor has looked at the window's trust once: what it sees from
+    // now on is a change.
+    harness.editor_mut().process_async_messages();
+
+    trust.set_level(TrustLevel::Trusted);
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Workspace trusted"))
+        .expect("trusted elsewhere: said here");
+
+    env.set("export FROM_THE_PROJECT=1".into(), None);
+    assert!(env.is_active());
+    trust.set_level(TrustLevel::Restricted);
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Workspace restricted"))
+        .expect("restricted elsewhere: said here");
+    assert!(!env.is_active(), "the project's environment is cleared");
+}
+
+/// A language server is the project's tooling: one started while the folder
+/// was trusted stops when the trust is lowered, here or in another client,
+/// and starts again when the folder is trusted again.
+#[test]
+#[cfg_attr(
+    target_os = "windows",
+    ignore = "FakeLspServer uses a Bash script which is not available on Windows"
+)]
+fn lowering_the_trust_stops_the_language_servers_it_let_run() {
+    use crate::common::fake_lsp::FakeLspServer;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let _fake = FakeLspServer::spawn(&dir).unwrap();
+    let file = dir.join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    let mut config = fresh::config::Config::default();
+    config.lsp.insert(
+        "rust".to_string(),
+        fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
+            command: FakeLspServer::script_path(&dir)
+                .to_string_lossy()
+                .to_string(),
+            args: Some(vec![]),
+            enabled: true,
+            auto_start: true,
+            ..Default::default()
+        }]),
+    );
+    let mut harness =
+        EditorTestHarness::with_config_and_working_dir(WIDTH, HEIGHT, config, dir.clone()).unwrap();
+    harness.trust_folder(&dir);
+    harness.editor_mut().anchor_workspace_trust();
+    harness.editor_mut().process_async_messages();
+    let running = |h: &EditorTestHarness| {
+        h.editor()
+            .active_window()
+            .running_lsp_servers()
+            .contains(&"rust".to_string())
+    };
+    harness.open_file(&file).unwrap();
+    harness
+        .wait_until(running)
+        .expect("trusted: the language server starts");
+
+    let trust = harness.editor().authority().workspace_trust.clone();
+    trust.set_level(TrustLevel::Restricted);
+    harness
+        .wait_until(|h| !running(h))
+        .expect("restricted elsewhere: the language server stops here");
+
+    trust.set_level(TrustLevel::Trusted);
+    harness
+        .wait_until(running)
+        .expect("trusted again: it starts again");
+}
+
 /// A folder on another machine keeps its own decision, kept for that host:
 /// trusting the folder at the same path on this machine does not trust it.
-/// Every way the editor reaches a remote folder (`fresh user@host:path`, an
-/// Orchestrator SSH session, a switch back to one) reads its decision the
-/// way `anchor_workspace_trust` does, here through the remote agent, whose
-/// files are another host's to the editor.
+/// Here the decision is read by `anchor_workspace_trust` through the remote
+/// agent, whose files are another host's to the editor; the other ways in
+/// (`fresh user@host:path`, an Orchestrator SSH session) read it with the
+/// same `workspace_trust::anchor`, and the Orchestrator's is tested with
+/// its sessions.
 #[test]
 fn a_remote_folder_is_not_trusted_by_the_local_folder_at_its_path() {
     use fresh::services::remote::{spawn_local_agent, RemoteFileSystem};

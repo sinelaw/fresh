@@ -1593,6 +1593,29 @@ fn remote_paths(files: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The folder a remote launch works in, on its host: `path` when it is a
+/// folder there, else the folder holding it (a file's, or one that is not
+/// there yet). That folder is the project: its trust is recorded for it on
+/// that host, and its language servers and programs run in it. A relative
+/// path is resolved on the host, where it means something.
+fn remote_working_dir(
+    fs: &dyn fresh::model::filesystem::FileSystem,
+    path: &str,
+) -> std::path::PathBuf {
+    let given = std::path::PathBuf::from(path);
+    let resolved = fs
+        .canonicalize(given.as_host())
+        .map(|p| p.as_path().to_path_buf())
+        .unwrap_or(given);
+    if fs.is_dir(resolved.as_host()).unwrap_or(false) {
+        return resolved;
+    }
+    match resolved.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => resolved,
+    }
+}
+
 /// Parse a standalone `ssh://…` URL passed via the internal
 /// `--ssh-url` flag.  Accepts only the URL form (not scp-style) and
 /// the URL must carry a path; anything else is a hard error because
@@ -2131,16 +2154,23 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
     // remote session's project is the folder on the host (`user@host:path`),
     // kept for that host — not the local directory `fresh` was run from,
     // which only the config is read from.
+    // A remote file's project is the folder holding it there, which the
+    // editor works in too, so the trust it records later
+    // (`anchor_workspace_trust`) is this one.
     let trust_root = match &remote_info {
-        Some(remote) => std::path::PathBuf::from(&remote.path),
+        Some(remote) => {
+            let dir = remote_working_dir(authority.filesystem.as_ref(), &remote.path);
+            working_dir = Some(dir.clone());
+            dir
+        }
         None => effective_working_dir.clone(),
     };
-    workspace_trust.set_root(Some(trust_root.clone()));
-    workspace_trust.set_store(Some(fresh::services::workspace_trust::store_for_workspace(
-        &dir_context,
+    fresh::services::workspace_trust::anchor(
+        &workspace_trust,
+        &dir_context.data_dir,
         authority.filesystem.as_ref(),
         &trust_root,
-    )));
+    );
     // Attach the project's env recipe store and, when trusted, re-enter the
     // env the user previously activated — so the editor boots already in it
     // and the env-manager plugin's auto-activation finds nothing to do
@@ -3695,7 +3725,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // registry through it.
     // A daemon started by a bare `fresh` opens where that `fresh` would.
     let working_dir = match &remote_info {
-        Some(remote) => PathBuf::from(&remote.path),
+        Some(remote) => remote_working_dir(authority.filesystem.as_ref(), &remote.path),
         None if args.orchestrator_mode => {
             bare_launch_dir(&dir_context, &workspace_server, std::env::current_dir()?)
         }
@@ -3708,12 +3738,12 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // adopted, else the safe Restricted default. `store_for_workspace` keys a
     // linked git worktree on the repo that owns it, so every checkout shares
     // one decision.
-    workspace_trust.set_root(Some(working_dir.clone()));
-    workspace_trust.set_store(Some(fresh::services::workspace_trust::store_for_workspace(
-        &dir_context,
+    fresh::services::workspace_trust::anchor(
+        &workspace_trust,
+        &dir_context.data_dir,
         authority.filesystem.as_ref(),
         &working_dir,
-    )));
+    );
     // Attach the project's env recipe store and, when trusted, re-enter the
     // previously-activated env so the editor boots already in it (no
     // auto-activation restart flicker on a re-open, issue #2280). A remote

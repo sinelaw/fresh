@@ -69,7 +69,8 @@ pub struct Keepalive {
 /// `req()`, made again once the server's workspace is trusted when the
 /// server refused it for being restricted and the editor trusts the
 /// folder: what the user trusts here, the server's workspace is trusted
-/// for. A restricted editor gets the refusal.
+/// for, unless a decision is already recorded for it there. A restricted
+/// editor gets the refusal.
 pub(crate) async fn trusted<T, Fut>(
     client: &Client,
     trust: &WorkspaceTrust,
@@ -80,7 +81,15 @@ where
 {
     match req().await {
         Err(e) if error_code(&e) == Some("untrusted") && trust.level() == TrustLevel::Trusted => {
-            client.call(&msg::WorkspaceTrust::default()).await?;
+            // Only where nobody decided: a folder the person blocked or
+            // restricted there (or in another client) stays so, and the
+            // refusal stands.
+            client
+                .call(&msg::WorkspaceTrust {
+                    unless_chosen: true,
+                    ..Default::default()
+                })
+                .await?;
             req().await
         }
         other => other,

@@ -55,7 +55,7 @@ pub fn capture(
         s.ws.authority
             .editor()
             .workspace_trust
-            .decide(&r.program, cwd.as_deref())
+            .decide_with(&r.program, &r.args, cwd.as_deref())
     {
         return Err(err(Code::Untrusted, reason));
     }

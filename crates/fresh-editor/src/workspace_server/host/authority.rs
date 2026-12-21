@@ -235,13 +235,16 @@ impl HostEnv {
         }
     }
 
-    /// This environment with a trust of its own that nobody has decided
-    /// about and no folder yet: Restricted, for reaching another machine,
-    /// whose folder is found there and its decision read after
-    /// (`Orchestrator::anchor_remote_trust`). Blocked when this
-    /// environment's own trust is.
+    /// This environment for reaching another machine: a trust of its own
+    /// that nobody has decided about and no folder yet (Restricted, git
+    /// refused, as on any remote folder), its folder found there and its
+    /// decision read after (`Orchestrator::anchor_remote_trust`); and an
+    /// environment of its own, inactive: this machine's activated recipe,
+    /// or another workspace's, is never a remote folder's. Blocked when
+    /// this environment's own trust is.
     pub fn undecided_anywhere(&self) -> HostEnv {
         let trust = WorkspaceTrust::new(None, TrustLevel::Restricted);
+        trust.set_remote(true);
         if self.trust.level() == TrustLevel::Blocked {
             trust.set_level(TrustLevel::Blocked);
         } else {
@@ -249,6 +252,7 @@ impl HostEnv {
         }
         HostEnv {
             trust: Arc::new(trust),
+            env: Arc::new(EnvProvider::inactive()),
             ..self.clone()
         }
     }
@@ -552,6 +556,29 @@ mod tests {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    /// Reaching another machine starts from nothing of this one's: its
+    /// trust is undecided there (and git, unlookable from here, refused),
+    /// and the environment this machine activated does not go with it.
+    #[test]
+    fn another_machine_gets_a_trust_and_an_environment_of_its_own() {
+        let here = HostEnv::default();
+        here.trust.set_level(TrustLevel::Trusted);
+        here.env.set("export FROM_HERE=1".into(), None);
+        let there = here.undecided_anywhere();
+        assert!(!Arc::ptr_eq(&here.env, &there.env));
+        assert!(
+            !there.env.is_active(),
+            "this machine's environment stays here"
+        );
+        assert_eq!(there.trust.level(), TrustLevel::Restricted);
+        assert!(!there.trust.is_chosen());
+        assert!(there.trust.is_remote());
+        assert!(matches!(
+            there.trust.decide("git", None),
+            crate::services::workspace_trust::SpawnDecision::Deny(_)
+        ));
     }
 
     #[test]

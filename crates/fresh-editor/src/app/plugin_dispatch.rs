@@ -5943,6 +5943,11 @@ impl Editor {
                 crate::services::workspace_trust::TrustLevel::Restricted
             },
         ));
+        trust.set_remote(true);
+        if !for_machine {
+            // Nobody has decided yet: what is refused asks, once anchored.
+            trust.set_level_transient(crate::services::workspace_trust::TrustLevel::Restricted);
+        }
         let env = std::sync::Arc::new(crate::services::env_provider::EnvProvider::inactive());
 
         // The connect (spawn the carrier, bootstrap the agent, await `ready`)

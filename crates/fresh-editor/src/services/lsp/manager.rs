@@ -2151,6 +2151,34 @@ impl LspManager {
         found
     }
 
+    /// Stop every server this manager runs, or uses on a workspace server,
+    /// because the workspace is no longer trusted: a language server is the
+    /// project's tooling (build scripts, proc macros, plugins it loads), and
+    /// what started under Trusted does not go on running under less. Unlike
+    /// [`Self::shutdown_server`] nothing is marked disabled, so trusting the
+    /// workspace again starts them as before. Returns each stopped server's
+    /// `(language, name)`, for the editor to clear what they showed.
+    pub fn stop_for_trust(&mut self) -> Vec<(String, String)> {
+        let stopped: Vec<(String, String)> = self
+            .handles
+            .iter()
+            .map(|sh| (sh.handle.scope().label().to_string(), sh.name.clone()))
+            .collect();
+        self.pending_restarts.clear();
+        if let Some(shared) = self.shared.clone() {
+            let mut languages: Vec<&str> = stopped.iter().map(|(l, _)| l.as_str()).collect();
+            languages.sort();
+            languages.dedup();
+            for language in languages {
+                shared.shutdown(language);
+            }
+            self.handles.clear();
+        } else {
+            self.shutdown_all();
+        }
+        stopped
+    }
+
     /// Shutdown all language servers (including universal servers)
     pub fn shutdown_all(&mut self) {
         for sh in &self.handles {

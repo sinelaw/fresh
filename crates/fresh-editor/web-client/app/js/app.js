@@ -2230,17 +2230,11 @@ export class App {
       return;
     }
     if (ev.ev === "workspace.trusted") {
-      // A person's `workspace.trust`: the language servers start now (the
-      // event names them), and what waits for a chosen trust may run.
-      w.trusted = true;
-      w.trustLevel = "trusted";
-      w.trustChosen = true;
-      w.trustWanted = [];
+      // The workspace became trusted (its `workspace.trust_state` came
+      // first, and told the plugins): the language servers start now, and
+      // the event names them.
       w.lspLanguages = new Set(ev.lsp);
       if (shown) this.host.emit("workspace.trusted");
-      // The plugins hear it as the editor tells them (`trust_changed`),
-      // the window's trust already what it now is.
-      if (shown) this.editorPlugins.trustChanged(w.trustLevel);
       return;
     }
     if (ev.ev === "fs.changed") {
