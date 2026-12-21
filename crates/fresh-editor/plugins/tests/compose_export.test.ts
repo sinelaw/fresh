@@ -1,6 +1,6 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
-  displayWidth, drawKey, drawRequests, formulaLanguages, frontMatter, leftAsWritten, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
+  displayWidth, drawKey, drawRequests, formulaLanguages, frontMatter, frontMatterLines, leftAsWritten, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
   ansiListing, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, terminalExportName, textDirection, type Drawing,
 } from "../markdown_compose/export.ts";
 
@@ -28,6 +28,18 @@ function has(haystack: string, needle: string, name: string): void {
 function body(md: string, drawings: Map<string, Drawing> = new Map(), images: Map<string, string> = new Map()): string {
   const html = renderHtml(parseMarkdown(md), { title: "t", drawings, images });
   return html.slice(html.indexOf("<main>") + 7, html.indexOf("</main>") - 1);
+}
+
+// A drop capital opens a section in the Book and Magazine styles: not a
+// paragraph shorter than it, such as a byline under the title.
+{
+  const long = "word ".repeat(40).trim();
+  eq(body(`# Essay\n\n*by Marcus Hale*\n\n${long}`),
+    `<h1 id="essay">Essay</h1>\n<p class="short"><em>by Marcus Hale</em></p>\n<p>${long}</p>`, "a short paragraph is marked");
+  for (const style of ["book", "magazine"] as const) {
+    const page = renderHtml(parseMarkdown("# E\n\ntext"), { title: "t", drawings: new Map(), images: new Map(), style });
+    eq(page.includes("h1:not(.title) + p:not(.short)::first-letter"), true, `${style}: no drop capital on a short paragraph`);
+  }
 }
 
 // Inline markup.
@@ -140,6 +152,18 @@ eq(frontMatter("---\ntitle: \"A: B\"\nauthor:\n  - Ann\n  - name: Bo\ndate: 2026
   { title: "A: B", author: "Ann, Bo", date: "2026", lang: "de" }, "front matter: title, authors, date, language");
 eq(frontMatter("---\nauthors: [Ann, Bo]\n---"), { author: "Ann, Bo" }, "front matter: a list of authors");
 eq(frontMatter("# no front matter"), {}, "no front matter");
+{
+  // Each line of the front matter, and where its value reads once the key
+  // and the quotes are hidden (compose's title block shows just that).
+  const src = ["---", 'title: "A: B"', "author:", "  - Ann", "  - name: Bo", "tags: [x, y]  # two", "# note", "---", "# x"];
+  const fm = frontMatterLines(src)!;
+  eq(fm.map((l) => l.kind), ["fence", "field", "field", "item", "item", "field", "other", "fence"], "front matter lines: their kinds");
+  const seen = fm.map((l, k) => (l.shown ? src[k].slice(...l.shown) : null));
+  eq(seen, [null, "A: B", null, "Ann", "Bo", "x, y", null, null], "front matter lines: each value as it reads");
+  eq(fm[3].key, "author", "an item is of the field above it");
+  eq(frontMatterLines(["---", "title: x"]), null, "front matter never closed");
+  eq(frontMatterLines(["# Title"]), null, "no front matter lines");
+}
 eq(parseMarkdown("---\ntitle: T\n---\nbody").length, 1, "front matter is not the document's text");
 for (const style of ["book", "article", "modern", "magazine", "document", "terminal"] as const) {
   const page = renderHtml(parseMarkdown("# H\n\ntext"), {
@@ -248,7 +272,7 @@ eq(mirrorCss("@page { @bottom-right { content: counter(page); } } a { border-rad
   const page = renderHtml(parseMarkdown("# כותרת\n\nפסקה בעברית.\n\nAn English paragraph.\n\n- פריט\n- an item\n\n```\ncode\n```"),
     { ...opts, style: "book" });
   has(page, `<html lang="he" dir="rtl">`, "a right-to-left page");
-  has(page, `<p>פסקה בעברית.</p>`, "a block that reads the page's way has no dir of its own");
+  has(page, `<p class="short">פסקה בעברית.</p>`, "a block that reads the page's way has no dir of its own");
   has(page, `<p dir="ltr">An English paragraph.</p>`, "an English paragraph on a Hebrew page reads left to right");
   has(renderHtml(parseMarkdown("שלום רב לצוות של Northwind Readers,"), { ...opts, style: "book" }),
     `<p>שלום רב לצוות של Northwind Readers,</p>`, "a Hebrew greeting to an English name reads the page's way");

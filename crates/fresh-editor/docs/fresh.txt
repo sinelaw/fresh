@@ -114,6 +114,15 @@
   without one, a formula is set as text. "Markdown: Install Help
   for Renderers" says which programs a document's blocks need.
 
+  The title, author and date above the text come from front matter
+  at the top of the file, which the rendered view shows the same way:
+
+    ---
+    title: Field Notes
+    author: A. Writer
+    date: December 2026
+    ---
+
 [1m[96m╔════════════════════════════════════════════════════════════╗[0m
 [1m[96m║[0m                  [1m[93mINTEGRATED TERMINAL[0m                       [1m[96m║[0m
 [1m[96m╚════════════════════════════════════════════════════════════╝[0m

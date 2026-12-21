@@ -335,7 +335,7 @@ dir: ltr                 # or rtl; usually left out
 ---
 ```
 
-`title` names the page; without it, the document's first top-level heading does, or else its file name. `lang` is the language words are hyphenated by, and it is the editor's language when not given.
+In the rendered view the front matter reads as that title block: the title in the first heading's style, the subtitle, author and date under it, their keys and quotes hidden. With the cursor in it, it is the YAML as written. `title` names the page; without it, the document's first top-level heading does, or else its file name. `lang` is the language words are hyphenated by, and it is the editor's language when not given.
 
 A document in Hebrew, Arabic or another language written right to left is exported as a right-to-left page. The page's direction comes from `dir` in the front matter, or else from `lang`, or else from the way most of its words read; code, links' addresses and formulas are not counted. On a right-to-left page:
 - **Layout:** the page is mirrored. Lists, quotations, drop capitals, columns and page numbers move to the other side.

@@ -174,6 +174,99 @@ fn test_headings_are_styled_by_level() {
 }
 
 // ---------------------------------------------------------------------------
+// The title block: the front matter, as an export sets it
+// ---------------------------------------------------------------------------
+
+const TITLE_BLOCK_MD: &str = "\
+---
+title: \"Reading Formats: A Pilot Study\"
+author:
+  - Priya Raman
+date: December 2026
+lang: en
+---
+
+# Alpha Heading
+
+Body with **emphasis**.
+";
+
+/// The front matter reads as the title block an export puts above the
+/// text: the title in the first heading's style, the author and date under
+/// it, and the keys, quotes and fences hidden. While the cursor is in it, it
+/// is the YAML as written, to edit.
+#[test]
+fn front_matter_reads_as_the_title_block() {
+    let (mut harness, _tmp) = composed(TITLE_BLOCK_MD, 100, 30);
+    harness
+        .send_key(KeyCode::End, KeyModifiers::CONTROL)
+        .unwrap();
+    harness
+        .wait_until_stable(|h| !h.screen_to_string().contains("title:"))
+        .unwrap();
+
+    let screen = harness.screen_to_string();
+    let title = line_with(&harness, "Reading Formats: A Pilot Study");
+    assert!(
+        !title.contains('"'),
+        "the title's quotes are hidden: {title:?}"
+    );
+    let author = line_with(&harness, "Priya Raman");
+    assert!(
+        !author.contains('-'),
+        "the list's dash is hidden: {author:?}"
+    );
+    for hidden in ["author:", "date:", "---"] {
+        assert!(
+            !screen.contains(hidden),
+            "'{hidden}' is hidden.\nScreen:\n{screen}"
+        );
+    }
+    assert!(
+        screen.contains("December 2026"),
+        "the date is shown.\nScreen:\n{screen}"
+    );
+    // A field no title block shows stays, as written.
+    assert!(
+        screen.contains("lang: en"),
+        "'lang: en' is shown.\nScreen:\n{screen}"
+    );
+
+    let style_at = |text: &str| {
+        let (col, row) = harness.find_text_on_screen(text).unwrap();
+        harness.get_cell_style(col, row).unwrap()
+    };
+    let (title_style, heading) = (style_at("Reading Formats"), style_at("Alpha Heading"));
+    assert_eq!(
+        title_style.fg, heading.fg,
+        "the title is in the first heading's colour"
+    );
+    assert!(
+        title_style.add_modifier.contains(Modifier::BOLD),
+        "the title is bold"
+    );
+
+    harness
+        .send_key(KeyCode::Home, KeyModifiers::CONTROL)
+        .unwrap();
+    harness
+        .wait_until_stable(|h| h.screen_to_string().contains("author:"))
+        .unwrap();
+    let screen = harness.screen_to_string();
+    for shown in [
+        "title: \"Reading Formats",
+        "  - Priya Raman",
+        "date: December 2026",
+        "---",
+    ] {
+        assert!(
+            screen.contains(shown),
+            "'{shown}' is shown to edit.\nScreen:\n{screen}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Thematic breaks (issue item 2: "dividers")
 // ---------------------------------------------------------------------------
 

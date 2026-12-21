@@ -18,7 +18,7 @@ import { installRows, type Needed, programSite } from "./markdown_compose/instal
 import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import {
-  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, leftAsWritten, frontMatter, type Listing,
+  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, type FrontMatterLine, frontMatterLines, leftAsWritten, frontMatter, type Listing,
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
@@ -5115,6 +5115,71 @@ function markdownHeading(content: string): [number, number, number] | null {
  * keeps arrow-key navigation free of marker churn (and of the whole-buffer
  * cache invalidation it used to cause).
  */
+// =============================================================================
+// Title block: the front matter, as the export's title block shows it
+// =============================================================================
+//
+// A document's front matter (`---` … `---` at its top) gives the title,
+// subtitle, author and date an export sets above the text (`frontMatter`).
+// Composed, it reads the same way: those values in the heading's colours,
+// their keys, quotes and the fences hidden, and any other field (`lang:`,
+// `dir:`) dimmed. While the cursor is anywhere in it, it is shown as
+// written, to edit.
+
+/** How each value of the title block reads. */
+const TITLE_BLOCK_STYLES: Record<string, Record<string, unknown>> = {
+  title: HEADING_TEXT_STYLES[0],
+  subtitle: { fg: "syntax.keyword", italic: true },
+  author: { bold: true },
+  authors: { bold: true },
+  date: { fg: "syntax.comment" },
+};
+
+/** The front matter in a batch, by each line's start, and the bytes it
+ * spans; null when the batch doesn't start the buffer with one. A batch
+ * that has any of its lines has its first (it runs from the buffer's first
+ * line, see `markdownVerbatimStates`). */
+function titleBlockLines(
+  lines: LineInfoLike[],
+): { lines: Map<number, FrontMatterLine>; start: number; end: number } | null {
+  if (lines.length === 0 || lines[0].line_number !== 0) return null;
+  const read = frontMatterLines(lines.map((l) => lineText(l).replace(/\r$/, "")));
+  if (!read) return null;
+  const out = new Map<number, FrontMatterLine>();
+  read.forEach((fm, k) => out.set(lines[k].byte_start, fm));
+  const last = lines[read.length - 1];
+  return { lines: out, start: lines[0].byte_start, end: lineScopeEnd(last.content, last.byte_end) };
+}
+
+/** Decorate one line of the title block: shown as the export shows it,
+ * unless the cursor is in the block (`start`…`end`). */
+function processTitleBlockLine(
+  bufferId: number, line: LineInfoLike, fm: FrontMatterLine, start: number, end: number,
+): void {
+  editor.clearConcealsInRange(bufferId, line.byte_start, line.byte_end);
+  editor.clearOverlaysInRangeForNamespace(bufferId, "md-emphasis", line.byte_start, line.byte_end);
+  const text = lineText(line).replace(/\r$/, "");
+  const lineEnd = lineContentEndByte(line.content, line.byte_start);
+  const hide = (from: number, to: number) => {
+    if (to > from) addComposeConceal(bufferId, "md-syntax", from, to, "", "unless-cursor-in", start, end);
+  };
+  const style = fm.key !== undefined ? TITLE_BLOCK_STYLES[fm.key] : undefined;
+  if (fm.kind === "fence" || ((fm.kind === "field" || fm.kind === "item") && style && !fm.shown)) {
+    // A fence, or a field whose values are on the lines under it.
+    hide(line.byte_start, lineEnd);
+    return;
+  }
+  if (style && fm.shown) {
+    const [from, to] = fm.shown.map((c) => charToByte(text, c, line.byte_start));
+    hide(line.byte_start, from);
+    hide(to, lineEnd);
+    addComposeOverlay(bufferId, "md-emphasis", from, to, style);
+    return;
+  }
+  // Another field, a comment: as written, dimmed.
+  if (lineEnd > line.byte_start) addComposeOverlay(bufferId, "md-emphasis", line.byte_start, lineEnd, { fg: "syntax.comment" });
+}
+
 function processLineConceals(
   bufferId: number,
   lineContent: string,
@@ -7015,6 +7080,7 @@ editor.on("lines_changed", (data) => {
     }
   }
 
+  const titleBlock = syntax === MARKDOWN ? titleBlockLines(data.lines) : null;
   for (const [i, line] of data.lines.entries()) {
     // Clear this row's border range first (covers a row that stopped being a
     // table row, e.g. its pipes were deleted, and stale frames left a few bytes
@@ -7053,11 +7119,16 @@ editor.on("lines_changed", (data) => {
       line.byte_start, Math.max(line.byte_end, line.byte_start + 1),
     );
 
-    processLineConceals(
-      data.buffer_id, line.content, line.byte_start, line.byte_end, measure,
-      line.region, line.line_number, joined.has(line.byte_start),
-      specialBlockLineStarts, asWritten[i],
-    );
+    const fm = titleBlock?.lines.get(line.byte_start);
+    if (fm && titleBlock) {
+      processTitleBlockLine(data.buffer_id, line, fm, titleBlock.start, titleBlock.end);
+    } else {
+      processLineConceals(
+        data.buffer_id, line.content, line.byte_start, line.byte_end, measure,
+        line.region, line.line_number, joined.has(line.byte_start),
+        specialBlockLineStarts, asWritten[i],
+      );
+    }
 
     // Blank row after each list item, so items read as discrete entries.
     //

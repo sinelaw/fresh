@@ -1094,17 +1094,34 @@ export type FrontMatter = { title?: string; subtitle?: string; author?: string; 
 
 export type TextDirection = "ltr" | "rtl";
 
-/** The document's front matter (`---` … `---` at the top), read for its
- * title, subtitle, author (a name or a list of them), date and language.
- * YAML's plain `key: value` lines and `- item` lists only. */
-export function frontMatter(text: string): FrontMatter {
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  if (lines[0] !== "---") return {};
+/** A paragraph shorter than this, in characters, is less than two lines of
+ * a page's measure: too short for a drop capital, which takes three (the
+ * PDF measures its lines, `prepareParagraph`). */
+const UNCAPPED_CHARS = 140;
+
+/** One line of a document's front matter, as `frontMatter` reads it. */
+export interface FrontMatterLine {
+  /** The `---` (or closing `...`) fence; a `key: value` field; a `- value`
+   * item of the field above; or anything else (a comment, a blank). */
+  kind: "fence" | "field" | "item" | "other";
+  /** The field the line gives values of, lowercased. */
+  key?: string;
+  /** Its values, unquoted. */
+  values?: string[];
+  /** Where its value is written in the line, as offsets, without the quotes
+   * around it: what reads as the value once the rest is hidden. */
+  shown?: [number, number];
+}
+
+/** The lines of the front matter `lines` start with, from its opening
+ * fence to its closing one; null when they start with none, or it is never
+ * closed. */
+export function frontMatterLines(lines: string[]): FrontMatterLine[] | null {
+  if (lines[0] !== "---") return null;
   const end = lines.findIndex((l, k) => k > 0 && (l === "---" || l === "..."));
-  if (end < 0) return {};
-  const out: Record<string, string[]> = {};
-  let key: string | null = null;
-  const unquote = (v: string) => v.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
+  if (end < 0) return null;
+  const quoted = /^(["'])(.*)\1$/;
+  const unquote = (v: string) => v.trim().replace(quoted, "$2").trim();
   // A comment: `#` after a space, outside a quoted value; a quoted value
   // ends at its closing quote.
   const uncomment = (v: string) => {
@@ -1114,17 +1131,43 @@ export function frontMatter(text: string): FrontMatter {
     if (close > 0) return t.slice(0, close + 1);
     return t.startsWith("#") ? "" : t.replace(/\s+#.*$/, "");
   };
+  // Where `v`, written from `at`, reads once its quotes or brackets are hidden.
+  const shown = (at: number, v: string): [number, number] | undefined =>
+    v === "" ? undefined : quoted.test(v) || /^\[.*\]$/.test(v) ? [at + 1, at + v.length - 1] : [at, at + v.length];
+  const out: FrontMatterLine[] = [{ kind: "fence" }];
+  let key: string | undefined;
   for (const line of lines.slice(1, end)) {
-    const kv = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line);
+    const kv = /^([A-Za-z_][\w-]*):(\s*)(.*)$/.exec(line);
     if (kv) {
       key = kv[1].toLowerCase();
-      const v = uncomment(kv[2]);
+      const v = uncomment(kv[3]);
       const list = /^\[(.*)\]$/.exec(v);
-      out[key] = list ? list[1].split(",").map(unquote).filter((x) => x !== "") : v === "" ? [] : [unquote(v)];
+      const values = list ? list[1].split(",").map(unquote).filter((x) => x !== "") : v === "" ? [] : [unquote(v)];
+      out.push({ kind: "field", key, values, shown: shown(kv[1].length + 1 + kv[2].length, v) });
       continue;
     }
-    const item = /^\s+-\s+(.*)$/.exec(line);
-    if (item && key) out[key].push(unquote(uncomment(item[1].replace(/^name:\s*/, ""))));
+    const item = /^(\s+-\s+(?:name:\s*)?)(.*)$/.exec(line);
+    if (item && key) {
+      const v = uncomment(item[2]);
+      out.push({ kind: "item", key, values: v === "" ? [] : [unquote(v)], shown: shown(item[1].length, v) });
+      continue;
+    }
+    out.push({ kind: "other" });
+  }
+  out.push({ kind: "fence" });
+  return out;
+}
+
+/** The document's front matter (`---` … `---` at the top), read for its
+ * title, subtitle, author (a name or a list of them), date and language.
+ * YAML's plain `key: value` lines and `- item` lists only. */
+export function frontMatter(text: string): FrontMatter {
+  const lines = frontMatterLines(text.replace(/\r\n?/g, "\n").split("\n"));
+  if (!lines) return {};
+  const out: Record<string, string[]> = {};
+  for (const l of lines) {
+    if (l.kind === "field") out[l.key!] = [...l.values!];
+    else if (l.kind === "item") out[l.key!].push(...l.values!);
   }
   const one = (k: string) => (out[k] && out[k].length > 0 ? out[k].join(", ") : undefined);
   const meta: FrontMatter = {};
@@ -1415,7 +1458,8 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
   };
 
   /** A block; `cols` is the width it has in the terminal style. */
-  const block = (b: Block, tight: boolean, cols: number): string => {
+  // `after`: the block before it, at the top level.
+  const block = (b: Block, tight: boolean, cols: number, after?: Block): string => {
     switch (b.t) {
       case "heading": {
         const id = slug(plainText(b.c), used);
@@ -1424,7 +1468,11 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
       case "para": {
         // An image on its own: a figure.
         if (b.c.length === 1 && b.c[0].t === "img") return `<p class="figure">${inl(b.c)}</p>`;
-        return tight ? inl(b.c) : `<p${dirOf(b.c)}>${inl(b.c)}</p>`;
+        // Opening a section, too short for its drop capital (a byline under
+        // the title): the styles that set one leave it out (`p.short`).
+        const short = !tight && after?.t === "heading" && after.level === 1 && plainText(b.c).trim().length < UNCAPPED_CHARS
+          ? ` class="short"` : "";
+        return tight ? inl(b.c) : `<p${short}${dirOf(b.c)}>${inl(b.c)}</p>`;
       }
       case "code": {
         const d = b.lang !== "" ? opts.drawings.get(drawKey(b.lang, b.source, false)) : undefined;
@@ -1498,7 +1546,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
       (meta.date ? `<p class="date">${escapeHtml(meta.date)}</p>\n` : "") +
       (term ? `<div class="rule">${"─".repeat(Math.max(1, columns - 2))}</div>\n` : "") + "</header>\n"
     : "";
-  const body = titleBlock + blocks.map((b) => block(b, false, columns)).join("\n");
+  const body = titleBlock + blocks.map((b, k) => block(b, false, columns, blocks[k - 1])).join("\n");
   const lang = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/.test(opts.lang ?? "") ? opts.lang!.replace(/_/g, "-") : "";
   return `<!DOCTYPE html>
 <html${lang ? ` lang="${lang}"` : ""}${pageDir === "rtl" ? ` dir="rtl"` : ""}>
