@@ -1200,6 +1200,10 @@ function boardMove(key: string, to: string, index: number): void {
     save();
   }
   refresh();
+  // Answer the move even when it changed nothing (a card this board keeps
+  // in its state's place, a backend that refused): until the board comes
+  // back, the host draws the card where it was asked to go.
+  lastFrame = "";
   reveal(cardByKey(card.key) ?? card);
 }
 

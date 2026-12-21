@@ -1859,13 +1859,24 @@ fn board_node(
     let col_w = (width.saturating_sub(BOARD_GUTTER * (n - 1)) / n).max(6);
     // One column of each is the scrollbar's, outside the cards.
     let card_w = col_w.saturating_sub(1).max(4) as u32;
-    let selected =
-        crate::widgets::kinds::board::resolve(spec, &board_key, cx.states).map(|a| a.key);
     // While a card is dragged the cards slide under a still pointer, so
     // what it was last over is not what it is over: no hover then.
     let dragging = columns
         .iter()
         .any(|c| c.cards.iter().any(|x| x.gap.is_some()));
+    // A card lifted or sliding is out of the columns drawn: while it is, the
+    // selection is nowhere, not the first card a lookup falls back to — that
+    // would scroll the first column to its top for the length of the slide.
+    let stored = match cx.states.get(&board_key) {
+        Some(crate::widgets::WidgetInstanceState::Board { selected, .. }) => selected.as_deref(),
+        _ => None,
+    };
+    let held_out = dragging
+        && stored.is_some_and(|k| crate::widgets::kinds::board::locate(columns, k).is_none());
+    let selected = match held_out {
+        true => None,
+        false => crate::widgets::kinds::board::resolve(spec, &board_key, cx.states).map(|a| a.key),
+    };
     let event = |payload: serde_json::Value, drag: bool| crate::widgets::WidgetEvent {
         row_target: true,
         context_click: true,

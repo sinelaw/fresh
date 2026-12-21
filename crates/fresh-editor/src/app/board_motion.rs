@@ -130,6 +130,19 @@ pub(crate) struct BoardMotion {
     keyed: Option<Place>,
 }
 
+/// Where the card `key` is on `cols`, counted as a move counts it: among
+/// its column's cards, it taken out.
+fn place_in(cols: &[BoardColumn], key: &str) -> Option<Place> {
+    let at = crate::widgets::kinds::board::locate(cols, key)?;
+    Some(Place {
+        column: cols[at.column].key.clone(),
+        index: cols[at.column].cards[..at.index]
+            .iter()
+            .filter(|c| c.gap.is_none())
+            .count(),
+    })
+}
+
 /// The end of column `column`, given the card being dragged: after its last
 /// card but that one.
 fn end_of(cols: &[BoardColumn], dragged: &str, column: &str) -> Option<Place> {
@@ -239,7 +252,8 @@ impl BoardMotion {
 
     /// A keyboard move of `key` on `cols` to `to` (`spec`: the panel's spec
     /// as it is now): the gap it leaves closes as an outline of it opens at
-    /// `to`. `None` when the card is not on the board or does not move.
+    /// `to`. `None` when the card is not on the board, would not move, or
+    /// `to` is not one of its columns.
     fn keyed(
         panel_key: PanelKey,
         widget_key: String,
@@ -251,13 +265,7 @@ impl BoardMotion {
     ) -> Option<Self> {
         let at = crate::widgets::kinds::board::locate(cols, key)?;
         let card = cols[at.column].cards[at.index].clone();
-        let source = Place {
-            column: cols[at.column].key.clone(),
-            index: cols[at.column].cards[..at.index]
-                .iter()
-                .filter(|c| c.gap.is_none())
-                .count(),
-        };
+        let source = place_in(cols, key)?;
         if source == to || !cols.iter().any(|c| c.key == to.column) {
             return None;
         }
@@ -297,9 +305,63 @@ impl BoardMotion {
         })
     }
 
+    /// Whether `s` is a keyboard move's outline (opening, or open).
+    fn is_outline(&self, s: &Slide) -> bool {
+        self.keyed.as_ref() == Some(&s.at) && s.to > 0.0
+    }
+
     /// Whether `s` is a keyboard move's outline, and still opening.
     fn opening_outline(&self, s: &Slide, now: Instant, animations: bool) -> bool {
-        self.keyed.as_ref() == Some(&s.at) && s.to > 0.0 && !s.done(now, animations)
+        self.is_outline(s) && !s.done(now, animations)
+    }
+
+    /// Carry what `prev` — an earlier keyboard move of the same card — still
+    /// has sliding into this one, so a key held down moves the cards on from
+    /// where they have got to rather than starting over: a place both have
+    /// opens or closes from its height now, and one only `prev` has closes.
+    fn continue_from(&mut self, prev: &BoardMotion, now: Instant) {
+        for s in self.slides.iter_mut() {
+            if let Some(p) = prev.slides.iter().find(|p| p.at == s.at) {
+                s.from = p.rows(now, true);
+            }
+        }
+        for p in &prev.slides {
+            if self.slides.iter().any(|s| s.at == p.at) {
+                continue;
+            }
+            let mut p = p.clone();
+            p.toward(0.0, now, true);
+            if p.from > 0.0 {
+                self.slides.push(p);
+            }
+        }
+    }
+
+    /// The plugin answered a keyboard move by putting the card at `at`
+    /// (`None`: it is not on the board). Where it was going, nothing to do;
+    /// back where it was (the move refused) or gone, the motion is over and
+    /// the card is drawn where the plugin has it; anywhere else, the outline
+    /// goes on opening there instead.
+    fn answered_at(&mut self, at: Option<Place>) {
+        let Some(to) = self.keyed.clone() else {
+            return;
+        };
+        match at {
+            Some(at) if at == to => {}
+            Some(at) if at != self.source => {
+                for s in self.slides.iter_mut().filter(|s| s.at == to && s.to > 0.0) {
+                    s.at = at.clone();
+                }
+                if let Some(d) = self.dropped.as_mut() {
+                    d.at = at.clone();
+                }
+                self.keyed = Some(at);
+            }
+            _ => {
+                self.slides.clear();
+                self.dropped = None;
+            }
+        }
     }
 }
 
@@ -354,8 +416,9 @@ pub(crate) trait BoardMotions: crate::app::panel_drag::DragHost {
     /// The board `widget_key` of `panel_key` raised `move` from a key
     /// (`Shift`+arrow; `payload`: `{ key, to, index }`): the card slides
     /// there as a dropped one does, an outline of it opening at its new
-    /// place while the gap it left closes. Nothing when motions are off, a
-    /// card is held, or the widget is not a board.
+    /// place while the gap it left closes. No motion when motions are off,
+    /// a card is held with the pointer (the plugin still hears the move),
+    /// or the widget is not a board.
     fn board_key_move(
         &mut self,
         panel_key: &PanelKey,
@@ -383,7 +446,7 @@ pub(crate) trait BoardMotions: crate::app::panel_drag::DragHost {
             index: index as usize,
         };
         let now = self.drag_now();
-        let motion = BoardMotion::keyed(
+        let Some(mut motion) = BoardMotion::keyed(
             panel_key.clone(),
             widget_key.to_string(),
             cols,
@@ -391,11 +454,26 @@ pub(crate) trait BoardMotions: crate::app::panel_drag::DragHost {
             to,
             panel.spec.clone(),
             now,
-        );
-        if let Some(m) = motion {
-            *self.board_motion_mut() = Some(m);
-            self.mark_description_stale();
+        ) else {
+            return;
+        };
+        let prev = self.board_motion_mut().take().filter(|p| {
+            p.keyed.is_some()
+                && p.panel_key == *panel_key
+                && p.widget_key == widget_key
+                && p.card.key == key
+        });
+        if let Some(prev) = prev {
+            // The same move again, before the plugin moved the card (a key
+            // repeat ahead of its answer): the one under way stands.
+            if prev.keyed == motion.keyed && prev.source == motion.source {
+                *self.board_motion_mut() = Some(prev);
+                return;
+            }
+            motion.continue_from(&prev, now);
         }
+        *self.board_motion_mut() = Some(motion);
+        self.mark_description_stale();
     }
 
     /// Whether `event` is on the board a card is held on (picked up, not yet
@@ -554,16 +632,31 @@ pub(crate) trait BoardMotions: crate::app::panel_drag::DragHost {
             .is_some_and(|d| d.answered(self.widget_registry().get(&m.panel_key).map(|p| &p.spec)))
     }
 
-    /// Forget a motion that has nothing left to show. True while one still
-    /// owes frames.
+    /// Forget a motion that has nothing left to show. True when the board
+    /// is to be drawn again: while something slides, and on the step that
+    /// ends it.
     fn step_board_motion(&mut self) -> bool {
         let now = self.drag_now();
         let animations = self.animations();
         let answered = self.board_motion().is_some_and(|m| self.board_answered(m));
+        // Where the plugin has a keyboard-moved card, once it has answered.
+        let answer = self
+            .board_motion()
+            .filter(|m| answered && m.keyed.is_some() && m.dropped.is_some())
+            .map(|m| {
+                self.widget_registry()
+                    .get(&m.panel_key)
+                    .and_then(|p| columns_of(&p.spec, &m.widget_key))
+                    .and_then(|cols| place_in(cols, &m.card.key))
+            });
         let Some(m) = self.board_motion_mut().as_mut() else {
             return false;
         };
         let mut stale = false;
+        if let Some(at) = answer {
+            m.answered_at(at);
+            stale = true;
+        }
         if let Some(d) = &m.dropped {
             if answered || now.saturating_duration_since(d.since) >= SETTLE {
                 m.dropped = None;
@@ -583,10 +676,13 @@ pub(crate) trait BoardMotions: crate::app::panel_drag::DragHost {
         if over {
             *self.board_motion_mut() = None;
         }
-        if over || stale || sliding {
+        let repaint = over || stale || sliding;
+        if repaint {
             self.mark_description_stale();
         }
-        sliding && !over
+        // The step a slide ends on changes the picture too (a keyboard move's
+        // outline becomes the card; a gap that closed goes), so it is drawn.
+        repaint
     }
 
     /// When the board's motion next moves, for the loop to wake.
@@ -693,8 +789,7 @@ fn splice_board(
     for s in &m.slides {
         let rows = s.rows(now, animations).round().max(0.0) as u32;
         // A keyboard move's outline, once open, is where the card is drawn.
-        let opened =
-            m.keyed.as_ref() == Some(&s.at) && s.to > 0.0 && !m.opening_outline(s, now, animations);
+        let opened = m.is_outline(s) && !m.opening_outline(s, now, animations);
         if rows == 0 || opened {
             continue;
         }
@@ -788,8 +883,33 @@ mod tests {
         }
     }
 
+    /// The test board with its columns as given.
+    fn board(todo: &[&str], done: &[&str]) -> WidgetSpec {
+        let col = |k: &str, cards: &[&str]| BoardColumn {
+            key: k.into(),
+            heading: TextPropertyEntry::text(k),
+            accent: None,
+            empty_text: None,
+            cards: cards.iter().map(|c| card(c)).collect(),
+        };
+        WidgetSpec::Board {
+            columns: vec![col("todo", todo), col("done", done)],
+            selected: None,
+            key: Some("board".into()),
+        }
+    }
+
     fn drawn(m: &BoardMotion, now: Instant, answered: bool) -> Vec<Vec<String>> {
-        let mut spec = spec();
+        drawn_on(spec(), m, now, answered)
+    }
+
+    /// `m` laid into `spec`: the board as the plugin has it then.
+    fn drawn_on(
+        mut spec: WidgetSpec,
+        m: &BoardMotion,
+        now: Instant,
+        answered: bool,
+    ) -> Vec<Vec<String>> {
         splice_board(&mut spec, m, now, true, answered);
         let WidgetSpec::Board { columns, .. } = spec else {
             unreachable!()
@@ -912,7 +1032,11 @@ mod tests {
     }
 
     fn keyed_to(to: Place, t0: Instant) -> BoardMotion {
-        let spec = Rc::new(spec());
+        keyed_on(spec(), to, t0)
+    }
+
+    fn keyed_on(spec: WidgetSpec, to: Place, t0: Instant) -> BoardMotion {
+        let spec = Rc::new(spec);
         let cols = columns_of(&spec, "board").unwrap().to_vec();
         BoardMotion::keyed(
             PanelKey::new("test", 1),
@@ -970,10 +1094,113 @@ mod tests {
             "the outline opens above a: {mid:?}"
         );
         assert_eq!(
-            drawn(&m, t0 + SLIDE, true)[0],
-            vec!["a", "b", "c"],
-            "answered: the plugin's place"
+            drawn_on(board(&["b", "a", "c"], &["d", "e"]), &m, t0 + SLIDE, true)[0],
+            vec!["b", "a", "c"],
+            "answered: where the plugin put it"
         );
+    }
+
+    fn place(column: &str, index: usize) -> Place {
+        Place {
+            column: column.into(),
+            index,
+        }
+    }
+
+    #[test]
+    fn a_keyboard_move_the_plugin_has_answered_slides_on_to_its_end() {
+        let t0 = Instant::now();
+        let mut m = keyed_to(place("done", 1), t0);
+        m.answered_at(Some(place("done", 1)));
+        let moved = || board(&["a", "c"], &["d", "b", "e"]);
+        assert_eq!(
+            drawn_on(moved(), &m, t0 + SLIDE / 2, true),
+            vec![vec!["a", "[1]", "c"], vec!["d", "[3*]", "e"]],
+            "the plugin has it there already; the outline still opening"
+        );
+        assert_eq!(
+            drawn_on(moved(), &m, t0 + SLIDE, true),
+            vec![vec!["a", "c"], vec!["d", "b", "e"]]
+        );
+    }
+
+    #[test]
+    fn a_keyboard_move_the_plugin_refused_is_over_at_once() {
+        let t0 = Instant::now();
+        let mut m = keyed_to(place("done", 1), t0);
+        m.answered_at(Some(place("todo", 1)));
+        assert!(m.slides.is_empty() && m.dropped.is_none());
+        assert_eq!(
+            drawn(&m, t0, true),
+            vec![vec!["a", "b", "c"], vec!["d", "e"]],
+            "back where it was, nothing sliding"
+        );
+    }
+
+    #[test]
+    fn a_keyboard_move_the_plugin_put_elsewhere_opens_its_outline_there() {
+        let t0 = Instant::now();
+        let mut m = keyed_to(place("done", 0), t0);
+        m.answered_at(Some(place("done", 2)));
+        let there = || board(&["a", "c"], &["d", "e", "b"]);
+        assert_eq!(
+            drawn_on(there(), &m, t0 + SLIDE / 2, true)[1],
+            vec!["d", "e", "[3*]"],
+            "the outline goes on opening where the plugin put it"
+        );
+        assert_eq!(
+            drawn_on(there(), &m, t0 + SLIDE, true)[1],
+            vec!["d", "e", "b"]
+        );
+    }
+
+    #[test]
+    fn a_second_keyboard_move_goes_on_from_where_the_first_has_got_to() {
+        let t0 = Instant::now();
+        // b down its column (1 → 2), then, half way, on into `done`.
+        let first = keyed_to(place("todo", 2), t0);
+        let t1 = t0 + SLIDE / 2;
+        let mut second = keyed_on(board(&["a", "c", "b"], &["d", "e"]), place("done", 0), t1);
+        assert_eq!(second.source, place("todo", 2));
+        second.continue_from(&first, t1);
+        let from = |at: Place| {
+            second
+                .slides
+                .iter()
+                .find(|s| s.at == at)
+                .map(|s| (s.from, s.to))
+        };
+        let (rows, to) = from(place("todo", 2)).unwrap();
+        assert!(
+            (rows - 3.0).abs() < 1e-3 && to == 0.0,
+            "the first outline, 3 rows open, closes: {rows}"
+        );
+        let (rows, to) = from(place("todo", 1)).unwrap();
+        assert!(
+            (rows - 1.0).abs() < 1e-3 && to == 0.0,
+            "the first gap goes on closing: {rows}"
+        );
+        assert_eq!(
+            from(place("done", 0)),
+            Some((0.0, 4.0)),
+            "the new outline opens from nothing"
+        );
+    }
+
+    #[test]
+    fn a_keyboard_move_to_a_column_not_on_the_board_is_no_motion() {
+        let spec = Rc::new(spec());
+        let cols = columns_of(&spec, "board").unwrap().to_vec();
+        assert!(BoardMotion::keyed(
+            PanelKey::new("test", 1),
+            "board".into(),
+            &cols,
+            "b",
+            place("gone", 0),
+            spec,
+            Instant::now()
+        )
+        .is_none());
     }
 
     #[test]
