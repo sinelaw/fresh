@@ -715,8 +715,9 @@ impl Editor {
                 range,
                 options,
                 compose_only,
+                epoch,
             } => {
-                self.handle_add_overlay(buffer_id, namespace, range, options, compose_only);
+                self.handle_add_overlay(buffer_id, namespace, range, options, compose_only, epoch);
             }
             PluginCommand::RemoveOverlay { buffer_id, handle } => {
                 self.handle_remove_overlay(buffer_id, handle);
@@ -737,16 +738,20 @@ impl Editor {
                 buffer_id,
                 start,
                 end,
+                epoch,
             } => {
-                self.handle_clear_overlays_in_range(buffer_id, start, end);
+                self.handle_clear_overlays_in_range(buffer_id, start, end, epoch);
             }
             PluginCommand::ClearOverlaysInRangeForNamespace {
                 buffer_id,
                 namespace,
                 start,
                 end,
+                epoch,
             } => {
-                self.handle_clear_overlays_in_range_for_namespace(buffer_id, namespace, start, end);
+                self.handle_clear_overlays_in_range_for_namespace(
+                    buffer_id, namespace, start, end, epoch,
+                );
             }
 
             // ==================== Virtual Text Commands ====================

@@ -4635,6 +4635,14 @@ pub enum PluginCommand {
         /// rendering (markdown compose's frames, rendered blocks).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         compose_only: bool,
+        /// Buffer version `range` was computed against (from the
+        /// `lines_changed` epoch, auto-stamped). When set, the editor remaps
+        /// the range forward to the current buffer state before anchoring, as
+        /// it does a conceal's: otherwise a hook handler that runs after more
+        /// edits have landed styles the wrong bytes (markdown compose's bold
+        /// and italic a few characters off). `None` anchors verbatim.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
     },
 
     /// Remove an overlay by its opaque handle
@@ -5147,6 +5155,10 @@ pub enum PluginCommand {
         buffer_id: BufferId,
         start: usize,
         end: usize,
+        /// Hook epoch the range was computed against (auto-stamped); the
+        /// editor remaps it forward. See [`Self::AddOverlay::epoch`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
     },
 
     /// Remove overlays in a namespace that overlap with a byte range.
@@ -5158,6 +5170,10 @@ pub enum PluginCommand {
         namespace: OverlayNamespace,
         start: usize,
         end: usize,
+        /// Hook epoch the range was computed against (auto-stamped); the
+        /// editor remaps it forward. See [`Self::AddOverlay::epoch`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
     },
 
     /// Add virtual text (inline text that doesn't exist in the buffer)
@@ -9543,6 +9559,7 @@ impl PluginApi {
             range,
             options,
             compose_only: false,
+            epoch: None,
         })
     }
 
@@ -9574,6 +9591,7 @@ impl PluginApi {
             buffer_id,
             start,
             end,
+            epoch: None,
         })
     }
 
@@ -9592,6 +9610,7 @@ impl PluginApi {
             namespace: OverlayNamespace::from_string(namespace),
             start,
             end,
+            epoch: None,
         })
     }
 
@@ -10213,6 +10232,7 @@ mod tests {
                 range,
                 options,
                 compose_only,
+                ..
             } => {
                 assert!(!compose_only);
                 assert_eq!(buffer_id.0, 1);
@@ -10853,7 +10873,7 @@ mod tests {
         // clear_overlays_in_range
         assert_dispatches!(
             |a: &PluginApi| a.clear_overlays_in_range(BufferId(4), 10, 20),
-            PluginCommand::ClearOverlaysInRange { buffer_id, start, end }
+            PluginCommand::ClearOverlaysInRange { buffer_id, start, end, .. }
                 if buffer_id == BufferId(4) && start == 10 && end == 20
         );
 
@@ -10865,7 +10885,7 @@ mod tests {
                 10,
                 20
             ),
-            PluginCommand::ClearOverlaysInRangeForNamespace { buffer_id, namespace, start, end }
+            PluginCommand::ClearOverlaysInRangeForNamespace { buffer_id, namespace, start, end, .. }
                 if buffer_id == BufferId(5)
                     && namespace.as_str() == "md-emphasis"
                     && start == 10

@@ -4887,6 +4887,7 @@ impl JsEditorApi {
             range: (start as usize)..(end as usize),
             options,
             compose_only,
+            epoch: self.hook_epoch_for(buffer_id),
         });
 
         Ok(true)
@@ -4986,6 +4987,7 @@ impl JsEditorApi {
                 buffer_id: BufferId(buffer_id as usize),
                 start: start as usize,
                 end: end as usize,
+                epoch: self.hook_epoch_for(buffer_id),
             })
             .is_ok()
     }
@@ -5004,6 +5006,7 @@ impl JsEditorApi {
                 namespace: OverlayNamespace::from_string(namespace),
                 start: start as usize,
                 end: end as usize,
+                epoch: self.hook_epoch_for(buffer_id),
             })
             .is_ok()
     }
@@ -14421,6 +14424,63 @@ mod tests {
     }
 
     // ==================== Overlay Tests ====================
+
+    /// Overlay commands a `lines_changed` handler sends for the hook's buffer
+    /// carry the hook's epoch, as its conceals do, so the editor can remap
+    /// their byte ranges past edits that landed while the handler ran. One
+    /// for another buffer carries none: versions are per-buffer.
+    #[tokio::test]
+    async fn test_overlay_commands_carry_the_hook_epoch() {
+        let (mut backend, rx) = create_test_backend();
+        backend
+            .execute_js(
+                r#"
+            const editor = getEditor();
+            globalThis.onLines = function(data) {
+                editor.clearOverlaysInRangeForNamespace(data.buffer_id, "md-emphasis", 0, 10);
+                editor.clearOverlaysInRange(data.buffer_id, 0, 10);
+                editor.addOverlay(data.buffer_id, "md-emphasis", 6, 10, { bold: true });
+                editor.addOverlay(data.buffer_id + 1, "md-emphasis", 6, 10, { bold: true });
+            };
+            editor.on("lines_changed", "onLines");
+        "#,
+                "epoch.js",
+            )
+            .unwrap();
+        while rx.try_recv().is_ok() {}
+
+        backend
+            .emit_to(
+                "lines_changed",
+                &serde_json::json!({ "buffer_id": 7, "epoch": 42 }),
+                None,
+            )
+            .await
+            .unwrap();
+        let commands = match rx.try_recv().unwrap() {
+            PluginCommand::Batch { commands } => commands,
+            cmd => vec![cmd],
+        };
+        let epochs: Vec<(usize, Option<u64>)> = commands
+            .iter()
+            .map(|cmd| match cmd {
+                PluginCommand::ClearOverlaysInRangeForNamespace {
+                    buffer_id, epoch, ..
+                }
+                | PluginCommand::ClearOverlaysInRange {
+                    buffer_id, epoch, ..
+                }
+                | PluginCommand::AddOverlay {
+                    buffer_id, epoch, ..
+                } => (buffer_id.0, *epoch),
+                cmd => panic!("Unexpected {:?}", cmd),
+            })
+            .collect();
+        assert_eq!(
+            epochs,
+            [(7, Some(42)), (7, Some(42)), (7, Some(42)), (8, None)]
+        );
+    }
 
     #[test]
     fn test_api_add_overlay() {

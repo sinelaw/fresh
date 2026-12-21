@@ -85,6 +85,7 @@ impl Editor {
         range: std::ops::Range<usize>,
         options: OverlayOptions,
         compose_only: bool,
+        epoch: Option<u64>,
     ) {
         if let Some(state) = self
             .windows
@@ -92,6 +93,14 @@ impl Editor {
             .expect("active window present")
             .buffer_state_mut(buffer_id)
         {
+            // Repair a stale range, as a conceal's is: the plugin computed it
+            // against the hook epoch, and more edits may have landed since.
+            // Skip it if the epoch is too old to map (the line's next
+            // `lines_changed` redoes it).
+            let Some((start, end)) = state.map_plugin_range(range.start, range.end, epoch) else {
+                return;
+            };
+            let range = start..end;
             let face = OverlayFace::from_options(options.clone());
             // Added directly rather than through an `AddOverlay` event, which
             // has no `compose_only`: that event's only effect is this add.
@@ -269,6 +278,7 @@ impl Editor {
         buffer_id: BufferId,
         start: usize,
         end: usize,
+        epoch: Option<u64>,
     ) {
         if let Some(state) = self
             .windows
@@ -276,6 +286,9 @@ impl Editor {
             .expect("active window present")
             .buffer_state_mut(buffer_id)
         {
+            let Some((start, end)) = state.map_plugin_range(start, end, epoch) else {
+                return;
+            };
             state
                 .overlays
                 .remove_in_range(&(start..end), &mut state.marker_list);
@@ -290,6 +303,7 @@ impl Editor {
         namespace: OverlayNamespace,
         start: usize,
         end: usize,
+        epoch: Option<u64>,
     ) {
         if let Some(state) = self
             .windows
@@ -297,6 +311,9 @@ impl Editor {
             .expect("active window present")
             .buffer_state_mut(buffer_id)
         {
+            let Some((start, end)) = state.map_plugin_range(start, end, epoch) else {
+                return;
+            };
             state.overlays.remove_in_range_for_namespace(
                 &(start..end),
                 &namespace,
