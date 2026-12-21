@@ -19,7 +19,7 @@ export type Doc = InlineContext & {
 };
 
 /** The direction a paragraph of `text` reads in: the way most of its
- * letters read (as an HTML page has it), or the page's without letters. */
+ * words read (as an HTML page has it), or the page's without letters. */
 export function paraDir(text: string, doc: Doc): "ltr" | "rtl" {
   return textDirection(text) ?? doc.dir;
 }

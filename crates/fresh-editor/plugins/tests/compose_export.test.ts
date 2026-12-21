@@ -205,6 +205,9 @@ eq(textDirection("Fresh הוא עורך טקסט"), "rtl", "a Hebrew sentence th
 eq(textDirection("hello, שלום"), "ltr", "mostly English reads left to right");
 eq(textDirection("123 — !"), null, "no letters, no direction");
 eq(textDirection("abcd שלום"), null, "as many each way: the page's");
+eq(textDirection("שלום רב לצוות של Northwind Readers,"), "rtl",
+  "a Hebrew greeting to an English name: most of its words read right to left, though most of its letters are English");
+eq(textDirection("The word שלום is how you greet a friend"), "ltr", "an English sentence with a Hebrew word in it");
 eq(readingOrder("# כותרת\n\nזו פסקה בעברית עם `some_code()` ו-[קישור](https://example.com/long/english/path).\n", {}, "en"),
   { dir: "rtl", joined: false, lang: "he" }, "a Hebrew document: right to left, in Hebrew");
 eq(readingOrder("# مرحبا\n\nهذه فقرة بالعربية.\n\n```rust\nfn main() { println!(\"a long english line of code\"); }\n```\n", {}, "en"),
@@ -229,6 +232,8 @@ eq(mirrorCss("@page { @bottom-right { content: counter(page); } } a { border-rad
   has(page, `<html lang="he" dir="rtl">`, "a right-to-left page");
   has(page, `<p>פסקה בעברית.</p>`, "a block that reads the page's way has no dir of its own");
   has(page, `<p dir="ltr">An English paragraph.</p>`, "an English paragraph on a Hebrew page reads left to right");
+  has(renderHtml(parseMarkdown("שלום רב לצוות של Northwind Readers,"), { ...opts, style: "book" }),
+    `<p>שלום רב לצוות של Northwind Readers,</p>`, "a Hebrew greeting to an English name reads the page's way");
   has(page, `<li><bdi dir="ltr">an item</bdi></li>`, "an English item too, beside its bullet on the right");
   has(renderHtml(parseMarkdown("- פריט\n\n- an item."), { ...opts, style: "book" }), `<li><p><bdi dir="ltr">an item.</bdi></p></li>`,
     "a loose list's English item too");

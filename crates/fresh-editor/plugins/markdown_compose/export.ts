@@ -1120,13 +1120,27 @@ function letterCounts(s: string): { hebrew: number; joined: number; ltr: number 
   return { hebrew, joined, ltr: (s.match(LETTER) ?? []).length - hebrew - joined };
 }
 
-/** The way most of `s`'s letters read, or null when it has none, or as
- * many each way (the page's way, then). */
+/** The way most of `s`'s words read, or, with as many each way, most of
+ * its letters; null when it has none, or those are even too (the page's
+ * way, then). Words, not letters, because Hebrew and Arabic are written
+ * without most vowels: "שלום רב לצוות של Northwind Readers," has more Latin
+ * letters than Hebrew, but it is a Hebrew sentence that ends in a name. */
 export function textDirection(s: string): TextDirection | null {
+  let rtlWords = 0;
+  let ltrWords = 0;
+  for (const word of s.match(WORD) ?? []) {
+    if (RTL_LETTER.test(word)) rtlWords++;
+    else ltrWords++;
+  }
+  if (rtlWords !== ltrWords) return rtlWords > ltrWords ? "rtl" : "ltr";
   const n = letterCounts(s);
   const rtl = n.hebrew + n.joined;
   return rtl === n.ltr ? null : rtl > n.ltr ? "rtl" : "ltr";
 }
+/** A word: a run of letters (and the marks on them), read the way its
+ * first letter is. */
+const WORD = /\p{L}[\p{L}\p{M}]*/gu;
+const RTL_LETTER = new RegExp(`^(?:${HEBREW.source}|${JOINED.source})`, "u");
 
 /** `text` without its fenced code blocks: from a fence to the fence that
  * closes it (as long, or longer, of the same character), or to the end. */

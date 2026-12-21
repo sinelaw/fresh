@@ -221,6 +221,11 @@ const run = async () => {
     const rows = linesOf(req.pages[0]).filter((r) => r !== "");
     ok(rows.includes("םולש means hello in Hebrew"), "a mostly English paragraph reads left to right");
     ok(rows.includes("רדהנ טסקט ךרוע אוה Fresh"), "a mostly Hebrew one right to left");
+    // Hebrew is written without most of its vowels, so a greeting to an
+    // English name can have more English letters than Hebrew ones: its
+    // words still read right to left.
+    const greeting = await typesetDocument(parseMarkdown("שלום רב לצוות של Northwind Readers,"), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    ok(linesOf(greeting.pages[0]).includes(", Northwind Readers לש תווצל בר םולש"), "a greeting to an English name reads right to left");
   }
 
   // A right-to-left word too long for a line: cut from its first letter.
