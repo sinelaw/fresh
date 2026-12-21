@@ -11,6 +11,7 @@
 //!
 //! These drive that lag deterministically: the "plugin" computes a range,
 //! another edit lands, and only then does its command arrive.
+#![cfg(feature = "plugins")]  // the plugin command dispatcher is behind `plugins`
 
 use crate::common::harness::EditorTestHarness;
 use fresh::model::event::Event;
