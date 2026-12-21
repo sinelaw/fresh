@@ -1,6 +1,6 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
-  displayWidth, drawKey, drawRequests, formulaLanguages, frontMatter, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
+  displayWidth, drawKey, drawRequests, formulaLanguages, frontMatter, leftAsWritten, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
   ansiListing, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, terminalExportName, textDirection, type Drawing,
 } from "../markdown_compose/export.ts";
 
@@ -75,6 +75,11 @@ eq(reqs.map((r) => [r.lang, r.source, r.inline]), [
   ["lilypond", "{ c' d' e' }", false],
   ["mermaid", "graph TD", false],
 ], "drawings asked for, in order, each language a program draws");
+eq(leftAsWritten(reqs, () => false), 2,
+  "with nothing drawn, the diagrams are shown as written; the formulas are set as text");
+eq(leftAsWritten(reqs, (key) => key === reqs[2].key), 1, "a drawn diagram is not");
+eq(leftAsWritten(drawRequests(parseMarkdown("$$\\begin{aligned} a \\end{aligned}$$"), () => true), () => false), 1,
+  "a formula that can't be set as text is");
 eq(imageSources(blocks), ["cat.png"], "images");
 // A document's formulas are drawn by a program as its fences are: its
 // install help and trust notice must know of them.
@@ -99,7 +104,10 @@ has(page, `<pre class="drawing" data-lang="mermaid">┌─┐\n└─┘</pre>`,
 has(page, `<code class="language-rust">fn x() {}</code>`, "code no program draws stays code");
 has(page, `<p class="figure"><img src="data:image/png;base64,DD" alt="cat"></p>`, "an image put in the page");
 has(body("```tikz\n\\draw (0,0);\n```"), `<code class="language-tikz">\\draw (0,0);</code>`, "a block not drawn stays code");
-has(body("$$x$$"), `<pre class="math"><code>x</code></pre>`, "a formula not drawn, as written");
+has(body("$$x^2$$"), `<div class="math display"><i>x</i><sup>2</sup></div>`, "a formula no program draws is set as text");
+has(body("Energy: $E = mc^2$."), `<span class="math"><i>E</i> = <i>mc</i><sup>2</sup></span>`, "an inline one too");
+has(body("$$\\begin{aligned} a \\end{aligned}$$"), `<pre class="math"><code>\\begin{aligned} a \\end{aligned}</code></pre>`,
+  "one that can't be read as text, as written");
 
 // The terminal style: the compose view's page.
 function termPage(md: string, columns = 40): string {

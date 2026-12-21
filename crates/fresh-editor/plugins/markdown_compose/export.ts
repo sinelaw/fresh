@@ -15,6 +15,7 @@
  * reading and the page's writing, and is tested on its own.
  */
 
+import { formulaHtml, formulaPieces, formulaUnicode } from "./math_text.ts";
 import { BASE_CSS, designFor } from "./page_designs.ts";
 
 /** What a program drew of a block: a picture (`src` a `data:` URL, its size
@@ -898,6 +899,12 @@ export function drawRequests(blocks: Block[], drawn: (lang: string) => boolean):
   return [...out.values()];
 }
 
+/** How many of the blocks `requests` asked to be drawn are shown as
+ * written: not drawn, and not a formula set as text (`formulaPieces`). */
+export function leftAsWritten(requests: DrawRequest[], drawn: (key: string) => boolean): number {
+  return requests.filter((r) => !drawn(r.key) && !(r.lang === "math" && formulaPieces(r.source) !== null)).length;
+}
+
 /** `["math"]` when a Markdown document has a formula (`$…$` or `$$…$$`),
  * which a program draws as it does a fenced block: the languages its
  * fences name leave formulas out, so the install help and the trust
@@ -1380,6 +1387,9 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
         if (d?.kind === "text" && !d.text.includes("\n")) return `<span class="math">${escapeHtml(d.text)}</span>`;
         // A drawing of several rows can't sit in a line of text.
         if (d?.kind === "text" && n.display) return `<pre class="drawing math">${escapeHtml(d.text)}</pre>`;
+        // No program drew it: as text, unless it can't be read.
+        const f = term ? formulaUnicode(n.v) : formulaHtml(n.v, escapeHtml);
+        if (f !== null) return `<span class="math${n.display ? " display" : ""}">${term ? escapeHtml(f) : f}</span>`;
         return `<code class="math">${escapeHtml(n.v)}</code>`;
       }
     }
@@ -1435,6 +1445,8 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
           if (term) return `<pre class="frame">${framedRows(d.text.split("\n"), cols - 4, d.title ?? "math")}</pre>`;
           return `<pre class="drawing math">${escapeHtml(d.text)}</pre>`;
         }
+        const f = term ? formulaUnicode(b.source) : formulaHtml(b.source, escapeHtml);
+        if (f !== null) return `<div class="math display">${term ? escapeHtml(f) : f}</div>`;
         if (term) return `<pre class="frame">${framedRows(b.source.split("\n"), cols - 4)}</pre>`;
         return `<pre class="math"><code>${escapeHtml(b.source)}</code></pre>`;
       }

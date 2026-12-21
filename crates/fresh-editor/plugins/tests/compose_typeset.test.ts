@@ -242,6 +242,21 @@ const run = async () => {
     ok(big("a") && linesOf(req.pages[0]).some((r) => r.startsWith("lpha beta")), "a section's long first paragraph opens with one");
   }
 
+  // A formula no program drew is set as text: its variables in italic,
+  // its scripts smaller and raised or lowered; a display formula centred.
+  {
+    const req = await typesetDocument(parseMarkdown("Energy is $mc^2$ here.\n\n$$s_p$$"), opts({ style: "article" }), fakeMeasure);
+    const g = glyphTexts(req.pages[0]);
+    const mc = g.find((x) => x.text === "mc")!;
+    const two = g.find((x) => x.text === "2")!;
+    const s = g.find((x) => x.text === "s")!;
+    const p = g.find((x) => x.text === "p")!;
+    ok(mc !== undefined && two.size < mc.size && two.y < mc.y, "a superscript, smaller and raised");
+    ok(p.size < s.size && p.y > s.y, "a subscript, smaller and lowered");
+    ok(!g.some((x) => x.text.includes("^") || x.text.includes("$")), "no source shown");
+    ok(Math.abs(s.x + 5 - (req.pages[0].width ?? 0) / 2) < 60, "a display formula centred");
+  }
+
   // A right-to-left word too long for a line: cut from its first letter.
   {
     const word = "אבגדהוזחטיכלמנסעפצקרשת".repeat(12);

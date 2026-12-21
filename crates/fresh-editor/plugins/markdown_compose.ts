@@ -18,10 +18,11 @@ import { installRows, type Needed, programSite } from "./markdown_compose/instal
 import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import {
-  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, frontMatter, type Listing,
+  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, leftAsWritten, frontMatter, type Listing,
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
+import { formulaUnicode } from "./markdown_compose/math_text.ts";
 import { fontFamilies, hasTypesetter, installedFamilies, typesetPdf, typesetPreview } from "./markdown_compose/typeset_export.ts";
 import { fontLinks } from "./markdown_compose/font_links.ts";
 import { canDownloadFonts, downloadFont, fontOnFontsource } from "./markdown_compose/font_download.ts";
@@ -544,14 +545,23 @@ function oneLineMathDrawing(
   region: RegionLine | undefined,
   measure: number,
   bufferId: number | null,
-): { blockIndent: number; blockMeasure: number; rows: ToolRow[] } | null | undefined {
+): { blockIndent: number; blockMeasure: number; rows: ToolRow[]; tool: string } | null | undefined {
   if (isCodeRegion(region) || looksLikeFence(lineContent)) return undefined;
   const formula = singleLineDisplayMath(lineContent.trim());
   if (formula === null) return undefined;
   const blockIndent = leadingIndent(lineContent);
   const blockMeasure = Math.max(4, measure - blockIndent);
-  const rows = externalRows("math", formula, codeInnerWidth(blockMeasure), bufferId);
-  return rows === null ? null : { blockIndent, blockMeasure, rows };
+  // `tool`: the program that drew it, for the frame's title; none for text.
+  const drawn = externalRows("math", formula, codeInnerWidth(blockMeasure), bufferId);
+  const rows = drawn ?? textFormulaRows(formula);
+  return rows === null ? null : { blockIndent, blockMeasure, rows, tool: drawn ? toolName("math") : "" };
+}
+
+/** A display formula no tool drew, as one row of text (`formulaUnicode`,
+ * as an inline formula is written); null when it can't be written so. */
+function textFormulaRows(formula: string): ToolRow[] | null {
+  const text = formulaUnicode(formula);
+  return text === null ? null : [{ text, spans: [] }];
 }
 
 /**
@@ -1298,7 +1308,7 @@ function toolName(lang: string): string {
 /** A tool's command could not be run at all (missing, or refused by
  * Workspace Trust): it isn't run again until `retryUnavailableCommands` lets
  * it, the language's next tool draws instead, and when none does the
- * document's notice, and the status bar, say what to install. */
+ * document's notice says what to install. */
 function noteNotRun(lang: string, command: string, reason: string): void {
   const added = !unavailableCommands.has(command);
   unavailableCommands.add(command);
@@ -1308,45 +1318,18 @@ function noteNotRun(lang: string, command: string, reason: string): void {
   // Named as the frame names it: a long path would push what went wrong off
   // the end of the status bar (the debug log has the whole path).
   const name = commandName(command);
-  // A program that isn't there: said once for all of them, after the
-  // blocks drawn together have all tried theirs. A kept-running program
-  // that isn't installed says only that it did not start: whether it is
-  // there is asked of the program itself.
-  if (/os error 2\b|not found|cannot find/i.test(reason)) {
-    notFoundForStatus.add(name);
-    scheduleNotFoundStatus();
-  } else if (programSite(command)) {
+  // A program that isn't there is named by the notice (`redrawNotices`),
+  // with its install help. A kept-running program that isn't installed
+  // says only that it did not start: whether it is there is asked of the
+  // program itself.
+  if (/os error 2\b|not found|cannot find/i.test(reason)) return;
+  if (programSite(command)) {
     void probeCommand(command).then((there) => {
-      if (there === false) {
-        notFoundForStatus.add(name);
-        scheduleNotFoundStatus();
-      } else {
-        editor.setStatus(`${name}: ${reason}`);
-      }
+      if (there !== false) editor.setStatus(`${name}: ${reason}`);
     });
   } else {
     editor.setStatus(`${name}: ${reason}`);
   }
-}
-
-/** Programs found missing since the status bar last said so. */
-const notFoundForStatus = new Set<string>();
-let notFoundStatusTimer = 0;
-
-/** Say on the status bar, once the blocks drawn together have tried their
- * tools, which programs are missing: one message for all of them, which
- * one message per program would overwrite. */
-function scheduleNotFoundStatus(): void {
-  const timer = ++notFoundStatusTimer;
-  void editor.delay(150).then(() => {
-    if (timer !== notFoundStatusTimer) return;
-    // Not for the programs the user asked not to be told about.
-    const hidden = hiddenPrograms();
-    const programs = [...notFoundForStatus].filter((p) => !hidden.has(p)).sort();
-    notFoundForStatus.clear();
-    if (programs.length === 0) return;
-    editor.setStatus(editor.t("status.not_installed", { programs: programs.join(", ") }));
-  });
 }
 
 /** Redraw the composed buffers, and show their notices again where what
@@ -4701,63 +4684,6 @@ function extractTextFromTokens(tokens: ViewTokenWire[]): string {
  * never wraps one, so its output is one row when the formula fits on one. */
 const INLINE_MATH_WIDTH = 1000;
 
-const SUPERSCRIPTS: Record<string, string> = {
-  ..."0123456789".split("").reduce((o, d, i) => ({ ...o, [d]: "⁰¹²³⁴⁵⁶⁷⁸⁹"[i] }), {}),
-  "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾",
-  a: "ᵃ", b: "ᵇ", c: "ᶜ", d: "ᵈ", e: "ᵉ", f: "ᶠ", g: "ᵍ", h: "ʰ", i: "ⁱ", j: "ʲ", k: "ᵏ",
-  l: "ˡ", m: "ᵐ", n: "ⁿ", o: "ᵒ", p: "ᵖ", r: "ʳ", s: "ˢ", t: "ᵗ", u: "ᵘ", v: "ᵛ", w: "ʷ",
-  x: "ˣ", y: "ʸ", z: "ᶻ",
-};
-const SUBSCRIPTS: Record<string, string> = {
-  ..."0123456789".split("").reduce((o, d, i) => ({ ...o, [d]: "₀₁₂₃₄₅₆₇₈₉"[i] }), {}),
-  "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎",
-  a: "ₐ", e: "ₑ", h: "ₕ", i: "ᵢ", j: "ⱼ", k: "ₖ", l: "ₗ", m: "ₘ", n: "ₙ", o: "ₒ",
-  p: "ₚ", r: "ᵣ", s: "ₛ", t: "ₜ", u: "ᵤ", v: "ᵥ", x: "ₓ",
-};
-
-/**
- * A formula of plain characters with superscripts and subscripts, such as
- * `V^4_3`, `x^{n+1}` or `a_i`, written on one row with Unicode's
- * superscript and subscript characters: `V⁴₃`, `xⁿ⁺¹`, `aᵢ`. Null when it
- * has anything else (a command, a fraction) or a script character with no
- * such form (Unicode has no superscript q, and few subscript letters),
- * and when it has no script at all: such a formula is shown as written.
- */
-function unicodeScripts(formula: string): string | null {
-  if (!/[\^_]/.test(formula)) return null;
-  let out = "";
-  let i = 0;
-  while (i < formula.length) {
-    const c = formula[i];
-    if (c === "^" || c === "_") {
-      let script: string;
-      if (formula[i + 1] === "{") {
-        const close = formula.indexOf("}", i + 2);
-        if (close < 0) return null;
-        script = formula.slice(i + 2, close);
-        i = close + 1;
-      } else {
-        script = formula[i + 1] ?? "";
-        i += 2;
-      }
-      if (script.trim() === "") return null;
-      const map = c === "^" ? SUPERSCRIPTS : SUBSCRIPTS;
-      for (const s of script) {
-        if (s === " ") continue;
-        const mapped = map[s];
-        if (mapped === undefined) return null;
-        out += mapped;
-      }
-    } else if (/[A-Za-z0-9 +\-=()<>,.;:!|/'*]/.test(c)) {
-      out += c;
-      i += 1;
-    } else {
-      return null;
-    }
-  }
-  return out;
-}
-
 /** Find all inline spans that would produce conceals in the given text. */
 
 /**
@@ -4782,10 +4708,11 @@ function markdownInlineSpans(text: string, bufferId: number | null = null): Inli
     // The tool's drawing replaces the formula when it is one row; otherwise
     // the source stays, still styled (and still kept from emphasis) as math.
     // A formula the tool can't draw on one row (`V^4_3` stacks its scripts),
-    // or that no tool draws, is written with Unicode's superscripts and
-    // subscripts when it has nothing else.
+    // or that no tool draws, is written as text, its scripts in Unicode's
+    // script characters (`math_text.ts`, as an export without the tool
+    // sets it), when it can be.
     const rows = externalRows("math", formula, INLINE_MATH_WIDTH, bufferId);
-    const drawn = rows !== null && rows.length === 1 ? rows[0].text.trim() : unicodeScripts(formula);
+    const drawn = rows !== null && rows.length === 1 ? rows[0].text.trim() : formulaUnicode(formula);
     spans.push({
       type: 'math',
       matchStart: ms, matchEnd: me,
@@ -5264,8 +5191,8 @@ function processLineConceals(
     if (oneLineMath === null) return;
     // A tool's drawing can take several rows: the first replaces the line,
     // the rest are virtual lines under it, above the frame's bottom.
-    const { blockIndent, blockMeasure, rows } = oneLineMath;
-    const mathLabel = `math · ${toolName("math")}`;
+    const { blockIndent, blockMeasure, rows, tool } = oneLineMath;
+    const mathLabel = tool ? `math · ${tool}` : "math";
     const frameStart = byteStart;
     const frameEnd = lineContentEndByte(lineContent, byteStart);
     const rowReplacement = buildDiagramRow(rows[0], blockMeasure, blockIndent);
@@ -7060,7 +6987,9 @@ editor.on("lines_changed", (data) => {
         sb.rows = [];
         return true;
       }
-      sb.rows = t ? externalRows(sb.kind === "fence" ? sb.lang : "math", source, innerWidth, redraw, t) ?? undefined : undefined;
+      const drawnRows = t ? externalRows(sb.kind === "fence" ? sb.lang : "math", source, innerWidth, redraw, t) : null;
+      sb.rows = drawnRows ?? (sb.kind === "math" ? textFormulaRows(source) : null) ?? undefined;
+      if (drawnRows === null && sb.rows !== undefined) sb.toolName = "";
       if (sb.rows === undefined && cursorIn) waitingRanges.push({ start, end });
       return sb.rows !== undefined;
     });
@@ -7219,7 +7148,7 @@ editor.on("lines_changed", (data) => {
     if (!drawn) continue;
     oneLineMath.push({
       kind: "math", lang: "math", openLine: line, closeLine: line, bodyLines: [],
-      blockIndent: drawn.blockIndent, rows: drawn.rows,
+      blockIndent: drawn.blockIndent, rows: drawn.rows, toolName: drawn.tool,
     });
   }
   // A block its program drew is a code block whose drawing takes its place
@@ -7367,7 +7296,8 @@ editor.on("lines_changed", (data) => {
       if (sb.closeFormula) slots.push({ line: sb.closeLine, formula: sb.closeFormula, delimiter: true });
       const rows = sb.rows!;
       const overflow = Math.max(0, rows.length - slots.length);
-      const titled = `${label} · ${sb.toolName ?? toolName("math")}`;
+      const tool = sb.toolName ?? toolName("math");
+      const titled = tool ? `${label} · ${tool}` : label;
 
       // Open fence: the frame's top, concealing the delimiter — or, when the
       // delimiter line is a slot, a virtual line above it.
@@ -7948,13 +7878,14 @@ editor.on("config_changed", () => exportDrawings.clear());
 
 /** The page `options` make of `bufferId`'s document: its blocks and how
  * to set them (as HTML, `renderHtml`, or typeset, `typesetPdf`), and how
- * many drawings it wanted and got. `allImages`: put every image in it
+ * many of its blocks are shown as written for want of a drawing (a formula
+ * set as text is not). `allImages`: put every image in it
  * (a preview, read from a folder of its own, has no other way to show them).
  * `progress` hears of each drawing made. */
 async function buildPage(
   bufferId: number, options: ExportOptions, allImages: boolean,
   progress?: (done: number, total: number) => void,
-): Promise<{ blocks: Block[]; page: PageOptions; wanted: number; drawn: number }> {
+): Promise<{ blocks: Block[]; page: PageOptions; asWritten: number }> {
   const theme = options.colors === "theme";
   const ink: InkColors = theme ? themeColors() : EXPORT_COLORS;
   // A file that isn't Markdown is exported as a listing: its text as
@@ -8004,7 +7935,7 @@ async function buildPage(
     fonts: { text: options.textFont, code: options.codeFont, size: options.fontSize },
     columns: activeComposeWidth() ?? FALLBACK_PAGE_WIDTH,
   };
-  return { blocks, page, wanted: wanted.length, drawn: drawings.size };
+  return { blocks, page, asWritten: leftAsWritten(wanted, (key) => drawings.has(key)) };
 }
 
 /** Past this many bytes a listing is exported without its syntax's colors
@@ -8308,7 +8239,7 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
         return;
       }
     }
-    const asWritten = page.wanted - page.drawn;
+    const asWritten = page.asWritten;
     editor.setStatus(
       asWritten > 0 && options.draw && !toolsMayRun()
         ? editor.t("status.exported_untrusted", { path: out })

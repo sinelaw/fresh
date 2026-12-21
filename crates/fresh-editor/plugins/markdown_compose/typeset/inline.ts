@@ -6,6 +6,7 @@
  */
 
 import { drawKey, plainText, safeHref, type Drawing, type Inline } from "../export.ts";
+import { formulaPieces } from "../math_text.ts";
 import type { Spec } from "./design.ts";
 import { OBJECT, type Attrs, type Collector, type Look, type Span } from "./text.ts";
 
@@ -86,7 +87,9 @@ export function inlineSpans(nodes: Inline[], look: Look, ctx: InlineContext): Sp
           } else if (d?.kind === "text" && !d.text.includes("\n")) {
             text(d.text, l);
           } else {
-            code(n.v, l);
+            const f = formulaSpans(n.v, l);
+            if (f) out.push(...f);
+            else code(n.v, l);
           }
           break;
         }
@@ -95,6 +98,22 @@ export function inlineSpans(nodes: Inline[], look: Look, ctx: InlineContext): Sp
   };
   walk(nodes, look);
   return out;
+}
+
+/** A formula no program drew, set as text in `look`: its variables in
+ * italic, its scripts smaller, raised and lowered (`math_text.ts`). Null
+ * when it isn't read, and it is shown as written. */
+export function formulaSpans(formula: string, look: Look): Span[] | null {
+  const pieces = formulaPieces(formula);
+  if (pieces === null) return null;
+  return pieces.map((p) => {
+    const k = Math.abs(p.script);
+    const size = look.size * 0.7 ** k;
+    // Each level raised (or lowered) from the one it is on.
+    let rise = 0;
+    for (let j = 0; j < k; j++) rise += look.size * 0.7 ** j * (p.script > 0 ? 0.36 : -0.18);
+    return { text: p.text, attrs: { ...look, face: "text", italic: p.italic, size, rise: rise || undefined } };
+  });
 }
 
 /** `nodes` as one plain string (a heading's outline entry). */

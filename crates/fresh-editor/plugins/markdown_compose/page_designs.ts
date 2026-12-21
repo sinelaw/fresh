@@ -58,6 +58,8 @@ pre code { font-size: 1em; }
 pre.drawing { background: none; border: 0; padding: 0; line-height: 1.2; }
 figure.drawing, p.figure { text-align: center; }
 .math.display { text-align: center; overflow-x: auto; margin: 1.1em 0; }
+span.math { white-space: nowrap; } span.math.display { display: block; white-space: normal; }
+sup, sub { line-height: 0; }
 ul, ol { padding-left: 1.5em; }
 li + li { margin-top: 0.15em; }
 li > p { margin: 0.35em 0; }

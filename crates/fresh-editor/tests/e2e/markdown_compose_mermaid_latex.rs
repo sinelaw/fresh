@@ -88,11 +88,13 @@ fn screen_has(h: &EditorTestHarness, text: &str) -> bool {
     h.screen_to_string().contains(text)
 }
 
-/// With no tool, math and diagrams are shown as written: the inline formula
-/// with its dollars, display math as its line, a Mermaid fence as code.
+/// With no tool, a diagram is shown as code, and math is written as text:
+/// the inline formula in the line, display math in a frame titled only
+/// "math" (no program drew it), a fraction on one line. A formula that
+/// can't be written so (an environment) is shown as written.
 #[test]
-fn without_a_tool_math_and_diagrams_show_their_source() {
-    let md = "# Title\n\nSee $\\alpha^2$ here.\n\n$$E = mc^2$$\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nTail.\n";
+fn without_a_tool_math_is_text_and_diagrams_show_their_source() {
+    let md = "# Title\n\nSee $\\alpha^2$ here.\n\n$$E = \\frac{m}{2} c^2$$\n\n$$\\begin{aligned} a \\end{aligned}$$\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nTail.\n";
     let (mut h, _tmp) = harness_with_renderers(
         md,
         serde_json::json!({
@@ -102,11 +104,14 @@ fn without_a_tool_math_and_diagrams_show_their_source() {
     );
     run(&mut h, "Markdown: Toggle Compose");
     h.wait_until(|h| {
-        screen_has(h, "See $\\alpha^2$ here.")
-            && screen_has(h, "$$E = mc^2$$")
+        screen_has(h, "See α² here.")
+            && screen_has(h, "E = m/2\u{2009}c²")
+            && screen_has(h, "── math ─")
+            && screen_has(h, "$$\\begin{aligned} a \\end{aligned}$$")
             && screen_has(h, "graph TD")
             && screen_has(h, "A --> B")
             && !screen_has(h, "math ·")
+            && !screen_has(h, "$$E")
     })
     .unwrap();
 }
@@ -163,9 +168,11 @@ fn a_missing_program_is_named_in_a_popup_with_install_help() {
     );
     run(&mut h, "Markdown: Toggle Compose");
     h.wait_until(|h| {
-        screen_has(h, "Not installed, so these blocks are")
+        screen_has(h, "Not installed, so these blocks aren't")
             && screen_has(h, "Install help…")
-            && screen_has(h, "fresh-test-no-such-renderer")
+            // The title names the program, cut to the popup's width; the
+            // install help names it whole (below).
+            && screen_has(h, "┌fresh-test-no-such-")
             && screen_has(h, "A --> B")
     })
     .unwrap();
@@ -389,12 +396,12 @@ printf 'DIAGRAM<%s>\nDIAGRAM %s lines\n' "$(head -n 1 "$1")" "$(wc -l < "$1" | t
 
     /// Inline math in every delimiter — `$…$`, `\(…\)`, GitLab's $`…`$ —
     /// is replaced by the tool's drawing when that is one row. A formula the
-    /// tool draws on several rows stays as written.
+    /// tool draws on several rows is written as text on one (`a/b`).
     #[test]
     fn inline_math_is_drawn_by_the_tool_when_it_is_one_row() {
         let md = "# Title\n\nA $x^2$, b \\(\\pi r\\), c $`\\beta_1`$, d $\\frac{a}{b}$.\n\nTail.\n";
         let (mut h, _tmp, _tools) = compose_with_stubs(md);
-        h.wait_until(|h| screen_has(h, "A M<x^2>, b M<\\pi r>, c M<\\beta_1>, d $\\frac{a}{b}$."))
+        h.wait_until(|h| screen_has(h, "A M<x^2>, b M<\\pi r>, c M<\\beta_1>, d a/b."))
             .unwrap();
     }
 
@@ -741,7 +748,8 @@ printf 'RESULT 42\n'"#,
             .workspace_trust
             .set_level_automatic(fresh::services::workspace_trust::TrustLevel::Trusted);
         run(&mut h, "Markdown: Toggle Compose");
-        let notice = "Not run until you trust this folder.";
+        // Its first line: the popup wraps the rest.
+        let notice = "Not run until you trust this folder";
         h.wait_until(|h| {
             screen_has(h, "A --> B")
                 && screen_has(h, notice)
