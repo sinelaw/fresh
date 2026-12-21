@@ -835,8 +835,8 @@ impl Server {
     fn wait_for_room(&self, shared: &Shared) {
         let end = Instant::now() + QUEUE_WAIT;
         while Instant::now() < end && !self.has_ended() {
-            match self.on_handle(shared, LspHandle::has_command_capacity) {
-                Some(false) => std::thread::sleep(Duration::from_millis(2)),
+            match self.on_handle(shared, LspHandle::is_backed_up) {
+                Some(true) => std::thread::sleep(Duration::from_millis(2)),
                 _ => return,
             }
         }

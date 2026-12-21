@@ -5395,6 +5395,16 @@ impl LspHandle {
         !self.command_tx.is_closed() && self.command_tx.capacity() > 0
     }
 
+    /// Whether the command queue is full and still read, so room will come.
+    ///
+    /// A closed queue is never backed up: nothing will ever drain it, so a
+    /// caller waiting for room would only wait out its deadline. That is what
+    /// stalled quitting for two seconds per open document, after the servers
+    /// had already been shut down (#4043).
+    pub fn is_backed_up(&self) -> bool {
+        !self.command_tx.is_closed() && self.command_tx.capacity() == 0
+    }
+
     /// Send didClose notification
     pub fn did_close(&self, uri: Uri) -> Result<(), String> {
         let path = PathBuf::from(uri.path().as_str());
@@ -7361,6 +7371,21 @@ mod tests {
         assert!(!handle.retry_pending_saves());
         assert!(handle.did_close(uri).is_err());
         assert!(handle.desynced_documents().is_empty());
+    }
+
+    /// Room only comes to a queue something still reads: a full one is worth
+    /// waiting on, a closed one is not (#4043).
+    #[tokio::test]
+    async fn test_closed_queue_is_not_backed_up() {
+        let (handle, command_rx, _path) = handle_with_undrained_queue(1);
+        assert!(!handle.is_backed_up());
+
+        let uri: Uri = "file:///test.rs".parse().unwrap();
+        assert!(handle.did_change(uri, insert_at_origin("a")).is_ok());
+        assert!(handle.is_backed_up());
+
+        drop(command_rx);
+        assert!(!handle.is_backed_up());
     }
 
     /// A dropped `didClose` leaves the server holding the document, so the
