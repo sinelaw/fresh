@@ -228,3 +228,51 @@ fn putting_it_off_in_another_client_closes_the_question_here() {
     );
     assert!(!harness.editor().authority().workspace_trust.is_chosen());
 }
+
+/// A folder on another machine keeps its own decision, kept for that host:
+/// trusting the folder at the same path on this machine does not trust it.
+/// Every way the editor reaches a remote folder (`fresh user@host:path`, an
+/// Orchestrator SSH session, a switch back to one) reads its decision the
+/// way `anchor_workspace_trust` does, here through the remote agent, whose
+/// files are another host's to the editor.
+#[test]
+fn a_remote_folder_is_not_trusted_by_the_local_folder_at_its_path() {
+    use fresh::services::remote::{spawn_local_agent, RemoteFileSystem};
+    use std::sync::Arc;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let Ok(channel) = rt.block_on(spawn_local_agent()) else {
+        eprintln!("Skipping test: the remote agent cannot start (no python3)");
+        return;
+    };
+    let fs: Arc<dyn fresh::model::filesystem::FileSystem + Send + Sync> =
+        Arc::new(RemoteFileSystem::new(channel, "me@host".to_string()));
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let mut harness = EditorTestHarness::create(
+        WIDTH,
+        HEIGHT,
+        crate::common::harness::HarnessOptions::new()
+            .with_working_dir(project.clone())
+            .with_filesystem(fs.clone()),
+    )
+    .unwrap();
+    // This machine's folder at that path is trusted.
+    harness.trust_folder(&project);
+    harness.editor_mut().anchor_workspace_trust();
+    harness.render().unwrap();
+    harness.assert_screen_contains("Restricted");
+    harness.assert_screen_not_contains("Trusted");
+
+    // Trusted there, as the prompt's "Trust" records it on that host.
+    fresh::services::workspace_trust::store_for_workspace(
+        harness.editor().dir_context(),
+        fs.as_ref(),
+        &project,
+    )
+    .record(TrustLevel::Trusted)
+    .unwrap();
+    harness.editor_mut().anchor_workspace_trust();
+    harness.render().unwrap();
+    harness.assert_screen_contains("Trusted");
+}

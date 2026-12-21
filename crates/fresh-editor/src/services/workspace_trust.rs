@@ -681,7 +681,42 @@ pub fn store_for_workspace(
     fs: &dyn crate::model::filesystem::FileSystem,
     root: &Path,
 ) -> TrustStore {
-    TrustStore::for_project_dir(&dir_context.project_state_dir(&trust_owner_root(fs, root)))
+    TrustStore::for_project_dir(&trust_state_dir(&dir_context.data_dir, fs, root))
+}
+
+/// Where the decision for the folder at `root`, read through `fs`, is kept
+/// in the data directory `data_dir`: its repository's (a linked worktree's
+/// is its main worktree's), on the machine `fs` is of
+/// ([`FileSystem::trust_place`]). A folder on an SSH host has a record of
+/// its own, never the one of the folder at the same path here.
+///
+/// [`FileSystem::trust_place`]: crate::model::filesystem::FileSystem::trust_place
+pub fn trust_state_dir(
+    data_dir: &Path,
+    fs: &dyn crate::model::filesystem::FileSystem,
+    root: &Path,
+) -> PathBuf {
+    crate::config_io::DirectoryContext::project_state_dir_at(
+        data_dir,
+        fs.trust_place(),
+        &trust_owner_root(fs, root),
+    )
+}
+
+/// Point `trust` at the folder at `root`, read through `fs`, and adopt the
+/// decision recorded for it in `data_dir` ([`trust_state_dir`]): for a
+/// trust made before its folder was known (a remote connection, which
+/// reaches the host first and finds the folder there).
+pub fn anchor(
+    trust: &WorkspaceTrust,
+    data_dir: &Path,
+    fs: &dyn crate::model::filesystem::FileSystem,
+    root: &Path,
+) {
+    trust.set_root(Some(root.to_path_buf()));
+    trust.set_store(Some(TrustStore::for_project_dir(&trust_state_dir(
+        data_dir, fs, root,
+    ))));
 }
 
 /// Resolve `root` to the main worktree of the repository it belongs to, or

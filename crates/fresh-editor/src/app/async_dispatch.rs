@@ -1900,6 +1900,19 @@ impl Editor {
         let root = working_dir
             .or_else(|| authority.filesystem.home_dir().ok().map(Into::into))
             .unwrap_or_else(|| std::path::PathBuf::from("/"));
+        // The session's folder, found: its own decision, kept for that host
+        // (a machine handle has no folder, and stays Blocked).
+        if !matches!(
+            mode,
+            crate::services::async_bridge::RemoteAttachMode::Machine
+        ) {
+            crate::services::workspace_trust::anchor(
+                &authority.workspace_trust,
+                &self.dir_context.data_dir,
+                authority.filesystem.as_ref(),
+                &root,
+            );
+        }
         match mode {
             crate::services::async_bridge::RemoteAttachMode::Restart => {
                 tracing::info!(

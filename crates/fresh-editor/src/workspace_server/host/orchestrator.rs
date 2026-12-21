@@ -1008,6 +1008,36 @@ impl Orchestrator {
         }
     }
 
+    /// Point the trust of `authority`, reached before its folder was known,
+    /// at the folder `root` there, when its files are another machine's (an
+    /// SSH host's): that folder's own decision, kept per host
+    /// ([`workspace_trust::trust_state_dir`]), so trusting a folder here
+    /// never trusts the one at the same path there, and the server's own
+    /// level is never a remote folder's. A server keeping no data directory
+    /// keeps the folder undecided, in memory. This machine's folders (a
+    /// container's are mounted from here) get theirs from [`Self::folder_env`].
+    ///
+    /// [`workspace_trust::trust_state_dir`]: crate::services::workspace_trust::trust_state_dir
+    fn anchor_remote_trust(&self, authority: &authority::Authority, root: &Path) {
+        let fs = authority.fs();
+        if fs.trust_place().is_none() {
+            return;
+        }
+        let trust = &authority.editor().workspace_trust;
+        let data_dir = match (&self.host_env.dirs, &self.store) {
+            (Some(dirs), _) => Some(dirs.data_dir.clone()),
+            (None, Some(registry)) => Some(registry.data_dir.clone()),
+            (None, None) => None,
+        };
+        match data_dir {
+            Some(d) => crate::services::workspace_trust::anchor(trust, &d, fs.as_ref(), root),
+            None => trust.set_root(Some(root.to_path_buf())),
+        }
+        if self.host_env.trust.level() == crate::services::workspace_trust::TrustLevel::Blocked {
+            trust.set_level_transient(crate::services::workspace_trust::TrustLevel::Blocked);
+        }
+    }
+
     fn start_recovery(&self, s: &Arc<Workspace>, config: &Config) {
         if let Some(registry) = &self.store {
             s.start_recovery(&registry.data_dir, config);
@@ -1028,8 +1058,22 @@ impl Orchestrator {
         };
         let authority = match host {
             Some(h) => h,
-            None => authority::connect_spec(&r.meta.host, &self.folder_env(&root))
-                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?,
+            None => {
+                // Another machine's folder starts undecided, its own decision
+                // read once it is reached (not this machine's folder at that
+                // path, nor its environment); this machine's (a container's
+                // is mounted from here) is the folder's from the start.
+                let with = match &r.meta.host {
+                    crate::services::authority::SessionAuthoritySpec::RemoteAgent(_) => {
+                        self.host_env.undecided_anywhere()
+                    }
+                    _ => self.folder_env(&root),
+                };
+                let authority = authority::connect_spec(&r.meta.host, &with)
+                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+                self.anchor_remote_trust(&authority, &root);
+                authority
+            }
         };
         if !authority
             .fs()
@@ -1116,7 +1160,14 @@ impl Orchestrator {
             );
         }
         self.check_folder(o.folder)?;
-        let mut authority = authority::connect(&o.host, None, &self.host_env.own_trust(None))
+        // Another machine's folder is undecided until it is found there and
+        // its own decision read (below); this machine's take theirs once the
+        // folder is known.
+        let reach = match o.host {
+            HostSpec::Ssh { .. } | HostSpec::Agent => self.host_env.undecided_anywhere(),
+            _ => self.host_env.own_trust(None),
+        };
+        let mut authority = authority::connect(&o.host, None, &reach)
             .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
         let fs = authority.fs();
         if o.root.trim().is_empty() {
@@ -1130,6 +1181,8 @@ impl Orchestrator {
         if !fs.is_dir(root::host(&root).as_host_path()).unwrap_or(false) {
             fail!(BadRequest, "{} is not a folder", root.display());
         }
+        // Its git (a worktree made) runs under the folder's own decision.
+        self.anchor_remote_trust(&authority, &root);
         let worktree = match &o.worktree {
             Some(plan) => {
                 let (dir, wt) = make_worktree(&authority, &fs, &root, plan)?;
@@ -1138,6 +1191,10 @@ impl Orchestrator {
             }
             None => None,
         };
+        if worktree.is_some() {
+            // The worktree's, which is its repository's.
+            self.anchor_remote_trust(&authority, &root);
+        }
         if o.host == HostSpec::Local {
             // Its own trust and environment, now that its folder is known,
             // as an editor window there gets: trusting it trusts it alone.
@@ -2377,6 +2434,19 @@ fn make_worktree(
     project: &Path,
     plan: &WorktreePlan,
 ) -> Result<(PathBuf, Worktree)> {
+    // Git in a repository nobody trusts is refused (its configuration names
+    // programs git runs): say so, not that it is no repository.
+    if let crate::services::workspace_trust::SpawnDecision::Deny(_) = authority
+        .editor()
+        .workspace_trust
+        .decide("git", Some(&project.to_string_lossy()))
+    {
+        fail!(
+            Untrusted,
+            "making a worktree runs git in {}: trust the folder first",
+            project.display()
+        );
+    }
     let top = git(authority, &["rev-parse", "--show-toplevel"], project).map_err(|_| {
         err(
             Code::BadRequest,
@@ -3130,6 +3200,80 @@ pub(crate) mod tests {
             Arc::new(fresh_editor_core::model::filesystem::StdFileSystem),
             dir.to_path_buf(),
         ))
+    }
+
+    /// `git init` in `dir`, for real: git there runs the repository's
+    /// configuration, which is what trust is about.
+    fn git_init(dir: &Path) {
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    /// A folder on another machine (here the remote agent, whose files are
+    /// another host's to the editor, as an SSH host's are) has a decision
+    /// of its own, kept for that host: not the one of the folder at the
+    /// same path on this machine, and never the server's own level (which
+    /// a server in the editor's process has as Trusted).
+    #[test]
+    fn a_folder_on_another_machine_keeps_its_own_trust() {
+        let (state, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dir.path().canonicalize().unwrap();
+        let level = |s: &Workspace| {
+            let t = s.trust_state();
+            (t["level"].clone(), t["chosen"].clone())
+        };
+        let on_agent = |orch: &Orchestrator| {
+            orch.open(&Open::new(HostSpec::Agent, root.to_str().unwrap(), false))
+                .unwrap()
+                .0
+        };
+        let orch = Orchestrator::new(store(state.path()));
+        let here = open(&orch, &root, true);
+        assert_eq!(level(&here), (json!("trusted"), json!(true)));
+        let there = on_agent(&orch);
+        assert_eq!(
+            level(&there),
+            (json!("restricted"), json!(false)),
+            "neither this machine's folder's decision nor the server's level"
+        );
+        // Blocked there is that folder's alone, and kept for that host.
+        there
+            .dispatch(0, "workspace.trust", &json!({"level": "blocked"}))
+            .unwrap();
+        assert_eq!(level(&here), (json!("trusted"), json!(true)));
+        orch.shutdown();
+        let orch = Orchestrator::new(store(state.path()));
+        assert_eq!(level(&on_agent(&orch)), (json!("blocked"), json!(true)));
+        assert_eq!(
+            level(&open(&orch, &root, false)),
+            (json!("trusted"), json!(true))
+        );
+    }
+
+    /// A worktree is made by git in the repository: on a host where nobody
+    /// trusts it, that is refused, saying so (not that it is no repository).
+    #[test]
+    fn a_worktree_in_a_repository_nobody_trusts_there_is_refused_for_trust() {
+        let (state, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dir.path().canonicalize().unwrap();
+        git_init(&root);
+        let orch = Orchestrator::new(store(state.path()));
+        let e = orch
+            .open(&Open {
+                worktree: Some(WorktreePlan {
+                    branch: Some("fix"),
+                    base: None,
+                }),
+                ..Open::new(HostSpec::Agent, root.to_str().unwrap(), true)
+            })
+            .err()
+            .expect("refused");
+        assert_eq!(code_of(&e), Code::Untrusted, "{e}");
+        assert!(e.to_string().contains("trust the folder first"), "{e}");
     }
 
     #[test]

@@ -2127,12 +2127,19 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
 
     // Re-anchor trust to this project now that the working dir is known.
     // `store_for_workspace` keys a linked git worktree on the repo that owns
-    // it, so every checkout of one repository shares a single decision.
-    workspace_trust.set_root(Some(effective_working_dir.clone()));
+    // it, so every checkout of one repository shares a single decision. A
+    // remote session's project is the folder on the host (`user@host:path`),
+    // kept for that host — not the local directory `fresh` was run from,
+    // which only the config is read from.
+    let trust_root = match &remote_info {
+        Some(remote) => std::path::PathBuf::from(&remote.path),
+        None => effective_working_dir.clone(),
+    };
+    workspace_trust.set_root(Some(trust_root.clone()));
     workspace_trust.set_store(Some(fresh::services::workspace_trust::store_for_workspace(
         &dir_context,
         authority.filesystem.as_ref(),
-        &effective_working_dir,
+        &trust_root,
     )));
     // Attach the project's env recipe store and, when trusted, re-enter the
     // env the user previously activated — so the editor boots already in it
@@ -2140,7 +2147,11 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
     // (no setEnv → restart flicker on a re-open, issue #2280).
     env_provider.set_store(
         Some(fresh::services::env_provider::EnvStore::for_project_dir(
-            &dir_context.project_state_dir(&effective_working_dir),
+            &fresh::config_io::DirectoryContext::project_state_dir_at(
+                &dir_context.data_dir,
+                authority.filesystem.trust_place(),
+                &trust_root,
+            ),
         )),
         workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
     );
@@ -3705,10 +3716,15 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     )));
     // Attach the project's env recipe store and, when trusted, re-enter the
     // previously-activated env so the editor boots already in it (no
-    // auto-activation restart flicker on a re-open, issue #2280).
+    // auto-activation restart flicker on a re-open, issue #2280). A remote
+    // folder's is its host's, as its trust is.
     env_provider.set_store(
         Some(fresh::services::env_provider::EnvStore::for_project_dir(
-            &dir_context.project_state_dir(&working_dir),
+            &fresh::config_io::DirectoryContext::project_state_dir_at(
+                &dir_context.data_dir,
+                authority.filesystem.trust_place(),
+                &working_dir,
+            ),
         )),
         workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
     );

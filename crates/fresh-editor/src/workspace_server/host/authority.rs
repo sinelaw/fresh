@@ -235,6 +235,24 @@ impl HostEnv {
         }
     }
 
+    /// This environment with a trust of its own that nobody has decided
+    /// about and no folder yet: Restricted, for reaching another machine,
+    /// whose folder is found there and its decision read after
+    /// (`Orchestrator::anchor_remote_trust`). Blocked when this
+    /// environment's own trust is.
+    pub fn undecided_anywhere(&self) -> HostEnv {
+        let trust = WorkspaceTrust::new(None, TrustLevel::Restricted);
+        if self.trust.level() == TrustLevel::Blocked {
+            trust.set_level(TrustLevel::Blocked);
+        } else {
+            trust.set_level_transient(TrustLevel::Restricted);
+        }
+        HostEnv {
+            trust: Arc::new(trust),
+            ..self.clone()
+        }
+    }
+
     /// This environment with the trust the editor records for the folder at
     /// `root` in its data directory `data_dir` (that of the repository a
     /// worktree is of): for a server that knows only the editor's data
@@ -244,10 +262,9 @@ impl HostEnv {
     pub fn recorded(&self, root: &Path, data_dir: &Path) -> HostEnv {
         let real: Fs = Arc::new(crate::model::filesystem::StdFileSystem);
         let fs = self.filesystem.clone().unwrap_or(real);
-        let owner = crate::services::workspace_trust::trust_owner_root(fs.as_ref(), root);
         let trust = WorkspaceTrust::for_session(
             root,
-            &crate::config_io::DirectoryContext::project_state_dir_in(data_dir, &owner),
+            &crate::services::workspace_trust::trust_state_dir(data_dir, fs.as_ref(), root),
         );
         if self.trust.level() == TrustLevel::Blocked {
             trust.set_level_transient(TrustLevel::Blocked);

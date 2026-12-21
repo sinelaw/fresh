@@ -1655,6 +1655,29 @@ impl DirectoryContext {
             .join(crate::path_encode::encode_path_for_filename(&canonical))
     }
 
+    /// [`Self::project_state_dir_in`] for a folder on the machine `place`
+    /// (a filesystem's [`FileSystem::trust_place`]): `None` for this
+    /// machine's, else a directory per host, under which the folder's path
+    /// is the host's, as given (not canonicalized here, where it means
+    /// nothing). Never a local folder's directory, whatever the path.
+    ///
+    /// [`FileSystem::trust_place`]: crate::model::filesystem::FileSystem::trust_place
+    pub fn project_state_dir_at(
+        data_dir: &std::path::Path,
+        place: Option<&str>,
+        working_dir: &std::path::Path,
+    ) -> std::path::PathBuf {
+        match place {
+            None => Self::project_state_dir_in(data_dir, working_dir),
+            Some(place) => data_dir
+                .join("remote-workspaces")
+                .join(crate::path_encode::encode_path_for_filename(
+                    std::path::Path::new(place),
+                ))
+                .join(crate::path_encode::encode_path_for_filename(working_dir)),
+        }
+    }
+
     /// Get the history file path for a specific prompt type
     /// This is the generic method used by prompt_histories HashMap.
     /// history_name can be: "search", "replace", "goto_line", "plugin:custom_name", etc.

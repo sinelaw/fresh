@@ -33,6 +33,8 @@ In the browser (`fresh --web`), the same question comes up the same way, with th
 
 The decision is remembered per folder across restarts. Changing the level resets only the active workspace, not the whole editor.
 
+A folder on another machine (`fresh user@host:path`, an SSH session from the Orchestrator, a workspace on an SSH host in the browser) has a decision of its own, remembered for that host. Trusting `/home/me/proj` on your machine does not trust `/home/me/proj` on a server, and a session opened from a trusted project does not inherit its trust. Each remote folder is asked about the first time something needs it there. Decisions made by earlier versions for remote folders are not carried over, so those folders ask once more.
+
 ::: tip
 Plugins can *ask* for trust (`editor.requestWorkspaceTrust`) but can never grant it themselves — only you can.
 :::
