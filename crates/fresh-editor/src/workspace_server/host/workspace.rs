@@ -3592,8 +3592,10 @@ mod tests {
     #[test]
     fn a_trust_change_made_elsewhere_starts_the_language_servers() {
         let (_dir, orch, s) = app(false);
-        let (_c, rx) = client(&orch);
+        let (c, rx) = client(&orch);
         let mut rx = Events::new(rx);
+        // A client hears a workspace's events once it has asked about it.
+        orch.ask(&c, "workspace.hello", &json!({})).unwrap();
         s.trust()
             .set_level(crate::services::workspace_trust::TrustLevel::Trusted);
         let trusted = rx.find(|e| e["ev"] == "workspace.trusted").unwrap();
