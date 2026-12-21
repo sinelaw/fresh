@@ -290,26 +290,31 @@ impl Workspace {
         // quick change and back is one answer, not two racing.
         {
             let me = Arc::downgrade(&session);
-            let seen = Arc::new(Mutex::new(session.trust().level()));
+            // The level last answered, and the trust's count of level
+            // changes then: a count that moved is a change to answer, also
+            // where the level is what it was (a change and back).
+            let trust = session.trust();
+            let seen = Arc::new(Mutex::new((trust.level(), trust.level_changes())));
             session.trust().on_change(move |trust| match me.upgrade() {
                 Some(s) => {
                     // The level first, then what follows from it.
                     s.room.broadcast(&s.trust_state());
-                    let differs = match seen.try_lock() {
-                        Ok(seen) => *seen != trust.level(),
+                    let answered = match seen.try_lock() {
+                        Ok(seen) => seen.1 == trust.level_changes(),
                         // An answer is running: this one goes after it.
-                        Err(_) => true,
+                        Err(_) => false,
                     };
-                    if differs {
+                    if !answered {
                         let seen = seen.clone();
                         let spawned = std::thread::Builder::new()
                             .name("workspace-trust".into())
                             .spawn(move || {
                                 let mut seen = seen.lock().unwrap();
-                                let now = s.trust().level();
+                                let trust = s.trust();
+                                let now = (trust.level(), trust.level_changes());
                                 let was = std::mem::replace(&mut *seen, now);
-                                if was != now {
-                                    s.trust_level_changed(was, now);
+                                if was.1 != now.1 {
+                                    s.trust_level_changed(was.0, now.0);
                                 }
                             });
                         if let Err(e) = spawned {
@@ -340,6 +345,14 @@ impl Workspace {
         now: crate::services::workspace_trust::TrustLevel,
     ) {
         use crate::services::workspace_trust::TrustLevel;
+        // The same level after changes in between: what the one in between
+        // did is answered too (a Trusted between two Restricted may have
+        // started servers and an environment).
+        let was = match (was == now, now) {
+            (true, TrustLevel::Trusted) => TrustLevel::Restricted,
+            (true, _) => TrustLevel::Trusted,
+            (false, _) => was,
+        };
         if now == TrustLevel::Trusted {
             let mut docs = self.docs.lock().unwrap();
             let ids: Vec<u64> = docs.docs.keys().copied().collect();
@@ -3613,6 +3626,29 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!env.is_active(), "the project's environment is cleared");
+    }
+
+    /// Changes quicker than their answers are all answered: trusted, an
+    /// environment activated, and restricted again before the answer to
+    /// the first change ran, still ends with the environment cleared.
+    #[test]
+    fn a_quick_change_and_back_is_answered() {
+        use crate::services::workspace_trust::TrustLevel;
+        let (_dir, _orch, s) = app(false);
+        let env = s.ws.authority.editor().env_provider.clone();
+        for round in 0..20 {
+            s.trust().set_level(TrustLevel::Trusted);
+            env.set("export FROM_THE_PROJECT=1".into(), None);
+            s.trust().set_level(TrustLevel::Restricted);
+            let end = Instant::now() + Duration::from_secs(10);
+            while env.is_active() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                !env.is_active(),
+                "round {round}: the environment is cleared"
+            );
+        }
     }
 
     /// A change of the trust made outside any client's request (the
