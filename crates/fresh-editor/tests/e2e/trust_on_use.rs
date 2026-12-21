@@ -331,7 +331,10 @@ fn a_remote_folder_is_not_trusted_by_the_local_folder_at_its_path() {
     let fs: Arc<dyn fresh::model::filesystem::FileSystem + Send + Sync> =
         Arc::new(RemoteFileSystem::new(channel, "me@host".to_string()));
     let temp = tempfile::tempdir().unwrap();
-    let project = temp.path().canonicalize().unwrap().join("project");
+    // As the editor spells it (on Windows, without `\\?\`).
+    let project = fresh::model::filesystem::canonical_path(temp.path())
+        .unwrap()
+        .join("project");
     std::fs::create_dir(&project).unwrap();
     let mut harness = EditorTestHarness::create(
         WIDTH,
@@ -348,11 +351,13 @@ fn a_remote_folder_is_not_trusted_by_the_local_folder_at_its_path() {
     harness.assert_screen_contains("Restricted");
     harness.assert_screen_not_contains("Trusted");
 
-    // Trusted there, as the prompt's "Trust" records it on that host.
+    // Trusted there, as the prompt's "Trust" records it on that host: for
+    // the folder the window works in.
+    let working_dir = harness.editor().working_dir().to_path_buf();
     fresh::services::workspace_trust::store_for_workspace(
         harness.editor().dir_context(),
         fs.as_ref(),
-        &project,
+        &working_dir,
     )
     .record(TrustLevel::Trusted)
     .unwrap();

@@ -8421,7 +8421,12 @@ mod tests {
         let fs: &dyn fresh::model::filesystem::FileSystem =
             &fresh::model::filesystem::StdFileSystem;
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().canonicalize().unwrap();
+        // As the filesystem spells it (on Windows, without `\\?\`).
+        let dir = fs
+            .canonicalize(tmp.path().as_host())
+            .unwrap()
+            .as_path()
+            .to_path_buf();
         std::fs::create_dir(dir.join("sub")).unwrap();
         std::fs::write(dir.join("a.txt"), "").unwrap();
         let at = |p: &std::path::Path| remote_working_dir(fs, p.to_str().unwrap());
@@ -8430,7 +8435,10 @@ mod tests {
         assert_eq!(at(&dir.join("new.txt")), dir, "a file not made yet");
         if let Ok(home) = fs.home_dir() {
             let home = home.as_path().to_path_buf();
-            let real_home = home.canonicalize().unwrap_or(home.clone());
+            let real_home = fs
+                .canonicalize(home.as_host())
+                .map(|p| p.as_path().to_path_buf())
+                .unwrap_or(home.clone());
             let got = remote_working_dir(fs, "fresh-surely-not-here-7f3a.txt");
             assert!(got == home || got == real_home, "{got:?}");
             assert!(got.is_absolute());
