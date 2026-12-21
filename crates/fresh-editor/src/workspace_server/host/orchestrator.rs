@@ -1019,18 +1019,31 @@ impl Orchestrator {
     ///
     /// [`workspace_trust::trust_state_dir`]: crate::services::workspace_trust::trust_state_dir
     fn anchor_remote_trust(&self, authority: &authority::Authority, root: &Path) {
-        let fs = authority.fs();
+        self.anchor_remote_trust_by(
+            &authority.editor().workspace_trust,
+            authority.fs().as_ref(),
+            root,
+        );
+    }
+
+    /// [`Self::anchor_remote_trust`] for `trust`, with the folder read
+    /// through `fs` (which says which machine it is on).
+    fn anchor_remote_trust_by(
+        &self,
+        trust: &crate::services::workspace_trust::WorkspaceTrust,
+        fs: &dyn crate::model::filesystem::FileSystem,
+        root: &Path,
+    ) {
         if fs.trust_place().is_none() {
             return;
         }
-        let trust = &authority.editor().workspace_trust;
         let data_dir = match (&self.host_env.dirs, &self.store) {
             (Some(dirs), _) => Some(dirs.data_dir.clone()),
             (None, Some(registry)) => Some(registry.data_dir.clone()),
             (None, None) => None,
         };
         match data_dir {
-            Some(d) => crate::services::workspace_trust::anchor(trust, &d, fs.as_ref(), root),
+            Some(d) => crate::services::workspace_trust::anchor(trust, &d, fs, root),
             None => trust.set_root(Some(root.to_path_buf())),
         }
         if self.host_env.trust.level() == crate::services::workspace_trust::TrustLevel::Blocked {
@@ -1527,14 +1540,23 @@ impl Orchestrator {
         // down, so a refusal leaves the workspace as it was.
         let remover = match (&worktree, remove_worktree) {
             (Some(wt), true) => {
+                // Which machine the repository is on is the workspace's own
+                // filesystem's to say (the registry keeps no host for some,
+                // the agent on this machine among them).
+                let live = session.ws.authority.fs();
                 let host = HostSpec::of(&session.meta().host);
-                let reach = match host {
-                    HostSpec::Ssh { .. } | HostSpec::Agent => self.host_env.undecided_anywhere(),
-                    _ => self.host_env.own_trust(None),
+                let reach = if live.trust_place().is_some() {
+                    self.host_env.undecided_anywhere()
+                } else {
+                    self.host_env.own_trust(None)
                 };
                 let authority = authority::connect(&host, None, &reach)
                     .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
-                self.anchor_remote_trust(&authority, Path::new(&wt.repo));
+                self.anchor_remote_trust_by(
+                    &authority.editor().workspace_trust,
+                    live.as_ref(),
+                    Path::new(&wt.repo),
+                );
                 if let crate::services::workspace_trust::SpawnDecision::Deny(_) = authority
                     .editor()
                     .workspace_trust
