@@ -435,8 +435,6 @@ impl WorkspaceTrust {
             TrustLevel::Restricted => {
                 let decision = self.decide_restricted(command, args, cwd);
                 if matches!(decision, SpawnDecision::Deny(_)) {
-                    // DIAGNOSTIC, temporary: what was refused, and why.
-                    diag_record(self, command, args, cwd);
                     self.request(program_name(command));
                 }
                 decision
@@ -513,55 +511,6 @@ impl WorkspaceTrust {
         } else {
             SpawnDecision::Allow
         }
-    }
-}
-
-/// DIAGNOSTIC, temporary: every refusal under Restricted, for a test to print.
-#[doc(hidden)]
-pub static DIAG_REFUSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// DIAGNOSTIC, temporary: record one refusal with what decided it.
-fn diag_record(trust: &WorkspaceTrust, command: &str, args: &[String], cwd: Option<&str>) {
-    let roots = trust.roots.read().map(|r| r.clone()).unwrap_or_default();
-    let mut line = format!(
-        "trust_root={roots:?} remote={} cmd={command:?} args={args:?} cwd={cwd:?}",
-        trust.is_remote()
-    );
-    if is_git(command) {
-        let dir = match (cwd, roots.first()) {
-            (Some(c), _) if Path::new(c).is_absolute() => Some(PathBuf::from(c)),
-            (Some(c), Some(base)) => Some(base.join(c)),
-            (None, Some(base)) => Some(base.clone()),
-            _ => None,
-        };
-        let pointed = git_pointed_at(dir.as_deref(), args);
-        let why = |d: &Path| -> String {
-            if let Err(e) = std::fs::metadata(d) {
-                return format!("{d:?}: metadata failed: {e}");
-            }
-            match d
-                .ancestors()
-                .find(|a| std::fs::symlink_metadata(a.join(".git")).is_ok())
-            {
-                Some(a) => format!("{d:?}: .git found at {:?}", a.join(".git")),
-                None => format!("{d:?}: no .git above"),
-            }
-        };
-        line.push_str(&format!(
-            " dir={:?} explicit_repository={} dir_check=[{}] pointed=[{}]",
-            dir,
-            pointed.explicit_repository,
-            dir.as_deref().map(why).unwrap_or_default(),
-            pointed
-                .dirs
-                .iter()
-                .map(|d| why(d))
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
-    }
-    if let Ok(mut log) = DIAG_REFUSED.lock() {
-        log.push(line);
     }
 }
 
