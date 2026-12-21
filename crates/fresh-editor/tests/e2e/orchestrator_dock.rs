@@ -367,6 +367,7 @@ fn dock_list_order_is_stable_across_active_window_switch() {
     // the live switch below observable — see the wait after Down.
     h.open_file(&root_a.join("readme.txt")).unwrap();
     // Second session in the other project (launch session is aaa_project).
+    h.trust_folder(&root_b);
     h.editor_mut()
         .create_window_at(root_b.clone(), "zzz_project".to_string());
     h.render().unwrap();
@@ -731,6 +732,7 @@ fn dock_list_scrollbar_shows_only_on_hover() {
     for i in 0..30 {
         let dir = parent.join(format!("proj{i}"));
         fs::create_dir(&dir).unwrap();
+        h.trust_folder(&dir);
         h.editor_mut().create_window_at(dir, format!("proj{i}"));
     }
     h.render().unwrap();
@@ -797,6 +799,7 @@ fn dock_scrollbar_ignores_stale_per_window_cursor_when_blurred() {
     for i in 0..30 {
         let dir = parent.join(format!("proj{i}"));
         fs::create_dir(&dir).unwrap();
+        h.trust_folder(&dir);
         h.editor_mut().create_window_at(dir, format!("proj{i}"));
     }
     h.render().unwrap();
@@ -947,8 +950,10 @@ fn dock_slash_filters_and_enter_returns_to_list() {
         EditorTestHarness::with_config_and_working_dir(120, 32, Default::default(), root.clone())
             .unwrap();
     // Two extra sessions with distinct labels.
+    h.trust_folder(&root.join("wt-beta"));
     h.editor_mut()
         .create_window_at(root.join("wt-beta"), "beta".to_string());
+    h.trust_folder(&root.join("wt-gamma"));
     h.editor_mut()
         .create_window_at(root.join("wt-gamma"), "gamma".to_string());
     h.render().unwrap();
@@ -991,6 +996,7 @@ fn dock_right_border_drag_resizes_and_persists() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, Default::default(), root.clone())
             .unwrap();
+    h.trust_folder(&root.join("wt-beta"));
     h.editor_mut()
         .create_window_at(root.join("wt-beta"), "beta".to_string());
     h.render().unwrap();
@@ -1667,8 +1673,10 @@ fn dock_filter_clears_when_focus_leaves_so_reentry_shows_all() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, Default::default(), root.clone())
             .unwrap();
+    h.trust_folder(&root.join("wt-beta"));
     h.editor_mut()
         .create_window_at(root.join("wt-beta"), "beta".to_string());
+    h.trust_folder(&root.join("wt-gamma"));
     h.editor_mut()
         .create_window_at(root.join("wt-gamma"), "gamma".to_string());
     h.render().unwrap();
@@ -2202,6 +2210,7 @@ fn dock_left_click_past_text_dives_in_compact_mode() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, Default::default(), root.clone())
             .unwrap();
+    h.trust_folder(&root.join("wt-beta"));
     h.editor_mut()
         .create_window_at(root.join("wt-beta"), "beta".to_string());
     h.render().unwrap();
@@ -2531,6 +2540,7 @@ fn dock_card_tree_wheel_scrolls_when_overflowing() {
     // Enough sessions that the bordered 5-row cards overflow a 32-row
     // screen (~5 visible cards): 13 nodes total.
     for i in 1..=12 {
+        h.trust_folder(&root.join(format!("wt-bb{i:02}")));
         h.editor_mut()
             .create_window_at(root.join(format!("wt-bb{i:02}")), format!("bb{i:02}"));
     }
@@ -2812,6 +2822,7 @@ fn dock_hint_bar_not_padded_when_tree_overflows() {
     // Six extra sessions: seven 5-row cards (35 rows) overflow the
     // ~26-row list budget of a 32-row frame.
     for i in 1..=6 {
+        h.trust_folder(&root.join(format!("wt-bb{i:02}")));
         h.editor_mut()
             .create_window_at(root.join(format!("wt-bb{i:02}")), format!("bb{i:02}"));
     }
@@ -2999,6 +3010,7 @@ fn dock_list_scrollbar_flashes_on_keyboard_nav_and_expires() {
     for i in 0..30 {
         let dir = parent.join(format!("proj{i}"));
         fs::create_dir(&dir).unwrap();
+        h.trust_folder(&dir);
         h.editor_mut().create_window_at(dir, format!("proj{i}"));
     }
     h.render().unwrap();
@@ -3513,6 +3525,7 @@ fn dock_card_leaves_the_second_row_empty_rather_than_echo_the_name() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, card_config(), root.clone())
             .unwrap();
+    h.trust_folder(&loose);
     h.editor_mut()
         .create_window_at(loose.clone(), "loose".to_string());
     h.render().unwrap();
@@ -4067,6 +4080,7 @@ fn dock_with_two_workspaces(config: Config) -> (tempfile::TempDir, EditorTestHar
         EditorTestHarness::with_config_and_working_dir(120, 32, config, root.clone()).unwrap();
     let sibling = root.parent().unwrap().join("zzz_project");
     fs::create_dir(&sibling).unwrap();
+    h.trust_folder(&sibling);
     h.editor_mut()
         .create_window_at(sibling, "zzz_project".to_string());
     h.render().unwrap();
@@ -4289,8 +4303,10 @@ fn mouse_click_on_dock_filter_moves_the_keyboard_into_the_dock() {
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, Default::default(), root.clone())
             .unwrap();
+    h.trust_folder(&root.join("wt-beta"));
     h.editor_mut()
         .create_window_at(root.join("wt-beta"), "beta".to_string());
+    h.trust_folder(&root.join("wt-gamma"));
     h.editor_mut()
         .create_window_at(root.join("wt-gamma"), "gamma".to_string());
     h.render().unwrap();
