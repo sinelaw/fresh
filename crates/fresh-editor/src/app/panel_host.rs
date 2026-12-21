@@ -193,6 +193,17 @@ pub(crate) trait PanelHost {
     fn prose_reveal(&self, panel_key: &PanelKey)
         -> std::rc::Rc<fresh_ui::behavior::anchor::Anchor>;
 
+    /// A board raised `move` from a key (`Shift`+arrow), before the plugin
+    /// hears it: a host that animates boards slides the card to where it is
+    /// going. Nothing by default.
+    fn board_moved_by_key(
+        &mut self,
+        _panel_key: &PanelKey,
+        _widget_key: &str,
+        _payload: &serde_json::Value,
+    ) {
+    }
+
     /// Tell the plugin owning `panel_key` — and only it — of a widget event.
     fn emit_widget_event(
         &mut self,
@@ -841,7 +852,11 @@ pub(crate) trait PanelHost {
                 if disposition != crate::widgets::kinds::KeyDisposition::Pass {
                     self.rerender_widget_panel(panel_key);
                 }
+                let board = matches!(widget, fresh_core::api::WidgetSpec::Board { .. });
                 for (event_type, payload) in fx.events {
+                    if board && event_type == "move" {
+                        self.board_moved_by_key(panel_key, &focus_key, &payload);
+                    }
                     self.emit_widget_event(panel_key, focus_key.clone(), event_type, payload);
                 }
                 if let Some(delta) = fx.focus_advance {
