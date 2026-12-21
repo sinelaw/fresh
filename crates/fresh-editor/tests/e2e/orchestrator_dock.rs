@@ -546,6 +546,7 @@ fn next_window_cycles_only_dock_visible_sessions() {
     for name in ["keepA", "keepB", "dropC", "dropD"] {
         let dir = parent.join(name);
         fs::create_dir(&dir).unwrap();
+        h.trust_folder(&dir);
         h.editor_mut().create_window_at(dir, name.to_string());
     }
     h.render().unwrap();
