@@ -228,6 +228,16 @@ const run = async () => {
     ok(linesOf(greeting.pages[0]).includes(", Northwind Readers לש תווצל בר םולש"), "a greeting to an English name reads right to left");
   }
 
+  // A drop capital opens a section's first paragraph, but not one shorter
+  // than the capital, such as a byline under the title.
+  {
+    const req = await typesetDocument(parseMarkdown(`# On Walking\n\n*by Marcus Hale*\n\n# Morning\n\n${words(80)}`), opts({ style: "book" }), fakeMeasure);
+    const g = glyphTexts(req.pages[0]);
+    const big = (t: string) => g.some((x) => x.text === t && x.size > 20);
+    ok(linesOf(req.pages[0]).includes("by Marcus Hale") && !big("b"), "a one-line byline is set whole, without a capital");
+    ok(big("a") && linesOf(req.pages[0]).some((r) => r.startsWith("lpha beta")), "a section's long first paragraph opens with one");
+  }
+
   // A right-to-left word too long for a line: cut from its first letter.
   {
     const word = "אבגדהוזחטיכלמנסעפצקרשת".repeat(12);

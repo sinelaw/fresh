@@ -314,7 +314,7 @@ In every listing, indentation is kept and a line too long for the page wraps und
 
 | Style | The page |
 |---|---|
-| **Book** | An old-style serif (EB Garamond, else Palatino or a font like it), justified and hyphenated, with paragraphs indented rather than spaced. Headings are in small capitals, a drop capital follows each chapter heading, quotations are in italic, and the title is at the top of each printed page after the first. |
+| **Book** | An old-style serif (EB Garamond, else Palatino or a font like it), justified and hyphenated, with paragraphs indented rather than spaced. Headings are in small capitals, a drop capital opens the first paragraph after each chapter heading (not one shorter than the capital, such as a byline), quotations are in italic, and the title is at the top of each printed page after the first. |
 | **Article** | The look of a LaTeX article: Latin Modern (Computer Modern), justified, with bold headings and tables ruled at the top and bottom only. |
 | **Modern** | A sans serif (Inter, else the system's), ragged right, with bold, tight headings marked by an accent bar, and shaded code blocks labelled with their language. |
 | **Magazine** | Two justified columns under a thin rule, a heavy grotesque for the headline and for each top-level section's head across both columns, a lead paragraph opened by a drop capital, and quotations set as pull quotes. |

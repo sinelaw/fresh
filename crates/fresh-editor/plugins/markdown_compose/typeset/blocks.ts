@@ -56,7 +56,8 @@ function prepareBlock(b: Block, doc: Doc, ctx: Ctx): Prep {
 
 /** A paragraph: justified or ragged as the design sets it, its first line
  * indented after another paragraph, opened by a drop capital after a
- * section's heading; an image alone in it is a figure. */
+ * section's heading when it has as many lines as the capital; an image
+ * alone in it is a figure. */
 function prepareParagraph(c: Inline[], doc: Doc, ctx: Ctx): Prep {
   const spec = doc.spec;
   const only = c.length === 1 ? c[0] : null;
@@ -78,6 +79,9 @@ function prepareParagraph(c: Inline[], doc: Doc, ctx: Ctx): Prep {
   }
   const justify = spec.justify && !ctx.plain;
   const id = doc.c.para(spans, { lang: doc.lang, hyphenate: spec.hyphenate && justify, dir: paraDir(plainText(c), doc) });
+  // A paragraph shorter than the capital, such as a byline under the
+  // title, is set without it.
+  const uncapped = capId >= 0 ? prepareParagraph(c, doc, { ...ctx, top: false }) : null;
   const leading = cap ? cap.leading : spec.leading;
   const firstIndent = spec.indent > 0 && !ctx.plain && !ctx.tight && ctx.prev?.t === "para";
   return (env, box) => {
@@ -106,12 +110,12 @@ function prepareParagraph(c: Inline[], doc: Doc, ctx: Ctx): Prep {
       justify, align: "start", maxObject: inner, side: ctx.side,
     });
     const fl = textLines(lines, { size: look.size, leading, x: () => env.left(box), primary: env.primary(id) });
+    if (capLine && uncapped && fl.length < capLines) return uncapped(env, box);
     if (capLine && fl.length > 0) {
       const x = env.left(box) + ((ctx.side ?? (lines[0].rtl ? "rtl" : "ltr")) === "rtl" ? inner - capLine.width : 0);
       let y = fl[0].base ?? 0;
-      for (let k = 1; k < capLines; k++) y += k < fl.length ? fl[k].h : lineH;
+      for (let k = 1; k < capLines; k++) y += fl[k].h;
       drawLine(capLine, x, y, fl[0].items);
-      if (fl.length < capLines) fl[fl.length - 1].h += (capLines - fl.length) * lineH;
     }
     // No line left alone at the foot or the head of a column; a drop
     // capital's lines together.
