@@ -35,6 +35,8 @@ The decision is remembered per folder across restarts. Changing the level resets
 
 A folder on another machine (`fresh user@host:path`, an SSH session from the Orchestrator, a workspace on an SSH host in the browser) has a decision of its own, remembered for that host. Trusting `/home/me/proj` on your machine does not trust `/home/me/proj` on a server, and a session opened from a trusted project does not inherit its trust. Each remote folder is asked about the first time something needs it there. Until it is trusted, git does not run there under Restricted, since this machine can't tell whether the folder is in a repository. Opening a file (`fresh user@host:path/file.rs`) decides for the folder that holds it. Decisions made by earlier versions for remote folders are not carried over, so those folders ask once more.
 
+Each workspace's decision covers what runs for it, whichever window is in front: the Orchestrator dock runs a workspace's git (its branch, changes and linked worktrees) under that workspace's own trust, so a repository nobody trusted is not read on a trusted window's behalf, and a trusted one is not asked about as the window in front.
+
 ::: tip
 Plugins can *ask* for trust (`editor.requestWorkspaceTrust`) but can never grant it themselves — only you can.
 :::
