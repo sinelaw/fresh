@@ -651,7 +651,28 @@ fn lexical_normalize(p: &Path) -> PathBuf {
 
 /// Whether `candidate` is at or under `root` (both already normalized).
 fn path_is_within(candidate: &Path, root: &Path) -> bool {
-    candidate == root || candidate.starts_with(root)
+    let (candidate, root) = (comparable(candidate), comparable(root));
+    candidate == root || candidate.starts_with(&root)
+}
+
+/// `p` spelled as Windows matches it: one path has many spellings there,
+/// `\\?\C:\proj` and `C:\proj`, `c:\PROJ` and `C:/proj`, and every one
+/// of them names the same folder. A program named by one spelling is still
+/// inside a project whose root was kept in another.
+#[cfg(windows)]
+fn comparable(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy().replace('/', "\\");
+    let key = match s.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => s.strip_prefix(r"\\?\").unwrap_or(&s).to_string(),
+    };
+    PathBuf::from(key.to_lowercase())
+}
+
+/// `p` as it is: elsewhere a path has one spelling once normalized.
+#[cfg(not(windows))]
+fn comparable(p: &Path) -> PathBuf {
+    p.to_path_buf()
 }
 
 /// Serialized form of one project's trust decision. A struct (rather than a
@@ -1166,6 +1187,29 @@ mod tests {
     fn restricted_without_root_allows() {
         let t = WorkspaceTrust::new(None, TrustLevel::Restricted);
         assert_eq!(t.decide("/anything/at/all", None), SpawnDecision::Allow);
+    }
+
+    /// Windows spells one path many ways; a project program is refused in
+    /// every spelling, and a folder whose name only starts like the
+    /// project's is still outside it.
+    #[cfg(windows)]
+    #[test]
+    fn restricted_refuses_a_project_program_however_windows_spells_it() {
+        let t = trust(r"C:\Users\u\proj", TrustLevel::Restricted);
+        for cmd in [
+            r"\\?\C:\Users\u\proj\tool.cmd",
+            r"c:\users\U\PROJ\tool.cmd",
+            "C:/Users/u/proj/tool.cmd",
+        ] {
+            assert!(
+                matches!(t.decide(cmd, None), SpawnDecision::Deny(_)),
+                "{cmd}"
+            );
+        }
+        assert_eq!(
+            t.decide(r"\\?\C:\Users\u\proj-evil\tool.cmd", None),
+            SpawnDecision::Allow
+        );
     }
 
     #[test]
