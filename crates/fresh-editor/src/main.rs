@@ -1603,16 +1603,29 @@ fn remote_working_dir(
     path: &str,
 ) -> std::path::PathBuf {
     let given = std::path::PathBuf::from(path);
-    let resolved = fs
-        .canonicalize(given.as_host())
-        .map(|p| p.as_path().to_path_buf())
-        .unwrap_or(given);
-    if fs.is_dir(resolved.as_host()).unwrap_or(false) {
-        return resolved;
+    // A relative path is the host's home's (as `ssh host:path` reads it),
+    // also for a file that is not there yet.
+    let given = match fs.home_dir() {
+        Ok(home) if given.is_relative() => home.as_path().join(&given),
+        _ => given,
+    };
+    if let Ok(real) = fs.canonicalize(given.as_host()) {
+        let real = real.as_path().to_path_buf();
+        if fs.is_dir(real.as_host()).unwrap_or(false) {
+            return real;
+        }
+        if let Some(dir) = real.parent().filter(|d| !d.as_os_str().is_empty()) {
+            return dir.to_path_buf();
+        }
     }
-    match resolved.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
-        _ => resolved,
+    // Not there yet: the folder that will hold it, resolved there when it
+    // is.
+    match given.parent().filter(|d| !d.as_os_str().is_empty()) {
+        Some(dir) => fs
+            .canonicalize(dir.as_host())
+            .map(|p| p.as_path().to_path_buf())
+            .unwrap_or_else(|_| dir.to_path_buf()),
+        None => given,
     }
 }
 
@@ -8398,6 +8411,31 @@ fn coalesce_mouse_moves(event: InputEvent) -> AnyhowResult<(InputEvent, Option<I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A remote launch works in the folder the path names there, or the
+    /// one holding the file it names, also a file not made yet; a relative
+    /// path is the host's home's. Never the file itself, and never a path
+    /// left relative, which would be read against the local folder.
+    #[test]
+    fn a_remote_launch_works_in_the_folder_of_its_path() {
+        let fs: &dyn fresh::model::filesystem::FileSystem =
+            &fresh::model::filesystem::StdFileSystem;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.txt"), "").unwrap();
+        let at = |p: &std::path::Path| remote_working_dir(fs, p.to_str().unwrap());
+        assert_eq!(at(&dir.join("sub")), dir.join("sub"));
+        assert_eq!(at(&dir.join("a.txt")), dir);
+        assert_eq!(at(&dir.join("new.txt")), dir, "a file not made yet");
+        if let Ok(home) = fs.home_dir() {
+            let home = home.as_path().to_path_buf();
+            let real_home = home.canonicalize().unwrap_or(home.clone());
+            let got = remote_working_dir(fs, "fresh-surely-not-here-7f3a.txt");
+            assert!(got == home || got == real_home, "{got:?}");
+            assert!(got.is_absolute());
+        }
+    }
 
     #[test]
     fn process_serial_number_arg_is_recognised() {

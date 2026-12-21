@@ -870,13 +870,14 @@ pub struct Editor {
     /// Empty when the prompt was opened from the status bar or the palette.
     workspace_trust_wanted: Vec<String>,
 
-    /// Each window's trust level as this editor last reacted to it
-    /// ([`Self::follow_workspace_trust`]): a level that differs was changed
-    /// elsewhere (a browser on the folder's workspace server, a recorded
-    /// decision), and gets the reaction a change made here gets.
+    /// Each window's trust level as this editor last reacted to it, with
+    /// the trust's count of level changes then
+    /// ([`Self::follow_workspace_trust`]): a level or a count that differs
+    /// was changed elsewhere (a browser on the folder's workspace server, a
+    /// recorded decision), and gets the reaction a change made here gets.
     workspace_trust_seen: std::collections::HashMap<
         fresh_core::WindowId,
-        crate::services::workspace_trust::TrustLevel,
+        (crate::services::workspace_trust::TrustLevel, u64),
     >,
 
     /// The project files in the folder (`.envrc`, `Cargo.toml`, `App.sln`),

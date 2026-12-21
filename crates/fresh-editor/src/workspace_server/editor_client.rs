@@ -1229,12 +1229,16 @@ impl TermShared {
         }
         let opened = match self.client.call_here(&req) {
             // The editor's trust allows a terminal: so does the server's
-            // workspace, now.
+            // workspace, now, unless a decision is recorded for it there (a
+            // person's Blocked stands, and the refusal with it).
             Err(e)
                 if error_code(&e) == Some("untrusted")
                     && self.trust.level() == TrustLevel::Trusted =>
             {
-                self.client.call_here(&msg::WorkspaceTrust::default())?;
+                self.client.call_here(&msg::WorkspaceTrust {
+                    unless_chosen: true,
+                    ..Default::default()
+                })?;
                 self.client.call_here(&req)
             }
             other => other,

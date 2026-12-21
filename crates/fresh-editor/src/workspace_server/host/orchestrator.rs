@@ -1520,6 +1520,36 @@ impl Orchestrator {
         if remove_worktree && worktree.is_none() {
             fail!(BadRequest, "{} is not a worktree", session.name());
         }
+        // The person asked for it, as for making one (`open`), and as
+        // there: on this machine under the server's own trust, on another
+        // under the repository's own decision there (never the server's
+        // level, which is no remote folder's). Asked before anything is torn
+        // down, so a refusal leaves the workspace as it was.
+        let remover = match (&worktree, remove_worktree) {
+            (Some(wt), true) => {
+                let host = HostSpec::of(&session.meta().host);
+                let reach = match host {
+                    HostSpec::Ssh { .. } | HostSpec::Agent => self.host_env.undecided_anywhere(),
+                    _ => self.host_env.own_trust(None),
+                };
+                let authority = authority::connect(&host, None, &reach)
+                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+                self.anchor_remote_trust(&authority, Path::new(&wt.repo));
+                if let crate::services::workspace_trust::SpawnDecision::Deny(_) = authority
+                    .editor()
+                    .workspace_trust
+                    .decide("git", Some(&wt.repo))
+                {
+                    fail!(
+                        Untrusted,
+                        "removing the worktree runs git in {}: trust the folder first",
+                        wt.repo
+                    );
+                }
+                Some((authority, wt.repo.clone()))
+            }
+            _ => None,
+        };
         self.workspaces.lock().unwrap().remove(id);
         self.held.lock().unwrap().remove(id);
         if discard {
@@ -1533,24 +1563,12 @@ impl Orchestrator {
         self.hub.closed(id);
         self.hub
             .broadcast(&json!({"ev": "workspace.removed", "workspace": id}));
-        if let (true, Some(wt)) = (remove_worktree, worktree) {
-            // The person asked for it, as for making one (`open`), and as
-            // there: on this machine under the server's own trust, on
-            // another under the repository's own decision there (never the
-            // server's level, which is no remote folder's).
-            let host = HostSpec::of(&session.meta().host);
-            let reach = match host {
-                HostSpec::Ssh { .. } | HostSpec::Agent => self.host_env.undecided_anywhere(),
-                _ => self.host_env.own_trust(None),
-            };
-            let authority = authority::connect(&host, None, &reach)
-                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
-            self.anchor_remote_trust(&authority, Path::new(&wt.repo));
+        if let Some((authority, repo)) = remover {
             let root = session.ws.root.to_string_lossy().into_owned();
             git(
                 &authority,
-                &["-C", &wt.repo, "worktree", "remove", "--force", &root],
-                Path::new(&wt.repo),
+                &["-C", &repo, "worktree", "remove", "--force", &root],
+                Path::new(&repo),
             )?;
         }
         Ok(())
@@ -3281,6 +3299,60 @@ pub(crate) mod tests {
             .expect("refused");
         assert_eq!(code_of(&e), Code::Untrusted, "{e}");
         assert!(e.to_string().contains("trust the folder first"), "{e}");
+    }
+
+    /// Removing a worktree on another host runs git in its repository
+    /// there, under that repository's decision: refused while it is not
+    /// trusted, and refused before anything is torn down, so the workspace
+    /// stays as it was.
+    #[test]
+    fn a_worktree_removal_refused_for_trust_leaves_the_workspace() {
+        let (state, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dir.path().canonicalize().unwrap();
+        git_init(&root);
+        assert!(std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let orch = Orchestrator::new(store(state.path()));
+        let repo = orch
+            .open(&Open::new(HostSpec::Agent, root.to_str().unwrap(), false))
+            .unwrap()
+            .0;
+        repo.dispatch(0, "workspace.trust", &json!({})).unwrap();
+        let wt = orch
+            .open(&Open {
+                worktree: Some(WorktreePlan {
+                    branch: Some("fix"),
+                    base: None,
+                }),
+                ..Open::new(HostSpec::Agent, root.to_str().unwrap(), true)
+            })
+            .expect("trusted there: the worktree is made")
+            .0;
+        repo.dispatch(0, "workspace.trust", &json!({"level": "restricted"}))
+            .unwrap();
+
+        let e = orch.close(&wt.id, false, true).unwrap_err();
+        assert_eq!(code_of(&e), Code::Untrusted, "{e}");
+        assert!(
+            orch.workspace(&wt.id).is_some(),
+            "refused before the workspace went"
+        );
+        assert!(wt.ws.root.exists(), "the worktree is still there");
+        orch.shutdown();
     }
 
     #[test]

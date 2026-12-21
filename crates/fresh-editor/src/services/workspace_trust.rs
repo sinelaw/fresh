@@ -120,6 +120,10 @@ pub struct WorkspaceTrust {
     /// The workspace root as given. `None` when no working directory is known.
     root: RwLock<Option<PathBuf>>,
     level: AtomicU8,
+    /// How many times the level has changed: a level seen again after
+    /// changes in between is told apart from one that never changed
+    /// ([`Self::level_changes`]).
+    level_changes: std::sync::atomic::AtomicU64,
     /// Whether the level is one a person chose (the trust dialog, a trust
     /// command, a recorded choice), not the Restricted stand-in of a folder
     /// nobody has decided about yet. An undecided folder is asked about when
@@ -199,6 +203,7 @@ impl WorkspaceTrust {
             roots: RwLock::new(compute_roots(root.clone())),
             root: RwLock::new(root),
             level: AtomicU8::new(level.as_u8()),
+            level_changes: std::sync::atomic::AtomicU64::new(0),
             // A level given at construction is the caller's decision (a
             // test, the permissive placeholder); a store, when attached,
             // replaces it with what was recorded.
@@ -227,11 +232,25 @@ impl WorkspaceTrust {
         TrustLevel::from_u8(self.level.load(Ordering::Relaxed))
     }
 
+    fn store_level(&self, level: TrustLevel) {
+        if self.level.swap(level.as_u8(), Ordering::Relaxed) != level.as_u8() {
+            self.level_changes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// How many times the level has changed so far. Whoever follows the
+    /// level by looking at it now and then (the terminal editor's loop)
+    /// compares this too, so a change and back (Trusted, Restricted,
+    /// Trusted) between two looks is not missed.
+    pub fn level_changes(&self) -> u64 {
+        self.level_changes.load(Ordering::Relaxed)
+    }
+
     /// Set the trust level. Takes effect on the next spawn — no rebuild
     /// required (the guarding spawners read this live). When the instance is
     /// persistent, the decision is written through to disk for this workspace.
     pub fn set_level(&self, level: TrustLevel) {
-        self.level.store(level.as_u8(), Ordering::Relaxed);
+        self.store_level(level);
         self.chosen.store(true, Ordering::Relaxed);
         self.clear_requests();
         if let Ok(store) = self.store.read() {
@@ -251,7 +270,7 @@ impl WorkspaceTrust {
     /// user cancels (quits) without picking a row, the on-disk store
     /// stays undecided and the modal fires again next open.
     pub fn set_level_transient(&self, level: TrustLevel) {
-        self.level.store(level.as_u8(), Ordering::Relaxed);
+        self.store_level(level);
         self.chosen.store(false, Ordering::Relaxed);
         self.changed();
     }
@@ -389,7 +408,7 @@ impl WorkspaceTrust {
         if let Some(store) = &store {
             // Adopt the new project's level (the safe default when it has no
             // recorded decision) — never inherit the previous project's level.
-            self.level.store(store.level().as_u8(), Ordering::Relaxed);
+            self.store_level(store.level());
             self.chosen.store(store.is_chosen(), Ordering::Relaxed);
         }
         if let Ok(mut guard) = self.store.write() {
@@ -566,7 +585,10 @@ fn git_pointed_at(dir: Option<&Path>, args: &[String]) -> GitPointed {
             args.next();
         } else if arg.starts_with("--git-dir=") || arg.starts_with("--work-tree=") {
             pointed.explicit_repository = true;
-        } else if arg == "-c" || arg == "--namespace" || arg == "--config-env" {
+        } else if matches!(
+            arg,
+            "-c" | "--namespace" | "--config-env" | "--attr-source" | "--super-prefix"
+        ) {
             // An option that takes the next argument as its value.
             args.next();
         } else if !arg.starts_with('-') {
@@ -1551,6 +1573,7 @@ mod tests {
             args(&["--git-dir=/elsewhere/.git", "log"]),
             args(&["--work-tree", &r, "status"]),
             args(&["-c", "core.pager=cat", "-C", &r, "log"]),
+            args(&["--attr-source", "HEAD", "-C", &r, "status"]),
         ] {
             assert!(
                 matches!(t.decide_with("git", &a, None), SpawnDecision::Deny(_)),
@@ -1577,6 +1600,22 @@ mod tests {
         assert_eq!(t.decide("rg", None), SpawnDecision::Allow);
         t.set_level(TrustLevel::Trusted);
         assert_eq!(t.decide("git", None), SpawnDecision::Allow);
+    }
+
+    /// A change and back between two looks is still seen: the count of
+    /// level changes moves even where the level is what it was. Choosing
+    /// the level it already has is no change.
+    #[test]
+    fn a_change_and_back_is_counted() {
+        let t = WorkspaceTrust::new(None, TrustLevel::Trusted);
+        let before = (t.level(), t.level_changes());
+        t.set_level(TrustLevel::Restricted);
+        t.set_level(TrustLevel::Trusted);
+        assert_eq!(t.level(), before.0);
+        assert_eq!(t.level_changes(), before.1 + 2);
+        t.set_level(TrustLevel::Trusted);
+        t.set_level_transient(TrustLevel::Trusted);
+        assert_eq!(t.level_changes(), before.1 + 2, "no change");
     }
 
     /// A question put off, and what was wanted, are about one folder: the

@@ -282,17 +282,39 @@ impl Workspace {
         // browser, the terminal editor sharing the trust, a recorded
         // decision read again): trusted, its documents get their language
         // servers; lowered, the servers and the project's environment stop.
+        //
+        // The answer runs on a thread of its own, one at a time, and goes to
+        // the level as it is then: an observer is called on the thread that
+        // changed the trust, which may hold this workspace's locks (a
+        // language server asking for trust from inside `lsp_open`), and a
+        // quick change and back is one answer, not two racing.
         {
             let me = Arc::downgrade(&session);
-            let seen = Mutex::new(session.trust().level());
+            let seen = Arc::new(Mutex::new(session.trust().level()));
             session.trust().on_change(move |trust| match me.upgrade() {
                 Some(s) => {
                     // The level first, then what follows from it.
                     s.room.broadcast(&s.trust_state());
-                    let now = trust.level();
-                    let was = std::mem::replace(&mut *seen.lock().unwrap(), now);
-                    if was != now {
-                        s.trust_level_changed(was, now);
+                    let differs = match seen.try_lock() {
+                        Ok(seen) => *seen != trust.level(),
+                        // An answer is running: this one goes after it.
+                        Err(_) => true,
+                    };
+                    if differs {
+                        let seen = seen.clone();
+                        let spawned = std::thread::Builder::new()
+                            .name("workspace-trust".into())
+                            .spawn(move || {
+                                let mut seen = seen.lock().unwrap();
+                                let now = s.trust().level();
+                                let was = std::mem::replace(&mut *seen, now);
+                                if was != now {
+                                    s.trust_level_changed(was, now);
+                                }
+                            });
+                        if let Err(e) = spawned {
+                            tracing::warn!("workspace trust: cannot answer a change: {e}");
+                        }
                     }
                     true
                 }
@@ -323,6 +345,10 @@ impl Workspace {
             let ids: Vec<u64> = docs.docs.keys().copied().collect();
             for id in ids {
                 if let Ok(d) = docs.get(id) {
+                    // Closed first where a server has it already (a client
+                    // opened it as the trust changed): it is told of the
+                    // document once, not twice.
+                    self.lsp_close(d);
                     if let Err(e) = self.lsp_open(d) {
                         tracing::warn!("language server for a trusted workspace: {e}");
                     }
@@ -3582,6 +3608,10 @@ mod tests {
         assert!(rx
             .find(|e| e["ev"] == "workspace.trust_state" && e["level"] == "restricted")
             .is_some());
+        let end = Instant::now() + Duration::from_secs(10);
+        while env.is_active() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(!env.is_active(), "the project's environment is cleared");
     }
 
