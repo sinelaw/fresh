@@ -1,6 +1,6 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
-  displayWidth, drawKey, drawRequests, frontMatter, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
+  displayWidth, drawKey, drawRequests, formulaLanguages, frontMatter, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
   ansiListing, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, terminalExportName, textDirection, type Drawing,
 } from "../markdown_compose/export.ts";
 
@@ -76,6 +76,11 @@ eq(reqs.map((r) => [r.lang, r.source, r.inline]), [
   ["mermaid", "graph TD", false],
 ], "drawings asked for, in order, each language a program draws");
 eq(imageSources(blocks), ["cat.png"], "images");
+// A document's formulas are drawn by a program as its fences are: its
+// install help and trust notice must know of them.
+eq(formulaLanguages("Energy: $E = mc^2$, as Einstein had it."), ["math"], "an inline formula is drawn");
+eq(formulaLanguages("$$\n\\int_0^1 x\\,dx\n$$"), ["math"], "a display formula is drawn");
+eq(formulaLanguages("It costs $5 or so.\n\n```\n$x$\n```\n\nSay `$x$`."), [], "a dollar sign, or one in code, is no formula");
 const pic = (src: string): Drawing => ({ kind: "picture", src, width: 100, height: 20 });
 const drawings = new Map<string, Drawing>([
   [drawKey("math", "e^{i\\pi}+1=0", true), pic("data:image/png;base64,AA")],

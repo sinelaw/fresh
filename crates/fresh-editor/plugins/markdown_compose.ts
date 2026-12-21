@@ -18,7 +18,7 @@ import { installRows, type Needed, programSite } from "./markdown_compose/instal
 import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import {
-  type Block, type Drawing, type DrawRequest, drawRequests, type FrontMatter, frontMatter, type Listing,
+  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, frontMatter, type Listing,
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
@@ -288,7 +288,7 @@ const MARKDOWN: Dialect = {
   headingLevel: (text) => markdownHeadingLevel(text),
   fence: MARKDOWN_FENCE,
   structureChars: /[`~$]/,
-  drawnLanguages: (text) => fenceLanguages(text, MARKDOWN_FENCE),
+  drawnLanguages: (text) => [...new Set([...fenceLanguages(text, MARKDOWN_FENCE), ...formulaLanguages(text)])],
   listItem: (text, measure) => markdownListItem(text, measure),
   quoteRun: (text) => markdownQuoteRun(text),
   inlineSpans: (text, bufferId) => markdownInlineSpans(text, bufferId),

@@ -880,6 +880,14 @@ export function drawRequests(blocks: Block[], drawn: (lang: string) => boolean):
   return [...out.values()];
 }
 
+/** `["math"]` when a Markdown document has a formula (`$…$` or `$$…$$`),
+ * which a program draws as it does a fenced block: the languages its
+ * fences name leave formulas out, so the install help and the trust
+ * notice would not know of them. */
+export function formulaLanguages(text: string): string[] {
+  return drawRequests(parseMarkdown(text), () => false).length > 0 ? ["math"] : [];
+}
+
 /** The images the page shows (`![alt](src)`), each once. */
 export function imageSources(blocks: Block[]): string[] {
   const out = new Set<string>();
