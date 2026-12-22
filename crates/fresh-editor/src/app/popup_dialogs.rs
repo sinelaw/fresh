@@ -1669,6 +1669,8 @@ impl Editor {
             self.active_window()
                 .lsp
                 .probe_command_in_background(command.clone(), move |present| {
+                    // The editor gone, there is no bar to tell.
+                    #[allow(clippy::let_underscore_must_use)]
                     let _ = sender.send(
                         crate::services::async_bridge::AsyncMessage::LspCommandProbed {
                             window_id,
