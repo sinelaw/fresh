@@ -220,9 +220,9 @@ pub(crate) fn reorder_row(
 /// the arrow-key swap uses). When the view starts part-way through a
 /// paragraph, `line_rtl` gives the direction of the whole buffer line
 /// holding a byte, so scrolling cannot flip it. `mode` is the document's
-/// paragraph direction. Under `Auto` a paragraph with no strong letter reads
-/// as the nearest one above that has one (`bidi::line_is_rtl_in`): the last
-/// such paragraph on screen, or `line_rtl`, which looks above the view.
+/// paragraph direction. Under `Auto` a paragraph with no strong letter takes
+/// what `line_rtl` says of its line: the nearest line above with one
+/// (`bidi::line_is_rtl_in`), as the arrow keys read it.
 pub(super) fn paragraph_directions(
     view_lines: &[crate::view::ui::view_pipeline::ViewLine],
     mode: bidi::ParagraphMode,
@@ -234,9 +234,6 @@ pub(super) fn paragraph_directions(
         return out;
     }
     let mut line_rtl = line_rtl;
-    // The direction of the last paragraph on screen with buffer text and a
-    // strong letter of its own.
-    let mut last_strong: Option<bool> = None;
     let mut i = 0;
     while i < view_lines.len() {
         let mut j = i + 1;
@@ -247,43 +244,27 @@ pub(super) fn paragraph_directions(
             bidi::ParagraphMode::Ltr => false,
             bidi::ParagraphMode::Rtl => true,
             bidi::ParagraphMode::Auto => {
-                let head = (i == 0 && matches!(view_lines[0].line_start, LineStart::AfterBreak))
-                    .then(|| {
-                        view_lines[i..j]
-                            .iter()
-                            .find_map(|vl| vl.char_source_bytes.iter().flatten().next().copied())
-                    })
-                    .flatten();
-                let first_byte = || {
-                    view_lines[i..j]
-                        .iter()
-                        .find_map(|vl| vl.char_source_bytes.iter().flatten().next().copied())
-                };
-                match head {
-                    Some(byte) => {
-                        let rtl = line_rtl(byte);
-                        last_strong = Some(rtl);
-                        rtl
-                    }
+                let first_byte = view_lines[i..j]
+                    .iter()
+                    .find_map(|vl| vl.char_source_bytes.iter().flatten().next().copied());
+                // Begun above the view: its strong letter may be off screen.
+                let continued = i == 0 && matches!(view_lines[0].line_start, LineStart::AfterBreak);
+                match first_byte {
                     // A paragraph of virtual text alone (a plugin's
                     // injected line, such as a table border steered by an
                     // RLM) has no buffer text: it reads by its own text.
-                    None if first_byte().is_none() => mode.resolve(
+                    None => mode.resolve(
                         view_lines[i..j]
                             .iter()
                             .find_map(|vl| bidi::first_strong_rtl(&vl.text)),
                     ),
-                    None => match view_lines[i..j].iter().find_map(source_first_strong) {
-                        Some(rtl) => {
-                            last_strong = Some(rtl);
-                            rtl
-                        }
-                        None => match (last_strong, first_byte()) {
-                            (Some(rtl), _) => rtl,
-                            (None, Some(byte)) => line_rtl(byte),
-                            (None, None) => mode.resolve(None),
-                        },
-                    },
+                    Some(byte) if continued => line_rtl(byte),
+                    // Its own first strong letter, or, with none, the
+                    // buffer's reading of the line, which looks above it.
+                    Some(byte) => view_lines[i..j]
+                        .iter()
+                        .find_map(source_first_strong)
+                        .unwrap_or_else(|| line_rtl(byte)),
                 }
             }
         };
