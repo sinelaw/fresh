@@ -2402,41 +2402,10 @@ impl Editor {
 
         self.mode_registry.register(mode);
 
-        // Update keybinding labels in plugin state snapshot for getKeybindingLabel API
+        // The plugins' keybinding labels (getKeybindingLabel) name the
+        // mode's actions' keys now, the user's own for the mode first.
         #[cfg(feature = "plugins")]
-        {
-            use crate::input::keybindings::parse_key_seq;
-            let mode_context = crate::input::keybindings::KeyContext::Mode(name.clone());
-            if let Some(snapshot_handle) =
-                self.plugin_manager.read().unwrap().state_snapshot_handle()
-            {
-                if let Ok(mut snapshot) = snapshot_handle.write() {
-                    // Remove old labels for this mode
-                    snapshot
-                        .keybinding_labels
-                        .retain(|k, _| !k.ends_with(&format!("\0{}", name)));
-                    // Add current labels from plugin defaults in KeybindingResolver
-                    let keybindings_read = self.keybindings.read().unwrap();
-                    if let Some(mode_bindings) =
-                        keybindings_read.get_plugin_defaults().get(&mode_context)
-                    {
-                        for (key_code, modifiers) in mode_bindings.keys() {
-                            let label =
-                                crate::input::keybindings::format_keybinding(key_code, modifiers);
-                            if let Some((_key_str, cmd)) = bindings.iter().find(|(k, _)| {
-                                parse_key_seq(k).and_then(|s| s.single())
-                                    == Some(crate::input::keybindings::Key::new(
-                                        *key_code, *modifiers,
-                                    ))
-                            }) {
-                                let key = format!("{}\0{}", cmd, name);
-                                snapshot.keybinding_labels.insert(key, label);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        self.refresh_keybinding_labels_snapshot();
 
         tracing::info!("Registered buffer mode '{}'", name);
     }

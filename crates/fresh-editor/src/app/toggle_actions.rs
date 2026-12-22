@@ -923,6 +923,9 @@ impl Editor {
             .write()
             .unwrap()
             .reload_from_config(&self.config);
+        // ...and the keys plugins show for actions with it.
+        #[cfg(feature = "plugins")]
+        self.refresh_keybinding_labels_snapshot();
 
         // Update clipboard configuration
         self.clipboard.apply_config(&self.config.clipboard);

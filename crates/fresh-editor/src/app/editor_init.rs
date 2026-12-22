@@ -2706,11 +2706,11 @@ impl Editor {
 /// their UIs (overlay headers, status messages) can look up the
 /// user's *actual* binding rather than hardcoding a key string.
 ///
-/// This runs once at startup. If the user later edits their keymap
-/// without restarting fresh, the labels go stale. That's acceptable
-/// for v1 — keymap edits today already require a restart for full
-/// effect; a subsequent commit can wire snapshot refresh into the
-/// keymap-reload path.
+/// Each plugin mode's actions are labelled under the mode's name
+/// (`<action>\0<mode>`), from the keys that run them in it.
+///
+/// It runs at startup, when a plugin defines a mode, when a plugin opens a
+/// prompt, and when the config (so the keymap) is reloaded.
 #[cfg(feature = "plugins")]
 fn populate_builtin_keybinding_labels(
     snapshot: &mut crate::services::plugins::api::EditorStateSnapshot,
@@ -2719,23 +2719,20 @@ fn populate_builtin_keybinding_labels(
     let Ok(resolver) = keybindings.read() else {
         return;
     };
-    // Clear stale built-in entries first so a re-populate after
-    // the user un-binds an action drops the label rather than
-    // leaving the old key visible. Entries whose `\0<context>`
-    // suffix isn't in our list are left alone — those belong to
-    // plugin-defined buffer modes and have their own
-    // re-population path in `handle_register_mode`.
-    let known_suffixes: Vec<String> = crate::input::keybindings::LABEL_CONTEXTS
-        .iter()
-        .map(|c| format!("\0{}", c.to_when_clause()))
-        .collect();
-    snapshot
-        .keybinding_labels
-        .retain(|k, _| !known_suffixes.iter().any(|s| k.ends_with(s)));
+    // Rebuilt whole, so a re-populate after the user un-binds an action
+    // drops its label rather than leaving the old key visible.
+    snapshot.keybinding_labels.clear();
     for (action_name, context, label) in resolver.action_labels() {
         snapshot
             .keybinding_labels
             .insert(format!("{action_name}\0{context}"), label);
+    }
+    // A plugin mode's actions, under the mode's name: the key that runs
+    // each there, the user's own binding for the mode over the plugin's.
+    for (mode, action_name, label) in resolver.mode_action_labels() {
+        snapshot
+            .keybinding_labels
+            .insert(format!("{action_name}\0{mode}"), label);
     }
 }
 
