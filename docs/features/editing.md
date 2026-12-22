@@ -170,7 +170,7 @@ Drop a selection anchor and extend the selection as you move, without holding `S
 | `Ctrl+C` | Copy |
 | `Ctrl+X` | Cut |
 | `Ctrl+V` | Paste |
-| `Ctrl+Z` | Undo |
+| `Ctrl+Z` | Undo (typing is undone a word at a time) |
 | `Ctrl+Y` | Redo |
 | `Tab` | Indent |
 | `Shift+Tab` | Dedent |

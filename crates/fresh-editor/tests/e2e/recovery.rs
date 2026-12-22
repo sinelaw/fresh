@@ -217,13 +217,11 @@ fn test_undo_returns_to_saved_state_not_original() {
     // Content should now be "Hello World"
     assert_eq!(harness.get_buffer_content().unwrap(), "Hello World");
 
-    // 5. Undo " World" (6 characters) to return to saved state "Hello"
-    // Each character is a separate undo step
-    for _ in 0..6 {
-        harness
-            .send_key(KeyCode::Char('z'), KeyModifiers::CONTROL)
-            .unwrap();
-    }
+    // 5. Undo " World" to return to saved state "Hello": one word, one
+    // undo step (typing is undone a word at a time).
+    harness
+        .send_key(KeyCode::Char('z'), KeyModifiers::CONTROL)
+        .unwrap();
 
     // Content should be "Hello" (the saved state)
     assert_eq!(

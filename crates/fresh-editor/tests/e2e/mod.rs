@@ -495,6 +495,7 @@ pub mod trust_dialog_plain_folder;
 pub mod typst_compose;
 pub mod undo_bulk_edit_after_save;
 pub mod undo_redo_marker_roundtrip;
+pub mod undo_typing_by_word;
 pub mod unicode_cursor;
 pub mod unicode_prompt_bugs;
 pub mod universal_lsp;
