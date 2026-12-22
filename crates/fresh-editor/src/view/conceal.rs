@@ -527,28 +527,18 @@ impl ConcealManager {
         marker_list: &MarkerList,
         composing: bool,
     ) -> Option<usize> {
-        self.ranges
+        // The conceals over `position`, by their span markers in the marker
+        // tree, rather than a walk of every range.
+        marker_list
+            .query_range(position, position + 1)
             .iter()
+            .filter_map(|(id, _, _)| self.marker_to_idx.get(id))
+            .map(|&idx| &self.ranges[idx])
             .filter(|r| r.replacement.is_none() && (composing || !r.compose_only))
             .map(|r| r.range(marker_list))
-            .find(|range| range.contains(&position))
+            .filter(|range| range.contains(&position))
             .map(|range| range.end)
-    }
-
-    /// Check if a byte position is inside any conceal range.
-    /// Returns the conceal info if concealed.
-    pub fn is_concealed(
-        &self,
-        position: usize,
-        marker_list: &MarkerList,
-    ) -> Option<(Range<usize>, Option<&str>)> {
-        for r in &self.ranges {
-            let range = r.range(marker_list);
-            if range.contains(&position) {
-                return Some((range, r.replacement.as_deref()));
-            }
-        }
-        None
+            .max()
     }
 
     /// Number of stored conceal ranges. Every viewport query walks all of
