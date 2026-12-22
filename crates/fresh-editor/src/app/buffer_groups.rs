@@ -1478,6 +1478,115 @@ impl crate::app::window::Window {
     }
 }
 
+#[cfg(feature = "plugins")]
+impl super::Editor {
+    /// A buffer group's fixed pane over or under the rest that shows a
+    /// plugin panel is as tall as that panel draws at the width the frame
+    /// just laid the pane out at: the plugin's `height` is its first guess,
+    /// in the terminal's rows, and a toolbar whose row wraps where the pane
+    /// is narrow (or its labels are long, in another language) takes the
+    /// line it wraps onto rather than losing it. The web client sizes the
+    /// same pane by its panel too. A pane showing a buffer's text keeps the
+    /// lines asked for. Whether a height changed (the frame is laid out
+    /// again).
+    pub(crate) fn fit_fixed_panels(&mut self) -> bool {
+        use crate::model::event::ContainerId;
+        use crate::view::split::SplitNode;
+        // (container, fixed side is the first, its pane, its buffer, height)
+        fn fixed_panes(n: &SplitNode, out: &mut Vec<(ContainerId, bool, LeafId, BufferId, u16)>) {
+            match n {
+                SplitNode::Leaf { .. } => {}
+                SplitNode::Grouped { layout, .. } => fixed_panes(layout, out),
+                SplitNode::Split {
+                    direction,
+                    first,
+                    second,
+                    split_id,
+                    fixed_first,
+                    fixed_second,
+                    ..
+                } => {
+                    if *direction == SplitDirection::Horizontal {
+                        for (side, fixed, first_side) in
+                            [(first, fixed_first, true), (second, fixed_second, false)]
+                        {
+                            if let (
+                                Some(h),
+                                SplitNode::Leaf {
+                                    buffer_id,
+                                    split_id: leaf,
+                                    ..
+                                },
+                            ) = (fixed, side.as_ref())
+                            {
+                                out.push((*split_id, first_side, *leaf, *buffer_id, *h));
+                            }
+                        }
+                    }
+                    fixed_panes(first, out);
+                    fixed_panes(second, out);
+                }
+            }
+        }
+        fn set_fixed(n: &mut SplitNode, id: ContainerId, first_side: bool, rows: u16) {
+            match n {
+                SplitNode::Leaf { .. } => {}
+                SplitNode::Grouped { layout, .. } => set_fixed(layout, id, first_side, rows),
+                SplitNode::Split {
+                    first,
+                    second,
+                    split_id,
+                    fixed_first,
+                    fixed_second,
+                    ..
+                } => {
+                    if *split_id == id {
+                        match first_side {
+                            true => *fixed_first = Some(rows),
+                            false => *fixed_second = Some(rows),
+                        }
+                        return;
+                    }
+                    set_fixed(first, id, first_side, rows);
+                    set_fixed(second, id, first_side, rows);
+                }
+            }
+        }
+        let mut panes = Vec::new();
+        for tree in self.active_window().grouped_subtrees.values() {
+            fixed_panes(tree, &mut panes);
+        }
+        let mut changed = false;
+        for (container, first_side, leaf, buffer, held) in panes {
+            let Some(width) = self.pane_content_rect(leaf).map(|r| r.width) else {
+                continue;
+            };
+            let Some(panel) = self
+                .widget_registry
+                .panels_for_buffer(buffer)
+                .into_iter()
+                .next()
+                .and_then(|key| self.widget_registry.get(&key))
+            else {
+                continue;
+            };
+            let rows =
+                crate::view::shell::widgets::panel_rows(&panel.spec, width, &panel.instance_states);
+            if rows == held {
+                continue;
+            }
+            for tree in self.active_window_mut().grouped_subtrees.values_mut() {
+                set_fixed(tree, container, first_side, rows);
+            }
+            changed = true;
+        }
+        if changed {
+            crate::app::panel_host::PanelHost::mark_description_stale(self);
+        }
+        changed
+    }
+}
+
 /// Get the fixed height of a layout node if it's a Fixed leaf.
 #[cfg(feature = "plugins")]
 fn fixed_height_of(node: &GroupLayoutNode) -> Option<u16> {

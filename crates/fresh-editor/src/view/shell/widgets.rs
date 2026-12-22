@@ -927,6 +927,63 @@ fn tree_row_width(panel: u16, node: &fresh_core::api::TreeNode) -> u16 {
     }
 }
 
+/// How many rows a pane-mounted panel's `spec` draws laid out at `width`
+/// (its widgets' state as `states` holds it), at least one: what a pane as
+/// tall as its panel takes — a buffer group's fixed pane
+/// (`Editor::fit_fixed_panels`), whose row of controls may wrap onto a
+/// second line where the pane is narrow.
+pub fn panel_rows(
+    spec: &WidgetSpec,
+    width: u16,
+    states: &std::collections::HashMap<String, crate::widgets::WidgetInstanceState>,
+) -> u16 {
+    // Room enough below for any toolbar or footer to lay out in full.
+    const ROOM: u16 = 256;
+    let cx = Ctx {
+        slot: Slot::Floating,
+        states,
+        h_pan: no_pan(),
+        projections: no_projections(),
+        focus_key: String::new(),
+        keyboard: false,
+        hovered_key: None,
+        marker_gutter: false,
+        label_align: Default::default(),
+        hovered_item_key: String::new(),
+        hovered_popup_row: String::new(),
+        reveal: fresh_ui::behavior::anchor::Anchor::new(),
+        avail_height: None,
+        fill: false,
+        hugs: false,
+        scrollbar_reveal: None,
+        surface: pane_surface(),
+        markdown: None,
+    };
+    let mut ui: fresh_ui::Ui<UiMsg> = fresh_ui::Ui::new();
+    ui.frame(
+        node(spec, width.max(1), &cx),
+        fresh_ui::Size::new(width.max(1), ROOM),
+    );
+    // The bottom of what it draws: its text, rules and boxes, not the ground
+    // a row is laid on.
+    let bottom = ui
+        .spec()
+        .in_flow()
+        .iter()
+        .filter_map(|item| {
+            let r = item.rect;
+            let h = match &item.draw {
+                fresh_ui::Draw::Lines(lines) => lines.len().min(r.h as usize) as i32,
+                fresh_ui::Draw::Rule(_) | fresh_ui::Draw::Border(_) => r.h as i32,
+                _ => return None,
+            };
+            (h > 0).then_some(r.y + h)
+        })
+        .max()
+        .unwrap_or(1);
+    bottom.clamp(1, ROOM as i32) as u16
+}
+
 /// The description for a covered spec.
 ///
 /// `width` is the panel's inner content width, which some variants still
@@ -7818,6 +7875,37 @@ pub(crate) mod tests {
             ])),
             "[ Cancel ] Esc [ Go ] Enter",
         );
+    }
+
+    /// A fixed pane showing a panel is as tall as the panel draws: a row of
+    /// buttons that wraps where the pane is narrow takes the line it wraps
+    /// onto, and one that fits takes one.
+    #[test]
+    fn a_panels_rows_are_the_lines_its_wrapping_toolbar_takes() {
+        let button = |label: &str| WidgetSpec::Button {
+            label: label.into(),
+            focused: false,
+            intent: Default::default(),
+            key: None,
+            disabled: false,
+            focusable: true,
+            bare: false,
+            full_width: false,
+            hover_style: None,
+            style: None,
+            hint: Some("K".into()),
+        };
+        let toolbar = WidgetSpec::Row {
+            children: vec![button("Switch pane"), button("Open file"), button("Quit")],
+            wrap: true,
+            justify_end: false,
+            key: None,
+        };
+        let states = std::collections::HashMap::new();
+        // "[ Switch pane ] K [ Open file ] K [ Quit ] K" is 44 cells.
+        assert_eq!(panel_rows(&toolbar, 60, &states), 1);
+        assert_eq!(panel_rows(&toolbar, 30, &states), 2);
+        assert_eq!(panel_rows(&toolbar, 20, &states), 3);
     }
 
     /// A `Label` spec, for the wrap and elide tests below.

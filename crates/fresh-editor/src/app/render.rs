@@ -868,8 +868,16 @@ impl Editor {
         // how far it can scroll, how much a page-down moves, which card is at
         // the top — is read off the column that laid the cards out.
         self.refresh_settings_body_window();
-        let shell = self.shell_frame((dock_area, chrome_area));
+        let mut shell = self.shell_frame((dock_area, chrome_area));
         self.lay_out_shell(shell.clone(), fresh_ui::Size::new(size.width, size.height));
+        // A group's fixed panel pane takes the rows its panel drew at the
+        // width this layout gave it; when that moved, the frame is laid out
+        // once more at the new height (see `Editor::fit_fixed_panels`).
+        #[cfg(feature = "plugins")]
+        if self.fit_fixed_panels() {
+            shell = self.shell_frame((dock_area, chrome_area));
+            self.lay_out_shell(shell.clone(), fresh_ui::Size::new(size.width, size.height));
+        }
         let ui = self
             .shell_ui
             .as_ref()

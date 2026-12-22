@@ -11449,7 +11449,10 @@ interface EditorAPI {
 	*
 	* `layout` is a JSON string. A leaf is `{type: "scrollable", id}` or
 	* `{type: "fixed", id, height}`; `{type: "split", direction: "h" | "v",
-	* ratio, first, second}` arranges two of them, `"h"` side by side.
+	* ratio, first, second}` arranges two of them, `"h"` side by side. A
+	* fixed leaf that shows a widget panel is as tall as its panel, wherever
+	* it is drawn: a row that wraps where the pane is narrow takes the lines it
+	* wraps onto. `height`, in the terminal's rows, is where it starts.
 	*
 	* A leaf gets a new read-only panel buffer, which the group owns and
 	* closes with itself. A leaf with `bufferId` shows that existing buffer

@@ -13,7 +13,7 @@ import {
   resolveGitRepo,
   resolveGitRepoForPath,
 } from "./lib/git_repo.ts";
-import { button, flexSpacer, list, row, selectMove, WidgetPanel } from "./lib/index.ts";
+import { button, list, row, selectMove, WidgetPanel, wrappingRow } from "./lib/index.ts";
 
 const editor = getEditor();
 
@@ -166,11 +166,12 @@ editor.defineMode(
 // =============================================================================
 
 /**
- * Group buffer layout — a one-row sticky toolbar on top, then a horizontal
+ * Group buffer layout — a sticky toolbar on top, then a horizontal
  * split below with the commit log on the left (60%) and detail on the
- * right (40%). The toolbar mirrors the review-diff style: a fixed-height
- * panel above the scrollable content that holds all the keybinding hints
- * so they don't shift or scroll with the data.
+ * right (40%). The toolbar mirrors the review-diff style: a fixed panel
+ * above the scrollable content that holds all the keybinding hints so they
+ * don't shift or scroll with the data. It is as tall as its buttons take,
+ * one row unless they wrap.
  */
 const GROUP_LAYOUT = JSON.stringify({
   type: "split",
@@ -233,10 +234,11 @@ function toolbarSpec(): WidgetSpec {
       ...(hint ? { hint } : {}),
     });
   });
-  // `flexSpacer` at the end pushes the buttons to the left and lets the
-  // toolbar background extend across the row; the room between them is
-  // each client's.
-  return row(...buttons, flexSpacer());
+  // A wrapping row: where the pane is narrow, or the labels run long in
+  // another language, the buttons that do not fit go onto a second line
+  // rather than off the edge, and the toolbar's pane is as tall as the
+  // lines it takes. The room between and around them is each client's.
+  return wrappingRow(...buttons);
 }
 
 function renderToolbar(): void {
