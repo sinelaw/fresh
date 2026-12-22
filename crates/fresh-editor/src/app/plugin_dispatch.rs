@@ -1899,6 +1899,11 @@ impl Editor {
             PluginCommand::ExecuteAction { action_name } => {
                 self.without_macro_recording(|editor| editor.handle_execute_action(action_name));
             }
+            // Asked at the end of this pass, with whatever else was refused
+            // (`ask_for_workspace_trust_if_needed`).
+            PluginCommand::RequestWorkspaceTrust { program } => {
+                self.authority().workspace_trust.request(&program);
+            }
             PluginCommand::CompleteCommand {
                 request_id,
                 ok,
@@ -5894,17 +5899,24 @@ impl Editor {
         // A remote session gets its **own** fresh trust + env handles — never
         // a clone of the launching session's `Arc`s — so a born-attached
         // remote window can't share (and leak) trust/env with the window it
-        // was launched from. The trust *level* is copied by value from the
-        // launching context (independent handle thereafter); env starts
-        // inactive (the remote's env rides the spawner's captured probe).
+        // was launched from. Nor its level: the folder there is undecided
+        // until the connect lands and its own decision, kept per host, is
+        // read (`handle_remote_attach_ready`). Trusting a project here says
+        // nothing about a folder on another machine. Env starts inactive
+        // (the remote's env rides the spawner's captured probe).
         let trust = std::sync::Arc::new(crate::services::workspace_trust::WorkspaceTrust::new(
             None,
             if for_machine {
                 crate::services::workspace_trust::TrustLevel::Blocked
             } else {
-                self.authority().workspace_trust.level()
+                crate::services::workspace_trust::TrustLevel::Restricted
             },
         ));
+        trust.set_remote(true);
+        if !for_machine {
+            // Nobody has decided yet: what is refused asks, once anchored.
+            trust.set_level_transient(crate::services::workspace_trust::TrustLevel::Restricted);
+        }
         let env = std::sync::Arc::new(crate::services::env_provider::EnvProvider::inactive());
 
         // The connect (spawn the carrier, bootstrap the agent, await `ready`)

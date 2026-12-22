@@ -621,6 +621,7 @@ pub struct PartialTerminalConfig {
     pub graphics: Option<crate::config::TerminalGraphics>,
     pub close_on_exit: Option<bool>,
     pub pass_ctrl_v_without_text: Option<bool>,
+    pub clipboard_write: Option<bool>,
 }
 
 impl Merge for PartialTerminalConfig {
@@ -644,6 +645,7 @@ impl Merge for PartialTerminalConfig {
         self.close_on_exit.merge_from(&other.close_on_exit);
         self.pass_ctrl_v_without_text
             .merge_from(&other.pass_ctrl_v_without_text);
+        self.clipboard_write.merge_from(&other.clipboard_write);
     }
 }
 
@@ -1224,6 +1226,7 @@ impl From<&TerminalConfig> for PartialTerminalConfig {
             graphics: Some(cfg.graphics),
             close_on_exit: Some(cfg.close_on_exit),
             pass_ctrl_v_without_text: Some(cfg.pass_ctrl_v_without_text),
+            clipboard_write: Some(cfg.clipboard_write),
         }
     }
 }
@@ -1256,6 +1259,7 @@ impl PartialTerminalConfig {
             pass_ctrl_v_without_text: self
                 .pass_ctrl_v_without_text
                 .unwrap_or(defaults.pass_ctrl_v_without_text),
+            clipboard_write: self.clipboard_write.unwrap_or(defaults.clipboard_write),
         }
     }
 }

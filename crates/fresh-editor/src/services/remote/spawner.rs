@@ -138,7 +138,7 @@ pub(crate) async fn run_on_host(
 ) -> (String, String, i32) {
     use tokio::io::{AsyncReadExt, BufReader};
     if let crate::services::workspace_trust::SpawnDecision::Deny(reason) =
-        trust.decide(program, cwd)
+        trust.decide_with(program, args, cwd)
     {
         return (String::new(), reason, -1);
     }
@@ -407,7 +407,7 @@ impl ProcessSpawner for LocalProcessSpawner {
         args: Vec<String>,
         cwd: Option<String>,
     ) -> Result<RawSpawnResult, SpawnError> {
-        gate(&self.trust, &command, cwd.as_deref())?;
+        gate(&self.trust, &command, &args, cwd.as_deref())?;
         let mut cmd = tokio::process::Command::new(resolve_program(&command).as_ref());
         cmd.args(&args);
         self.apply_env(&mut cmd).await;
@@ -443,7 +443,7 @@ impl ProcessSpawner for LocalProcessSpawner {
         use std::process::Stdio;
         use tokio::io::AsyncReadExt;
 
-        gate(&self.trust, &command, cwd.as_deref())?;
+        gate(&self.trust, &command, &args, cwd.as_deref())?;
         let mut cmd = tokio::process::Command::new(resolve_program(&command).as_ref());
         cmd.args(&args);
         self.apply_env(&mut cmd).await;
@@ -575,7 +575,7 @@ impl ProcessSpawner for LocalProcessSpawner {
         use std::process::Stdio;
         use tokio::io::AsyncWriteExt;
 
-        gate(&self.trust, &command, cwd.as_deref())?;
+        gate(&self.trust, &command, &args, cwd.as_deref())?;
         let mut cmd = tokio::process::Command::new(resolve_program(&command).as_ref());
         cmd.args(&args);
         self.apply_env(&mut cmd).await;
@@ -735,7 +735,7 @@ impl RemoteProcessSpawner {
         cwd: Option<String>,
         mut kill: Option<tokio::sync::oneshot::Receiver<()>>,
     ) -> Result<RawSpawnResult, SpawnError> {
-        gate(&self.trust, &command, cwd.as_deref())?;
+        gate(&self.trust, &command, &args, cwd.as_deref())?;
         let captured = self.captured_env().await;
         let (eff_cmd, eff_args) = env_wrap(&captured, &command, &args);
         let params = exec_params(&eff_cmd, &eff_args, cwd.as_deref());
@@ -1177,6 +1177,7 @@ impl LongRunningSpawner for LocalLongRunningSpawner {
         gate(
             &self.trust,
             command,
+            args,
             cwd.map(|p| p.to_string_lossy()).as_deref(),
         )?;
         let captured = local_captured_env(&self.env).await;
@@ -1661,7 +1662,7 @@ impl LongRunningSpawner for RemoteLongRunningSpawner {
         // Host-side process limits don't reach a remote process (the local
         // PID is the ssh client), so `_limits` is ignored — same as Docker.
         let cwd_str = cwd.map(|p| p.to_string_lossy().into_owned());
-        gate(&self.trust, command, cwd_str.as_deref())?;
+        gate(&self.trust, command, args, cwd_str.as_deref())?;
 
         // Captured (provider) env first, then the per-call env so the caller
         // wins on conflict (mirrors the local layering).

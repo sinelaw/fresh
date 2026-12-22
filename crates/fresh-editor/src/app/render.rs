@@ -3269,26 +3269,28 @@ impl Editor {
         // The dialog's extent is app logic keyed on the frame — the same shape
         // as the dock's bail-out, resolved before the description is built.
         let width = DIALOG_WIDTH.min(size.width.saturating_sub(4));
-        let secondary_label = if self.workspace_trust_prompt_cancellable {
-            fresh_i18n::t!("trust.dialog.btn_cancel").into_owned()
-        } else {
-            let quit_hint = self.keybindings.read().ok().and_then(|kb| {
-                kb.get_keybinding_for_action(
-                    &crate::input::keybindings::Action::Quit,
-                    crate::input::keybindings::KeyContext::Normal,
+        let secondary_label = fresh_i18n::t!("trust.dialog.btn_cancel").into_owned();
+        // Why the prompt is up: what wanted to run, or, opened by hand, the
+        // project files in the folder.
+        let detected = if !self.workspace_trust_wanted.is_empty() {
+            Some(
+                fresh_i18n::t!(
+                    "trust.dialog.wants_to_run",
+                    programs = self.workspace_trust_wanted.join(", ")
                 )
-            });
-            match quit_hint {
-                Some(k) => fresh_i18n::t!("trust.dialog.btn_quit_key", key = k).into_owned(),
-                None => fresh_i18n::t!("trust.dialog.btn_quit").into_owned(),
-            }
+                .into_owned(),
+            )
+        } else {
+            let triggers = self.workspace_trust_markers.join(", ");
+            (!triggers.is_empty())
+                .then(|| fresh_i18n::t!("trust.dialog.detected", triggers = triggers).into_owned())
         };
-        let triggers = self.workspace_trust_markers.join(", ");
-        // A warning only when there is something to warn about: markers of
-        // tooling that would run. A folder of documents opened in the dialog
-        // to change its level got a "SECURITY WARNING: this project folder
-        // can execute arbitrary code" it had done nothing to earn.
-        let warning = !triggers.is_empty();
+        // A warning only when there is something to warn about: a program
+        // that wanted to run, or project files whose tooling would. A folder
+        // of documents opened in the dialog to change its level got a
+        // "SECURITY WARNING: this project folder can execute arbitrary code"
+        // it had done nothing to earn.
+        let warning = detected.is_some();
         Some(Trust {
             captures: self.popups_capture_keys(),
             selected: self.current_workspace_trust_selection(),
@@ -3308,8 +3310,7 @@ impl Editor {
             // the painter truncated it in the middle against a width it had to
             // compute first.
             path: self.working_dir().display().to_string(),
-            detected: (!triggers.is_empty())
-                .then(|| fresh_i18n::t!("trust.dialog.detected", triggers = triggers).into_owned()),
+            detected,
             how_proceed: fresh_i18n::t!("trust.dialog.how_proceed").into_owned(),
             options: crate::view::workspace_trust_dialog::options()
                 .into_iter()

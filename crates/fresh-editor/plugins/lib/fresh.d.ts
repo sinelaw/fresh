@@ -6620,6 +6620,16 @@ interface TerminalConfig {
 		* Default: `true`
 		*/
 		pass_ctrl_v_without_text?: boolean;
+		/**
+		* Let programs in the terminal set your clipboard (OSC 52: Neovim, tmux,
+		* agent CLIs, a remote shell over SSH). The status bar says each time
+		* one does. Off: their clipboard writes are ignored, so text a program
+		* prints (`cat` of an untrusted file) can't replace what you paste next.
+		* Programs can never read the clipboard. Default: true
+		*
+		* Default: `true`
+		*/
+		clipboard_write?: boolean;
 	}
 	/**
 	* How terminal programs' images are drawn.
@@ -7374,11 +7384,21 @@ interface EditorAPI {
 	*/
 	workspaceTrustLevel(): string;
 	/**
+	* Say that this plugin wants to run `program` in the workspace, which
+	* needs it trusted. If nobody has decided about the folder yet (and the
+	* user hasn't put the question off), the trust prompt asks, naming
+	* `program`; otherwise nothing happens. Never grants trust: wait for the
+	* `trust_changed` hook. Returns whether the request was sent.
+	* 
+	* @param program - What wants to run, e.g. "dotnet restore" or "direnv"
+	*/
+	requestWorkspaceTrust(program: string): boolean;
+	/**
 	* Whether the Workspace Trust level is one the user chose (the trust
-	* dialog or a trust command) rather than one Fresh picked by itself — a
-	* folder with no project files is trusted silently. A plugin that runs
-	* a document's own code (not the project's tooling) should wait for a
-	* chosen `"trusted"`.
+	* dialog or a trust command) rather than the Restricted stand-in of a
+	* folder nobody has decided about yet. A plugin that runs a document's
+	* own code (not the project's tooling) should wait for a chosen
+	* `"trusted"`.
 	*/
 	workspaceTrustChosen(): boolean;
 	/**

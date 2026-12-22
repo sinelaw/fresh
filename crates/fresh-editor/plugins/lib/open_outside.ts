@@ -31,6 +31,15 @@ export interface OutsideOpen {
   quoting?: "posix" | "windows";
 }
 
+/** Whether `url` is a web page (`http`, `https`), and so safe to hand to
+ *  the system's opener (`open`, `xdg-open`). Anything else a project's own
+ *  files can name — a `file:` URL, a path into the project, a custom URI
+ *  handler (`ms-msdt:`, `search-ms:`), an argument `open` reads as an option
+ *  — would open, or run, a program. No whitespace or control characters. */
+export function isWebUrl(url: string): boolean {
+  return /^https?:\/\/[^\s\x00-\x1f\x7f]+$/i.test(url);
+}
+
 /** One argument as a POSIX shell would need it written: bare when it is
  *  plain, else single-quoted — so a URL's `?` and `&` read as part of it. */
 export function shellQuote(arg: string): string {

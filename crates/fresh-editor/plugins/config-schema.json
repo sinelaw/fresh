@@ -230,7 +230,8 @@
         "advertise_image_support": "auto",
         "graphics": "auto",
         "close_on_exit": false,
-        "pass_ctrl_v_without_text": true
+        "pass_ctrl_v_without_text": true,
+        "clipboard_write": true
       }
     },
     "keybindings": {
@@ -1529,6 +1530,11 @@
         },
         "pass_ctrl_v_without_text": {
           "description": "When the system clipboard holds no text (an image, or nothing), terminal\npaste sends Ctrl+V to the program instead of your last yank, so an agent\nCLI can read an image from the clipboard itself. Turn off to paste the\nyank as before. Default: true",
+          "type": "boolean",
+          "default": true
+        },
+        "clipboard_write": {
+          "description": "Let programs in the terminal set your clipboard (OSC 52: Neovim, tmux,\nagent CLIs, a remote shell over SSH). The status bar says each time\none does. Off: their clipboard writes are ignored, so text a program\nprints (`cat` of an untrusted file) can't replace what you paste next.\nPrograms can never read the clipboard. Default: true",
           "type": "boolean",
           "default": true
         }

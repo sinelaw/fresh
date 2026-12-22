@@ -40,29 +40,96 @@ impl Editor {
         &mut self,
         level: crate::services::workspace_trust::TrustLevel,
     ) {
-        use crate::services::workspace_trust::TrustLevel;
         // Trust is a per-window gate: each `Window` owns its own authority +
         // `WorkspaceTrust` (issue #2280), and the guarding spawners read the
-        // level live at spawn time. Writing the new level here is the whole
-        // change — `set_level` itself documents "no rebuild required". The
-        // next authority-routed spawn (LSP, terminal command, task, formatter,
-        // plugin `spawnProcess`) honours the new level automatically.
+        // level live at spawn time — `set_level` itself documents "no rebuild
+        // required". The next authority-routed spawn (LSP, terminal command,
+        // task, formatter, plugin `spawnProcess`) honours the new level
+        // automatically; what else follows (the project's environment,
+        // language servers, plugins) is `workspace_trust_changed`, the same
+        // for a change made in another client.
         //
         // We deliberately do NOT `request_restart` here: that tears down and
         // rebuilds the *entire* editor — every orchestrator session window,
         // not just this one — which discarded other sessions' buffers and
         // reset the layout when toggling a single session's trust (the
         // trust-level-modal reset bug).
+        let was = self.authority().workspace_trust.level();
+        self.authority().workspace_trust.set_level(level);
+        self.workspace_trust_changed(level, was, false);
+    }
+
+    /// Follow the active window's trust: when its level is not the one this
+    /// editor last reacted to, it was changed elsewhere (another client of
+    /// the folder's workspace server, which shares it), and gets the same
+    /// reaction as a change made here. The first look at a window only
+    /// notes its level. Returns whether anything changed.
+    pub(crate) fn follow_workspace_trust(&mut self) -> bool {
+        let id = self.active_window_id();
         let trust = &self.authority().workspace_trust;
-        trust.set_level(level);
+        let now = (trust.level(), trust.level_changes());
+        match self.workspace_trust_seen.get(&id).copied() {
+            None => {
+                self.workspace_trust_seen.insert(id, now);
+                false
+            }
+            Some(seen) if seen != now => {
+                // The same level after changes in between (Trusted,
+                // Restricted, Trusted): what it let run was stopped and
+                // started again meanwhile.
+                let round_trip = seen.0 == now.0;
+                self.workspace_trust_changed(now.0, seen.0, round_trip);
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// What a change of the active window's trust from `was` to `level`
+    /// does, whoever made it: the project's environment and language
+    /// servers follow it, the status bar says so, and the plugins hear it.
+    /// `round_trip`: the level is `was` again after changes in between.
+    fn workspace_trust_changed(
+        &mut self,
+        level: crate::services::workspace_trust::TrustLevel,
+        was: crate::services::workspace_trust::TrustLevel,
+        round_trip: bool,
+    ) {
+        use crate::services::workspace_trust::TrustLevel;
+        let changes = self.authority().workspace_trust.level_changes();
+        self.workspace_trust_seen
+            .insert(self.active_window_id(), (level, changes));
         // An activated project environment ran repo code to get its
         // variables; below Trusted it must not reach anything spawned from
         // here on, so lowering trust deactivates it (#3780). Already-running
         // language servers are relaunched without it, as `clearEnv` does.
         if level != TrustLevel::Trusted && self.authority().env_provider.is_active() {
             self.authority().env_provider.clear();
-            #[cfg(feature = "plugins")]
-            self.refresh_active_window_lsp_for_env();
+        }
+        // A language server is the project's tooling: one started while the
+        // folder was trusted does not go on running under less. Trusting it
+        // again starts them below, as for a folder trusted the first time.
+        // Only on leaving Trusted: a server a person started by hand under
+        // Restricted stays when Restricted is chosen again. After a change
+        // and back, the servers of a workspace server were stopped and
+        // started there: the handles to the old ones go.
+        if (was == TrustLevel::Trusted && level != TrustLevel::Trusted) || round_trip {
+            self.stop_language_servers_for_trust();
+        }
+        // Language servers set to start by themselves were held back while
+        // the folder was untrusted (and asked for this): start them for the
+        // files already open.
+        if level == TrustLevel::Trusted {
+            let mut languages: Vec<String> = self
+                .buffers()
+                .iter()
+                .map(|(_, state)| state.language.clone())
+                .collect();
+            languages.sort();
+            languages.dedup();
+            for language in languages {
+                self.reopen_buffers_for_language(&language);
+            }
         }
         let msg = match level {
             TrustLevel::Trusted => t!("trust.now_trusted"),
@@ -182,7 +249,7 @@ impl Editor {
             }
             Action::WorkspaceTrustPrompt => {
                 // Voluntarily-opened: cancellable (Esc / Cancel just closes).
-                self.show_workspace_trust_popup(true);
+                self.show_workspace_trust_popup();
             }
             Action::Save => {
                 // Check if buffer has a file path - if not, redirect to SaveAs

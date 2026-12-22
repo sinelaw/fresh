@@ -375,6 +375,11 @@ export class App {
     /** this.tabDrag: TabDrag[] */
     this.tabDrag = [];
     this.paneEditor = c.paneEditor; // what each pane asks of the editor
+    // Whether the page has started (`start` done): the trust question
+    // waits for it, so it is not lost under the first window's drawing.
+    this.started = false;
+    // Whether the trust question is on screen (one at a time).
+    this.askingTrust = false;
   }
 
   // Wire the parts up, load the plugins and show the first window.
@@ -431,6 +436,10 @@ export class App {
     if (first === this.win) this.activate(first.activePane);
     // The window restored: the editor's plugins' `ready`.
     this.editorPlugins.ready();
+    this.started = true;
+    // Something wanted more trust than the folder has while the page
+    // started: asked now.
+    this.askForTrust(this.win);
   }
 
   // Window `w` started, the first time it is shown: its terminals
@@ -522,6 +531,7 @@ export class App {
     this.activate(w.activePane);
     for (const b of [...w.changedOnDisk]) { w.changedOnDisk.delete(b); void this.askChangedOnDisk(b); }
     this.updateStatus();
+    this.askForTrust(w);
     // Switched away from as its workspace was closed: it goes.
     if (!this.workspaces.list.some((x) => x.id === was.id)) this.forgetWindow(was.id);
   }
@@ -2208,17 +2218,25 @@ export class App {
       for (const l of listOf(ev.label)) if (shown) this.setStatus(`Applied: ${l} (${ev.changes} change(s))`);
       return;
     }
+    if (ev.ev === "workspace.trust_state") {
+      // The workspace's trust changed, here or in another client, or
+      // something was refused for want of a decision: the window shows it
+      // as it is now, and the person is asked while something waits.
+      const was = w.trustLevel;
+      w.trustLevel = ev.level;
+      w.trustChosen = ev.chosen;
+      w.trusted = ev.level === "trusted";
+      w.trustWanted = ev.wanted;
+      if (shown && was !== ev.level) this.editorPlugins.trustChanged(w.trustLevel);
+      if (shown) { this.updateStatus(); this.askForTrust(w); }
+      return;
+    }
     if (ev.ev === "workspace.trusted") {
-      // A person's `workspace.trust`: the language servers start now (the
-      // event names them), and what waits for a chosen trust may run.
-      w.trusted = true;
-      w.trustLevel = "trusted";
-      w.trustChosen = true;
+      // The workspace became trusted (its `workspace.trust_state` came
+      // first, and told the plugins): the language servers start now, and
+      // the event names them.
       w.lspLanguages = new Set(ev.lsp);
       if (shown) this.host.emit("workspace.trusted");
-      // The plugins hear it as the editor tells them (`trust_changed`),
-      // the window's trust already what it now is.
-      if (shown) this.editorPlugins.trustChanged(w.trustLevel);
       return;
     }
     if (ev.ev === "fs.changed") {
@@ -2229,6 +2247,38 @@ export class App {
       return;
     }
   }
+  // Ask the trust question of window `w` when something there was refused
+  // for want of a decision (`trustWanted`, as the server says), it is the
+  // one shown and the page has started: one question at a time.
+  /** method askForTrust(w: EditorWindow) => Undefined */
+  askForTrust(w) {
+    if (!this.started || this.askingTrust || w !== this.win) return;
+    if (w.trustChosen || w.trustLevel !== "restricted" || w.trustWanted.length === 0) return;
+    this.askingTrust = true;
+    this.trustQuestion(w).catch((e) => { this.report(failure(e)); }).finally(() => { this.askingTrust = false; });
+  }
+
+  // The trust question of window `w`'s folder, as the editor asks it:
+  // what wants to run, and the three levels. The answer is the folder's,
+  // for every client of it; Esc puts the question off for the session
+  // (`workspace.trust_later`), the folder still undecided.
+  /** method trustQuestion(w: EditorWindow) => Promise<Undefined> */
+  async trustQuestion(w) {
+    const wants = w.trustWanted.length > 0 ? ` Wants to run: ${w.trustWanted.join(", ")}` : "";
+    const choices = [
+      { label: "Trust folder & Allow Tooling", detail: "runs everything: language servers, build scripts, tasks, git in this repository, Markdown code-block tools", value: "trusted" },
+      { label: "Keep Restricted", detail: "runs system tools on your PATH and git outside a repository; asks no more", value: "restricted" },
+      { label: "Block All Execution", detail: "nothing runs: no tools, language servers, scripts or terminals", value: "blocked" },
+    ];
+    const answers = await pickAmong(this.prompt, `Trust ${w.root}?${wants}`, choices, null);
+    if (answers.length === 0) {
+      // Put off, unless another client answered meanwhile.
+      if (!w.trustChosen && w.trustWanted.length > 0) await rpcIn(w.id, "workspace.trust_later", {});
+      return;
+    }
+    for (const level of answers) await rpcIn(w.id, "workspace.trust", { level });
+  }
+
   // Window `w`'s buffers' names or states changed: drawn again, when it is
   // shown.
   /** method drawn(w: EditorWindow) => Undefined */
@@ -2652,17 +2702,9 @@ export class App {
       await rpcIn(w.id, "workspace.trust", {});
     });
     // The editor's trust question (`workspace_trust_prompt`, what a
-    // Markdown document's trust notice opens): trust the folder, or keep
-    // it as it is.
-    cmd("workspace.trustPrompt", "Workspace Trust…", async () => {
-      const choices = [
-        { label: "Trust folder & Allow Tooling", detail: "runs language servers, tasks and Markdown code-block tools", value: "trust" },
-        { label: "Keep as it is", detail: "", value: "keep" },
-      ];
-      for (const answer of await pickAmong(this.prompt, `Trust ${this.win.root}?`, choices, null)) {
-        if (answer === "trust") await this.run("workspace.trust", undefined);
-      }
-    });
+    // Markdown document's trust notice and the status bar open), asked at
+    // will.
+    cmd("workspace.trustPrompt", "Workspace Trust…", async () => { await this.trustQuestion(this.win); });
     // The editor's manual (its Help, `show_help`), as the server lays it
     // out (its escape codes read as the editor reads them, as styles), in
     // the read-only buffer the editor shows it in, of the editor's help

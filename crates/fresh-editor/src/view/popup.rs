@@ -746,6 +746,9 @@ impl Popup {
     /// Returns None if:
     /// - The popup doesn't contain markdown content
     /// - The position doesn't have a link
+    ///
+    /// The URL is whatever the markdown said: check it with
+    /// [`opens_in_browser`] before handing it to the system's opener.
     pub fn link_at_position(&self, relative_col: usize, relative_row: usize) -> Option<String> {
         let PopupContent::Markdown(styled_lines) = &self.content else {
             return None;
@@ -947,10 +950,78 @@ impl Default for PopupManager {
     }
 }
 
+/// Whether a link from a popup may go to the system's opener: a web page
+/// (`http`, `https`) or a mail address (`mailto`), nothing else.
+///
+/// A popup's markdown is not the user's: an LSP hover renders doc comments
+/// from the project and its dependencies. The system's opener (`open`,
+/// `xdg-open`, `ShellExecute`) runs whatever it is given, so a link to
+/// `file:///…/x.bat`, a relative path into the project, a UNC path or a
+/// custom URI handler (`ms-msdt:`, `search-ms:`, …) would run, or open, a
+/// program on one click, and the opener is not a spawn Workspace Trust sees.
+pub fn opens_in_browser(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    // The opener reads control characters and whitespace in its own way:
+    // a link carrying any is not one to pass on.
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    if scheme.eq_ignore_ascii_case("mailto") {
+        // An address only: a query (`?attach=~/.ssh/id_rsa`, `?body=…`) is
+        // read as headers, and some mail programs attach the file it names.
+        return !rest.is_empty() && !rest.contains('?');
+    }
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && rest.len() > 2
+        && rest.starts_with("//")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::view::theme;
+
+    #[test]
+    fn web_and_mail_links_open_in_the_browser() {
+        for url in [
+            "https://docs.rs/serde",
+            "http://example.com/a?b=c#d",
+            "HTTPS://EXAMPLE.COM",
+            "mailto:someone@example.com",
+        ] {
+            assert!(opens_in_browser(url), "{url} should open");
+        }
+    }
+
+    #[test]
+    fn other_links_do_not_reach_the_system_opener() {
+        for url in [
+            "file:///etc/passwd",
+            "FILE:///C:/Windows/System32/calc.exe",
+            "evil.exe",
+            "./run.sh",
+            "../../bin/x",
+            "/usr/bin/xterm",
+            "C:\\Windows\\System32\\calc.exe",
+            "\\\\host\\share\\x.exe",
+            "ms-msdt:/id PCWDiagnostic",
+            "search-ms:query=x",
+            "vscode://ext/install",
+            "javascript:alert(1)",
+            "https:",
+            "https:evil.exe",
+            "https://example.com/\u{7}\u{1b}]52;c;x",
+            "https://example.com/ -a Calculator",
+            "mailto:",
+            "mailto:a@example.com?attach=/home/u/.ssh/id_rsa",
+            "mailto:a@example.com?subject=x&body=y",
+            "",
+        ] {
+            assert!(!opens_in_browser(url), "{url:?} should not open");
+        }
+    }
 
     #[test]
     fn test_popup_list_item() {

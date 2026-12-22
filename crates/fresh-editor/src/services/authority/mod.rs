@@ -514,11 +514,16 @@ impl SessionScope {
         dirs: &crate::config_io::DirectoryContext,
         root: &Path,
     ) -> Self {
-        let trust_owner = crate::services::workspace_trust::trust_owner_root(fs, root);
+        // Both on the machine `fs` is of: a folder on another host keeps
+        // its own, never this machine's folder at the same path.
         Self::for_root(
             root,
-            &dirs.project_state_dir(root),
-            &dirs.project_state_dir(&trust_owner),
+            &crate::config_io::DirectoryContext::project_state_dir_at(
+                &dirs.data_dir,
+                fs.trust_place(),
+                root,
+            ),
+            &crate::services::workspace_trust::trust_state_dir(&dirs.data_dir, fs, root),
         )
     }
 }

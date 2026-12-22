@@ -265,6 +265,9 @@ test.describe("the renderers' notice, a folder not trusted", () => {
   }, { trusted: false });
 
   test("waits for trust, and the notice's Workspace Trust… trusts the folder, which draws the blocks", async ({ page }) => {
+    // The question git in the repository would ask, put off (as Esc on it
+    // does): the notice is what this is about.
+    await server().api("workspace.trust_later", { workspace: server().hello.workspaces[0].id });
     const ed = new Editor(page, server());
     await ed.open("untrusted.md");
     await ed.command("Markdown: Rendered View");

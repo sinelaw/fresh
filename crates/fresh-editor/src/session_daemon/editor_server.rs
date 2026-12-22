@@ -874,8 +874,10 @@ impl EditorServer {
         self.terminal = Some(terminal);
         self.editor = Some(editor);
 
-        // Initial open-time gate: secondary is Quit (nothing to fall back to).
-        self.maybe_prompt_workspace_trust(false);
+        // Adopt the project's recorded trust decision (nothing is asked here).
+        if let Some(editor) = self.editor.as_mut() {
+            editor.anchor_workspace_trust();
+        }
 
         tracing::info!(
             "Editor initialized with size {}x{}",
@@ -884,18 +886,6 @@ impl EditorServer {
         );
 
         Ok(())
-    }
-
-    /// Surface the workspace-trust prompt after the editor is built. Delegates
-    /// to `Editor::maybe_prompt_workspace_trust` (single source of truth shared
-    /// with the in-process run path). `cancellable` selects the secondary
-    /// button: `false` (Quit) for the initial open-time gate, `true` (Cancel)
-    /// for a re-evaluation after a working-directory change on a running
-    /// editor.
-    fn maybe_prompt_workspace_trust(&mut self, cancellable: bool) {
-        if let Some(editor) = self.editor.as_mut() {
-            editor.maybe_prompt_workspace_trust(cancellable);
-        }
     }
 
     /// Handle a new client connection
@@ -1260,7 +1250,7 @@ impl EditorServer {
                             let id = editor.create_window_at(path, label);
                             editor.set_active_window(id);
                             // Same trust gate as a first launch in this folder.
-                            editor.maybe_prompt_workspace_trust_for_opened_directory();
+                            editor.anchor_workspace_trust_for_opened_directory();
                             resize_occurred = true; // Force re-render
                         } else {
                             tracing::warn!(

@@ -148,6 +148,7 @@ fn dock_switch_never_paints_two_workspaces_into_one_frame() {
     );
     let mut h =
         EditorTestHarness::with_config_and_working_dir(120, 32, config, root.clone()).unwrap();
+    h.trust_folder(&root.join("wt-betaws"));
     h.editor_mut()
         .create_window_at(root.join("wt-betaws"), "betaws".to_string());
     h.render().unwrap();

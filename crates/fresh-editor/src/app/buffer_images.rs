@@ -150,7 +150,7 @@ impl Editor {
         if let crate::services::workspace_trust::SpawnDecision::Deny(reason) = self
             .authority()
             .workspace_trust
-            .decide(&command, cwd.as_deref())
+            .decide_with(&command, &args, cwd.as_deref())
         {
             reject(self, reason);
             return;
