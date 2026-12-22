@@ -101,12 +101,16 @@ function savePath(stem: string, path: string): void {
 
 /** `path` as Save to shows it: relative to the document's folder `dir`
  * when it is in it (`paper.pdf`, `out/paper.pdf`), else in full. A short
- * value fits the field, so what is edited is what is seen. */
+ * value fits the field, so what is edited is what is seen.
+ *
+ * Either separator is one: `pathJoin` writes `/` and a Windows folder
+ * comes with `\`, so `C:\docs` holds `C:/docs/paper.pdf`. */
 export function shownPath(path: string, dir: string): string {
   if (dir === "") return path;
-  const sep = dir.includes("\\") ? "\\" : "/";
-  const base = dir.endsWith(sep) ? dir : dir + sep;
-  return path.startsWith(base) && path.length > base.length ? path.slice(base.length) : path;
+  const slashed = (p: string) => p.replace(/\\/g, "/");
+  const d = slashed(dir);
+  const base = d.endsWith("/") ? d : d + "/";
+  return slashed(path).startsWith(base) && path.length > base.length ? path.slice(base.length) : path;
 }
 
 /** Whether Save to's `typed` value is outside the document's folder: a
