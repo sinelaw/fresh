@@ -46,7 +46,7 @@
  *   | {kind: "divider", key: String, ch: String, style: Style | Null, title: String}
  *   | {kind: "list", key: String, items: Entry[], itemSpecs: WSpec[], itemKeys: String[], selectedIndex: Number, visibleRows: Number, focusable: Boolean, typeAhead: Boolean}
  *   | {kind: "tree", key: String, nodes: WNode[], itemKeys: String[], selectedIndex: Number, visibleRows: Number, expandedKeys: String[], checkable: Boolean, itemHeight: Number, cardBorders: Boolean, indentCols: Number, toggleOnClick: Boolean, columns: WTableColumn[]}
- *   | {kind: "text", key: String, value: String, cursorByte: Number, label: String, placeholder: String, rows: Number, minRows: Number, maxRows: Number, fieldWidth: Number, fullWidth: Boolean, completions: String[], labelWidth: Number, readOnly: Boolean, combo: Boolean, markdown: Boolean}
+ *   | {kind: "text", key: String, value: String, cursorByte: Number, label: String, placeholder: String, rows: Number, minRows: Number, maxRows: Number, fieldWidth: Number, fullWidth: Boolean, completions: String[], labelWidth: Number, readOnly: Boolean, combo: Boolean, markdown: Boolean, elide: String}
  *   | {kind: "labeledSection", key: String, label: String, child: WSpec, widthPct: Number, widthCols: Number, hoverStyle: Style | Null}
  *   | {kind: "board", key: String, columns: WColumn[], selected: String}
  *   | {kind: "overlay", key: String, child: WSpec}

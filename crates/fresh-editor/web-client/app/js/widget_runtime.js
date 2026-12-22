@@ -280,6 +280,9 @@ export class PluginPanel {
     // The number whose draft is to be drawn selected (it was just opened
     // on its value), "" for none.
     this.selecting = "";
+    // How many times a field elided at its head has been laid out at a new
+    // width: each time, it is scrolled to its end again.
+    this.widths = 0;
     this.open = "";
     this.highlight = 0;
     /** this.completions: Map<String, Completions> */
@@ -1318,6 +1321,15 @@ export class PluginPanel {
     b.attr("spellcheck", "false");
     b.prop("readOnly", String(s.readOnly));
     b.prop("value", f.value);
+    // Elided at its head (a path): while it isn't being edited, what shows
+    // of a value too long for the field is its end, as the editor's field
+    // shows it. Scrolled there again whenever the field is laid out at
+    // another width, as the browser scrolls a field no further than its
+    // width then allows (the property's value changes, so it is set again).
+    if (s.elide === "head" && !multi && this.focus !== s.key) {
+      b.prop("scrollLeft", String(2 ** 30 + (this.widths % 2)));
+      b.on("resize", (_e) => { this.widths++; this.redraw(); });
+    }
     if (s.key !== "") this.focusable(b, c, s.key);
     // Every edit and caret move is the plugin's to hear.
     const moved = (e) => { this.edited(s.key, e.value, e.caret); };

@@ -64,6 +64,31 @@ const form = {
   ],
 };
 
+test("a field elided at its head shows its value's end until it is focused, and again at each new width", () => {
+  const r = rig();
+  const spec = { kind: "col", children: [
+    { kind: "button", key: "ok", label: "OK" },
+    { kind: "text", key: "path", value: "/a/long/way/down/to/the/file.html", elide: "head" },
+    { kind: "text", key: "plain", value: "/also/long/but/not/elided.txt" },
+  ] };
+  const { p, mem } = pane(r, spec);
+  assert.equal(p.focus, "ok");
+  const [path, plain] = live(mem, "wfield");
+  const at = () => Number(prop(path, "scrollLeft"));
+  assert.ok(at() >= 2 ** 30, "scrolled to its end");
+  assert.equal(prop(plain, "scrollLeft"), undefined, "a field not elided keeps its start");
+  // Laid out at another width: scrolled to its end again (a new value, so
+  // it is set again).
+  const before = prop(path, "scrollLeft");
+  assert.ok(mem.fire("wfield", "resize", blankEvent()));
+  assert.notEqual(prop(path, "scrollLeft"), before);
+  // Focused, it is the user's to scroll: a new width moves it no more.
+  p.focusOn("path", true);
+  const focused = prop(live(mem, "wfield")[0], "scrollLeft");
+  mem.fire("wfield", "resize", blankEvent());
+  assert.equal(prop(live(mem, "wfield")[0], "scrollLeft"), focused);
+});
+
 test("a spec is drawn as its controls, its focus on the first that takes it", () => {
   const { p, mem } = pane(rig(), form);
   assert.equal(p.focus, "name");

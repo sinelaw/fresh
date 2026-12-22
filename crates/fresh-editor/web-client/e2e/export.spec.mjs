@@ -29,6 +29,9 @@ test.describe("Export…", () => {
     for (const caption of ["Format", "Save to", "Style", "Text font", "Code font", "Size (px)", "Colors"]) {
       await expect(dialog.locator(".wcaption", { hasText: new RegExp(`^${caption.replace(/[()]/g, "\\$&")}$`) })).toBeVisible();
     }
+    // The path a long one, its end (the file's name) is what shows.
+    const path = dialog.locator(".wtext input").first();
+    await expect.poll(() => path.evaluate((el) => el.scrollLeft + el.clientWidth >= el.scrollWidth - 1)).toBe(true);
     // The size is a number cell, as the editor's: a click opens it for
     // typing, its value selected, so what is typed replaces it (a letter
     // is not a number's) and Enter commits it; then the arrows step it,
