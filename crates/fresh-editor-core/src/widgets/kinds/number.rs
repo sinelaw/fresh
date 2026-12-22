@@ -50,11 +50,6 @@ impl WidgetImpl for Number {
                     cancel(widget_key, panel);
                     Consumed
                 }
-                // The commit is the field's; the advance is the surface's.
-                KeyCode::Tab | KeyCode::BackTab if bare => {
-                    commit(spec, widget_key, panel, fx);
-                    PassAfter
-                }
                 _ if super::ctrl_char(key, 'a') => {
                     with_draft(widget_key, panel, |e| e.select_all());
                     Consumed
@@ -81,8 +76,9 @@ impl WidgetImpl for Number {
                     });
                     Consumed
                 }
-                // Not the draft's: committed, then the surface's (a form's
-                // Alt+Enter exports the size the cell shows).
+                // Not the draft's: committed, then the surface's (Tab
+                // advances past the value the cell shows). A shortcut the
+                // panel takes ahead of the cell commits through `settle`.
                 _ => {
                     commit(spec, widget_key, panel, fx);
                     PassAfter
