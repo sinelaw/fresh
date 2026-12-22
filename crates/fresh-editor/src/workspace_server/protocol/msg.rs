@@ -274,10 +274,28 @@ pub struct WorkspaceEntry {
     pub root: String,
 }
 
-/// Trust the client's workspace: processes, terminals and language servers
-/// may run.
+/// A person's answer to the client's workspace's trust question: `level`
+/// (default `trusted`: processes, terminals and language servers may run;
+/// `restricted`: only what is safe in any folder runs; `blocked`: nothing
+/// runs), recorded as the folder's. Every client hears it
+/// (`workspace.trust_state`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct WorkspaceTrust {}
+pub struct WorkspaceTrust {
+    /// `trusted`, `restricted` or `blocked`; absent: `trusted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    /// Only when nobody has decided about the folder yet: a decision
+    /// already recorded (on this computer or by another client) stands. An
+    /// editor that trusted its own window sends this, so it cannot undo a
+    /// person's Blocked or Restricted for the folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unless_chosen: bool,
+}
+
+/// The person put the trust question off: the folder stays undecided and
+/// is not asked about again this session (every client stops asking).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct WorkspaceTrustLater {}
 
 // ---- the editor's keymap and settings --------------------------------------
 
@@ -2494,6 +2512,7 @@ requests! {
     WorkspaceOpen = "workspace.open" -> WorkspaceOpened;
     WindowMint = "window.mint" -> MintedWindow;
     WorkspaceTrust = "workspace.trust" -> Empty, ordered;
+    WorkspaceTrustLater = "workspace.trust_later" -> Empty, ordered;
 
     // the editor's keymap and settings
     KeymapGet = "keymap.get" -> Keymap;

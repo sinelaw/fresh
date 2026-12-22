@@ -1593,6 +1593,42 @@ fn remote_paths(files: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The folder a remote launch works in, on its host: `path` when it is a
+/// folder there, else the folder holding it (a file's, or one that is not
+/// there yet). That folder is the project: its trust is recorded for it on
+/// that host, and its language servers and programs run in it. A relative
+/// path is resolved on the host, where it means something.
+fn remote_working_dir(
+    fs: &dyn fresh::model::filesystem::FileSystem,
+    path: &str,
+) -> std::path::PathBuf {
+    let given = std::path::PathBuf::from(path);
+    // A relative path is the host's home's (as `ssh host:path` reads it),
+    // also for a file that is not there yet.
+    let given = match fs.home_dir() {
+        Ok(home) if given.is_relative() => home.as_path().join(&given),
+        _ => given,
+    };
+    if let Ok(real) = fs.canonicalize(given.as_host()) {
+        let real = real.as_path().to_path_buf();
+        if fs.is_dir(real.as_host()).unwrap_or(false) {
+            return real;
+        }
+        if let Some(dir) = real.parent().filter(|d| !d.as_os_str().is_empty()) {
+            return dir.to_path_buf();
+        }
+    }
+    // Not there yet: the folder that will hold it, resolved there when it
+    // is.
+    match given.parent().filter(|d| !d.as_os_str().is_empty()) {
+        Some(dir) => fs
+            .canonicalize(dir.as_host())
+            .map(|p| p.as_path().to_path_buf())
+            .unwrap_or_else(|_| dir.to_path_buf()),
+        None => given,
+    }
+}
+
 /// Parse a standalone `ssh://…` URL passed via the internal
 /// `--ssh-url` flag.  Accepts only the URL form (not scp-style) and
 /// the URL must carry a path; anything else is a hard error because
@@ -2127,20 +2163,38 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
 
     // Re-anchor trust to this project now that the working dir is known.
     // `store_for_workspace` keys a linked git worktree on the repo that owns
-    // it, so every checkout of one repository shares a single decision.
-    workspace_trust.set_root(Some(effective_working_dir.clone()));
-    workspace_trust.set_store(Some(fresh::services::workspace_trust::store_for_workspace(
-        &dir_context,
+    // it, so every checkout of one repository shares a single decision. A
+    // remote session's project is the folder on the host (`user@host:path`),
+    // kept for that host — not the local directory `fresh` was run from,
+    // which only the config is read from.
+    // A remote file's project is the folder holding it there, which the
+    // editor works in too, so the trust it records later
+    // (`anchor_workspace_trust`) is this one.
+    let trust_root = match &remote_info {
+        Some(remote) => {
+            let dir = remote_working_dir(authority.filesystem.as_ref(), &remote.path);
+            working_dir = Some(dir.clone());
+            dir
+        }
+        None => effective_working_dir.clone(),
+    };
+    fresh::services::workspace_trust::anchor(
+        &workspace_trust,
+        &dir_context.data_dir,
         authority.filesystem.as_ref(),
-        &effective_working_dir,
-    )));
+        &trust_root,
+    );
     // Attach the project's env recipe store and, when trusted, re-enter the
     // env the user previously activated — so the editor boots already in it
     // and the env-manager plugin's auto-activation finds nothing to do
     // (no setEnv → restart flicker on a re-open, issue #2280).
     env_provider.set_store(
         Some(fresh::services::env_provider::EnvStore::for_project_dir(
-            &dir_context.project_state_dir(&effective_working_dir),
+            &fresh::config_io::DirectoryContext::project_state_dir_at(
+                &dir_context.data_dir,
+                authority.filesystem.trust_place(),
+                &trust_root,
+            ),
         )),
         workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
     );
@@ -3684,7 +3738,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // registry through it.
     // A daemon started by a bare `fresh` opens where that `fresh` would.
     let working_dir = match &remote_info {
-        Some(remote) => PathBuf::from(&remote.path),
+        Some(remote) => remote_working_dir(authority.filesystem.as_ref(), &remote.path),
         None if args.orchestrator_mode => {
             bare_launch_dir(&dir_context, &workspace_server, std::env::current_dir()?)
         }
@@ -3697,18 +3751,23 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // adopted, else the safe Restricted default. `store_for_workspace` keys a
     // linked git worktree on the repo that owns it, so every checkout shares
     // one decision.
-    workspace_trust.set_root(Some(working_dir.clone()));
-    workspace_trust.set_store(Some(fresh::services::workspace_trust::store_for_workspace(
-        &dir_context,
+    fresh::services::workspace_trust::anchor(
+        &workspace_trust,
+        &dir_context.data_dir,
         authority.filesystem.as_ref(),
         &working_dir,
-    )));
+    );
     // Attach the project's env recipe store and, when trusted, re-enter the
     // previously-activated env so the editor boots already in it (no
-    // auto-activation restart flicker on a re-open, issue #2280).
+    // auto-activation restart flicker on a re-open, issue #2280). A remote
+    // folder's is its host's, as its trust is.
     env_provider.set_store(
         Some(fresh::services::env_provider::EnvStore::for_project_dir(
-            &dir_context.project_state_dir(&working_dir),
+            &fresh::config_io::DirectoryContext::project_state_dir_at(
+                &dir_context.data_dir,
+                authority.filesystem.trust_place(),
+                &working_dir,
+            ),
         )),
         workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
     );
@@ -7561,12 +7620,10 @@ fn real_main() -> AnyhowResult<()> {
         // handing off to the event loop.
         editor.fire_ready_hook();
 
-        // Surface the Workspace Trust prompt for an undecided project with
-        // executable content. The in-process run path needs this explicitly —
-        // the session-server path calls it from `initialize_editor`. This is
-        // the mandatory open-time gate, so the secondary button is Quit
-        // (`cancellable = false`).
-        editor.maybe_prompt_workspace_trust(false);
+        // Adopt the project's recorded trust decision. Nothing is asked here:
+        // an undecided folder is asked about when something first needs
+        // trust. The session-server path does this from `initialize_editor`.
+        editor.anchor_workspace_trust();
 
         let iteration = run_editor_iteration(
             &mut editor,
@@ -8354,6 +8411,39 @@ fn coalesce_mouse_moves(event: InputEvent) -> AnyhowResult<(InputEvent, Option<I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A remote launch works in the folder the path names there, or the
+    /// one holding the file it names, also a file not made yet; a relative
+    /// path is the host's home's. Never the file itself, and never a path
+    /// left relative, which would be read against the local folder.
+    #[test]
+    fn a_remote_launch_works_in_the_folder_of_its_path() {
+        let fs: &dyn fresh::model::filesystem::FileSystem =
+            &fresh::model::filesystem::StdFileSystem;
+        let tmp = tempfile::tempdir().unwrap();
+        // As the filesystem spells it (on Windows, without `\\?\`).
+        let dir = fs
+            .canonicalize(tmp.path().as_host())
+            .unwrap()
+            .as_path()
+            .to_path_buf();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.txt"), "").unwrap();
+        let at = |p: &std::path::Path| remote_working_dir(fs, p.to_str().unwrap());
+        assert_eq!(at(&dir.join("sub")), dir.join("sub"));
+        assert_eq!(at(&dir.join("a.txt")), dir);
+        assert_eq!(at(&dir.join("new.txt")), dir, "a file not made yet");
+        if let Ok(home) = fs.home_dir() {
+            let home = home.as_path().to_path_buf();
+            let real_home = fs
+                .canonicalize(home.as_host())
+                .map(|p| p.as_path().to_path_buf())
+                .unwrap_or(home.clone());
+            let got = remote_working_dir(fs, "fresh-surely-not-here-7f3a.txt");
+            assert!(got == home || got == real_home, "{got:?}");
+            assert!(got.is_absolute());
+        }
+    }
 
     #[test]
     fn process_serial_number_arg_is_recognised() {

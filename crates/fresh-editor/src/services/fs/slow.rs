@@ -186,6 +186,10 @@ impl FileSystem for SlowFileSystem {
         self.inner.remote_connection_info()
     }
 
+    fn trust_place(&self) -> Option<&str> {
+        self.inner.trust_place()
+    }
+
     fn is_remote_connected(&self) -> bool {
         self.inner.is_remote_connected()
     }

@@ -347,7 +347,7 @@ function createContext(dock: DockView, formView: FormView) {
   const lifecycle = createLifecycle(sessions, probes, dockStore);
   const placeholders = createPlaceholderPages(dock, dockStore);
   const creator = createCreator(dock, formView, sessions, dockStore, hostKey, placeholders);
-  const sync = createSessionSync(dock, sessions, dockStore, placeholders, creator);
+  const sync = createSessionSync(dock, sessions, dockStore, placeholders, creator, probes);
   const activity = createActivity(dock, sessions, agentState, attention, dockStore, placeholders);
   const workspaceForm = createWorkspaceForm(
     dock,

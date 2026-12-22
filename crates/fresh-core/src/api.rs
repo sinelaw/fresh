@@ -6342,6 +6342,13 @@ pub enum PluginCommand {
         action_name: String,
     },
 
+    /// A plugin wants to run `program` in this workspace and needs it
+    /// trusted: ask the user if nobody has decided about the folder yet.
+    RequestWorkspaceTrust {
+        /// What wants to run, as the trust prompt names it.
+        program: String,
+    },
+
     /// Report the outcome of a command dispatched with a request id — the
     /// answer to a `RunCommand` from the agent command channel.
     ///

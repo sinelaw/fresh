@@ -1637,11 +1637,45 @@ impl DirectoryContext {
     // a one-time move of the legacy paths, falling back to read-old/write-new)
     // so a project's full state is self-contained in one directory.
     pub fn project_state_dir(&self, working_dir: &std::path::Path) -> std::path::PathBuf {
+        Self::project_state_dir_in(&self.data_dir, working_dir)
+    }
+
+    /// [`Self::project_state_dir`] for the data directory `data_dir`: where
+    /// a workspace server that knows only the editor's data directory keeps
+    /// a project's state, the same place the editor does.
+    pub fn project_state_dir_in(
+        data_dir: &std::path::Path,
+        working_dir: &std::path::Path,
+    ) -> std::path::PathBuf {
         let canonical = working_dir
             .canonical()
             .unwrap_or_else(|_| working_dir.to_path_buf());
-        self.workspaces_dir()
+        data_dir
+            .join("workspaces")
             .join(crate::path_encode::encode_path_for_filename(&canonical))
+    }
+
+    /// [`Self::project_state_dir_in`] for a folder on the machine `place`
+    /// (a filesystem's [`FileSystem::trust_place`]): `None` for this
+    /// machine's, else a directory per host, under which the folder's path
+    /// is the host's, as given (not canonicalized here, where it means
+    /// nothing). Never a local folder's directory, whatever the path.
+    ///
+    /// [`FileSystem::trust_place`]: crate::model::filesystem::FileSystem::trust_place
+    pub fn project_state_dir_at(
+        data_dir: &std::path::Path,
+        place: Option<&str>,
+        working_dir: &std::path::Path,
+    ) -> std::path::PathBuf {
+        match place {
+            None => Self::project_state_dir_in(data_dir, working_dir),
+            Some(place) => data_dir
+                .join("remote-workspaces")
+                .join(crate::path_encode::encode_path_for_filename(
+                    std::path::Path::new(place),
+                ))
+                .join(crate::path_encode::encode_path_for_filename(working_dir)),
+        }
     }
 
     /// Get the history file path for a specific prompt type

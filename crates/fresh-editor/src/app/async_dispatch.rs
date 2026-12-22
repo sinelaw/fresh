@@ -485,7 +485,17 @@ impl Editor {
                     self.handle_terminal_output(terminal);
                 }
                 AsyncMessage::TerminalClipboardStore { text } => {
-                    self.clipboard.copy(text);
+                    // A program's output, not a keystroke of the user's: what
+                    // a terminal shows (`cat` of a file, a remote session)
+                    // can set it. Never silently: the status bar says so.
+                    if self.config.terminal.clipboard_write {
+                        self.clipboard.copy(text);
+                        self.set_status_message(t!("terminal.clipboard_set").to_string());
+                    } else {
+                        tracing::debug!(
+                            "terminal clipboard write ignored (terminal.clipboard_write is off)"
+                        );
+                    }
                 }
                 AsyncMessage::PathChanged { handle, path, kind } => {
                     self.handle_path_changed(handle, path, kind);
@@ -719,6 +729,13 @@ impl Editor {
             self.mark_plugin_snapshot_dirty();
         }
 
+        // Something this pass ran (or tried to) was refused for want of a
+        // trust decision: ask now, while the user can see what wanted to run.
+        let asked = self.ask_for_workspace_trust_if_needed();
+        // A decision made in another client of the folder is followed here
+        // as one made in this window is.
+        let asked = self.follow_workspace_trust() || asked;
+
         // Trigger render if any async messages, plugin commands were processed, or plugin requested render
         //
         // A non-empty backlog also counts: the frame budget deferred work, and
@@ -737,6 +754,7 @@ impl Editor {
             || backlogged
             || macro_replay_moved
             || held_keys_ran
+            || asked
     }
 
     /// Whether the plugin command frame budget left work for the next tick.
@@ -1885,6 +1903,23 @@ impl Editor {
         let root = working_dir
             .or_else(|| authority.filesystem.home_dir().ok().map(Into::into))
             .unwrap_or_else(|| std::path::PathBuf::from("/"));
+        // The session's folder, found: its own decision, kept for that host
+        // (a machine handle has no folder, and stays Blocked).
+        #[cfg(feature = "plugins")]
+        let for_folder = !matches!(
+            mode,
+            crate::services::async_bridge::RemoteAttachMode::Machine
+        );
+        #[cfg(not(feature = "plugins"))]
+        let for_folder = true;
+        if for_folder {
+            crate::services::workspace_trust::anchor(
+                &authority.workspace_trust,
+                &self.dir_context.data_dir,
+                authority.filesystem.as_ref(),
+                &root,
+            );
+        }
         match mode {
             crate::services::async_bridge::RemoteAttachMode::Restart => {
                 tracing::info!(

@@ -1,4 +1,5 @@
 /// <reference path="./lib/fresh.d.ts" />
+import { isWebUrl } from "./lib/open_outside.ts";
 const editor = getEditor();
 
 // ═════════════════════════════════════════════════════════════════════
@@ -1104,7 +1105,11 @@ function paint(dims?: { width: number; height: number }) {
 // Fires both xdg-open (Linux) and open (macOS) — only one exists per
 // platform; the other exits immediately with ENOENT and causes no
 // user-visible effect. Fire-and-forget: we don't await.
+//
+// Only a web page (`isWebUrl`): a URL comes from the repo's own `git remote`
+// (its `.git/config`), and the opener runs whatever it is given.
 function openUrl(url: string) {
+    if (!isWebUrl(url)) return;
     // runOnTarget returns a ProcessHandle; we intentionally discard it.
     // The process runs to completion on its own; failures are silent.
     editor.runOnTarget("xdg-open", [url]);
@@ -1482,8 +1487,11 @@ const gitRefresh: SectionRefresh = async (ctx) => {
     }
 
     // branch — whole row routes clicks to the branch page.
-    const branchBranchUrl = repoUrl
-        ? `${repoUrl}/tree/${encodeURIComponent(branchName)}`
+    // A remote that is no web page (a path, `file:`, `ext::`…) is shown
+    // but not linked: see `isWebUrl`.
+    const repoWebUrl = repoUrl && isWebUrl(repoUrl) ? repoUrl : null;
+    const branchBranchUrl = repoWebUrl
+        ? `${repoWebUrl}/tree/${encodeURIComponent(branchName)}`
         : undefined;
     ctx.text(labelCell(editor.t("label.branch")), { color: "muted" });
     ctx.text(branchName, {
@@ -1500,11 +1508,9 @@ const gitRefresh: SectionRefresh = async (ctx) => {
     // The whole row is also click-routable via the mouse_click hook.
     if (repoUrl) {
         ctx.text(labelCell(editor.t("label.repo")), { color: "muted" });
-        ctx.text(repoUrl, {
-            color: "accent",
-            url: repoUrl,
-            onClick: () => openUrl(repoUrl),
-        });
+        ctx.text(repoUrl, repoWebUrl
+            ? { color: "accent", url: repoWebUrl, onClick: () => openUrl(repoWebUrl) }
+            : { color: "value" });
         ctx.newline();
     }
 

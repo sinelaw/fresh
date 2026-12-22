@@ -3028,6 +3028,15 @@ impl Editor {
                     .top()
                     .and_then(|p| p.link_at_position(col, line));
                 if let Some(url) = link {
+                    // The link is the popup's markdown, not the user's (an
+                    // LSP hover shows the project's doc comments): only a web
+                    // page or a mail address goes to the system's opener.
+                    if !crate::view::popup::opens_in_browser(&url) {
+                        self.set_status_message(
+                            fresh_i18n::t!("popup.link_not_opened", url = &url).to_string(),
+                        );
+                        return;
+                    }
                     #[cfg(feature = "runtime")]
                     match open::that(&url) {
                         Err(e) => self.set_status_message(format!("Failed to open URL: {e}")),

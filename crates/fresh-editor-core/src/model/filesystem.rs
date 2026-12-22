@@ -833,6 +833,15 @@ pub trait FileSystem: Send + Sync {
         None
     }
 
+    /// The machine this filesystem's folders are on, as far as keeping a
+    /// folder's decisions apart goes (its Workspace Trust): `None` for this
+    /// machine's own folders, else the host's name (`[user@]host[:port]` for
+    /// SSH). `/home/me/proj` there and `/home/me/proj` here are different
+    /// folders, so trusting one must not trust the other.
+    fn trust_place(&self) -> Option<&str> {
+        self.remote_connection_info()
+    }
+
     /// Check if a remote filesystem is currently connected.
     ///
     /// Returns `true` for local filesystems (always "connected") and for

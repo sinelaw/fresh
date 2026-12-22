@@ -481,28 +481,22 @@ impl crate::app::Editor {
         let previous_id = self.active_window.clone();
         self.active_window = id.clone();
 
-        // Run the workspace-trust decision for the project this session opens,
-        // exactly as the CLI / session-server startup paths do — the
-        // orchestrator's "New Session" path bypasses those, so without this a
-        // never-decided project opened through the dock stays Restricted and
-        // its env manager (venv / direnv / mise) never activates, leaving the
-        // terminal below on the *system* toolchain even though a direct
-        // `fresh <dir>` would have auto-trusted and activated it. `authority()`
+        // Adopt the trust decision recorded for the project this session
+        // opens, exactly as the CLI / session-server startup paths do — the
+        // orchestrator's "New Session" path bypasses those. `authority()`
         // already follows `active_window` (set just above), so this scopes to
         // the new window's trust + root. Local only: remote (born-attached
-        // SSH/k8s) sessions manage trust through their own connect flow and
-        // their markers don't live on the host filesystem.
+        // SSH/k8s) sessions manage trust through their own connect flow.
         if self
             .authority()
             .filesystem
             .remote_connection_info()
             .is_none()
         {
-            // Activating a new Orchestrator session on a running editor:
-            // secondary is Cancel, not Quit — dismissing the prompt must leave
-            // the new session Restricted, never tear down the editor and the
-            // other open sessions.
-            self.maybe_prompt_workspace_trust(true);
+            // The new session's recorded decision (a worktree shares its
+            // repository's); an undecided one is asked about when something
+            // in it first needs trust.
+            self.anchor_workspace_trust();
         }
 
         // The argv to re-run if this session is restored. `None` (plain

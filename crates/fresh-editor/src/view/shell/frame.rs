@@ -898,8 +898,8 @@ pub fn frame_tree(f: Frame) -> Node<UiMsg> {
     // The confirmation modal: the same statement as the trust prompt below —
     // it dims the entire frame, the dock included, and centres in the whole
     // window. Declared *before* the trust prompt so the trust prompt stays on
-    // top of it: that one is the open-time gate, and nothing may cover the
-    // question of whether this folder is allowed to run code.
+    // top of it: nothing may cover the question of whether this folder is
+    // allowed to run code.
     let frame = match &f.confirm {
         Some(c) => frame.child(super::confirm::layer(c)),
         None => frame,

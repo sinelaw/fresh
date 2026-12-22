@@ -4595,9 +4595,9 @@ fn blog_showcase_fresh_0_4_0_workspace_trust() {
     h.open_file(&repo.path.join("src/main.rs")).unwrap();
     hide_prompt_line(&mut h);
 
-    // Mirror `main.rs`'s launch: wire a per-project trust store and resolve
-    // trust. An undecided folder with executable-content markers (Cargo.toml,
-    // build.rs) starts Restricted and raises the full-screen trust prompt.
+    // Wire a per-project trust store: an undecided folder starts Restricted,
+    // and the first thing refused for want of a decision (git, in this
+    // repository) raises the prompt.
     let store_path = {
         let editor = h.editor();
         editor.dir_context().project_state_dir(editor.working_dir())
@@ -4607,13 +4607,14 @@ fn blog_showcase_fresh_0_4_0_workspace_trust() {
         .authority()
         .workspace_trust
         .set_store(Some(store));
-    h.editor_mut().maybe_prompt_workspace_trust(false);
+    h.editor_mut().anchor_workspace_trust();
     h.render().unwrap();
 
-    // The folder opens Restricted, and the security prompt names the markers.
+    // The folder opens Restricted, and the security prompt names why it is
+    // up: git, wanting to run in the repository.
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        s.contains("Restricted") && s.contains("SECURITY WARNING") && s.contains("Cargo.toml")
+        s.contains("Restricted") && s.contains("SECURITY WARNING") && s.contains("Wants to run")
     })
     .unwrap();
 

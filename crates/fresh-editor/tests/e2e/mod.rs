@@ -347,6 +347,7 @@ pub mod per_session_authority;
 pub mod picker_saves_only_changed_key;
 #[cfg(feature = "plugins")]
 pub mod plugins;
+pub mod popup_link_open;
 pub mod popup_selection;
 pub mod position_history;
 pub mod position_history_bugs;
@@ -481,7 +482,7 @@ pub mod torn_save_not_changed_on_disk;
 pub mod tree_expansion_owner;
 #[cfg(feature = "plugins")]
 pub mod tree_lateral_landing;
-pub mod trust_activation_cancellable;
+pub mod trust_on_use;
 #[cfg(feature = "plugins")]
 pub mod typst_compose;
 pub mod undo_bulk_edit_after_save;

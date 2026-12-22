@@ -2443,6 +2443,14 @@ pub struct TerminalConfig {
     /// yank as before. Default: true
     #[serde(default = "default_true")]
     pub pass_ctrl_v_without_text: bool,
+
+    /// Let programs in the terminal set your clipboard (OSC 52: Neovim, tmux,
+    /// agent CLIs, a remote shell over SSH). The status bar says each time
+    /// one does. Off: their clipboard writes are ignored, so text a program
+    /// prints (`cat` of an untrusted file) can't replace what you paste next.
+    /// Programs can never read the clipboard. Default: true
+    #[serde(default = "default_true")]
+    pub clipboard_write: bool,
 }
 
 /// When programs in the terminal get mouse events.
@@ -2612,6 +2620,7 @@ impl Default for TerminalConfig {
             graphics: TerminalGraphics::default(),
             close_on_exit: false,
             pass_ctrl_v_without_text: true,
+            clipboard_write: true,
         }
     }
 }
