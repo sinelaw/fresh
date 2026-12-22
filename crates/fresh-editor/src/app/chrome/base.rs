@@ -11,8 +11,10 @@
 //! wheel in the tree, and a notch nothing claimed simply ends.
 
 use anyhow::Result as AnyhowResult;
+use fresh_i18n::t;
 
 use super::Editor;
+use crate::input::keybindings::Action;
 
 /// How often `window_interaction` may fire for the same window. The
 /// Orchestrator dates workspaces by the day, so a half-minute is far finer
@@ -201,8 +203,59 @@ impl Editor {
                     return Ok(());
                 }
                 // All remaining actions delegate to handle_action.
-                self.handle_action(action)
+                // Ctrl+H that took text away: said, the first time.
+                let ctrl_h = (matches!(action, Action::DeleteWordBackward)
+                    && code == crossterm::event::KeyCode::Char('h')
+                    && modifiers == crossterm::event::KeyModifiers::CONTROL)
+                    .then(|| self.active_state().buffer.len());
+                self.handle_action(action)?;
+                if ctrl_h.is_some_and(|len| self.active_state().buffer.len() < len) {
+                    self.explain_ctrl_h();
+                }
+                Ok(())
             }
         }
+    }
+
+    /// Ctrl+H is the byte a terminal sends for Ctrl+Backspace (and PuTTY's
+    /// for Backspace), so it deletes the word before the cursor and can't
+    /// be Replace, as it is in other editors. A writer who presses it for
+    /// Replace sees text go without a word: the first time in a session, a
+    /// notice says what happened, with Undo and Replace in it. It doesn't
+    /// take the keyboard.
+    fn explain_ctrl_h(&mut self) {
+        if std::mem::replace(&mut self.ctrl_h_explained, true) {
+            return;
+        }
+        let with_key = |label: String, key: Option<String>| match key {
+            Some(k) => format!("{label} ({k})"),
+            None => label,
+        };
+        let rows = vec![
+            (
+                "undo".to_string(),
+                with_key(
+                    t!("menu.edit.undo").to_string(),
+                    self.get_keybinding_for_action("undo"),
+                ),
+            ),
+            (
+                "replace".to_string(),
+                with_key(
+                    t!("menu.edit.replace").to_string(),
+                    self.get_keybinding_for_action("replace"),
+                ),
+            ),
+            (String::new(), t!("warning.dismiss").to_string()),
+        ];
+        let popup = self.action_popup(
+            t!("notice.ctrl_h.title").to_string(),
+            t!("notice.ctrl_h.message").to_string(),
+            rows,
+            crate::view::popup::PopupResolver::EditorAction,
+            false,
+            None,
+        );
+        self.global_popups.show(popup);
     }
 }

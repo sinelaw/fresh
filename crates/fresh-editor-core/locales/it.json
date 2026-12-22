@@ -2491,5 +2491,7 @@
   "action.bidi_paragraph_rtl": "Bidi: documento da destra a sinistra",
   "action.bidi_paragraph_ltr": "Bidi: documento da sinistra a destra",
   "menu.view.bidi_markers": "Mostra caratteri di controllo",
+  "notice.ctrl_h.title": "Ctrl+H ha cancellato una parola",
+  "notice.ctrl_h.message": "I terminali inviano Ctrl+H per Ctrl+Backspace, quindi cancella la parola prima del cursore. Per cercare e sostituire testo, usa Sostituisci.",
   "status.bidi_reordering": "Testo bidirezionale: %{mode}"
 }

@@ -2482,5 +2482,7 @@
   "action.bidi_paragraph_rtl": "Bidi: tài liệu phải sang trái",
   "action.bidi_paragraph_ltr": "Bidi: tài liệu trái sang phải",
   "menu.view.bidi_markers": "Hiện ký tự điều khiển",
+  "notice.ctrl_h.title": "Ctrl+H đã xóa một từ",
+  "notice.ctrl_h.message": "Terminal gửi Ctrl+H cho Ctrl+Backspace, nên phím này xóa từ trước con trỏ. Để tìm và thay thế văn bản, hãy dùng Thay thế.",
   "status.bidi_reordering": "Văn bản hai chiều: %{mode}"
 }

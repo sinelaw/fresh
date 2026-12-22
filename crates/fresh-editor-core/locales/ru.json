@@ -2509,5 +2509,7 @@
   "action.bidi_paragraph_rtl": "Bidi: документ справа налево",
   "action.bidi_paragraph_ltr": "Bidi: документ слева направо",
   "menu.view.bidi_markers": "Показывать управляющие символы",
+  "notice.ctrl_h.title": "Ctrl+H удалил слово",
+  "notice.ctrl_h.message": "Терминалы отправляют Ctrl+H вместо Ctrl+Backspace, поэтому он удаляет слово перед курсором. Чтобы найти и заменить текст, используйте «Заменить».",
   "status.bidi_reordering": "Двунаправленный текст: %{mode}"
 }

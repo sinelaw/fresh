@@ -2491,5 +2491,7 @@
   "action.bidi_paragraph_rtl": "Bidi: documento da direita para a esquerda",
   "action.bidi_paragraph_ltr": "Bidi: documento da esquerda para a direita",
   "menu.view.bidi_markers": "Mostrar caracteres de controle",
+  "notice.ctrl_h.title": "Ctrl+H apagou uma palavra",
+  "notice.ctrl_h.message": "Os terminais enviam Ctrl+H para Ctrl+Backspace, então ele apaga a palavra antes do cursor. Para localizar e substituir texto, use Substituir.",
   "status.bidi_reordering": "Texto bidirecional: %{mode}"
 }

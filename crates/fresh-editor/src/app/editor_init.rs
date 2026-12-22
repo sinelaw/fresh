@@ -860,6 +860,7 @@ impl Editor {
             paste_slow_path_just_armed: false,
             paste_render_suppress_until: None,
             status_message_age: None,
+            ctrl_h_explained: false,
             system_clipboard_reader: None,
             system_clipboard_probe: None,
             paste_inline_wait: None,

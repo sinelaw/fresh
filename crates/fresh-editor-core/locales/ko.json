@@ -2482,5 +2482,7 @@
   "action.bidi_paragraph_rtl": "Bidi: 문서를 오른쪽에서 왼쪽으로",
   "action.bidi_paragraph_ltr": "Bidi: 문서를 왼쪽에서 오른쪽으로",
   "menu.view.bidi_markers": "제어 문자 표시",
+  "notice.ctrl_h.title": "Ctrl+H가 단어를 지웠습니다",
+  "notice.ctrl_h.message": "터미널은 Ctrl+Backspace를 Ctrl+H로 보내므로 커서 앞의 단어를 지웁니다. 텍스트를 찾아 바꾸려면 바꾸기를 사용하세요.",
   "status.bidi_reordering": "양방향 텍스트: %{mode}"
 }

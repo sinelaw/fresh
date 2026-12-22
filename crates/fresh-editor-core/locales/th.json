@@ -2482,5 +2482,7 @@
   "action.bidi_paragraph_rtl": "Bidi: เอกสารขวาไปซ้าย",
   "action.bidi_paragraph_ltr": "Bidi: เอกสารซ้ายไปขวา",
   "menu.view.bidi_markers": "แสดงอักขระควบคุม",
+  "notice.ctrl_h.title": "Ctrl+H ลบคำไปหนึ่งคำ",
+  "notice.ctrl_h.message": "เทอร์มินัลส่ง Ctrl+H แทน Ctrl+Backspace จึงลบคำก่อนเคอร์เซอร์ หากต้องการค้นหาและแทนที่ข้อความ ให้ใช้แทนที่",
   "status.bidi_reordering": "ข้อความสองทิศทาง: %{mode}"
 }

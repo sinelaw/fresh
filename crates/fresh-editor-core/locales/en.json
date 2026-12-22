@@ -1966,5 +1966,7 @@
   "action.bidi_paragraph_rtl": "Bidi: document direction right to left",
   "action.bidi_paragraph_ltr": "Bidi: document direction left to right",
   "menu.view.bidi_markers": "Show Control Characters",
+  "notice.ctrl_h.title": "Ctrl+H deleted a word",
+  "notice.ctrl_h.message": "Terminals send Ctrl+H for Ctrl+Backspace, so it deletes the word before the cursor. To find and replace text, use Replace.",
   "status.bidi_reordering": "Bidirectional text: %{mode}"
 }

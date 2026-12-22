@@ -103,6 +103,10 @@ pub enum PopupResolver {
     /// through `handle_update_menu_action`; "update" opens a local terminal that
     /// runs the update.
     Update,
+    /// One of the editor's own notices (`Editor::action_popup`): confirm
+    /// runs the selected row's `data` as the editor action it names
+    /// (`Action::from_str`); a row with empty `data`, or Esc, closes it.
+    EditorAction,
     /// "Couldn't save settings" error popup. Acknowledging it (confirm or
     /// cancel) opens the offending config file for `layer` in a buffer so the
     /// user can fix the syntax error that blocked the save.

@@ -1125,6 +1125,9 @@ pub struct Editor {
     /// once it is old. Messages are set in many places and never expire, so
     /// their age is told here, where they are drawn.
     pub(super) status_message_age: Option<StatusMessageAge>,
+    /// The status bar has said, this session, that Ctrl+H deletes a word
+    /// (`explain_ctrl_h`).
+    pub(super) ctrl_h_explained: bool,
 
     /// Test-only override for the system-clipboard reader used by the
     /// async paste path. `None` in production (the real

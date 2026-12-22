@@ -2541,5 +2541,7 @@
   "action.bidi_paragraph_rtl": "ثنائي الاتجاه: اتجاه المستند من اليمين إلى اليسار",
   "action.bidi_paragraph_ltr": "ثنائي الاتجاه: اتجاه المستند من اليسار إلى اليمين",
   "menu.view.bidi_markers": "إظهار محارف التحكم",
+  "notice.ctrl_h.title": "حذف Ctrl+H كلمة",
+  "notice.ctrl_h.message": "ترسل الطرفيات Ctrl+H بدلًا من Ctrl+Backspace، لذا يحذف الكلمة التي قبل المؤشر. للبحث عن نص واستبداله، استخدم الاستبدال.",
   "status.bidi_reordering": "النص ثنائي الاتجاه: %{mode}"
 }

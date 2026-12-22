@@ -2491,5 +2491,7 @@
   "action.bidi_paragraph_rtl": "Bidi: документът отдясно наляво",
   "action.bidi_paragraph_ltr": "Bidi: документът отляво надясно",
   "menu.view.bidi_markers": "Показване на управляващите знаци",
+  "notice.ctrl_h.title": "Ctrl+H изтри дума",
+  "notice.ctrl_h.message": "Терминалите изпращат Ctrl+H за Ctrl+Backspace, затова той изтрива думата преди курсора. За търсене и замяна на текст използвайте Замяна.",
   "status.bidi_reordering": "Двупосочен текст: %{mode}"
 }

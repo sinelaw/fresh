@@ -2491,5 +2491,7 @@
   "action.bidi_paragraph_rtl": "Bidi: Dokument rechts nach links",
   "action.bidi_paragraph_ltr": "Bidi: Dokument links nach rechts",
   "menu.view.bidi_markers": "Steuerzeichen anzeigen",
+  "notice.ctrl_h.title": "Strg+H hat ein Wort gelöscht",
+  "notice.ctrl_h.message": "Terminals senden Strg+H für Strg+Rücktaste, daher löscht es das Wort vor dem Cursor. Zum Suchen und Ersetzen von Text nehmen Sie Ersetzen.",
   "status.bidi_reordering": "Bidirektionaler Text: %{mode}"
 }

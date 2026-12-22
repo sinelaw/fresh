@@ -2482,5 +2482,7 @@
   "action.bidi_paragraph_rtl": "Bidi: 文書を右から左に",
   "action.bidi_paragraph_ltr": "Bidi: 文書を左から右に",
   "menu.view.bidi_markers": "制御文字を表示",
+  "notice.ctrl_h.title": "Ctrl+H で単語を削除しました",
+  "notice.ctrl_h.message": "端末は Ctrl+Backspace を Ctrl+H として送るため、カーソルの前の単語を削除します。テキストの検索と置換には「置換」を使います。",
   "status.bidi_reordering": "双方向テキスト: %{mode}"
 }

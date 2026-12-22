@@ -2514,5 +2514,7 @@
   "action.bidi_paragraph_rtl": "דו-כיווני: כיוון המסמך מימין לשמאל",
   "action.bidi_paragraph_ltr": "דו-כיווני: כיוון המסמך משמאל לימין",
   "menu.view.bidi_markers": "הצגת תווי בקרה",
+  "notice.ctrl_h.title": "Ctrl+H מחק מילה",
+  "notice.ctrl_h.message": "מסופים שולחים Ctrl+H במקום Ctrl+Backspace, ולכן הוא מוחק את המילה שלפני הסמן. לחיפוש והחלפה של טקסט, השתמשו בהחלפה.",
   "status.bidi_reordering": "טקסט דו-כיווני: %{mode}"
 }

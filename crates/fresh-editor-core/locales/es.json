@@ -2491,5 +2491,7 @@
   "action.bidi_paragraph_rtl": "Bidi: documento de derecha a izquierda",
   "action.bidi_paragraph_ltr": "Bidi: documento de izquierda a derecha",
   "menu.view.bidi_markers": "Mostrar caracteres de control",
+  "notice.ctrl_h.title": "Ctrl+H borró una palabra",
+  "notice.ctrl_h.message": "Las terminales envían Ctrl+H para Ctrl+Retroceso, así que borra la palabra antes del cursor. Para buscar y reemplazar texto, use Reemplazar.",
   "status.bidi_reordering": "Texto bidireccional: %{mode}"
 }

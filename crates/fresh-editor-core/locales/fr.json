@@ -2491,5 +2491,7 @@
   "action.bidi_paragraph_rtl": "Bidi : document de droite à gauche",
   "action.bidi_paragraph_ltr": "Bidi : document de gauche à droite",
   "menu.view.bidi_markers": "Afficher les caractères de contrôle",
+  "notice.ctrl_h.title": "Ctrl+H a supprimé un mot",
+  "notice.ctrl_h.message": "Les terminaux envoient Ctrl+H pour Ctrl+Retour arrière : il supprime donc le mot avant le curseur. Pour rechercher et remplacer du texte, utilisez Remplacer.",
   "status.bidi_reordering": "Texte bidirectionnel : %{mode}"
 }

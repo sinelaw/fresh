@@ -5047,39 +5047,6 @@ impl Editor {
         // popup's (#3796).
         self.release_plugin_key_hold_for_popup();
 
-        // Build popup list items from actions
-        let items: Vec<crate::model::event::PopupListItemData> = actions
-            .iter()
-            .map(|action| crate::model::event::PopupListItemData {
-                // Unique among the actions: the plugin API refuses a
-                // repeated one.
-                id: action.id.clone(),
-                text: action.label.clone(),
-                detail: None,
-                icon: None,
-                data: Some(action.id.clone()),
-            })
-            .collect();
-
-        // The popup_id lives on the popup itself via its
-        // `PopupResolver::PluginAction` — no side-channel stack.
-        // Drop the incoming `actions` vec; its ids are already
-        // encoded as each list item's `data` field below.
-        drop(actions);
-
-        // Create popup with message + action list
-        let popup_data = crate::model::event::PopupData {
-            kind: crate::model::event::PopupKindHint::List,
-            title: Some(title),
-            description: Some(message),
-            transient: false,
-            content: crate::model::event::PopupContentData::List { items, selected: 0 },
-            position: crate::model::event::PopupPositionData::BottomRight,
-            width: width.unwrap_or(60),
-            max_height: 15,
-            bordered: true,
-        };
-
         // Action popups are buffer-independent notifications; route
         // them to the editor-level popup stack so they remain visible
         // (and dismissible) regardless of which buffer is focused —
@@ -5088,22 +5055,19 @@ impl Editor {
         //
         // The resolver carries the popup_id so confirm/cancel fires
         // `action_popup_result` for exactly THIS popup, even when
-        // multiple plugin popups are stacked concurrently.
-        let (popup_bg, popup_border) = {
-            let theme = self.theme();
-            crate::state::popup_styles(&theme)
-        };
-        let mut popup_obj =
-            crate::state::convert_popup_data_to_popup(&popup_data, popup_bg, popup_border);
-        popup_obj.resolver = crate::view::popup::PopupResolver::PluginAction {
-            popup_id: popup_id.clone(),
-        };
-        if !focus {
-            // Come up by itself: the keyboard stays where it was, and the
-            // title says which key gives it to the popup.
-            popup_obj.focused = false;
-            popup_obj.focus_key_hint = self.popup_focus_key_hint();
-        }
+        // multiple plugin popups are stacked concurrently; each action's
+        // id is its row's `data`.
+        let rows: Vec<(String, String)> = actions.into_iter().map(|a| (a.id, a.label)).collect();
+        let popup_obj = self.action_popup(
+            title,
+            message,
+            rows,
+            crate::view::popup::PopupResolver::PluginAction {
+                popup_id: popup_id.clone(),
+            },
+            focus,
+            width,
+        );
 
         // Buffer-scoped popup: a plugin raised this for one specific buffer
         // (e.g. asm-lsp's `.asm-lsp.toml` offer on `after_file_open`), so it

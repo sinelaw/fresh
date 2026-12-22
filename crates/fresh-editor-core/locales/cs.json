@@ -2500,5 +2500,7 @@
   "action.bidi_paragraph_rtl": "Bidi: dokument zprava doleva",
   "action.bidi_paragraph_ltr": "Bidi: dokument zleva doprava",
   "menu.view.bidi_markers": "Zobrazit řídicí znaky",
+  "notice.ctrl_h.title": "Ctrl+H smazal slovo",
+  "notice.ctrl_h.message": "Terminály posílají Ctrl+H za Ctrl+Backspace, proto maže slovo před kurzorem. K hledání a nahrazení textu použijte Nahradit.",
   "status.bidi_reordering": "Obousměrný text: %{mode}"
 }
