@@ -305,8 +305,9 @@ export class PluginPanel {
     /** this.motion: Motion[] */
     this.motion = [];
     this.slides = 0;
-    // A board's cards' height, by its key, and each of its columns', by
-    // "board\0column", as last laid out (px): what a page of cards is.
+    // Heights as last laid out (px), what a page is: a list's or tree's,
+    // by its key, and its selected row's, by "key\0row"; a board's
+    // cards', by its key, and each of its columns', by "board\0column".
     /** this.sizes: Map<String, Number> */
     this.sizes = new Map();
     // The list or tree whose selection is to be scrolled into view on the
@@ -1195,7 +1196,6 @@ export class PluginPanel {
       b.leaf("div", "head", "wdual-head", title);
       b.open("ul", "rows", "wdual-rows");
       b.attr("role", "listbox");
-      b.style("min-height", `calc(${Math.max(1, s.visibleRows)} * var(--w-lh))`);
       values.forEach((v, i) => {
         b.leaf("li", `r${i}`, "wdual-row" + (i === cursor ? " cursor" : ""), labelOf(s, v));
         b.attr("role", "option");
@@ -1407,13 +1407,14 @@ export class PluginPanel {
     b.open("div", id, "wlist" + (this.focus === s.key ? " focused" : ""));
     b.attr("role", "listbox");
     if (sel >= 0) b.attr("aria-activedescendant", this.rowId(s, s.itemKeys.at(sel) ?? String(sel)));
-    if (s.visibleRows > 0) b.style("max-height", `calc(${s.visibleRows} * var(--w-lh))`);
+    this.measured(b, s.key);
     if (s.key !== "" && s.focusable) { b.attr("tabindex", "0"); this.focusable(b, c, s.key); }
     for (let i = 0; i < n; i++) {
       const key = s.itemKeys.at(i) ?? String(i);
       b.open("div", `i:${key}`, "wlist-row" + (i === sel ? " sel" : ""));
       b.attr("id", this.rowId(s, key));
       b.attr("role", "option");
+      if (i === sel) this.measured(b, `${s.key}\0row`);
       if (i === sel && this.reveal === s.key) { b.prop("reveal", "true"); c.once(); }
       b.on("mousedown", (e) => {
         if (e.button !== 0) return;
@@ -1449,7 +1450,7 @@ export class PluginPanel {
     const rows = this.treeRows(s);
     // The keyboard is on the selected row, when it is shown.
     if (rows.some((x) => x.index === sel)) b.attr("aria-activedescendant", this.rowId(s, s.itemKeys.at(sel) ?? String(sel)));
-    if (s.visibleRows > 0) b.style("max-height", `calc(${s.visibleRows * Math.max(1, s.itemHeight)} * var(--w-lh))`);
+    this.measured(b, s.key);
     if (s.key !== "") this.focusable(b, c, s.key);
     // A table: a grid whose columns are the row's lead (its disclosure and
     // box), a track per column, the room left over, and the rows'
@@ -1479,6 +1480,7 @@ export class PluginPanel {
       if (node.hasChildren) b.attr("aria-expanded", String(open.has(key)));
       // Indented a step (the page's) a level, if the tree indents.
       if (!node.flush && s.indentCols > 0) b.style("--depth", String(node.depth));
+      if (i === sel) this.measured(b, `${s.key}\0row`);
       if (i === sel && this.reveal === s.key) { b.prop("reveal", "true"); c.once(); }
       b.on("mousedown", (e) => {
         if (e.button === 2) {
@@ -1726,8 +1728,22 @@ export class PluginPanel {
   // shows, less one (the card at the edge stays in view).
   /** method cardsPerPage(s: WSpec, column: String) => Number */
   cardsPerPage(s, column) {
-    const shown = this.sizes.get(`${s.key}\0${column}`) ?? 0, card = this.sizes.get(s.key) ?? 0;
-    return card > 0 ? Math.max(1, Math.floor(shown / card) - 1) : 1;
+    return this.perPage(`${s.key}\0${column}`, s.key);
+  }
+
+  // What a page moves in what `shown` shows, by the height of one of
+  // its `item`s as the page drew them: those it shows, less one (the
+  // one at the edge stays in view); one, before either is drawn.
+  /** method perPage(shown: String, item: String) => Number */
+  perPage(shown, item) {
+    const h = this.sizes.get(shown) ?? 0, one = this.sizes.get(item) ?? 0;
+    return one > 0 ? Math.max(1, Math.floor(h / one) - 1) : 1;
+  }
+
+  // The node being built keeps its drawn height as `name`'s.
+  /** method measured(b: Builder, name: String) => Undefined */
+  measured(b, name) {
+    b.on("resize", (e) => { this.sizes.set(name, e.targetHeight); });
   }
 
   // A key to board `s`, as the editor's board takes it: ↑/↓, PgUp/PgDn,
@@ -1835,7 +1851,7 @@ export class PluginPanel {
       b.leaf("div", "rule", "wboard-rule", "");
       for (const accent of [color(col.accent === "" ? null : col.accent)]) if (accent !== null) b.style("border-color", accent);
       b.open("div", "body", "wboard-body");
-      b.on("resize", (e) => { this.sizes.set(`${s.key}\0${col.key}`, e.targetHeight); });
+      this.measured(b, `${s.key}\0${col.key}`);
       const items = laid.at(ci) ?? [];
       if (items.length === 0) b.leaf("div", "empty", "wboard-empty", col.emptyText);
       for (const it of items) {
@@ -1863,7 +1879,7 @@ export class PluginPanel {
     const card = it.card;
     b.open("div", `c:${card.key}`, "wboard-card" + (sel ? " sel" : "") + (card.draggable ? " draggable" : ""));
     if (sel && this.reveal === s.key) { b.prop("reveal", "true"); c.once(); }
-    b.on("resize", (e) => { this.sizes.set(s.key, e.targetHeight); });
+    this.measured(b, s.key);
     b.on("mousedown", (e) => { this.cardPress(s, col.key, card, e); });
     b.on("dblclick", (_e) => { this.emit(s.key, "activate", { key: card.key, column: col.key }); });
     b.on("mousemove", (e) => { this.pointed(s, e, [it.place]); });
@@ -2307,7 +2323,7 @@ export class PluginPanel {
     const n = s.itemSpecs.length > 0 ? s.itemSpecs.length : s.items.length;
     if (n === 0) return "pass";
     const sel = clamp(this.sel.get(s.key) ?? -1, -1, n - 1);
-    const page = Math.max(1, (s.visibleRows > 0 ? s.visibleRows : 10) - 1);
+    const page = this.perPage(s.key, `${s.key}\0row`);
     const to = (i) => { this.moveList(s, i); return "took"; };
     if (k === "Up" || k === "Down") return to(sel < 0 ? 0 : sel + (k === "Down" ? 1 : -1));
     if (k === "PageUp" || k === "PageDown") return to(sel < 0 ? 0 : sel + (k === "PageDown" ? page : -page));
@@ -2351,7 +2367,7 @@ export class PluginPanel {
       this.redraw();
       return "took";
     };
-    const page = Math.max(1, (s.visibleRows > 0 ? s.visibleRows : 10) - 1);
+    const page = this.perPage(s.key, `${s.key}\0row`);
     if (k === "Down") return to(at < 0 ? 0 : at + 1);
     if (k === "Up") return to(at < 0 ? rows.length - 1 : at - 1);
     if (k === "PageDown") return to(at < 0 ? 0 : at + page);
