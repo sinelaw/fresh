@@ -479,6 +479,32 @@ impl Viewport {
         self.ensure_visible = EnsureVisible::Center { head };
     }
 
+    /// The row the view should start at for the cursor's row, counted in the
+    /// same rows as `top_row`, or `None` when the view is fine where it is:
+    /// the cursor's row in the middle while a recenter holds
+    /// ([`EnsureVisible::Center`]), else just enough scroll to keep `margin`
+    /// rows between it and either edge. The rule both placements, wrapped
+    /// and flat, apply.
+    fn row_target_top(
+        &self,
+        cursor_byte: usize,
+        cursor_row: usize,
+        top_row: usize,
+        margin: usize,
+        viewport_height: usize,
+    ) -> Option<usize> {
+        if self.ensure_visible == (EnsureVisible::Center { head: cursor_byte }) {
+            return Some(cursor_row.saturating_sub(viewport_height / 2));
+        }
+        if cursor_row < top_row + margin {
+            Some(cursor_row.saturating_sub(margin))
+        } else if cursor_row + margin + 1 > top_row + viewport_height {
+            Some((cursor_row + margin + 1).saturating_sub(viewport_height))
+        } else {
+            None
+        }
+    }
+
     /// End a row hold or a centring the cursor has left: what set it is
     /// over, and something else moved the cursor. Run by a placement before
     /// it asks whether the rows are held.
@@ -1672,19 +1698,10 @@ impl Viewport {
         };
         let max_top = total_rows.saturating_sub(viewport_height);
 
-        let centring = self.ensure_visible == EnsureVisible::Center { head: cursor_byte };
-        let in_top_margin = cursor_row < top_row + margin;
-        let in_bottom_margin = cursor_row + margin + 1 > top_row + viewport_height;
-        if !centring && !in_top_margin && !in_bottom_margin {
+        let Some(target_top) =
+            self.row_target_top(cursor_byte, cursor_row, top_row, margin, viewport_height)
+        else {
             return true;
-        }
-
-        let target_top = if centring {
-            cursor_row.saturating_sub(viewport_height / 2)
-        } else if in_top_margin {
-            cursor_row.saturating_sub(margin)
-        } else {
-            (cursor_row + margin + 1).saturating_sub(viewport_height)
         };
 
         let new_top = target_top.min(max_top);
@@ -1738,18 +1755,10 @@ impl Viewport {
         } else {
             self.scroll_offset.min(viewport_height / 2)
         };
-        let centring = self.ensure_visible == EnsureVisible::Center { head: cursor_byte };
-        let in_top_margin = cursor_row < top_row + margin;
-        let in_bottom_margin = cursor_row + margin + 1 > top_row + viewport_height;
-        if !centring && !in_top_margin && !in_bottom_margin {
+        let Some(target_top) =
+            self.row_target_top(cursor_byte, cursor_row, top_row, margin, viewport_height)
+        else {
             return;
-        }
-        let target_top = if centring {
-            cursor_row.saturating_sub(viewport_height / 2)
-        } else if in_top_margin {
-            cursor_row.saturating_sub(margin)
-        } else {
-            (cursor_row + margin + 1).saturating_sub(viewport_height)
         };
         let (line, offset) = rows.locate(target_top.min(rows.max_top(viewport_height)));
         self.set_top_byte(buffer.line_start_offset(line).unwrap_or(0));
