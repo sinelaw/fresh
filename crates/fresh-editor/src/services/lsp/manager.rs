@@ -13,7 +13,7 @@ use fresh_editor_core::model::host_path::{AsHostPath, PathStyle};
 use lsp_types::{SemanticTokensLegend, Uri};
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Consume and discard a `Result` from a fire-and-forget operation.
@@ -93,20 +93,6 @@ pub enum LspSpawnResult {
     Disabled,
     /// Server spawn failed (missing runtime, cooldown, or spawn error).
     Failed,
-}
-
-/// A server not started because the user hasn't decided whether to trust the
-/// project it would load, one other than the workspace's own (that one is asked
-/// about through its trust, `WorkspaceTrust::request`).
-#[derive(Debug, Clone)]
-pub struct HeldServer {
-    /// The language of the file it was to start for.
-    pub language: String,
-    /// The server's name, to tell the user what wants to run.
-    pub server: String,
-    /// Its program: one that isn't installed is not worth asking about.
-    pub command: String,
-    pub project: crate::services::workspace_trust::OtherProject,
 }
 
 /// Constants for restart behavior
@@ -601,17 +587,9 @@ pub struct LspManager {
     /// servers. `None` (tests / not yet wired) means "allow".
     workspace_trust: Option<std::sync::Arc<crate::services::workspace_trust::WorkspaceTrust>>,
 
-    /// The trust of the projects files were opened from, by folder, as of
-    /// [`decisions_made`](crate::services::workspace_trust::decisions_made):
-    /// asked at every edit, and worked out by reading folders.
-    files_trust: (
-        u64,
-        HashMap<PathBuf, crate::services::workspace_trust::FilesTrust>,
-    ),
-
-    /// The servers that would have started had the user decided to trust
-    /// their project, until [`Self::take_held`].
-    held: Vec<HeldServer>,
+    /// Programs of servers held back for want of trust that aren't installed:
+    /// not asked about, nor looked for again.
+    not_installed: HashSet<String>,
 
     /// Active authority's host↔remote workspace mapping. When set
     /// (devcontainer attach), [`Self::resolve_root_uri`] applies it to
@@ -671,8 +649,7 @@ impl LspManager {
             long_running_spawner: None,
             filesystem: None,
             workspace_trust: None,
-            files_trust: Default::default(),
-            held: Vec::new(),
+            not_installed: HashSet::new(),
             path_translation: None,
             restart_attempts: HashMap::new(),
             restart_cooldown: HashSet::new(),
@@ -734,7 +711,7 @@ impl LspManager {
         language: &str,
         file_path: Option<&Path>,
     ) -> Option<crate::services::workspace_trust::FilesTrust> {
-        use crate::services::workspace_trust::{decisions_made, FilesTrust, TrustLevel};
+        use crate::services::workspace_trust::TrustLevel;
         let trust = self.workspace_trust.clone()?;
         let fs = self.filesystem();
         // A root a plugin set is loaded whichever file is opened.
@@ -746,31 +723,9 @@ impl LspManager {
             let dir = fs.at(p.as_host()).parent()?;
             Some(dir.as_path().to_path_buf())
         });
-        let made = decisions_made();
-        if self.files_trust.0 != made {
-            self.files_trust = (made, HashMap::new());
-        }
-        let mut found = FilesTrust {
-            level: trust.level(),
-            undecided: !trust.is_chosen(),
-            other: None,
-        };
+        let mut found = trust.own_trust();
         for dir in [file_dir, plugin_root].into_iter().flatten() {
-            let of_dir = match self.files_trust.1.get(&dir) {
-                // The workspace's own level is read live.
-                Some(known) if known.other.is_some() => known.clone(),
-                Some(_) => FilesTrust {
-                    level: trust.level(),
-                    undecided: !trust.is_chosen(),
-                    other: None,
-                },
-                None => {
-                    let of_dir = trust.of_files_in(&*fs, &dir);
-                    self.files_trust.1.insert(dir, of_dir.clone());
-                    of_dir
-                }
-            };
-            found = of_dir;
+            found = trust.of(&*fs, &dir);
             if found.level != TrustLevel::Trusted {
                 break;
             }
@@ -825,34 +780,19 @@ impl LspManager {
         let Some(server) = server.filter(|_| trust.undecided) else {
             return false;
         };
-        match (trust.other, self.workspace_trust.as_ref()) {
-            (None, Some(own)) => own.request(&server.display_name()),
-            (Some(project), _) => {
-                let held = HeldServer {
-                    language: language.to_string(),
-                    server: server.display_name(),
-                    command: server.command.clone(),
-                    project,
-                };
-                if !self
-                    .held
-                    .iter()
-                    .any(|h| h.language == held.language && h.project.folder == held.project.folder)
-                {
-                    self.held.push(held);
-                }
-            }
-            (None, None) => {}
+        let (name, command) = (server.display_name(), server.command.clone());
+        // One that isn't installed is not worth asking about.
+        if self.not_installed.contains(&command) {
+            return false;
+        }
+        if !self.command_exists_via_authority(&command) {
+            self.not_installed.insert(command);
+            return false;
+        }
+        if let Some(own) = &self.workspace_trust {
+            own.request_in(trust.other.as_deref(), &name);
         }
         false
-    }
-
-    /// The servers held back until the user decides on their projects, less
-    /// those whose language has a server since; none are held after.
-    pub fn take_held(&mut self) -> Vec<HeldServer> {
-        let mut held = std::mem::take(&mut self.held);
-        held.retain(|h| self.get_handle(&h.language).is_none());
-        held
     }
 
     /// Install the active authority's host↔remote path mapping. The
@@ -2569,9 +2509,11 @@ mod tests {
         let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
         manager.set_runtime(rt.clone(), AsyncBridge::new());
         manager.set_workspace_trust(trust.clone());
+        // Some program there is.
+        let program = std::env::current_exe().unwrap();
         let server = |auto_start| LspServerConfig {
             enabled: true,
-            command: "/opt/ra/rust-analyzer".to_string(),
+            command: program.to_string_lossy().into_owned(),
             args: Some(vec![]),
             process_limits: crate::services::process_limits::ProcessLimits::unlimited(),
             auto_start,
@@ -2589,14 +2531,21 @@ mod tests {
             manager.try_spawn("python", None),
             LspSpawnResult::NotAutoStart
         );
-        assert!(trust.take_requests().is_empty());
+        assert!(trust.wanted().is_empty());
 
         manager.set_language_config("rust".to_string(), server(true));
         assert_eq!(
             manager.try_spawn("rust", None),
             LspSpawnResult::NotAutoStart
         );
-        assert_eq!(trust.take_requests(), ["rust-analyzer"]);
+        assert_eq!(trust.wanted(), [server(true).display_name()]);
+
+        // One that isn't installed asks nothing.
+        let mut missing = server(true);
+        missing.command = "/nowhere/gopls".to_string();
+        manager.set_language_config("go".to_string(), missing);
+        assert_eq!(manager.try_spawn("go", None), LspSpawnResult::NotAutoStart);
+        assert_eq!(trust.wanted().len(), 1);
     }
 
     #[test]

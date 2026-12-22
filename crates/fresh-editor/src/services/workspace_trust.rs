@@ -36,6 +36,16 @@
 //! caught at this choke-point; it consults [`WorkspaceTrust::decide`]
 //! directly at its call site instead, so the level still applies there.
 //!
+//! ## Projects
+//!
+//! A decision is a project's: the git repository around a folder, else the
+//! nearest folder with project files. The workspace's own governs what runs
+//! in it. A file opened from another project makes that project known here
+//! ([`WorkspaceTrust::opened`]), and what works on it (a language server, git,
+//! a formatter) goes by that project's decision. Repositories no file was
+//! opened from (the Orchestrator's, a plugin's checkout) go by the
+//! workspace's.
+//!
 //! ## What this does *not* yet cover
 //!
 //! The interactive "prompt each time" sub-mode of Blocked (ask before each
@@ -44,6 +54,7 @@
 //! site and lands later; this module is the enforcement core it builds on.
 
 use fresh_editor_core::model::host_path::AsHostPath;
+use std::collections::HashMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -136,12 +147,13 @@ pub struct WorkspaceTrust {
     /// working directory changes.
     store: RwLock<Option<TrustStore>>,
     /// What was refused because nobody has decided about this folder yet
-    /// ("git", a language server's name), oldest first, each once, and how
-    /// many of them [`Self::take_requests`] has handed out. Kept until a
-    /// person decides or puts the question off, so every client of the
-    /// folder can ask it ([`Self::wanted`]), one that comes later too: trust
-    /// is asked for when something needs it, not when a folder opens.
-    requests: std::sync::Mutex<(Vec<String>, usize)>,
+    /// ("git", a language server's name), oldest first, each once. Kept until
+    /// a person decides or puts the question off, so every client of the
+    /// folder can ask it ([`Self::questions`]), one that comes later too:
+    /// trust is asked for when something needs it, not when a folder opens.
+    requests: std::sync::Mutex<Vec<String>>,
+    /// The other projects files were opened from here.
+    projects: std::sync::Mutex<Projects>,
     /// The user put the question off ("Not now" on the prompt): the folder
     /// stays undecided and Restricted, and isn't asked about again in this
     /// session. The status bar's trust button still asks.
@@ -159,6 +171,97 @@ pub struct WorkspaceTrust {
 /// One of [`WorkspaceTrust::on_change`]'s: false once it is done with (what
 /// it told has gone), and it is dropped.
 type Observer = Arc<dyn Fn(&WorkspaceTrust) -> bool + Send + Sync>;
+
+/// The projects other than the workspace's that files were opened from.
+#[derive(Default)]
+struct Projects {
+    /// [`DECISIONS`] when the rest was worked out.
+    made: u64,
+    /// The project of the files in a folder; `None`: the workspace's trust.
+    by_dir: HashMap<PathBuf, Option<PathBuf>>,
+    known: Vec<Known>,
+    /// How many times one of their levels has changed, and how many of those
+    /// took trust away.
+    changes: (u64, u64),
+}
+
+/// One of [`Projects`].
+struct Known {
+    folder: PathBuf,
+    /// `folder` as paths in it may start ([`compute_roots`]).
+    roots: Vec<PathBuf>,
+    store: TrustStore,
+    level: TrustLevel,
+    chosen: bool,
+    /// Whether the user opened a file of it, and didn't only follow a
+    /// definition into it: only then are they asked about it.
+    asks: bool,
+    put_off: bool,
+    wanted: Vec<String>,
+}
+
+impl Projects {
+    /// Read the decisions again if any was made since. Whether a level
+    /// changed.
+    fn refresh(&mut self) -> bool {
+        let made = decisions_made();
+        if self.made == made {
+            return false;
+        }
+        self.made = made;
+        self.by_dir.clear();
+        let (mut changed, mut lowered) = (false, false);
+        for known in &mut self.known {
+            let level = known.store.level();
+            changed |= level != known.level;
+            lowered |= level != known.level && known.level == TrustLevel::Trusted;
+            known.level = level;
+            known.chosen = known.store.is_chosen();
+            if known.chosen {
+                known.wanted.clear();
+            }
+        }
+        if changed {
+            self.changes.0 += 1;
+            self.changes.1 += u64::from(lowered);
+        }
+        changed
+    }
+
+    /// The project around `dir`, of the known ones, the nearest: unless the
+    /// workspace, at `own_roots`, is nearer.
+    fn around(&self, dir: &Path, own_roots: &[PathBuf]) -> Option<usize> {
+        let depth = |roots: &[PathBuf]| {
+            roots
+                .iter()
+                .filter(|r| path_is_within(dir, r))
+                .map(|r| r.components().count())
+                .max()
+        };
+        let own = depth(own_roots);
+        let nearest = self
+            .known
+            .iter()
+            .enumerate()
+            .filter_map(|(i, k)| Some((depth(&k.roots)?, i)))
+            .max()?;
+        (own.is_none_or(|own| nearest.0 > own)).then_some(nearest.1)
+    }
+}
+
+/// A question that waits for the user: whether to trust `folder`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub folder: PathBuf,
+    /// Whether it is about the workspace's own project.
+    pub own: bool,
+    /// What wants to run.
+    pub programs: Vec<String>,
+}
+
+/// The trust of a project other than the workspace's, for its clients and
+/// plugins.
+pub type ProjectTrust = fresh_core::api::ProjectTrust;
 
 impl WorkspaceTrust {
     /// Build in-memory trust state (no persistence) for `root` at `level`.
@@ -194,7 +297,7 @@ impl WorkspaceTrust {
         // undecided project Restricted and undecided: what the folder holds
         // today says nothing about what it holds after the next `git pull`,
         // so nothing is trusted on a person's behalf. The question is asked
-        // when something first needs it (see [`Self::take_requests`]).
+        // when something first needs it (see [`Self::questions`]).
         trust.set_store(Some(store));
         Arc::new(trust)
     }
@@ -210,7 +313,8 @@ impl WorkspaceTrust {
             // replaces it with what was recorded.
             chosen: AtomicBool::new(true),
             store: RwLock::new(store),
-            requests: std::sync::Mutex::new((Vec::new(), 0)),
+            requests: std::sync::Mutex::new(Vec::new()),
+            projects: Default::default(),
             not_now: AtomicBool::new(false),
             remote: AtomicBool::new(false),
             observers: std::sync::Mutex::new(Vec::new()),
@@ -293,8 +397,8 @@ impl WorkspaceTrust {
             return;
         }
         let added = match self.requests.lock() {
-            Ok(mut requests) if !requests.0.iter().any(|r| r == what) => {
-                requests.0.push(what.to_string());
+            Ok(mut requests) if !requests.iter().any(|r| r == what) => {
+                requests.push(what.to_string());
                 true
             }
             _ => false,
@@ -317,26 +421,6 @@ impl WorkspaceTrust {
         self.not_now.load(Ordering::Relaxed)
     }
 
-    /// What was refused for want of a decision since the last call, oldest
-    /// first. Empty once a person has decided.
-    pub fn take_requests(&self) -> Vec<String> {
-        let taken = self
-            .requests
-            .lock()
-            .map(|mut r| {
-                let (wanted, handed) = &mut *r;
-                let new = wanted[(*handed).min(wanted.len())..].to_vec();
-                *handed = wanted.len();
-                new
-            })
-            .unwrap_or_default();
-        if self.is_chosen() {
-            Vec::new()
-        } else {
-            taken
-        }
-    }
-
     /// Everything refused for want of a decision and not answered yet,
     /// oldest first: what a client of the folder names when it asks. Empty
     /// once a person has decided or put the question off.
@@ -344,10 +428,7 @@ impl WorkspaceTrust {
         if self.is_chosen() {
             return Vec::new();
         }
-        self.requests
-            .lock()
-            .map(|r| r.0.clone())
-            .unwrap_or_default()
+        self.requests.lock().map(|r| r.clone()).unwrap_or_default()
     }
 
     /// Call `observer` after every change of the level, of whether a person
@@ -359,9 +440,300 @@ impl WorkspaceTrust {
         }
     }
 
+    /// Make `level` the user's default for every undecided folder, in their
+    /// config and here. Whether it was saved.
+    pub fn save_default(&self, level: TrustLevel) -> bool {
+        let dirs = self
+            .store
+            .read()
+            .ok()
+            .and_then(|s| s.as_ref().and_then(|s| s.dirs.clone()));
+        let root = self.root.read().ok().and_then(|r| r.clone());
+        let saved = match (dirs, root) {
+            (Some(dirs), Some(root)) => save_default_level(&dirs, &root, level).is_some(),
+            _ => false,
+        };
+        if saved {
+            self.set_default(level);
+        }
+        saved
+    }
+
+    /// The folder the workspace's own decision is about: its project's.
+    pub fn folder(&self) -> Option<PathBuf> {
+        let decided = self
+            .store
+            .read()
+            .ok()
+            .and_then(|s| s.as_ref().and_then(|s| s.folder.clone()));
+        decided.or_else(|| self.root.read().ok().and_then(|r| r.clone()))
+    }
+
+    /// The questions that wait for the user, the workspace's own first.
+    pub fn questions(&self) -> Vec<Question> {
+        let mut questions = Vec::new();
+        let programs = self.wanted();
+        if !programs.is_empty() {
+            questions.push(Question {
+                folder: self.folder().unwrap_or_default(),
+                own: true,
+                programs,
+            });
+        }
+        if self.level() != TrustLevel::Blocked {
+            questions.extend(
+                self.projects()
+                    .known
+                    .iter()
+                    .filter(|k| (!k.wanted.is_empty()))
+                    .map(|k| Question {
+                        folder: k.folder.clone(),
+                        own: false,
+                        programs: k.wanted.clone(),
+                    }),
+            );
+        }
+        questions
+    }
+
+    /// The other projects files were opened from here, and their trust.
+    pub fn other_projects(&self) -> Vec<ProjectTrust> {
+        if self.level() == TrustLevel::Blocked {
+            return Vec::new(); // as `of`: the workspace's answers for all
+        }
+        self.projects()
+            .known
+            .iter()
+            .map(|k| ProjectTrust {
+                folder: k.folder.to_string_lossy().into_owned(),
+                level: k.level.as_str().to_string(),
+                chosen: k.chosen,
+            })
+            .collect()
+    }
+
+    /// How many times another project's level has changed, as
+    /// [`Self::level_changes`] counts the workspace's, and how many of those
+    /// took trust away.
+    pub fn project_changes(&self) -> (u64, u64) {
+        self.projects().changes
+    }
+
+    fn projects(&self) -> std::sync::MutexGuard<'_, Projects> {
+        let mut projects = self
+            .projects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        projects.refresh();
+        projects
+    }
+
+    /// A file in `dir` was opened. Its project, if not the workspace's, is
+    /// known from now on. `asks`: the user opened it, rather than following a
+    /// definition there, and may be asked about its project.
+    pub fn opened(&self, fs: &dyn crate::model::filesystem::FileSystem, dir: &Path, asks: bool) {
+        let Some(folder) = self.look_up(fs, dir).filter(|_| asks) else {
+            return;
+        };
+        for known in &mut self.projects().known {
+            if known.folder == folder {
+                known.asks = true;
+            }
+        }
+    }
+
+    /// The trust of the project the files in `dir` belong to: the
+    /// workspace's own, which also covers what is inside it, unless another
+    /// decision is nearer; else that of the project around `dir`, whose
+    /// folder is `other`. A workspace the user Blocked runs nothing for any.
+    pub fn of(&self, fs: &dyn crate::model::filesystem::FileSystem, dir: &Path) -> FilesTrust {
+        if self.level() == TrustLevel::Blocked {
+            return self.own_trust();
+        }
+        self.look_up(fs, dir)
+            .and_then(|folder| self.trust_of_known(&folder))
+            .unwrap_or_else(|| self.own_trust())
+    }
+
+    /// The project of the files in `dir`, made known; `None`: the workspace's
+    /// trust governs them.
+    fn look_up(
+        &self,
+        fs: &dyn crate::model::filesystem::FileSystem,
+        dir: &Path,
+    ) -> Option<PathBuf> {
+        if let Some(found) = self.projects().by_dir.get(dir) {
+            return found.clone();
+        }
+        // Looked for with nothing locked: `fs` can be far away.
+        let store = self.other_store(fs, dir);
+        let folder = store.as_ref().and_then(|s| s.folder.clone());
+        let mut projects = self.projects();
+        projects.by_dir.insert(dir.to_path_buf(), folder.clone());
+        if let (Some(store), Some(folder)) = (store, &folder) {
+            if !projects.known.iter().any(|k| k.folder == *folder) {
+                projects.known.push(Known {
+                    folder: folder.clone(),
+                    roots: compute_roots(Some(folder.clone())),
+                    level: store.level(),
+                    chosen: store.is_chosen(),
+                    store,
+                    asks: false,
+                    put_off: false,
+                    wanted: Vec::new(),
+                });
+                drop(projects);
+                self.changed();
+            }
+        }
+        folder
+    }
+
+    /// [`Self::of`] for a folder whose project is known by now.
+    pub fn of_known(&self, dir: &Path) -> FilesTrust {
+        if self.level() == TrustLevel::Blocked {
+            return self.own_trust();
+        }
+        let folder = {
+            let roots = self.roots.read().map(|r| r.clone()).unwrap_or_default();
+            let projects = self.projects();
+            projects
+                .around(&lexical_normalize(dir), &roots)
+                .map(|i| projects.known[i].folder.clone())
+        };
+        folder
+            .and_then(|f| self.trust_of_known(&f))
+            .unwrap_or_else(|| self.own_trust())
+    }
+
+    /// The trust of the workspace's own project.
+    pub fn own_trust(&self) -> FilesTrust {
+        FilesTrust {
+            level: self.level(),
+            undecided: !self.is_chosen(),
+            other: None,
+        }
+    }
+
+    fn trust_of_known(&self, folder: &Path) -> Option<FilesTrust> {
+        let projects = self.projects();
+        let known = projects.known.iter().find(|k| k.folder == folder)?;
+        Some(FilesTrust {
+            level: known.level,
+            undecided: !known.chosen,
+            other: Some(known.folder.clone()),
+        })
+    }
+
+    /// The decision that governs the files in `dir`, when it isn't the
+    /// workspace's own.
+    fn other_store(
+        &self,
+        fs: &dyn crate::model::filesystem::FileSystem,
+        dir: &Path,
+    ) -> Option<TrustStore> {
+        // Not tied to a folder on disk: nothing to tell apart.
+        let own = self.store.read().ok().and_then(|s| s.clone())?;
+        let dirs = own.dirs.as_ref()?;
+        let roots = self.roots.read().ok()?.clone();
+        if roots.is_empty() {
+            return None;
+        }
+        let store = if roots.iter().any(|r| path_is_within(dir, r)) {
+            std::iter::successors(Some(dir.to_path_buf()), |d| parent_of(fs, d))
+                .take_while(|d| {
+                    roots.iter().any(|r| path_is_within(d, r))
+                        && !roots.iter().any(|r| comparable(d) == comparable(r))
+                })
+                .map(|folder| store_at(dirs, fs, &folder))
+                .find(TrustStore::is_decided)?
+        } else {
+            project_store(dirs, fs, dir)?
+        };
+        // A worktree of the workspace's repository shares its decision.
+        (store.path != own.path).then_some(store)
+    }
+
+    /// Note that `what` was refused in the project at `folder` (`None`: the
+    /// workspace's), so the user is asked ([`Self::request`]).
+    pub fn request_in(&self, folder: Option<&Path>, what: &str) {
+        let Some(folder) = folder else {
+            return self.request(what);
+        };
+        let added = self
+            .projects()
+            .known
+            .iter_mut()
+            .find(|k| k.folder == folder)
+            .filter(|k| {
+                k.asks
+                    && !k.chosen
+                    && !k.put_off
+                    && k.level == TrustLevel::Restricted
+                    && !k.wanted.iter().any(|w| w == what)
+            })
+            .map(|k| k.wanted.push(what.to_string()))
+            .is_some();
+        if added {
+            self.changed();
+        }
+    }
+
+    /// The user's answer about the project at `folder` (`None`, or its own
+    /// folder: the workspace's): recorded as that project's decision.
+    /// Whether there is such a project.
+    pub fn answer(&self, folder: Option<&Path>, level: TrustLevel) -> bool {
+        let Some(folder) = self.other(folder) else {
+            self.set_level(level);
+            return true;
+        };
+        let store = {
+            let projects = self.projects();
+            let known = projects.known.iter().find(|k| k.folder == folder);
+            known.map(|k| k.store.clone())
+        };
+        let Some(store) = store else { return false };
+        if let Err(e) = store.record(level) {
+            tracing::warn!("workspace trust: failed to persist level: {e}");
+            return false;
+        }
+        self.changed();
+        true
+    }
+
+    /// The user put the question about the project at `folder` off
+    /// ([`Self::not_now`]).
+    pub fn put_off(&self, folder: Option<&Path>) {
+        let Some(folder) = self.other(folder) else {
+            return self.not_now();
+        };
+        for known in &mut self.projects().known {
+            if known.folder == folder {
+                known.put_off = true;
+                known.wanted.clear();
+            }
+        }
+        self.changed();
+    }
+
+    /// `folder`, unless it is the workspace's own.
+    fn other<'a>(&self, folder: Option<&'a Path>) -> Option<&'a Path> {
+        folder.filter(|f| self.folder().as_deref() != Some(*f))
+    }
+
+    fn forget_projects(&self) {
+        if let Ok(mut projects) = self.projects.lock() {
+            let changes = projects.changes;
+            *projects = Projects {
+                changes,
+                ..Default::default()
+            };
+        }
+    }
+
     fn clear_requests(&self) {
         if let Ok(mut requests) = self.requests.lock() {
-            *requests = (Vec::new(), 0);
+            requests.clear();
         }
     }
 
@@ -383,6 +755,9 @@ impl WorkspaceTrust {
     /// separately via [`Self::set_store`] (the caller knows the new project's
     /// state directory).
     pub fn set_root(&self, root: Option<PathBuf>) {
+        if self.root.read().is_ok_and(|r| *r != root) {
+            self.forget_projects();
+        }
         if let Ok(mut guard) = self.roots.write() {
             *guard = compute_roots(root.clone());
         }
@@ -405,6 +780,7 @@ impl WorkspaceTrust {
         if !same {
             self.not_now.store(false, Ordering::Relaxed);
             self.clear_requests();
+            self.forget_projects();
         }
         if let Some(store) = &store {
             // Adopt the new project's level (the safe default when it has no
@@ -420,6 +796,8 @@ impl WorkspaceTrust {
 
     /// Make `level` the user's default for undecided folders in this handle
     /// too, as their config now says: a level recorded for the folder stays.
+    ///
+    /// [`Self::save_default`] saves it first.
     pub fn set_default(&self, level: TrustLevel) {
         {
             let Ok(mut store) = self.store.write() else {
@@ -430,96 +808,12 @@ impl WorkspaceTrust {
             self.store_level(store.level());
             self.chosen.store(true, Ordering::Relaxed);
         }
+        for known in &mut self.projects().known {
+            known.store.default = Some(level);
+        }
         DECISIONS.fetch_add(1, Ordering::Relaxed);
         self.clear_requests();
         self.changed();
-    }
-
-    /// The trust of the project that the files in `dir` belong to, which a
-    /// language server started for them would load. The workspace's own level
-    /// speaks for the workspace's project, and for what is inside it unless
-    /// that was decided separately. A file from another project (`fresh
-    /// ../other/main.rs`) goes by that project's decision.
-    ///
-    /// Never more than the user allowed the workspace: Blocked blocks
-    /// everything, and a folder they kept Restricted starts nothing for files
-    /// outside it either.
-    pub fn of_files_in(
-        &self,
-        fs: &dyn crate::model::filesystem::FileSystem,
-        dir: &Path,
-    ) -> FilesTrust {
-        let own = FilesTrust {
-            level: self.level(),
-            undecided: !self.is_chosen(),
-            other: None,
-        };
-        let store = self.store.read().ok().and_then(|s| s.clone());
-        let root = self.root.read().ok().and_then(|r| r.clone());
-        let (Some(store), Some(root)) = (store, root) else {
-            return own; // not tied to a folder on disk
-        };
-        let Some(dirs) = &store.dirs else { return own };
-        let kept_down = store
-            .recorded_level()
-            .is_some_and(|l| l != TrustLevel::Trusted);
-        if own.level == TrustLevel::Blocked || kept_down {
-            return own;
-        }
-
-        let within_root = |d: &Path| {
-            self.roots
-                .read()
-                .is_ok_and(|roots| roots.iter().any(|r| path_is_within(d, r)))
-        };
-        let is_root = |d: &Path| {
-            self.roots
-                .read()
-                .is_ok_and(|roots| roots.iter().any(|r| comparable(d) == comparable(r)))
-        };
-        let inside = within_root(dir);
-        let (folders, project) = if inside {
-            let folders = std::iter::successors(Some(dir.to_path_buf()), |d| parent_of(fs, d))
-                .take_while(|d| within_root(d) && !is_root(d))
-                .collect();
-            (folders, None)
-        } else {
-            let folders = project_folders(fs, dir);
-            let Some(project) = folders.last().cloned() else {
-                return own; // no project of its own
-            };
-            if project_folders(fs, &root).last() == Some(&project) {
-                return own; // another folder of the workspace's project
-            }
-            (folders, Some(project))
-        };
-        // The nearest folder decided on; else the project, undecided.
-        let decided = folders.into_iter().find_map(|folder| {
-            let theirs = store_for_workspace(dirs, fs, &folder);
-            theirs
-                .recorded_level()
-                .is_some()
-                .then_some((folder, theirs))
-        });
-        let (folder, theirs) = match (decided, project) {
-            (Some(found), _) => found,
-            (None, Some(project)) => {
-                let theirs = store_for_workspace(dirs, fs, &project);
-                (project, theirs)
-            }
-            (None, None) => return own,
-        };
-        if theirs.path == store.path {
-            return own; // a worktree of the workspace's repository
-        }
-        FilesTrust {
-            level: theirs.level(),
-            undecided: !theirs.is_chosen(),
-            other: Some(OtherProject {
-                folder,
-                store: theirs,
-            }),
-        }
     }
 
     /// Decide whether spawning `command` (with the child's `cwd`) may proceed.
@@ -529,93 +823,110 @@ impl WorkspaceTrust {
     }
 
     /// Decide whether running `command` with `args` (in the child's `cwd`)
-    /// may proceed. The arguments matter for git, which can be pointed at a
-    /// repository other than its folder (`-C`, `--git-dir`, `--work-tree`).
+    /// may proceed: by the trust of the project it works in. The arguments
+    /// matter for git, which can be pointed at a repository other than its
+    /// folder (`-C`, `--git-dir`, `--work-tree`).
     pub fn decide_with(&self, command: &str, args: &[String], cwd: Option<&str>) -> SpawnDecision {
-        match self.level() {
-            TrustLevel::Trusted => SpawnDecision::Allow,
-            TrustLevel::Blocked => SpawnDecision::Deny(
+        if self.level() == TrustLevel::Blocked {
+            return SpawnDecision::Deny(
                 "workspace trust is set to Blocked — no processes may run".to_string(),
-            ),
-            TrustLevel::Restricted => {
-                let decision = self.decide_restricted(command, args, cwd);
-                if matches!(decision, SpawnDecision::Deny(_)) {
-                    self.request(program_name(command));
-                }
-                decision
+            );
+        }
+        let roots = self.roots.read().map(|r| r.clone()).unwrap_or_default();
+        let dir = match (cwd, roots.first()) {
+            (Some(c), _) if Path::new(c).is_absolute() => Some(PathBuf::from(c)),
+            (Some(c), Some(base)) => Some(base.join(c)),
+            (None, Some(base)) => Some(base.clone()),
+            _ => None,
+        };
+        let git = is_git(command).then(|| git_pointed_at(dir.as_deref(), args));
+        let dirs: Vec<PathBuf> = match &git {
+            Some(git) => git.dirs.clone(),
+            None => dir.clone().into_iter().collect(),
+        };
+        // The projects it works in, each once; the workspace's when in none.
+        let mut projects: Vec<FilesTrust> = Vec::new();
+        for trust in dirs.iter().map(|d| self.of_known(d)) {
+            if !projects.iter().any(|p| p.other == trust.other) {
+                projects.push(trust);
             }
         }
+        if projects.is_empty() {
+            projects.push(self.own_trust());
+        }
+        // A program out of the workspace's own files is its, wherever it runs.
+        if git.is_none() && projects.iter().all(|p| p.other.is_some()) {
+            projects.push(self.own_trust());
+        }
+        for project in projects {
+            let reason = match project.level {
+                TrustLevel::Trusted => continue,
+                TrustLevel::Blocked => Some(
+                    "this project's trust is set to Blocked — no processes may run in it"
+                        .to_string(),
+                ),
+                TrustLevel::Restricted => match &git {
+                    Some(git) => self.git_refused(git, &dirs),
+                    None => {
+                        let mut theirs =
+                            compute_roots(project.other.clone().or_else(|| self.folder()));
+                        if project.other.is_none() {
+                            theirs.extend(roots.iter().cloned());
+                        }
+                        self.refused_from(&theirs, command, dir.as_deref())
+                    }
+                },
+            };
+            if let Some(reason) = reason {
+                self.request_in(project.other.as_deref(), program_name(command));
+                return SpawnDecision::Deny(reason);
+            }
+        }
+        SpawnDecision::Allow
     }
 
-    fn decide_restricted(
-        &self,
-        command: &str,
-        args: &[String],
-        cwd: Option<&str>,
-    ) -> SpawnDecision {
-        // git reads the configuration of the repository it runs in, and that
-        // names programs git runs: `core.fsmonitor` and the hooks on `git
-        // status`, filter drivers on `git status` and `git diff`, textconv on
-        // `git blame`, `gpg.program` on `git log`. A repository is the
-        // project's own code, so git runs in one only once it is trusted. A
-        // folder outside any repository gives git nothing of the project's
-        // to run.
-        if is_git(command) {
-            let roots = self.roots.read().ok();
-            let dir = match (cwd, roots.as_ref().and_then(|r| r.first())) {
-                (Some(c), _) if Path::new(c).is_absolute() => Some(PathBuf::from(c)),
-                (Some(c), Some(base)) => Some(base.join(c)),
-                (None, Some(base)) => Some(base.clone()),
-                _ => None,
-            };
-            // On another machine, this disk says nothing about whether git
-            // finds a repository there; and git pointed elsewhere (`-C`,
-            // `--git-dir`, `--work-tree`) runs that repository's config.
-            let pointed = git_pointed_at(dir.as_deref(), args);
-            if self.is_remote()
-                || pointed.explicit_repository
-                || dir.is_some_and(|d| in_git_repository(&d))
-                || pointed.dirs.iter().any(|d| in_git_repository(d))
-            {
-                return SpawnDecision::Deny(
-                    "workspace trust is Restricted — git runs programs the repository's \
-                     configuration names; trust this folder to run git in it"
-                        .to_string(),
-                );
-            }
-            return SpawnDecision::Allow;
-        }
+    /// Why git may not run in a project that isn't trusted, if so.
+    ///
+    /// git reads the configuration of the repository it runs in, and that
+    /// names programs git runs: `core.fsmonitor` and the hooks on `git
+    /// status`, filter drivers on `git status` and `git diff`, textconv on
+    /// `git blame`, `gpg.program` on `git log`. A repository is the project's
+    /// own code, so git runs in one only once it is trusted. A folder outside
+    /// any repository gives git nothing of the project's to run.
+    fn git_refused(&self, git: &GitPointed, dirs: &[PathBuf]) -> Option<String> {
+        // On another machine, this disk says nothing about whether git finds
+        // a repository there; and git pointed elsewhere (`-C`, `--git-dir`,
+        // `--work-tree`) runs that repository's config.
+        (self.is_remote() || git.explicit_repository || dirs.iter().any(|d| in_git_repository(d)))
+            .then(|| {
+                "workspace trust is Restricted — git runs programs the repository's \
+                 configuration names; trust this folder to run git in it"
+                    .to_string()
+            })
+    }
 
-        // A bare command name (no path separator) is resolved by the OS via
-        // `$PATH`. Under Restricted no env is activated, so the repo's `bin/`
-        // is never on `$PATH` and a bare name resolves to a system/user tool.
-        // Allow it; only explicit paths can be judged for containment.
+    /// Why `command` may not run where only programs from elsewhere than
+    /// `roots` may, if so: it is a path into them.
+    ///
+    /// A bare command name (no path separator) is resolved by the OS via
+    /// `$PATH`. Under Restricted no env is activated, so the repo's `bin/` is
+    /// never on `$PATH` and a bare name resolves to a system/user tool: only
+    /// explicit paths can be judged for containment.
+    fn refused_from(&self, roots: &[PathBuf], command: &str, dir: Option<&Path>) -> Option<String> {
         if !looks_like_path(command) {
-            return SpawnDecision::Allow;
+            return None;
         }
-
-        let roots = match self.roots.read() {
-            Ok(g) => g,
-            // A poisoned lock should never gate the editor open/shut; fail
-            // open here (Restricted's job is to stop *repo* execution, and a
-            // poisoned lock is an internal bug, not a hostile project).
-            Err(_) => return SpawnDecision::Allow,
-        };
-        if roots.is_empty() {
-            // No known workspace root → can't judge containment. Allow.
-            return SpawnDecision::Allow;
-        }
-
-        let base = roots[0].as_path();
-        let candidate = resolve_against(command, cwd, base);
-        if roots.iter().any(|r| path_is_within(&candidate, r)) {
-            SpawnDecision::Deny(format!(
-                "workspace trust is Restricted — refusing to run '{command}' \
-                 from inside the project; trust this folder to allow it"
-            ))
-        } else {
-            SpawnDecision::Allow
-        }
+        let base = dir.or(roots.first().map(PathBuf::as_path))?;
+        let candidate = lexical_normalize(&base.join(command));
+        roots
+            .iter()
+            .any(|r| path_is_within(&candidate, r))
+            .then(|| {
+                format!(
+                    "workspace trust is Restricted — refusing to run '{command}' \
+                     from inside the project; trust this folder to allow it"
+                )
+            })
     }
 }
 
@@ -658,10 +969,10 @@ fn is_git(command: &str) -> bool {
     name.eq_ignore_ascii_case("git")
 }
 
-/// Where git's options point it, before its subcommand: each `-C <dir>`
-/// (relative to the one before it, and to `dir`), and whether a repository
-/// was named outright (`--git-dir`, `--work-tree`, which need no `.git`
-/// above the folder to find one).
+/// Where git works, going by its options before its subcommand: the folder it
+/// runs in (`dir`, moved by each `-C`), then the repository named outright
+/// (`--git-dir`, `--work-tree`, which need no `.git` above the folder to find
+/// one).
 struct GitPointed {
     dirs: Vec<PathBuf>,
     explicit_repository: bool,
@@ -669,27 +980,24 @@ struct GitPointed {
 
 fn git_pointed_at(dir: Option<&Path>, args: &[String]) -> GitPointed {
     let mut at = dir.map(Path::to_path_buf);
-    let mut pointed = GitPointed {
-        dirs: Vec::new(),
-        explicit_repository: false,
+    let mut named: Vec<PathBuf> = Vec::new();
+    let from = |base: &Option<PathBuf>, path: &str| match base {
+        Some(base) => base.join(path),
+        None => PathBuf::from(path),
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let arg = arg.as_str();
         if arg == "-C" {
             let Some(next) = args.next() else { break };
-            let next = Path::new(next);
-            let d = match &at {
-                Some(base) if !next.is_absolute() => base.join(next),
-                _ => next.to_path_buf(),
-            };
-            pointed.dirs.push(d.clone());
-            at = Some(d);
+            at = Some(from(&at, next));
         } else if arg == "--git-dir" || arg == "--work-tree" {
-            pointed.explicit_repository = true;
-            args.next();
-        } else if arg.starts_with("--git-dir=") || arg.starts_with("--work-tree=") {
-            pointed.explicit_repository = true;
+            named.extend(args.next().map(|path| from(&at, path)));
+        } else if let Some(path) = arg
+            .strip_prefix("--git-dir=")
+            .or_else(|| arg.strip_prefix("--work-tree="))
+        {
+            named.push(from(&at, path));
         } else if matches!(
             arg,
             "-c" | "--namespace" | "--config-env" | "--attr-source" | "--super-prefix"
@@ -701,7 +1009,10 @@ fn git_pointed_at(dir: Option<&Path>, args: &[String]) -> GitPointed {
             break;
         }
     }
-    pointed
+    GitPointed {
+        explicit_repository: !named.is_empty(),
+        dirs: at.into_iter().chain(named).collect(),
+    }
 }
 
 /// Whether git, run in `dir`, would find a repository: `dir` or a folder
@@ -715,21 +1026,6 @@ fn in_git_repository(dir: &Path) -> bool {
     }
     dir.ancestors()
         .any(|d| std::fs::symlink_metadata(d.join(".git")).is_ok())
-}
-
-/// Resolve `command` to an absolute, lexically-normalized path. Relative
-/// commands resolve against the child's `cwd` when given (else `base`).
-fn resolve_against(command: &str, cwd: Option<&str>, base: &Path) -> PathBuf {
-    let p = Path::new(command);
-    if p.is_absolute() {
-        return lexical_normalize(p);
-    }
-    let cwd_base = match cwd {
-        Some(c) if Path::new(c).is_absolute() => PathBuf::from(c),
-        Some(c) => base.join(c),
-        None => base.to_path_buf(),
-    };
-    lexical_normalize(&cwd_base.join(p))
 }
 
 /// Lexically resolve `.`/`..` without touching the filesystem (so it never
@@ -804,12 +1100,14 @@ struct StoredTrust {
 #[derive(Debug, Clone)]
 pub struct TrustStore {
     path: PathBuf,
+    /// The folder the decision is about.
+    folder: Option<PathBuf>,
     /// The level the user's config gives folders they made no decision for
     /// (`workspace_trust.default_level`); `None` asks. Never written to
     /// `path`, so changing the setting changes every such folder.
     default: Option<TrustLevel>,
     /// Where every folder's decision is kept, to look up other projects'
-    /// than this one ([`WorkspaceTrust::of_files_in`]).
+    /// than this one ([`WorkspaceTrust::of`]).
     dirs: Option<crate::config_io::DirectoryContext>,
 }
 
@@ -818,7 +1116,7 @@ pub struct TrustStore {
 static DECISIONS: AtomicU64 = AtomicU64::new(0);
 
 /// See [`DECISIONS`].
-pub fn decisions_made() -> u64 {
+fn decisions_made() -> u64 {
     DECISIONS.load(Ordering::Relaxed)
 }
 
@@ -829,15 +1127,8 @@ pub struct FilesTrust {
     pub level: TrustLevel,
     /// Whether the user still has to be asked: `level` is only the stand-in.
     pub undecided: bool,
-    /// The project, when it is decided separately from the workspace.
-    pub other: Option<OtherProject>,
-}
-
-/// A project other than the workspace's own.
-#[derive(Debug, Clone)]
-pub struct OtherProject {
-    pub folder: PathBuf,
-    pub store: TrustStore,
+    /// The project's folder, when it isn't the workspace's trust.
+    pub other: Option<PathBuf>,
 }
 
 impl TrustStore {
@@ -846,6 +1137,7 @@ impl TrustStore {
     pub fn for_project_dir(project_state_dir: &Path) -> Self {
         Self {
             path: project_state_dir.join("trust.json"),
+            folder: None,
             default: None,
             dirs: None,
         }
@@ -945,10 +1237,12 @@ pub fn trust_owner_root(fs: &dyn crate::model::filesystem::FileSystem, root: &Pa
     linked_worktree_main_root(fs, root).unwrap_or_else(|| root.to_path_buf())
 }
 
-/// The per-project trust store that governs `root`, resolved through
-/// [`trust_owner_root`]. The single place a workspace root becomes a
-/// `trust.json` path — every caller that anchors trust persistence goes
-/// through here so worktree inheritance can't be forgotten at one of them.
+/// The trust store that governs `root`: that of the project it is in, the
+/// git repository around it, else the nearest folder with project files,
+/// else `root` itself; or of a folder on the way there, when the user decided
+/// about that one. The single place a workspace root becomes a `trust.json`
+/// path: every caller that anchors trust goes through here, so that neither
+/// that nor worktrees ([`trust_owner_root`]) can be forgotten at one of them.
 ///
 /// Note this deliberately does *not* apply to the project's **env** store:
 /// a worktree is a separate checkout that may carry its own `.venv`, so env
@@ -958,7 +1252,66 @@ pub fn store_for_workspace(
     fs: &dyn crate::model::filesystem::FileSystem,
     root: &Path,
 ) -> TrustStore {
-    let mut store = TrustStore::for_project_dir(&trust_state_dir(&dir_context.data_dir, fs, root));
+    project_store(dir_context, fs, root).unwrap_or_else(|| store_at(dir_context, fs, root))
+}
+
+/// Save `level` as the user's for every folder without a decision of its own
+/// (`workspace_trust.default_level`), in their own config: a project's is not
+/// read for it. `None`: it could not be saved.
+pub fn save_default_level(
+    dir_context: &crate::config_io::DirectoryContext,
+    root: &Path,
+    level: TrustLevel,
+) -> Option<DefaultTrustLevel> {
+    use crate::config_io::{ConfigLayer, ConfigResolver};
+    let default = match level {
+        TrustLevel::Trusted => DefaultTrustLevel::Trusted,
+        TrustLevel::Restricted => DefaultTrustLevel::Restricted,
+        TrustLevel::Blocked => DefaultTrustLevel::Blocked,
+    };
+    let changes = HashMap::from([(
+        "/workspace_trust/default_level".to_string(),
+        serde_json::json!(level.as_str()),
+    )]);
+    let saved = ConfigResolver::new(dir_context.clone(), root.to_path_buf()).save_changes_to_layer(
+        &changes,
+        &Default::default(),
+        ConfigLayer::User,
+    );
+    if let Err(e) = saved {
+        tracing::error!("Failed to save the default trust level: {e}");
+        return None;
+    }
+    (ConfigResolver::default_trust_level(dir_context) == default).then_some(default)
+}
+
+/// The trust store of the project around `dir`, if it is in one.
+fn project_store(
+    dir_context: &crate::config_io::DirectoryContext,
+    fs: &dyn crate::model::filesystem::FileSystem,
+    dir: &Path,
+) -> Option<TrustStore> {
+    let mut last = None;
+    for folder in project_folders(fs, dir) {
+        let store = store_at(dir_context, fs, &folder);
+        if store.is_decided() {
+            return Some(store);
+        }
+        last = Some(store);
+    }
+    last
+}
+
+/// The trust store of `folder` itself (a linked worktree's: its
+/// repository's).
+fn store_at(
+    dir_context: &crate::config_io::DirectoryContext,
+    fs: &dyn crate::model::filesystem::FileSystem,
+    folder: &Path,
+) -> TrustStore {
+    let mut store =
+        TrustStore::for_project_dir(&trust_state_dir(&dir_context.data_dir, fs, folder));
+    store.folder = Some(folder.to_path_buf());
     store.default = match crate::config_io::ConfigResolver::default_trust_level(dir_context) {
         DefaultTrustLevel::Ask => None,
         DefaultTrustLevel::Trusted => Some(TrustLevel::Trusted),
@@ -1910,7 +2263,7 @@ mod tests {
         let venv_python = venv_python.to_str().unwrap();
 
         assert_eq!(trust.decide("rg", None), SpawnDecision::Allow);
-        assert!(trust.take_requests().is_empty(), "nothing was refused");
+        assert!(trust.wanted().is_empty(), "nothing was refused");
 
         assert!(matches!(trust.decide("git", None), SpawnDecision::Deny(_)));
         assert!(matches!(trust.decide("git", None), SpawnDecision::Deny(_)));
@@ -1919,14 +2272,13 @@ mod tests {
             SpawnDecision::Deny(_)
         ));
         trust.request("rust-analyzer");
-        assert_eq!(trust.take_requests(), ["git", "python", "rust-analyzer"]);
-        assert!(trust.take_requests().is_empty(), "taken");
+        assert_eq!(trust.wanted(), ["git", "python", "rust-analyzer"]);
 
         // "Keep restricted" is an answer: refusals go on, the asking stops.
         trust.set_level(TrustLevel::Restricted);
         assert!(matches!(trust.decide("git", None), SpawnDecision::Deny(_)));
         trust.request("rust-analyzer");
-        assert!(trust.take_requests().is_empty());
+        assert!(trust.wanted().is_empty());
     }
 
     /// What is wanted stays listed after one client took it, so another
@@ -1951,9 +2303,8 @@ mod tests {
 
         trust.request("git");
         trust.request("git");
-        assert_eq!(trust.take_requests(), ["git"]);
+        assert_eq!(trust.wanted(), ["git"]);
         trust.request("rust-analyzer");
-        assert_eq!(trust.take_requests(), ["rust-analyzer"], "only what is new");
         assert_eq!(trust.wanted(), ["git", "rust-analyzer"], "still wanted");
 
         trust.set_level(TrustLevel::Trusted);
@@ -2052,6 +2403,7 @@ mod tests {
         let cases = [
             ("ws", None, "ws/src", None, (Restricted, true, false)),
             ("ws", Some(Trusted), "ws/src", None, (Trusted, false, false)),
+            // A folder in a project shares the project's decision.
             ("ws/src", Some(Trusted), "ws", None, (Trusted, false, false)),
             // A repository inside: covered, unless decided otherwise.
             ("ws", Some(Trusted), "ws/dep/src", None, (Trusted, false, false)),
@@ -2064,8 +2416,9 @@ mod tests {
             ("ws", None, "other/src", Some(("other", Trusted)), (Trusted, false, true)),
             ("ws", Some(Trusted), "other/src", Some(("other/src", Blocked)), (Blocked, false, true)),
             ("plain", None, "other/src", None, (Restricted, true, true)),
-            // What the user restricted here starts nothing for others either.
-            ("ws", Some(Restricted), "other/src", Some(("other", Trusted)), (Restricted, false, false)),
+            // Also from a workspace the user restricted, but not a blocked one.
+            ("ws", Some(Restricted), "other/src", Some(("other", Trusted)), (Trusted, false, true)),
+            ("ws", Some(Restricted), "other/src", None, (Restricted, true, true)),
             ("ws", Some(Blocked), "other/src", Some(("other", Trusted)), (Blocked, false, false)),
             // In no project: the workspace's.
             ("ws", Some(Trusted), "plain", None, (Trusted, false, false)),
@@ -2081,13 +2434,110 @@ mod tests {
                 at(folder).record(level).unwrap();
             }
             let trust = WorkspaceTrust::for_session(&root.join(ws), at(ws));
-            let got = trust.of_files_in(&StdFileSystem, &root.join(dir));
+            let got = trust.of(&StdFileSystem, &root.join(dir));
             assert_eq!(
                 (got.level, got.undecided, got.other.is_some()),
                 expected,
                 "{ws} {ws_level:?}, file in {dir}, {other:?}"
             );
         }
+    }
+
+    /// Deciding about a folder in a project decides about the project; one
+    /// decided on separately keeps that decision.
+    #[test]
+    fn a_folder_in_a_project_shares_its_decision() {
+        let (_tmp, root, dirs) = project(&["repo/.git/HEAD", "repo/src/a.rs", "repo/dep/b.rs"]);
+        let open = |dir: &str| {
+            let root = root.join(dir);
+            WorkspaceTrust::for_session(&root, store_for_workspace(&dirs, &StdFileSystem, &root))
+        };
+        let src = open("repo/src");
+        assert_eq!(src.folder(), Some(root.join("repo")));
+        src.set_level(TrustLevel::Trusted);
+        for dir in ["repo", "repo/src", "repo/dep"] {
+            assert_eq!(open(dir).level(), TrustLevel::Trusted, "{dir}");
+        }
+        store_at(&dirs, &StdFileSystem, &root.join("repo/dep"))
+            .record(TrustLevel::Blocked)
+            .unwrap();
+        assert_eq!(open("repo/dep").level(), TrustLevel::Blocked);
+        assert_eq!(open("repo").level(), TrustLevel::Trusted);
+    }
+
+    /// What works on files opened from another project goes by that project,
+    /// and asks about it when the user opened the file.
+    #[test]
+    fn programs_go_by_the_project_of_the_files_they_work_on() {
+        let (_tmp, root, dirs) = project(&[
+            "ws/.git/HEAD",
+            "ws/tool",
+            "other/.git/HEAD",
+            "other/src/a.rs",
+            "other/tool",
+        ]);
+        let ws = root.join("ws");
+        let trust =
+            WorkspaceTrust::for_session(&ws, store_for_workspace(&dirs, &StdFileSystem, &ws));
+        let src = root.join("other/src");
+        let cwd = src.to_str().unwrap();
+        let runs =
+            |command: &str, cwd: &str| trust.decide(command, Some(cwd)) == SpawnDecision::Allow;
+
+        trust.set_level(TrustLevel::Trusted);
+        assert!(runs("git", cwd), "no file was opened from it");
+        trust.opened(&StdFileSystem, &src, false);
+        assert!(!runs("git", cwd));
+        assert!(runs("rg", cwd));
+        assert!(runs("git", ws.to_str().unwrap()));
+        assert!(trust.questions().is_empty(), "only visited");
+
+        trust.opened(&StdFileSystem, &src, true);
+        assert!(!runs("git", cwd));
+        let args = ["-C", cwd, "status"].map(String::from);
+        assert!(matches!(
+            trust.decide_with("git", &args, ws.to_str()),
+            SpawnDecision::Deny(_)
+        ));
+        let other = root.join("other");
+        let question = Question {
+            folder: other.clone(),
+            own: false,
+            programs: vec!["git".into()],
+        };
+        assert_eq!(trust.questions(), [question]);
+
+        let changes = trust.project_changes();
+        assert!(trust.answer(Some(&other), TrustLevel::Trusted));
+        assert!(trust.questions().is_empty());
+        assert_ne!(trust.project_changes(), changes);
+        assert!(runs("git", cwd) && runs("../tool", cwd));
+
+        // Its trust is not the workspace's, and the other way round.
+        trust.set_level(TrustLevel::Restricted);
+        assert!(runs("git", cwd) && runs("../tool", cwd));
+        assert!(!runs("git", ws.to_str().unwrap()));
+        assert!(!runs(ws.join("tool").to_str().unwrap(), cwd));
+        trust.set_level(TrustLevel::Blocked);
+        assert!(!runs("rg", cwd));
+    }
+
+    #[test]
+    fn putting_off_another_project_asks_no_more_about_it() {
+        let (_tmp, root, dirs) = project(&["ws/a", "other/Cargo.toml"]);
+        let ws = root.join("ws");
+        let trust =
+            WorkspaceTrust::for_session(&ws, store_for_workspace(&dirs, &StdFileSystem, &ws));
+        let other = root.join("other");
+        trust.opened(&StdFileSystem, &other, true);
+        trust.request_in(Some(&other), "rust-analyzer");
+        trust.request("git");
+        assert_eq!(trust.questions().len(), 2);
+        trust.put_off(Some(&other));
+        trust.request_in(Some(&other), "rust-analyzer");
+        let questions = trust.questions();
+        assert!(questions.len() == 1 && questions[0].own, "{questions:?}");
+        assert!(!trust.other_projects()[0].chosen, "still undecided");
     }
 
     /// The home folder's contents are not one project.

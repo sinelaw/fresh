@@ -1949,6 +1949,17 @@ pub struct PluginMarker {
     pub payload: serde_json::Value,
 }
 
+/// The trust of a project other than the workspace's: files opened from it go
+/// by it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProjectTrust {
+    pub folder: String,
+    /// `trusted`, `restricted` or `blocked`.
+    pub level: String,
+    /// Whether the user chose it.
+    pub chosen: bool,
+}
+
 /// Snapshot of editor state for plugin queries
 /// This is updated by the editor on each loop iteration
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -2035,6 +2046,9 @@ pub struct EditorStateSnapshot {
     /// (Markdown code-block renderers) wait for a chosen trust.
     #[serde(default)]
     pub workspace_trust_chosen: bool,
+    /// The trust of the other projects files were opened from.
+    #[serde(default)]
+    pub project_trust: Vec<ProjectTrust>,
     /// Whether an environment is currently active (the env-manager has set a
     /// recipe via `editor.setEnv`). Plugins read this via `editor.envActive()`
     /// to reflect activation in the status bar and re-establish file watches
@@ -2291,6 +2305,7 @@ impl EditorStateSnapshot {
             authority_label: String::new(),
             workspace_trust_level: String::new(),
             workspace_trust_chosen: false,
+            project_trust: Vec::new(),
             env_active: false,
             orchestrator_mode: false,
             file_launch: false,

@@ -1666,18 +1666,12 @@ impl Lsp {
         }
     }
 
-    /// `language`'s server asked for while the workspace's trust holds
-    /// language servers back: the manager's gate refuses it, and one that
-    /// would start by itself asks for trust, as in the editor. Nothing is
-    /// probed or started; a trusted workspace asks nothing here.
+    /// `language`'s server asked for while the trust of the file's project
+    /// holds language servers back: the manager's gate refuses it, and one
+    /// that would start by itself asks for trust, as in the editor. Nothing
+    /// is started, and in a trusted project nothing is asked.
     pub fn ask_for(&self, language: &str, file_path: Option<&Path>) {
-        if self.ws.authority.editor().workspace_trust.level()
-            == crate::services::workspace_trust::TrustLevel::Trusted
-        {
-            return;
-        }
         let mut manager = self.shared.manager.lock().unwrap();
-        // A file of another project can be trusted where the workspace isn't.
         if !manager.trusts(language, file_path, false) {
             let _held = manager.try_spawn(language, file_path);
         }

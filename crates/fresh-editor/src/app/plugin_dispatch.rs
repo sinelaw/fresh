@@ -474,6 +474,7 @@ impl Editor {
             .as_str()
             .to_string();
         snapshot.workspace_trust_chosen = self.authority().workspace_trust.is_chosen();
+        snapshot.project_trust = self.authority().workspace_trust.other_projects();
         snapshot.env_active = self.authority().env_provider.is_active();
         snapshot.orchestrator_mode = self.orchestrator_mode();
         snapshot.file_launch = self.file_launch();

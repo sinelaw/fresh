@@ -501,6 +501,12 @@ pub struct Window {
     /// leaves the list when the window opens it.
     pub unopened_files: Vec<UnopenedFile>,
 
+    /// A file is being opened by going to a definition: nobody is asked to
+    /// trust its project ([`WorkspaceTrust::opened`]).
+    ///
+    /// [`WorkspaceTrust::opened`]: crate::services::workspace_trust::WorkspaceTrust::opened
+    pub(crate) following_definition: bool,
+
     /// Things the user needs told about this window's restore, queued by
     /// `restore_unnamed_buffers` and shown by `log_restore_summary`.
     ///
@@ -2586,6 +2592,7 @@ impl Window {
             workspace_restored: false,
             root,
             unopened_files: Vec::new(),
+            following_definition: false,
             recovery_notices: Vec::new(),
             connection,
             file_explorer: None,

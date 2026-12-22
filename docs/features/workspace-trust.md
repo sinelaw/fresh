@@ -1,10 +1,12 @@
 # Workspace Trust
 
-Opening a folder can expose Fresh to repo-controlled code execution — language servers, build scripts, task runners, and environment activation all run programs the project chooses. Workspace Trust gates that execution per folder.
+Opening a folder can expose Fresh to repo-controlled code execution — language servers, build scripts, task runners, and environment activation all run programs the project chooses. Workspace Trust gates that execution per project: a program that works on a file needs that file's project to be trusted.
+
+A project is the git repository around a file, or without git the nearest folder with project files (`Cargo.toml`, `package.json`, `.envrc`, …). Your home folder never counts as one. A folder in no project is decided on by itself. A decision covers the whole project: opening `proj/src` uses the decision for `proj`, unless you decided on `proj/src` itself with an earlier version.
 
 ## Trust Levels
 
-A workspace is always in one of three levels, shown by the `{trust}` element at the left of the status bar:
+A project is always in one of three levels. The `{trust}` element at the left of the status bar shows the level of the active file's project:
 
 | Level | What runs |
 |-------|-----------|
@@ -18,16 +20,15 @@ The programs [Markdown](./markdown.md#trusted-folders-only) runs on a document's
 
 ## Granting Trust
 
-Opening a folder asks nothing. The first time something needs trust in a folder you haven't decided about — git in a repository, a language server set to start by itself, activating the project's environment, `dotnet restore` — Fresh asks, naming what wants to run (for example *Wants to run: git*). A folder where nothing ever needs trust is never asked about.
+Opening a folder asks nothing. The first time something needs trust in a folder you haven't decided about — git in a repository, a language server set to start by itself, activating the project's environment, `dotnet restore` — Fresh asks, naming what wants to run (for example *Wants to run: git*). A folder where nothing ever needs trust is never asked about, nor is one for a language server that isn't installed.
 
 | Choice | Effect |
 |--------|--------|
 | **Trust** (`T`) | Everything can run. What was waiting starts at once. |
 | **Keep restricted** (`K`, preselected) | Programs that could run the project's code stay off. |
-| **Block** (`B`) | No programs run at all. |
 | **Not now** (`Esc`) | Puts the question off (below). |
 
-Select one with the arrow keys or its letter, then press `Enter`; `Tab` moves through the dialog. Tick **Do this for every folder and don't ask again** (`A`) to make the choice your [default for new folders](#default-for-new-folders).
+Click one, or go to it with the arrow keys, `Tab` or its letter and press `Enter`. Tick **Do this for every folder and don't ask again** (`Space` when it has the focus, or a click) to make the choice your [default for new folders](#default-for-new-folders).
 
 **Not now** puts the question off: the folder stays Restricted and undecided, and Fresh doesn't ask again until you restart it or open the dialog yourself. **Keep restricted** is an answer: it is remembered, and Fresh stops asking.
 
@@ -37,8 +38,11 @@ You can change the level any time:
 
 - Click the `{trust}` element in the status bar.
 - Run **Workspace Trust…** from the command palette (`Ctrl+P`) to reopen the dialog.
+- Run **Block Process Execution** from the command palette to block it.
 
-In the browser (`fresh --web`), the same question comes up the same way, with the same three choices; **Trust Workspace** in the File menu trusts the folder. The decision belongs to the folder, not the window you answered in: answering in a browser closes the question in the terminal editor and in every other page on the folder, and putting it off there puts it off everywhere.
+Each is about the active file's project, which the dialog names.
+
+In the browser (`fresh --web`), the same question comes up the same way: trust or keep restricted, this project or every folder. **Trust Workspace** in the File menu trusts the active file's project. The decision belongs to the folder, not the window you answered in: answering in a browser closes the question in the terminal editor and in every other page on the folder, and putting it off there puts it off everywhere.
 
 The decision is remembered per folder across restarts. Changing the level resets only the active workspace, not the whole editor.
 
@@ -54,22 +58,18 @@ Folders that an earlier version of Fresh trusted automatically (they had no proj
 
 ## Files from Other Projects
 
-A language server loads the project the *file* is in, so that project's trust decides whether one starts by itself, not the open folder's:
+A file you open from elsewhere (`fresh ../other/main.rs`) goes by its own project's trust: its language server, git, formatter and Markdown programs.
 
 | The file is in | What decides |
 |----------------|--------------|
 | The open folder, or its project | The open folder's level |
-| A folder inside the open one that you decided on separately | That folder's decision |
-| A project elsewhere (`fresh ../other/main.rs`) | That project's own decision, else your default level; else Fresh asks about it |
+| Another project | That project's own decision, else your default level; else Fresh asks about it when something needs it |
 | A folder elsewhere that is in no project | The open folder's level |
 
-A project is a git repository, or without git the nearest folder with project files (`Cargo.toml`, `package.json`, `.envrc`, …). Your home folder never counts as one.
-
-- If you kept the open folder **Restricted** or **Blocked**, no language server starts by itself for any file in it, wherever the file is from.
-- A server already running for a trusted project also gets files from projects you haven't decided on, so going to a definition in a dependency keeps working. It doesn't get files from projects you restricted or blocked.
-- Starting a server yourself is your own decision and isn't gated this way.
-- Everything else (git, terminals, environments, Markdown code-block programs) goes by the open folder's level.
-- The browser doesn't ask about other projects: open their folder to decide, or start the server yourself.
+- A project you trust stays trusted when you open its files from a folder you kept **Restricted**. **Blocked** is for the whole window: nothing runs, for any file.
+- Going to a definition in another project (a dependency) never asks about it. A server already running gets the file; git stays off there until you decide.
+- A server already running doesn't get files from projects you restricted or blocked. Starting a server yourself is your own decision and isn't gated this way.
+- Terminals and the project environment belong to the window, and go by the open folder's level.
 
 ## Default for New Folders
 

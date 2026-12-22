@@ -1093,6 +1093,23 @@ fn parse_label_align(v: Option<&str>) -> fresh_core::api::LabelAlign {
     }
 }
 
+/// The trust of the project other than the workspace's that the file at `path`
+/// belongs to: the innermost one around it.
+fn project_trust<'a>(
+    state: &'a EditorStateSnapshot,
+    path: Option<&str>,
+) -> Option<&'a fresh_core::api::ProjectTrust> {
+    let path = Path::new(path?);
+    let project = state
+        .project_trust
+        .iter()
+        .filter(|p| path.starts_with(&p.folder))
+        .max_by_key(|p| Path::new(&p.folder).components().count())?;
+    let inside =
+        path.starts_with(&state.working_dir) && state.working_dir.starts_with(&project.folder);
+    (!inside).then_some(project)
+}
+
 #[plugin_api_impl]
 #[fresh_js::methods(rename_all = "camelCase")]
 impl JsEditorApi {
@@ -2892,11 +2909,17 @@ impl JsEditorApi {
     /// `"trusted"`, or `"blocked"` (empty when unavailable). Plugins that run
     /// repo-controlled work
     /// should treat anything other than `"trusted"` as "do not execute".
-    pub fn workspace_trust_level(&self) -> String {
-        self.state_snapshot
-            .read()
-            .map(|s| s.workspace_trust_level.clone())
-            .unwrap_or_default()
+    ///
+    /// @param path - A file to ask about: the level of its own project, when
+    /// it was opened from another than the workspace's
+    pub fn workspace_trust_level(&self, path: fresh_js::function::Opt<String>) -> String {
+        let Ok(s) = self.state_snapshot.read() else {
+            return String::new();
+        };
+        match project_trust(&s, path.0.as_deref()) {
+            Some(project) => project.level.clone(),
+            None => s.workspace_trust_level.clone(),
+        }
     }
 
     #[plugin_api(section = "Environment")]
@@ -2919,11 +2942,16 @@ impl JsEditorApi {
     /// folder nobody has decided about yet. A plugin that runs a document's
     /// own code (not the project's tooling) should wait for a chosen
     /// `"trusted"`.
-    pub fn workspace_trust_chosen(&self) -> bool {
-        self.state_snapshot
-            .read()
-            .map(|s| s.workspace_trust_chosen)
-            .unwrap_or(false)
+    ///
+    /// @param path - A file to ask about, as for `workspaceTrustLevel`
+    pub fn workspace_trust_chosen(&self, path: fresh_js::function::Opt<String>) -> bool {
+        let Ok(s) = self.state_snapshot.read() else {
+            return false;
+        };
+        match project_trust(&s, path.0.as_deref()) {
+            Some(project) => project.chosen,
+            None => s.workspace_trust_chosen,
+        }
     }
 
     /// Whether an environment is currently active (set via `editor.setEnv`).

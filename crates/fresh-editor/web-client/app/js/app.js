@@ -432,7 +432,7 @@ export class App {
     // theme's colours.
     window.addEventListener("focus", () => { for (const w of this.windows.values()) w.terminals.inUse(); });
     this.host.emit("app.ready");
-    if (open !== null) await first.files.open(open, { line: null, column: 1, place: "tab", preview: null, focus: true });
+    if (open !== null) await first.files.open(open, { line: null, column: 1, place: "tab", preview: null, focus: true, followed: false });
     if (first === this.win) this.activate(first.activePane);
     // The window restored: the editor's plugins' `ready`.
     this.editorPlugins.ready();
@@ -1609,13 +1609,14 @@ export class App {
 
   // Window `w`'s buffer for a file, opening its document without showing
   // it.
-  /** method loadFile(w: EditorWindow, path: String) => Promise<Buffer> */
-  async loadFile(w, path) {
+  // (`followed`: by going to a definition in it.)
+  /** method loadFile(w: EditorWindow, path: String, followed: Boolean) => Promise<Buffer> */
+  async loadFile(w, path, followed) {
     // Absolute: `/…`, or a Windows drive or share path.
     const abs = /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(path) ? path : `${w.root}/${path}`;
     const open = [...w.buffers.values()].find((x) => filePath(x.origin).includes(abs));
     if (open) return open;
-    return this.adoptDoc(w, await rpcIn(w.id, "doc.open", { path: abs }));
+    return this.adoptDoc(w, await rpcIn(w.id, "doc.open", { path: abs, followed }));
   }
   // Window `w`'s buffer for an untitled document the server keeps (the
   // page was reloaded with its unsaved text).
@@ -1645,7 +1646,7 @@ export class App {
     };
     for (const d of docs) {
       try {
-        for (const path of listOf(d.path)) place(await this.loadFile(w, path));
+        for (const path of listOf(d.path)) place(await this.loadFile(w, path, false));
         for (const n of listOf(d.untitled)) place(await this.loadUntitled(w, n));
       } catch (e) { this.report(`unsaved document: ${failure(e)}`); }
       for (const from of listOf(d.copy_of)) this.setStatus(`${from} changed on disk; its unsaved changes are in a copy beside it`);
@@ -1912,7 +1913,7 @@ export class App {
           this.bufferEvent("buffer.saved", b, [], false);
         } else {
           await rpcIn(w.id, "fs.write", { path, text: await b.textAsync(0, b.len) });
-          await w.files.open(path, { line: null, column: 1, place: "tab", preview: null, focus: true });
+          await w.files.open(path, { line: null, column: 1, place: "tab", preview: null, focus: true, followed: false });
         }
       } catch (e) { say(`Not saved: ${failure(e)}`); return; }
       say(`Saved as ${name}`);
@@ -2220,12 +2221,14 @@ export class App {
       // The workspace's trust changed, here or in another client, or
       // something was refused for want of a decision: the window shows it
       // as it is now, and the person is asked while something waits.
-      const was = w.trustLevel;
+      const told = () => [this.trustAt(w, null), ...w.trustProjects].map((p) => `${p.folder}\0${p.level}\0${p.chosen ? "chosen" : ""}`).join("\0");
+      const was = told();
       w.trustLevel = ev.level;
       w.trustChosen = ev.chosen;
       w.trusted = ev.level === "trusted";
       w.trustWanted = ev.wanted;
-      if (shown && was !== ev.level) this.editorPlugins.trustChanged(w.trustLevel);
+      w.trustProjects = ev.projects;
+      if (shown && was !== told()) this.editorPlugins.trustChanged(w.trustLevel);
       if (shown) { this.updateStatus(); this.askForTrust(w); }
       return;
     }
@@ -2245,36 +2248,62 @@ export class App {
       return;
     }
   }
+  // The trust of the project the file at `path` belongs to, in window `w`:
+  // another project's it was opened from, else the workspace's (as with no
+  // path).
+  /** method trustAt(w: EditorWindow, path: String | Null) => ProjectTrust */
+  trustAt(w, path) {
+    const own = { folder: w.root, level: w.trustLevel, chosen: w.trustChosen, wanted: w.trustWanted };
+    if (path === null) return own;
+    const within = (file, dir) => file === dir || (file.startsWith(dir) && /[\\/]/.test(file.slice(dir.length - 1, dir.length + 1)));
+    const around = w.trustProjects.filter((p) => within(path, p.folder) && !(within(path, w.root) && within(w.root, p.folder)));
+    return around.sort((a, b) => b.folder.length - a.folder.length).at(0) ?? own;
+  }
+
   // Ask the trust question of window `w` when something there was refused
-  // for want of a decision (`trustWanted`, as the server says), it is the
-  // one shown and the page has started: one question at a time.
+  // for want of a decision (`wanted`, as the server says), it is the one
+  // shown and the page has started: about one project at a time.
   /** method askForTrust(w: EditorWindow) => Undefined */
   askForTrust(w) {
     if (!this.started || this.askingTrust || w !== this.win) return;
-    if (w.trustChosen || w.trustLevel !== "restricted" || w.trustWanted.length === 0) return;
-    this.askingTrust = true;
-    this.trustQuestion(w).catch((e) => { this.report(failure(e)); }).finally(() => { this.askingTrust = false; });
+    const waits = [this.trustAt(w, null), ...w.trustProjects].filter((p) => !p.chosen && p.level === "restricted" && p.wanted.length > 0);
+    for (const project of waits.slice(0, 1)) {
+      this.askingTrust = true;
+      this.trustQuestion(w, project)
+        .then(() => { this.askingTrust = false; this.askForTrust(w); })
+        .catch((e) => { this.askingTrust = false; this.report(failure(e)); });
+    }
   }
 
-  // The trust question of window `w`'s folder, as the editor asks it:
-  // what wants to run, and the three levels. The answer is the folder's,
-  // for every client of it; Esc puts the question off for the session
-  // (`workspace.trust_later`), the folder still undecided.
-  /** method trustQuestion(w: EditorWindow) => Promise<Undefined> */
-  async trustQuestion(w) {
-    const wants = w.trustWanted.length > 0 ? ` Wants to run: ${w.trustWanted.join(", ")}` : "";
+  // The trust question about `project`, as the editor asks it: what wants
+  // to run, and the two answers, each for the project or for every folder
+  // from now on. The answer is every client's; Esc puts the question off
+  // for the session (`workspace.trust_later`), the project still undecided.
+  /** method trustQuestion(w: EditorWindow, project: ProjectTrust) => Promise<Undefined> */
+  async trustQuestion(w, project) {
+    const { folder, wanted } = project;
+    const wants = wanted.length > 0 ? ` Wants to run: ${wanted.join(", ")}.` : "";
     const choices = [
-      { label: "Trust folder & Allow Tooling", detail: "runs everything: language servers, build scripts, tasks, git in this repository, Markdown code-block tools", value: "trusted" },
-      { label: "Keep Restricted", detail: "runs system tools on your PATH and git outside a repository; asks no more", value: "restricted" },
-      { label: "Block All Execution", detail: "nothing runs: no tools, language servers, scripts or terminals", value: "blocked" },
+      { label: "Trust", detail: "programs can run this project's code", value: { level: "trusted", everywhere: false } },
+      { label: "Keep restricted", detail: "programs that could run this project's code stay off", value: { level: "restricted", everywhere: false } },
+      { label: "Trust every folder", detail: "and don't ask again", value: { level: "trusted", everywhere: true } },
+      { label: "Keep every folder restricted", detail: "and don't ask again", value: { level: "restricted", everywhere: true } },
     ];
-    const answers = await pickAmong(this.prompt, `Trust ${w.root}?${wants}`, choices, null);
+    const answers = await pickAmong(this.prompt, `Trust ${folder}?${wants}`, choices, null);
     if (answers.length === 0) {
       // Put off, unless another client answered meanwhile.
-      if (!w.trustChosen && w.trustWanted.length > 0) await rpcIn(w.id, "workspace.trust_later", {});
+      const now = [this.trustAt(w, null), ...w.trustProjects].find((p) => p.folder === folder);
+      if (now !== undefined && !now.chosen && wanted.length > 0) await rpcIn(w.id, "workspace.trust_later", { folder });
       return;
     }
-    for (const level of answers) await rpcIn(w.id, "workspace.trust", { level });
+    for (const { level, everywhere } of answers) await rpcIn(w.id, "workspace.trust", { level, folder, everywhere });
+  }
+
+  // The project of the file shown, whose trust the commands are about.
+  /** method shownTrust() => ProjectTrust */
+  shownTrust() {
+    const path = listOf(this.view()).flatMap((v) => filePath(v.buf.origin)).at(0) ?? null;
+    return this.trustAt(this.win, path);
   }
 
   // Window `w`'s buffers' names or states changed: drawn again, when it is
@@ -2629,7 +2658,7 @@ export class App {
         value: "",
         items: list.map((p) => ({ label: rel(p), detail: baseName(p), value: p })),
         start: 0,
-        onAccept: (it) => { this.win.files.open(it.value, { line: null, column: 1, place: "tab", preview: null, focus: true }); },
+        onAccept: (it) => { this.win.files.open(it.value, { line: null, column: 1, place: "tab", preview: null, focus: true, followed: false }); },
         onChange: (_it) => {},
         onCancel: () => {},
       });
@@ -2692,17 +2721,20 @@ export class App {
       }
     });
     cmd("workspace.trust", "Workspace: Trust (allow processes, terminals and language servers)", async () => {
-      const w = this.win;
       // A folder Fresh trusted by itself is trusted again, as the
       // person's choice: what waits for one (Markdown code-block tools)
       // runs then.
-      if (w.trusted && w.trustChosen) { this.setStatus("The workspace is trusted"); return; }
-      await rpcIn(w.id, "workspace.trust", {});
+      const { folder, level, chosen } = this.shownTrust();
+      if (level === "trusted" && chosen) { this.setStatus("The workspace is trusted"); return; }
+      await rpcIn(this.win.id, "workspace.trust", { folder });
+    });
+    cmd("workspace.block", "Workspace: Block Process Execution", async () => {
+      await rpcIn(this.win.id, "workspace.trust", { level: "blocked", folder: this.shownTrust().folder });
     });
     // The editor's trust question (`workspace_trust_prompt`, what a
     // Markdown document's trust notice and the status bar open), asked at
     // will.
-    cmd("workspace.trustPrompt", "Workspace Trust…", async () => { await this.trustQuestion(this.win); });
+    cmd("workspace.trustPrompt", "Workspace Trust…", async () => { await this.trustQuestion(this.win, this.shownTrust()); });
     // The editor's manual (its Help, `show_help`), as the server lays it
     // out (its escape codes read as the editor reads them, as styles), in
     // the read-only buffer the editor shows it in, of the editor's help

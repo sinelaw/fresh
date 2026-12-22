@@ -290,12 +290,25 @@ pub struct WorkspaceTrust {
     /// person's Blocked or Restricted for the folder.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unless_chosen: bool,
+    /// The project answered about (a question's `folder`); absent: the
+    /// workspace's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The answer is for every folder without a decision of its own: saved
+    /// as the user's default level (`workspace_trust.default_level`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everywhere: bool,
 }
 
 /// The person put the trust question off: the folder stays undecided and
 /// is not asked about again this session (every client stops asking).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct WorkspaceTrustLater {}
+pub struct WorkspaceTrustLater {
+    /// The project it was about (a question's `folder`); absent: the
+    /// workspace's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
 
 // ---- the editor's keymap and settings --------------------------------------
 
@@ -1240,6 +1253,10 @@ pub struct DocOpen {
     /// `needs_full_load`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub full_load: bool,
+    /// Opened by going to a definition in it, not by the person: they are
+    /// not asked to trust its project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub followed: bool,
 }
 
 /// What a document is, at a version.

@@ -135,7 +135,7 @@ impl Editor {
             }
 
             Some(PopupResolver::WorkspaceTrust) => {
-                self.confirm_workspace_trust(self.current_workspace_trust_selection());
+                self.confirm_workspace_trust();
                 PopupConfirmResult::EarlyReturn
             }
 

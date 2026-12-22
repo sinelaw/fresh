@@ -90,7 +90,8 @@ pub enum PopupResolver {
     /// `handle_remote_indicator_action`.
     RemoteIndicator,
     /// Workspace-trust prompt (shown when something needs trust in an
-    /// undecided project). It holds the selected level; confirming goes
+    /// undecided project). `Editor::workspace_trust_question` holds what it
+    /// asks; confirming goes
     /// through `confirm_workspace_trust`.
     WorkspaceTrust,
     /// Read-only indicator menu (anchored to the status bar's `{read_only}`

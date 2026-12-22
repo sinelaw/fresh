@@ -4623,7 +4623,7 @@ fn blog_showcase_fresh_0_4_0_workspace_trust() {
         "Workspace Trust",
         "Open a folder that can run code — a project manifest, a build script, a \
          direnv/mise env — and Fresh raises a full-screen prompt that names what \
-         it found and lets you Trust, Keep Restricted, or Block. Trust is \
+         wants to run and lets you trust the project or keep it restricted. Trust is \
          per-workspace, shown by a clickable {trust} element that now leads the \
          status bar; Restricted runs your system tools but blocks the project's \
          own scripts, env activation, and language servers. Trusting activates \

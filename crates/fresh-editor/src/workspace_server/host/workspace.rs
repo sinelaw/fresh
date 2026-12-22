@@ -296,13 +296,20 @@ impl Workspace {
             // changes then: a count that moved is a change to answer, also
             // where the level is what it was (a change and back).
             let trust = session.trust();
-            let seen = Arc::new(Mutex::new((trust.level(), trust.level_changes())));
+            let state = |trust: &crate::services::workspace_trust::WorkspaceTrust| {
+                (
+                    trust.level(),
+                    trust.level_changes(),
+                    trust.project_changes(),
+                )
+            };
+            let seen = Arc::new(Mutex::new(state(trust)));
             session.trust().on_change(move |trust| match me.upgrade() {
                 Some(s) => {
                     // The level first, then what follows from it.
                     s.room.broadcast(&s.trust_state());
                     let answered = match seen.try_lock() {
-                        Ok(seen) => seen.1 == trust.level_changes(),
+                        Ok(seen) => *seen == state(trust),
                         // An answer is running: this one goes after it.
                         Err(_) => false,
                     };
@@ -312,11 +319,12 @@ impl Workspace {
                             .name("workspace-trust".into())
                             .spawn(move || {
                                 let mut seen = seen.lock().unwrap();
-                                let trust = s.trust();
-                                let now = (trust.level(), trust.level_changes());
+                                let now = state(s.trust());
                                 let was = std::mem::replace(&mut *seen, now);
                                 if was.1 != now.1 {
                                     s.trust_level_changed(was.0, now.0);
+                                } else if was.2 != now.2 {
+                                    s.project_trust_changed(was.2 .1 != now.2 .1);
                                 }
                             });
                         if let Err(e) = spawned {
@@ -356,22 +364,7 @@ impl Workspace {
             (false, _) => was,
         };
         if now == TrustLevel::Trusted {
-            let mut docs = self.docs.lock().unwrap();
-            let ids: Vec<u64> = docs.docs.keys().copied().collect();
-            for id in ids {
-                if let Ok(d) = docs.get(id) {
-                    // Closed first where a server has it already (a client
-                    // opened it as the trust changed): it is told of the
-                    // document once, not twice.
-                    self.lsp_close(d);
-                    if let Err(e) = self.lsp_open(d) {
-                        tracing::warn!("language server for a trusted workspace: {e}");
-                    }
-                }
-            }
-            drop(docs);
-            self.room
-                .broadcast(&json!({"ev": "workspace.trusted", "lsp": self.lsp.languages()}));
+            self.lsp_reopen();
         } else if was == TrustLevel::Trusted {
             self.lsp.stop_all();
             let env = &self.ws.authority.editor().env_provider;
@@ -381,6 +374,36 @@ impl Workspace {
         }
         // Every client's list says so now, not at the next look.
         self.publish_status();
+    }
+
+    /// The documents open here, opened again on the language servers that
+    /// may now have them, and every client told which languages have one.
+    fn lsp_reopen(&self) {
+        let mut docs = self.docs.lock().unwrap();
+        let ids: Vec<u64> = docs.docs.keys().copied().collect();
+        for id in ids {
+            if let Ok(d) = docs.get(id) {
+                // Closed first where a server has it already (a client
+                // opened it as the trust changed): it is told of the
+                // document once, not twice.
+                self.lsp_close(d);
+                if let Err(e) = self.lsp_open(d) {
+                    tracing::warn!("language server for a trusted workspace: {e}");
+                }
+            }
+        }
+        drop(docs);
+        self.room
+            .broadcast(&json!({"ev": "workspace.trusted", "lsp": self.lsp.languages()}));
+    }
+
+    /// The trust of another project files were opened from changed: its
+    /// files get their language servers, or (`lowered`) lose them.
+    fn project_trust_changed(&self, lowered: bool) {
+        if lowered {
+            self.lsp.stop_all();
+        }
+        self.lsp_reopen();
     }
 
     /// The workspace's trust: its authority's Workspace Trust, the one the
@@ -403,12 +426,52 @@ impl Workspace {
             "level": trust.level().as_str(),
             "chosen": trust.is_chosen(),
             "wanted": trust.wanted(),
+            "projects": self.trust_projects(),
         })
+    }
+
+    /// The other projects files were opened from, their trust, and what
+    /// waits for the person to decide about each.
+    fn trust_projects(&self) -> Vec<Value> {
+        let questions = self.trust().questions();
+        let wanted = |folder: &str| {
+            questions
+                .iter()
+                .find(|q| !q.own && q.folder.to_string_lossy() == folder)
+                .map(|q| q.programs.clone())
+                .unwrap_or_default()
+        };
+        self.trust()
+            .other_projects()
+            .into_iter()
+            .map(|p| {
+                json!({
+                    "wanted": wanted(&p.folder),
+                    "folder": p.folder,
+                    "level": p.level,
+                    "chosen": p.chosen,
+                })
+            })
+            .collect()
     }
 
     /// Whether the workspace may run things of its own: it is trusted.
     pub fn trusted(&self) -> bool {
         self.trust().level() == crate::services::workspace_trust::TrustLevel::Trusted
+    }
+
+    /// Whether the project of the file at `path` is trusted.
+    fn runs_for(&self, path: &Path) -> bool {
+        let trust = self.trust();
+        path.parent()
+            .map_or(trust.level(), |dir| trust.of_known(dir).level)
+            == crate::services::workspace_trust::TrustLevel::Trusted
+    }
+
+    /// Whether another project a file was opened from is trusted.
+    fn trusts_some_project(&self) -> bool {
+        let projects = self.trust().other_projects();
+        projects.iter().any(|p| p.level == "trusted")
     }
 
     /// Whether a program may run on the server's own computer for this
@@ -496,10 +559,11 @@ impl Workspace {
             // What waits for a decision: a client asks the person about it
             // (as `workspace.trust_state` tells it later).
             "trust_wanted": self.trust().wanted(),
+            "trust_projects": self.trust_projects(),
             "terminals": self.terms.list(),
             // Finding the servers runs a probe on the host: only once
             // trusted (then sent with `workspace.trusted`).
-            "lsp": if trusted { self.lsp.languages() } else { vec![] },
+            "lsp": if trusted || self.trusts_some_project() { self.lsp.languages() } else { vec![] },
             // Those started so far, as `lsp.status` reports them.
             "servers": self.lsp.status(),
             // Every file's diagnostics so far (`lsp.published` after).
@@ -652,9 +716,21 @@ impl Workspace {
 
     /// Open (or join) the document of the file at `path` (relative: to the
     /// workspace's root) for `client`.
-    fn doc_open(&self, client: u64, path: &str, full_load: bool) -> Result<docs::DocInfo> {
-        let mut docs = self.docs.lock().unwrap();
+    fn doc_open(
+        &self,
+        client: u64,
+        path: &str,
+        full_load: bool,
+        followed: bool,
+    ) -> Result<docs::DocInfo> {
         let path = self.ws.resolve(path);
+        if let Some(dir) = path.parent() {
+            // An editor sharing this trust has said by now how it opens it.
+            let known = self.trust().of_known(dir).other.is_some();
+            let fs = self.ws.authority.fs();
+            self.trust().opened(fs.as_ref(), dir, !followed && !known);
+        }
+        let mut docs = self.docs.lock().unwrap();
         let (id, new) = docs.load_with(&path, self.ws.fs(), full_load)?;
         if new {
             // Its unsaved text kept, before the client holds it: it reads
@@ -668,10 +744,10 @@ impl Workspace {
         if new {
             self.lsp_open(d)?;
         }
+        if new {
+            self.lsp_wanted(d);
+        }
         if !new || !self.trusted() {
-            if new {
-                self.lsp_wanted(d);
-            }
             self.send_diagnostics(client, d);
         }
         Ok(d.info())
@@ -1082,14 +1158,24 @@ impl Workspace {
         // Restricted a process goes to the spawner, whose gate decides for
         // each command (a program on `PATH` runs; git in a repository, the
         // project's own executables do not) and asks for trust when it
-        // refuses; language servers wait for trust. What only acts on a
+        // refuses; a language server goes by its file's project. What only acts on a
         // process already started (its input, killing it) needs none.
-        let trusted = self.trusted();
         let allowed = match self.trust().level() {
             crate::services::workspace_trust::TrustLevel::Trusted => true,
             crate::services::workspace_trust::TrustLevel::Blocked => false,
             crate::services::workspace_trust::TrustLevel::Restricted => {
-                matches!(op, msg::ProcRun::OP | msg::ProcPipe::OP)
+                // A language server runs where its file's project is
+                // trusted, as its manager's gate decides; git, for a
+                // baseline, as the spawner's.
+                matches!(
+                    op,
+                    msg::ProcRun::OP
+                        | msg::ProcPipe::OP
+                        | msg::LspCall::OP
+                        | msg::LspStatus::OP
+                        | msg::LspRestart::OP
+                        | msg::LspStop::OP
+                )
             }
         };
         // Files are read and written whatever the trust (`fs.*`, and every
@@ -1126,15 +1212,37 @@ impl Workspace {
                 if r.unless_chosen && self.trust().is_chosen() {
                     return Ok(json!(msg::Empty {}));
                 }
+                let folder = r.folder.as_deref().map(Path::new);
+                let level_now =
+                    |trust: &crate::services::workspace_trust::WorkspaceTrust| match folder {
+                        Some(folder) => trust.of_known(folder).level,
+                        None => trust.level(),
+                    };
+                if r.everywhere && self.trust().save_default(level) {
+                    // Done, unless the project was decided otherwise before.
+                    if level_now(self.trust()) == level {
+                        return Ok(json!(msg::Empty {}));
+                    }
+                }
+                if folder.is_some_and(|f| self.trust().of_known(f).other.is_some()) {
+                    if !self.trust().answer(folder, level) {
+                        fail!(Failed, "the decision could not be saved");
+                    }
+                    return Ok(json!(msg::Empty {}));
+                }
                 if self.trust().level() != level || !self.trust().is_chosen() {
                     self.trust().set_level(level);
                 }
                 json!(msg::Empty {})
             }
             msg::WorkspaceTrustLater::OP => {
-                // The person put the question off: the folder stays as it
+                // The person put the question off: the project stays as it
                 // is, undecided, and is not asked about again this session.
-                if !self.trust().is_chosen() {
+                let r: msg::WorkspaceTrustLater = args(op, m)?;
+                let folder = r.folder.as_deref().map(Path::new);
+                if folder.is_some_and(|f| self.trust().of_known(f).other.is_some()) {
+                    self.trust().put_off(folder);
+                } else if !self.trust().is_chosen() {
                     self.trust().not_now();
                 }
                 json!(msg::Empty {})
@@ -1258,12 +1366,12 @@ impl Workspace {
                 json!(msg::BaselineId {
                     baseline: self
                         .baselines
-                        .register(ws, trusted, client, path, &r.kind, r.git_ref, encoding)?
+                        .register(ws, client, path, &r.kind, r.git_ref, encoding)?
                 })
             }
             msg::BaselineRefresh::OP => {
                 let r: msg::BaselineRefresh = args(op, m)?;
-                self.baselines.refresh(ws, trusted, client, r.baseline)?;
+                self.baselines.refresh(ws, client, r.baseline)?;
                 json!(msg::Empty {})
             }
             msg::BaselineRelease::OP => {
@@ -1570,7 +1678,18 @@ impl Workspace {
             }
             msg::LspRestart::OP => {
                 let r: msg::LspRestart = args(op, m)?;
-                self.lsp_restart(&r.language, None)?
+                // For a file whose project may have it, where there is one.
+                let path = {
+                    let docs = self.docs.lock().unwrap();
+                    let paths: Vec<PathBuf> = docs
+                        .docs
+                        .values()
+                        .filter(|d| d.language_id() == Some(r.language.as_str()))
+                        .filter_map(|d| d.origin.path().map(Path::to_path_buf))
+                        .collect();
+                    paths.into_iter().find(|p| self.runs_for(p))
+                };
+                self.lsp_restart(&r.language, path.as_deref())?
             }
             msg::LspStop::OP => {
                 let r: msg::LspStop = args(op, m)?;
@@ -1586,7 +1705,7 @@ impl Workspace {
     /// on disk. Changes made outside the editor to files that are not open
     /// are not seen: the host is not watched.
     fn files_changed(&self, changes: &[(PathBuf, lsp::FileChange)]) {
-        if changes.is_empty() || !self.trusted() {
+        if changes.is_empty() || !self.runs_host_programs() {
             return;
         }
         for server in self.lsp.all_running() {
@@ -2411,11 +2530,11 @@ impl Workspace {
         Ok(())
     }
 
-    /// A document opened while the workspace is not trusted: its language
+    /// A document opened while its project is not trusted: its language
     /// server is held back, and one that would start by itself asks for
     /// trust, as the editor's does (the language server manager's gate).
     fn lsp_wanted(&self, d: &docs::Doc) {
-        if self.trust().level() != crate::services::workspace_trust::TrustLevel::Restricted
+        if self.trust().level() == crate::services::workspace_trust::TrustLevel::Blocked
             || d.buffer.is_large_file()
             || d.buffer.is_binary()
         {
@@ -3117,7 +3236,7 @@ impl Op for msg::DocOpen {
         match (self.untitled, self.path) {
             // An untitled document kept for its unsaved text.
             (Some(n), _) => w.doc_join_untitled(client, n),
-            (None, Some(path)) => w.doc_open(client, &path, self.full_load),
+            (None, Some(path)) => w.doc_open(client, &path, self.full_load, self.followed),
             (None, None) => fail!(BadRequest, "doc.open: a path or an untitled number"),
         }
     }

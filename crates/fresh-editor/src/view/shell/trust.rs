@@ -14,10 +14,9 @@
 //! column's height *is* the count, and the viewport owns the window and emits
 //! its scrollbar exactly when the rows overflow it.
 //!
-//! **A radio click selects and does not consent.** That is the painter's
-//! ruling, kept: `[ OK ]` commits, and the two-step is the same one the
-//! keyboard already had. Losing it would make "Trust" a
-//! one-click grant of execution rights on a security prompt.
+//! The keyboard answers in two steps, a mnemonic to go to an answer and Enter
+//! to give it, so that no single key typed as the prompt comes up grants
+//! execution rights; a click is on a button that says what it does.
 
 use std::rc::Rc;
 
@@ -35,18 +34,9 @@ use crate::app::popup_dialogs::TrustFocus;
 /// columns the painter kept clear on either side.
 pub const DIALOG_WIDTH: u16 = 68;
 
-/// One of the three choices.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Opt {
-    pub label: String,
-    pub description: String,
-}
-
 /// What the prompt shows, with every string already resolved.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trust {
-    /// 0 = Trust, 1 = Restricted, 2 = Block.
-    pub selected: usize,
     pub title: String,
     /// What waits for the answer, and what the project could do.
     pub why: String,
@@ -54,14 +44,14 @@ pub struct Trust {
     pub path: String,
     /// Why the prompt fired, when markers were detected.
     pub detected: Option<String>,
-    pub options: Vec<Opt>,
     /// The checkbox that makes the choice every folder's.
     pub everywhere_label: String,
     pub everywhere: bool,
     /// The part that has the keyboard.
     pub focus: TrustFocus,
-    pub ok_label: String,
-    /// "Not now".
+    pub trust_label: String,
+    pub restrict_label: String,
+    /// "Not now", a click for Esc.
     pub dismiss_label: String,
     /// The dialog's width, already resolved against the frame.
     pub width: u16,
@@ -82,12 +72,9 @@ pub fn key() -> Key {
     Key::Str("trust_dialog".into())
 }
 
-pub fn radio_key(i: usize) -> Key {
-    Key::Pair("trust_radio".into(), i as u64)
-}
-
-pub fn ok_key() -> Key {
-    Key::Str("trust_ok".into())
+/// The button that trusts, or the one that keeps the project restricted.
+pub fn answer_key(trusted: bool) -> Key {
+    Key::Pair("trust_answer".into(), trusted as u64)
 }
 
 pub fn everywhere_key() -> Key {
@@ -110,7 +97,7 @@ pub fn layer(t: &Trust) -> Node<UiMsg> {
 
 /// The keys the prompt's own controls do not answer.
 ///
-/// Its radios and buttons are nodes, but the prompt is driven by the keyboard
+/// Its buttons are nodes, but the prompt is driven by the keyboard
 /// far more than by the pointer — arrows, digits, Enter, Esc — and that
 /// dispatcher is `handle_workspace_trust_key`. Which surface a key belongs to
 /// is the layer's; what it means is still the host's.
@@ -164,18 +151,6 @@ fn rows(t: &Trust) -> Vec<Node<UiMsg>> {
             .h(Sizing::Auto),
     );
     out.push(blank());
-    for (i, opt) in t.options.iter().enumerate() {
-        out.push(radio(i, opt, i == t.selected));
-        // Five spaces of indent, which `Wrap::Hanging` carries to every
-        // continuation row — the painter prefixed each wrapped line by hand.
-        out.push(
-            text(format!("     {}", opt.description))
-                .wrap_hanging()
-                .theme(dim.clone())
-                .h(Sizing::Auto),
-        );
-    }
-    out.push(blank());
     out.push(everywhere(t));
     out.push(rule(ring));
     out.push(buttons(t));
@@ -200,37 +175,6 @@ fn rule(theme: String) -> Node<UiMsg> {
         text("─".repeat(w)).theme(theme.clone())
     })
     .h(Sizing::Cells(1))
-}
-
-fn radio(i: usize, opt: &Opt, selected: bool) -> Node<UiMsg> {
-    let theme = match selected {
-        true => attrs("ui.popup_selection_fg", "ui.popup_selection_bg", &["bold"]),
-        false => pair("ui.popup_text_fg", "ui.popup_bg"),
-    };
-    let marker = match selected {
-        true => "(*)",
-        false => "( )",
-    };
-    // The row is themed, not the text: the painter padded the label out to the
-    // full inner width so the selection bar spanned the row, which is what a
-    // themed row is.
-    gesture(
-        row()
-            .theme(theme.clone())
-            .h(Sizing::Cells(1))
-            .child(text(format!(" {marker} {}", opt.label)).theme(theme)),
-    )
-    .key(radio_key(i))
-    .on(
-        GestureKind::Press,
-        Rc::new(move |e: &Event| {
-            if e.button != MouseButton::Left {
-                return None;
-            }
-            e.stop();
-            Some(UiMsg::Ui(UiFact::TrustSelect(i)))
-        }),
-    )
 }
 
 /// The checkbox, its label wrapped under itself in a narrow dialog.
@@ -259,89 +203,106 @@ fn everywhere(t: &Trust) -> Node<UiMsg> {
     )
 }
 
-/// `[ OK ]` centred in the left half, the secondary button in the right.
+/// The two answers, and "Not now" as the way out it is.
 ///
-/// The painter put each at a quarter of the row and subtracted half its own
-/// width; two halves that each centre their button say the same thing without
-/// the arithmetic, and stay right when a label is localized.
+/// On one row while they fit: with longer labels in a narrow dialog, each has
+/// its own.
 fn buttons(t: &Trust) -> Node<UiMsg> {
     let ink = attrs("ui.popup_text_fg", "ui.popup_bg", &["bold"]);
-    let half = |label: String, k: Key, focus: TrustFocus, fact: UiFact| {
-        let ink = match t.focus == focus {
+    let button = |label: String, k: Key, focused: bool, ink: String, fact: UiFact| {
+        let ink = match focused {
             true => attrs("ui.popup_selection_fg", "ui.popup_selection_bg", &["bold"]),
-            false => ink.clone(),
+            false => ink,
         };
-        row()
-            .flex(1)
-            .pointer_mode(PointerMode::Transparent)
-            .children([
-                row().flex(1).pointer_mode(PointerMode::Transparent),
-                gesture(text(format!("[ {label} ]")).theme(ink.clone()))
-                    .key(k)
-                    .on(
-                        GestureKind::Press,
-                        Rc::new(move |e: &Event| {
-                            if e.button != MouseButton::Left {
-                                return None;
-                            }
-                            e.stop();
-                            Some(UiMsg::Ui(fact.clone()))
-                        }),
-                    ),
-                row().flex(1).pointer_mode(PointerMode::Transparent),
-            ])
+        gesture(text(label).theme(ink)).key(k).on(
+            GestureKind::Press,
+            Rc::new(move |e: &Event| {
+                if e.button != MouseButton::Left {
+                    return None;
+                }
+                e.stop();
+                Some(UiMsg::Ui(fact.clone()))
+            }),
+        )
     };
-    row().h(Sizing::Cells(1)).children([
-        half(
-            t.ok_label.clone(),
-            ok_key(),
-            TrustFocus::Ok,
-            UiFact::TrustConfirm,
+    let gap = |n: u16| {
+        row()
+            .w(Sizing::Cells(n))
+            .pointer_mode(PointerMode::Transparent)
+    };
+    let labels = [
+        format!("[ {} ]", t.trust_label),
+        format!("[ {} ]", t.restrict_label),
+        t.dismiss_label.clone(),
+    ];
+    let wide: usize = labels
+        .iter()
+        .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()) + 2)
+        .sum();
+    let [trust, restrict, dismiss] = labels;
+    let nodes = [
+        button(
+            trust,
+            answer_key(true),
+            t.focus == TrustFocus::Trust,
+            ink.clone(),
+            UiFact::TrustAnswer(true),
         ),
-        half(
-            t.dismiss_label.clone(),
+        button(
+            restrict,
+            answer_key(false),
+            t.focus == TrustFocus::Restrict,
+            ink,
+            UiFact::TrustAnswer(false),
+        ),
+        button(
+            dismiss,
             dismiss_key(),
-            TrustFocus::Dismiss,
+            false,
+            attrs("ui.popup_text_fg", "ui.popup_bg", &["dim"]),
             UiFact::TrustDismiss,
         ),
-    ])
+    ];
+    let one_row = wide <= usize::from(t.width.saturating_sub(2));
+    if one_row {
+        let mut cells = Vec::new();
+        for (i, node) in nodes.into_iter().enumerate() {
+            cells.push(match i {
+                2 => row().flex(1).pointer_mode(PointerMode::Transparent),
+                0 => gap(1),
+                _ => gap(2),
+            });
+            cells.push(node);
+        }
+        cells.push(gap(1));
+        return row().h(Sizing::Cells(1)).children(cells);
+    }
+    col().children(
+        nodes
+            .into_iter()
+            .map(|node| row().h(Sizing::Cells(1)).children([gap(1), node])),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::shell::fold::{fold_native, Band};
     use crate::view::shell::frame::{frame_tree, Frame};
     use fresh_ui::{Input, Mods, Point, Size, Ui};
-    use ratatui::buffer::Buffer;
 
-    fn prompt(selected: usize) -> Trust {
+    fn prompt() -> Trust {
         Trust {
             captures: true,
-            selected,
             title: "Security Warning".into(),
             why: "rust-analyzer is waiting to start.".into(),
             path_label: "Path:".into(),
             path: "/home/u/projects/fresh".into(),
             detected: Some("Detected: .git, package.json".into()),
-            options: vec![
-                Opt {
-                    label: "Trust folder (T)".into(),
-                    description: "Full tooling, formatters and language servers run.".into(),
-                },
-                Opt {
-                    label: "Restricted (K)".into(),
-                    description: "Open read-only; nothing executes.".into(),
-                },
-                Opt {
-                    label: "Block (B)".into(),
-                    description: "Do not open this folder at all.".into(),
-                },
-            ],
-            ok_label: "OK".into(),
             everywhere_label: "Do this for every folder (A)".into(),
             everywhere: false,
-            focus: TrustFocus::Choices,
+            focus: TrustFocus::Restrict,
+            trust_label: "Trust (T)".into(),
+            restrict_label: "Keep restricted (K)".into(),
             dismiss_label: "Not now (Esc)".into(),
             width: 68,
             max_height: 22,
@@ -377,56 +338,42 @@ mod tests {
     /// existed so there was "no fixed height to drift out of sync".
     #[test]
     fn it_centres_at_its_own_width_and_its_rows_height() {
-        let ui = laid_out(prompt(1), 100, 40);
+        let ui = laid_out(prompt(), 100, 40);
         let r = ui.rect_of(ui.find_by_key(&key()).expect("the dialog"));
         assert_eq!(r.w, 68, "its resolved width");
         assert_eq!(r.x, (100 - 68) / 2, "centred");
-        assert!(r.h > 10 && r.h <= 22, "sized to its rows, capped: {}", r.h);
+        assert!(r.h > 8 && r.h <= 22, "sized to its rows, capped: {}", r.h);
         assert_eq!(r.y, (40 - r.h as i32) / 2, "centred vertically");
     }
 
-    /// A radio press selects and does **not** confirm — the ruling the painter
-    /// recorded, and the reason it is a two-step at all.
-    #[test]
-    fn a_radio_press_selects_and_does_not_consent() {
-        let mut ui = laid_out(prompt(1), 100, 40);
-        let r = ui.rect_of(ui.find_by_key(&radio_key(0)).expect("the first radio"));
-        assert_eq!(
-            facts(ui.dispatch(Input::press(
-                Point::new(r.x + 2, r.y),
-                MouseButton::Left,
-                Mods::NONE
-            ))),
-            vec![UiFact::TrustSelect(0)],
-            "selecting is not consenting"
-        );
-    }
-
-    /// The two buttons answer their own presses, where four recorded
-    /// rectangles were compared against a click by hand.
+    /// The buttons answer their own presses, where recorded rectangles were
+    /// compared against a click by hand; on rows of their own in a narrow
+    /// dialog.
     #[test]
     fn the_buttons_answer_their_own_presses() {
-        let mut ui = laid_out(prompt(1), 100, 40);
-        let ok = ui.rect_of(ui.find_by_key(&ok_key()).expect("ok"));
-        let sec = ui.rect_of(ui.find_by_key(&dismiss_key()).expect("not now"));
-        assert_eq!(ok.y, sec.y, "one row");
-        assert!(ok.x < sec.x, "OK on the left");
-        assert_eq!(
-            facts(ui.dispatch(Input::press(
-                Point::new(ok.x + 1, ok.y),
-                MouseButton::Left,
-                Mods::NONE
-            ))),
-            vec![UiFact::TrustConfirm],
-        );
-        assert_eq!(
-            facts(ui.dispatch(Input::press(
-                Point::new(sec.x + 1, sec.y),
-                MouseButton::Left,
-                Mods::NONE
-            ))),
-            vec![UiFact::TrustDismiss],
-        );
+        for width in [68, 40] {
+            let mut ui = laid_out(Trust { width, ..prompt() }, 100, 40);
+            let mut rows = Vec::new();
+            for (key, fact) in [
+                (answer_key(true), UiFact::TrustAnswer(true)),
+                (answer_key(false), UiFact::TrustAnswer(false)),
+                (dismiss_key(), UiFact::TrustDismiss),
+            ] {
+                let r = ui.rect_of(ui.find_by_key(&key).expect("a button"));
+                rows.push(r.y);
+                assert_eq!(
+                    facts(ui.dispatch(Input::press(
+                        Point::new(r.x + 1, r.y),
+                        MouseButton::Left,
+                        Mods::NONE
+                    ))),
+                    vec![fact],
+                );
+            }
+            rows.dedup();
+            assert_eq!(rows.len(), if width == 68 { 1 } else { 3 });
+        }
+        let mut ui = laid_out(prompt(), 100, 40);
         let every = ui.rect_of(ui.find_by_key(&everywhere_key()).expect("the checkbox"));
         assert_eq!(
             facts(ui.dispatch(Input::press(
@@ -443,7 +390,7 @@ mod tests {
     /// `Modality::Exclusive` is the same statement, made by the layer.
     #[test]
     fn a_press_outside_reaches_nothing() {
-        let mut ui = laid_out(prompt(1), 100, 40);
+        let mut ui = laid_out(prompt(), 100, 40);
         let got = ui.dispatch(Input::press(
             Point::new(2, 1),
             MouseButton::Left,
@@ -456,7 +403,7 @@ mod tests {
     /// hand immediately before painting the dialog.
     #[test]
     fn it_dims_the_frame_behind_it() {
-        let ui = laid_out(prompt(1), 100, 40);
+        let ui = laid_out(prompt(), 100, 40);
         let scrims = ui
             .spec()
             .items
@@ -464,26 +411,5 @@ mod tests {
             .filter(|i| matches!(i.draw, fresh_ui::Draw::Scrim(fresh_ui::Scrim::Dim)))
             .count();
         assert_eq!(scrims, 1, "one dim pass over the frame");
-    }
-
-    /// The selected option's row carries the selection ink across its whole
-    /// width — the painter padded the label out to the inner width to get it.
-    #[test]
-    fn the_selected_row_is_themed_edge_to_edge() {
-        let ui = laid_out(prompt(2), 100, 40);
-        let r = ui.rect_of(ui.find_by_key(&radio_key(2)).expect("the third radio"));
-        let dialog = ui.rect_of(ui.find_by_key(&key()).expect("the dialog"));
-        assert_eq!(r.w, dialog.w - 2, "the full inner width");
-        let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, 100, 40));
-        let palette =
-            |k: &fresh_ui::ThemeKey| crate::view::shell::fold::test_palette::of(k.as_str());
-        fold_native(ui.spec(), &mut buf, &palette, Band::Overlay);
-        let row: String = (r.x..r.x + r.w as i32)
-            .map(|x| buf[(x as u16, r.y as u16)].symbol().to_string())
-            .collect();
-        assert!(
-            row.contains("(*)"),
-            "the marker is on the selected row: {row:?}"
-        );
     }
 }

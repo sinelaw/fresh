@@ -54,9 +54,32 @@ impl Editor {
         // not just this one — which discarded other sessions' buffers and
         // reset the layout when toggling a single session's trust (the
         // trust-level-modal reset bug).
+        let folder = self.workspace_trust_target();
+        self.set_project_trust_level(&folder, level);
+    }
+
+    /// [`Self::set_workspace_trust_level`] for the project at `folder`, the
+    /// workspace's or one a file was opened from.
+    pub(crate) fn set_project_trust_level(
+        &mut self,
+        folder: &std::path::Path,
+        level: crate::services::workspace_trust::TrustLevel,
+    ) {
         let was = self.authority().workspace_trust.level();
-        self.authority().workspace_trust.set_level(level);
-        self.workspace_trust_changed(level, was, false);
+        if self
+            .authority()
+            .workspace_trust
+            .of_known(folder)
+            .other
+            .is_none()
+        {
+            self.authority().workspace_trust.set_level(level);
+            self.workspace_trust_changed(level, was, false);
+            return;
+        }
+        self.authority().workspace_trust.answer(Some(folder), level);
+        self.follow_workspace_trust();
+        self.set_status_message(format!("{}: {}", folder.display(), trust_message(level)));
     }
 
     /// Follow the active window's trust: when its level is not the one this
@@ -67,11 +90,25 @@ impl Editor {
     pub(crate) fn follow_workspace_trust(&mut self) -> bool {
         let id = self.active_window_id();
         let trust = &self.authority().workspace_trust;
-        let now = (trust.level(), trust.level_changes());
+        let now = (
+            trust.level(),
+            trust.level_changes(),
+            trust.project_changes(),
+        );
         match self.workspace_trust_seen.get(&id).copied() {
             None => {
                 self.workspace_trust_seen.insert(id, now);
                 false
+            }
+            // Another project's changed: what works on files opened from it.
+            Some(seen) if (seen.0, seen.1) == (now.0, now.1) && seen.2 != now.2 => {
+                self.workspace_trust_seen.insert(id, now);
+                if seen.2 .1 != now.2 .1 {
+                    self.stop_language_servers_for_trust();
+                }
+                self.start_waiting_servers();
+                self.tell_plugins_of_trust(now.0);
+                true
             }
             Some(seen) if seen != now => {
                 // The same level after changes in between (Trusted,
@@ -110,9 +147,10 @@ impl Editor {
         round_trip: bool,
     ) {
         use crate::services::workspace_trust::TrustLevel;
-        let changes = self.authority().workspace_trust.level_changes();
+        let trust = &self.authority().workspace_trust;
+        let now = (level, trust.level_changes(), trust.project_changes());
         self.workspace_trust_seen
-            .insert(self.active_window_id(), (level, changes));
+            .insert(self.active_window_id(), now);
         // An activated project environment ran repo code to get its
         // variables; below Trusted it must not reach anything spawned from
         // here on, so lowering trust deactivates it (#3780). Already-running
@@ -136,14 +174,11 @@ impl Editor {
         if level == TrustLevel::Trusted {
             self.start_waiting_servers();
         }
-        let msg = match level {
-            TrustLevel::Trusted => t!("trust.now_trusted"),
-            TrustLevel::Restricted => t!("trust.now_restricted"),
-            TrustLevel::Blocked => t!("trust.now_blocked"),
-        }
-        .to_string();
-        self.active_window_mut().status_message = Some(msg);
+        self.active_window_mut().status_message = Some(trust_message(level));
+        self.tell_plugins_of_trust(level);
+    }
 
+    fn tell_plugins_of_trust(&mut self, level: crate::services::workspace_trust::TrustLevel) {
         // Refresh the plugin-visible state snapshot so `editor.workspaceTrustLevel()`
         // reflects the new level, then notify plugins. The `trust_changed` hook
         // lets trust-gated work re-trigger inline — env-manager re-activates a
@@ -162,6 +197,8 @@ impl Editor {
                 },
             );
         }
+        #[cfg(not(feature = "plugins"))]
+        let _ = level;
     }
 
     /// Handle an action (for normal mode and command execution).
@@ -2494,4 +2531,14 @@ impl Editor {
             action
         }
     }
+}
+
+fn trust_message(level: crate::services::workspace_trust::TrustLevel) -> String {
+    use crate::services::workspace_trust::TrustLevel;
+    match level {
+        TrustLevel::Trusted => t!("trust.now_trusted"),
+        TrustLevel::Restricted => t!("trust.now_restricted"),
+        TrustLevel::Blocked => t!("trust.now_blocked"),
+    }
+    .to_string()
 }

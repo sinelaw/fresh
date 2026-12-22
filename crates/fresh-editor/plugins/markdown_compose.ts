@@ -337,12 +337,12 @@ const trustNotice = createTrustNotice({
   dialectOf: (bufferId) => dialectOf(bufferId),
   isComposing: (bufferId) => isComposingInAnySplit(bufferId),
   byteLimit: () => prescanByteLimit(),
-  toolsMayRun: () => toolsMayRun(),
-  waitingCommand: (lang) => {
-    const waiting = toolWaitingForTrust(lang);
+  toolsMayRun: (bufferId) => toolsMayRun(bufferId),
+  waitingCommand: (bufferId, lang) => {
+    const waiting = toolWaitingForTrust(bufferId, lang);
     return waiting ? commandName(waiting.tool.command) : null;
   },
-  missingCommands: (lang) => missingPrograms(lang).filter((p) => !hiddenPrograms().has(p)),
+  missingCommands: (bufferId, lang) => missingPrograms(bufferId, lang).filter((p) => !hiddenPrograms().has(p)),
   probe: (langs) => probeLanguages(langs),
   openInstallHelp: (bufferId) => void showInstallHelp(bufferId, true),
   hidePrograms: (programs) => setProgramsHidden(programs, true),
@@ -1093,21 +1093,29 @@ function toolCommands(tool: Tool): string[] {
   return tool.then ? [tool.command, tool.then.command] : [tool.command];
 }
 
-/** Whether tools may run on this folder's documents. A block's text is the
+/** Whether tools may run on the document in `doc`. A block's text is the
  * document's, and a tool can do whatever that text asks of it (Lean's `#eval`
  * runs programs; TeX reads files): so no tool runs until the user has trusted
- * the folder themselves. A folder Fresh trusted by itself, for having no
- * project files, is a folder of documents: exactly where an untrusted one
- * would come from. */
-function toolsMayRun(): boolean {
-  return editor.workspaceTrustLevel() === "trusted" && editor.workspaceTrustChosen();
+ * the document's project themselves. A folder Fresh trusted by itself, for
+ * having no project files, is a folder of documents: exactly where an
+ * untrusted one would come from. Without a document (measuring text, where
+ * only drawings already made are read): whether they may run on any. */
+function toolsMayRun(doc: number | null): boolean {
+  if (doc === null) return toolsMayRunSomewhere();
+  const path = editor.getBufferPath(doc) || editor.getCwd();
+  return editor.workspaceTrustLevel(path) === "trusted" && editor.workspaceTrustChosen(path);
 }
 
-/** The tools that may draw `lang` here, in order: on its list, defined, with
- * what they require, and none of their commands found missing a moment ago.
- * None until the folder is trusted (`toolsMayRun`). */
-function toolsFor(lang: string): NamedTool[] {
-  if (!toolsMayRun()) return [];
+/** Whether tools may run on some composed document. */
+function toolsMayRunSomewhere(): boolean {
+  return editor.listBuffers().some((b) => isComposingInAnySplit(b.id) && toolsMayRun(b.id));
+}
+
+/** The tools that may draw `lang` in `doc`, in order: on its list, defined,
+ * with what they require, and none of their commands found missing a moment
+ * ago. None until its project is trusted (`toolsMayRun`). */
+function toolsFor(doc: number | null, lang: string): NamedTool[] {
+  if (!toolsMayRun(doc)) return [];
   return configuredTools(lang);
 }
 
@@ -1230,10 +1238,10 @@ function toolKey(kind: string, lang: string, t: NamedTool, input: string, width:
  * `textWidth` wide. Without `pictures` (turned off in the buffer), png
  * tools are passed over. */
 function fenceTool(
-  lang: string, source: string, pictureWidth: number, textWidth: number, marks: (t: NamedTool) => TextRange[],
+  doc: number, lang: string, source: string, pictureWidth: number, textWidth: number, marks: (t: NamedTool) => TextRange[],
   pictures: boolean,
 ): NamedTool | null {
-  for (const t of toolsFor(lang)) {
+  for (const t of toolsFor(doc, lang)) {
     if (t.tool.output === "png") {
       if (!pictures) continue;
       const input = toolInput(t.tool, lang, source, pictureWidth, marks(t));
@@ -1248,8 +1256,8 @@ function fenceTool(
 
 /** Whether a picture tool comes before `t` (or any tool, with none) in
  * `lang`'s tools here: `fenceTool` passed it over, so it failed on the text. */
-function failedPictureToolBefore(lang: string, t: NamedTool | null): boolean {
-  for (const c of toolsFor(lang)) {
+function failedPictureToolBefore(doc: number, lang: string, t: NamedTool | null): boolean {
+  for (const c of toolsFor(doc, lang)) {
     if (t && c.name === t.name) return false;
     if (c.tool.output === "png") return true;
   }
@@ -1258,8 +1266,8 @@ function failedPictureToolBefore(lang: string, t: NamedTool | null): boolean {
 
 /** The text tool that draws `source` as `lang` here: the first that hasn't
  * failed on it. */
-function textTool(lang: string, source: string, width: number): NamedTool | null {
-  for (const t of toolsFor(lang)) {
+function textTool(doc: number | null, lang: string, source: string, width: number): NamedTool | null {
+  for (const t of toolsFor(doc, lang)) {
     if (t.tool.output !== "text") continue;
     if (externalCache.get(toolKey("text", lang, t, toolInput(t.tool, lang, source, width), width)) !== null) return t;
   }
@@ -1267,20 +1275,20 @@ function textTool(lang: string, source: string, width: number): NamedTool | null
 }
 
 /** Whether `lang` is drawn by some tool (installed or not yet known not to be). */
-function hasRenderer(lang: string): boolean {
-  return toolsFor(lang).some((t) => t.tool.output !== "kitty" && t.tool.output !== "check");
+function hasRenderer(doc: number, lang: string): boolean {
+  return toolsFor(doc, lang).some((t) => t.tool.output !== "kitty" && t.tool.output !== "check");
 }
 
 /** The tool that checks blocks of `lang`, when the first of its tools is one. */
-function checkTool(lang: string): NamedTool | null {
-  const first = toolsFor(lang)[0];
+function checkTool(doc: number, lang: string): NamedTool | null {
+  const first = toolsFor(doc, lang)[0];
   return first?.tool.output === "check" ? first : null;
 }
 
 /** The tool that would draw or check `lang` in a trusted folder, when this
  * one isn't: the document's notice names it. */
-function toolWaitingForTrust(lang: string): NamedTool | null {
-  if (toolsMayRun()) return null;
+function toolWaitingForTrust(doc: number, lang: string): NamedTool | null {
+  if (toolsMayRun(doc)) return null;
   return configuredTools(lang).find((t) => t.tool.output !== "kitty") ?? null;
 }
 
@@ -1290,8 +1298,8 @@ function commandName(command: string): string {
 }
 
 /** The name of the program that would draw `lang` as text, for a title. */
-function toolName(lang: string): string {
-  const t = toolsFor(lang).find((c) => c.tool.output === "text") ?? toolsFor(lang)[0];
+function toolName(doc: number, lang: string): string {
+  const t = toolsFor(doc, lang).find((c) => c.tool.output === "text") ?? toolsFor(doc, lang)[0];
   return t ? commandName(t.tool.command) : "";
 }
 
@@ -1299,12 +1307,12 @@ function toolName(lang: string): string {
  * Workspace Trust): it isn't run again until `retryUnavailableCommands` lets
  * it, the language's next tool draws instead, and when none does the
  * document's notice, and the status bar, say what to install. */
-function noteNotRun(lang: string, command: string, reason: string): void {
+function noteNotRun(doc: number, lang: string, command: string, reason: string): void {
   const added = !unavailableCommands.has(command);
   unavailableCommands.add(command);
   editor.debug(`markdown_compose: ${command} not run (${reason})`);
   if (added) redrawNotices();
-  if (toolsFor(lang).length > 0) return;
+  if (toolsFor(doc, lang).length > 0) return;
   // Named as the frame names it: a long path would push what went wrong off
   // the end of the status bar (the debug log has the whole path).
   const name = commandName(command);
@@ -1316,7 +1324,7 @@ function noteNotRun(lang: string, command: string, reason: string): void {
     notFoundForStatus.add(name);
     scheduleNotFoundStatus();
   } else if (programSite(command)) {
-    void probeCommand(command).then((there) => {
+    void probeCommand(command, toolsMayRun(doc)).then((there) => {
       if (there === false) {
         notFoundForStatus.add(name);
         scheduleNotFoundStatus();
@@ -1380,10 +1388,10 @@ const PROBE_TIMEOUT_MS = 5000;
 
 /** Whether `command` is installed, asked of the program itself (started with
  * `--version`); null when it can't be asked (a program with no install help,
- * or a folder not trusted). A program not there joins the unavailable ones;
- * one that is leaves them. */
-function probeCommand(command: string): Promise<boolean | null> {
-  if (!programSite(command) || !toolsMayRun()) return Promise.resolve(null);
+ * or not `may` it run: no document that wants it is trusted). A program not
+ * there joins the unavailable ones; one that is leaves them. */
+function probeCommand(command: string, may: boolean): Promise<boolean | null> {
+  if (!programSite(command) || !may) return Promise.resolve(null);
   if (presentCommands.has(command)) return Promise.resolve(true);
   const running = probes.get(command);
   if (running) return running;
@@ -1412,17 +1420,18 @@ function probeCommand(command: string): Promise<boolean | null> {
   return probe;
 }
 
-/** Ask of the programs `langs`' tools run whether they are installed. */
+/** Ask of the programs `langs`' tools run whether they are installed, for a
+ * document they may run on. */
 async function probeLanguages(langs: string[]): Promise<void> {
   const commands = new Set(langs.flatMap((lang) => listedTools(lang).flatMap((t) => toolCommands(t.tool))));
-  await Promise.all([...commands].map((c) => probeCommand(c)));
+  await Promise.all([...commands].map((c) => probeCommand(c, true)));
 }
 
 /** The programs, by name, that `lang` has none of its tools for because
  * they could not be run: empty when some tool can draw it, or the folder
  * isn't trusted (nothing runs, so nothing is known missing). */
-function missingPrograms(lang: string): string[] {
-  if (!toolsMayRun()) return [];
+function missingPrograms(doc: number, lang: string): string[] {
+  if (!toolsMayRun(doc)) return [];
   const listed = listedTools(lang).filter((t) => t.tool.output !== "kitty");
   if (listed.length === 0 || configuredTools(lang).some((t) => t.tool.output !== "kitty")) return [];
   const names = listed.flatMap((t) => toolCommands(t.tool).filter((c) => unavailableCommands.has(c)).map(commandName));
@@ -1492,7 +1501,7 @@ async function bufferLanguages(bufferId: number): Promise<string[]> {
  * the folder is trusted. */
 async function showInstallHelp(bufferId: number, fromNotice: boolean): Promise<void> {
   const langs = await bufferLanguages(bufferId);
-  if (toolsMayRun()) await probeLanguages(langs);
+  if (toolsMayRun(bufferId)) await probeLanguages(langs);
   const byProgram = new Map<string, string[]>();
   const add = (program: string, lang: string) => {
     const list = byProgram.get(program) ?? [];
@@ -1500,10 +1509,10 @@ async function showInstallHelp(bufferId: number, fromNotice: boolean): Promise<v
     byProgram.set(program, list);
   };
   const hidden = hiddenPrograms();
-  const untrusted = !toolsMayRun();
+  const untrusted = !toolsMayRun(bufferId);
   for (const lang of langs) {
     if (!untrusted) {
-      for (const p of missingPrograms(lang)) if (!fromNotice || !hidden.has(p)) add(p, lang);
+      for (const p of missingPrograms(bufferId, lang)) if (!fromNotice || !hidden.has(p)) add(p, lang);
     } else {
       // Not trusted: nothing has been run, so the programs that would be.
       for (const t of listedTools(lang)) {
@@ -1638,8 +1647,8 @@ function markdownInstallHelp(): void {
 registerHandler("markdownInstallHelp", markdownInstallHelp);
 
 /** Whether `lang` has a tool after `t` that could draw it instead. */
-function hasLaterTool(lang: string, t: NamedTool): boolean {
-  const all = toolsFor(lang);
+function hasLaterTool(doc: number, lang: string, t: NamedTool): boolean {
+  const all = toolsFor(doc, lang);
   const at = all.findIndex((c) => c.name === t.name);
   return at >= 0 && at < all.length - 1;
 }
@@ -1696,10 +1705,11 @@ const unavailableCommands = new Set<string>();
  * A program with install help is asked again instead (`probeCommand`), and
  * kept unavailable until it answers: its notice doesn't come and go. */
 function retryUnavailableCommands(): void {
+  const may = toolsMayRunSomewhere();
   for (const command of [...unavailableCommands]) {
-    if (programSite(command) && toolsMayRun()) {
+    if (programSite(command) && may) {
       presentCommands.delete(command);
-      void probeCommand(command);
+      void probeCommand(command, may);
     } else {
       unavailableCommands.delete(command);
     }
@@ -1760,10 +1770,10 @@ function markdownTogglePictures(): void {
 }
 registerHandler("markdownTogglePictures", markdownTogglePictures);
 
-// The folder was trusted (or no longer is): the tools that waited for it run,
+// A project was trusted (or no longer is): the tools that waited for it run,
 // or the drawings they made give way to the blocks' text.
 editor.on("trust_changed", () => {
-  if (!toolsMayRun()) {
+  if (!toolsMayRunSomewhere()) {
     stopLspServers();
     stopLilypondSessions();
   }
@@ -1802,7 +1812,7 @@ function externalRows(
 ): ToolRow[] | null {
   // Only a text tool prints rows; `$…$` and `$$` math take the first text
   // tool on the `math` list that hasn't failed on the formula.
-  const t = chosen ?? textTool(lang, source, width);
+  const t = chosen ?? textTool(bufferId, lang, source, width);
   if (!t || t.tool.output !== "text") return null;
   const input = toolInput(t.tool, lang, source, width);
   const key = toolKey("text", lang, t, input, width);
@@ -1816,7 +1826,7 @@ function externalRows(
   if (externalCache.size >= EXTERNAL_CACHE_LIMIT) externalCache.clear();
   externalCache.set(key, "pending");
   running++;
-  void runExternal(lang, t, input, width).then(async (rows) => {
+  void runExternal(bufferId, lang, t, input, width).then(async (rows) => {
     running--;
     // `undefined`: not run at all (refused); asked again on a later redraw.
     if (rows === undefined) externalCache.delete(key);
@@ -1824,7 +1834,7 @@ function externalRows(
     const retryDeferred = deferred;
     deferred = false;
     // Nothing drawn: redrawn only when a later tool may draw it instead.
-    if (!rows && !retryDeferred && !(rows === null ? hasLaterTool(lang, t) : toolsFor(lang).length > 0)) return;
+    if (!rows && !retryDeferred && !(rows === null ? hasLaterTool(bufferId, lang, t) : toolsFor(bufferId, lang).length > 0)) return;
     editor.refreshLines(bufferId);
     // Several tools finishing together ask for several refreshes, and one
     // asked for while another is being drawn can be folded into it before
@@ -1883,7 +1893,7 @@ function checkResult(
   if (checkCache.size >= EXTERNAL_CACHE_LIMIT) checkCache.clear();
   checkCache.set(key, "pending");
   running++;
-  void runCheck(lang, t, input, width, place).then(async (result) => {
+  void runCheck(bufferId, lang, t, input, width, place).then(async (result) => {
     running--;
     // `undefined`: not run at all (refused); asked again on a later redraw.
     if (result === undefined) checkCache.delete(key);
@@ -1985,11 +1995,11 @@ function spin(place: string, bufferId: number): void {
  * printed (out, then err) and its verdict, null when it failed to finish, or
  * undefined when it could not be started. */
 async function runCheck(
-  lang: string, t: NamedTool, input: string, width: number, place = "",
+  doc: number, lang: string, t: NamedTool, input: string, width: number, place = "",
 ): Promise<CheckResult | null | undefined> {
   // A check tool's server is a language server (`parseTool`).
   const server = t.tool.server;
-  if (server === "lsp" || server === "lean") return serverCheck(lang, t, server, input, place);
+  if (server === "lsp" || server === "lean") return serverCheck(doc, lang, t, server, input, place);
   const values = { width: String(width), lang, source: input, theme_fg: themeHex("fg"), theme_bg: themeHex("bg") };
   try {
     return await withInputFile(lang, input, async (file) => {
@@ -1999,7 +2009,7 @@ async function runCheck(
     });
   } catch (e) {
     if (e instanceof ToolNotRun) {
-      noteNotRun(lang, e.command, e.message);
+      noteNotRun(doc, lang, e.command, e.message);
       return undefined;
     }
     editor.debug(`markdown_compose: ${t.name} did not finish: ${String(e)}`);
@@ -2189,17 +2199,17 @@ function lspServer(t: NamedTool, kind: ServerKind): LspServer {
  * like `runCheck` (undefined also when a newer text of the block overtook
  * it). */
 async function serverCheck(
-  lang: string, t: NamedTool, kind: ServerKind, input: string, place: string,
+  bufferId: number, lang: string, t: NamedTool, kind: ServerKind, input: string, place: string,
 ): Promise<CheckResult | null | undefined> {
   let server: LspServer;
   try {
     server = lspServer(t, kind);
   } catch (e) {
-    if (e instanceof ToolNotRun) noteNotRun(lang, e.command, e.message);
+    if (e instanceof ToolNotRun) noteNotRun(bufferId, lang, e.command, e.message);
     return undefined;
   }
   if (!(await server.ready)) {
-    noteNotRun(lang, t.tool.command, kind === "lsp"
+    noteNotRun(bufferId, lang, t.tool.command, kind === "lsp"
       ? "did not start as a language server that gives diagnostics on request"
       : "did not start as a language server");
     return undefined;
@@ -2737,7 +2747,7 @@ function localImagePath(bufferId: number, target: string): string | null {
 function picture(bufferId: number, path: string, width: number): Picture | null {
   const ext = editor.pathExtname(path).toLowerCase().replace(/^\./, "");
   const inProcess = READ_IN_PROCESS.has(ext);
-  const tool = externalImageProgramsOn() ? (toolsFor(IMAGE_RENDERER)[0]?.tool ?? null) : null;
+  const tool = externalImageProgramsOn() ? (toolsFor(bufferId, IMAGE_RENDERER)[0]?.tool ?? null) : null;
   if (!inProcess && !tool) return null;
   const args = tool ? fillArgs(tool.args, path, width, IMAGE_MAX_ROWS) : [];
   // The path is the key's third field (`forgetPicturesOf`).
@@ -2780,8 +2790,8 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
         // Not installed: said once, as for the other renderers, and not
         // tried again until a buffer enters preview. Forgotten, so the
         // image list's next tool draws it now.
-        noteNotRun(IMAGE_RENDERER, tool.command, reason);
-        if (toolsFor(IMAGE_RENDERER).length > 0) {
+        noteNotRun(bufferId, IMAGE_RENDERER, tool.command, reason);
+        if (toolsFor(bufferId, IMAGE_RENDERER).length > 0) {
           pictureCache.delete(key);
           editor.refreshLines(bufferId);
         }
@@ -2957,8 +2967,8 @@ function blockPicture(
         // any other failure is remembered, and the next tool draws this text.
         if (e instanceof ToolNotRun) {
           pictureCache.delete(key);
-          noteNotRun(lang, e.command, e.message);
-          if (toolsFor(lang).length > 0) editor.refreshLines(bufferId);
+          noteNotRun(bufferId, lang, e.command, e.message);
+          if (toolsFor(bufferId, lang).length > 0) editor.refreshLines(bufferId);
         } else if (e instanceof LilyPondSessionLost && !lostOnce.has(key)) {
           // The session ended under it, stopped by the drawing before it:
           // asked for once more, from a new one.
@@ -2968,7 +2978,7 @@ function blockPicture(
           editor.refreshLines(bufferId);
         } else {
           pictureCache.set(key, null);
-          if (hasLaterTool(lang, t)) editor.refreshLines(bufferId);
+          if (hasLaterTool(bufferId, lang, t)) editor.refreshLines(bufferId);
         }
         editor.debug(`markdown_compose: ${t.name} drew no picture of a ${lang} block: ${String(e)}`);
       }
@@ -3184,7 +3194,7 @@ function rowOverlays(row: ToolRow, prefix: string): VirtualLineTextOverlay[] {
  * `undefined` when it was not allowed to run (not a result to keep).
  * `input` is the text it is given (`toolInput`). */
 async function runExternal(
-  lang: string, t: NamedTool, input: string, width: number, colors?: InkColors,
+  doc: number, lang: string, t: NamedTool, input: string, width: number, colors?: InkColors,
 ): Promise<ToolRow[] | null | undefined> {
   const tool = t.tool;
   const ink = colors ?? themeColors();
@@ -3206,7 +3216,7 @@ async function runExternal(
       // Not run at all: not installed, not on PATH, or refused (Workspace
       // Trust). Nothing is cached for the block, and the command is left
       // alone until the next time a buffer enters preview.
-      noteNotRun(lang, e.command, e.message);
+      noteNotRun(doc, lang, e.command, e.message);
       return undefined;
     }
     editor.debug(`markdown_compose: ${t.name} drew nothing: ${String(e)}`);
@@ -3298,7 +3308,7 @@ function strayPictureLines(
       const lang = open.block !== undefined
         ? (open.block.kind === "math" ? "typst-math" : "typst")
         : getFenceLanguage(open.content).toLowerCase();
-      if (!toolsFor(lang).some((t) => t.tool.output === "png")) continue;
+      if (!toolsFor(bufferId, lang).some((t) => t.tool.output === "png")) continue;
     }
     // The picture goes under the closing line, wherever the batch starts.
     const picture = lastPictureAt(bufferId, range.start);
@@ -5265,7 +5275,7 @@ function processLineConceals(
     // A tool's drawing can take several rows: the first replaces the line,
     // the rest are virtual lines under it, above the frame's bottom.
     const { blockIndent, blockMeasure, rows } = oneLineMath;
-    const mathLabel = `math · ${toolName("math")}`;
+    const mathLabel = `math · ${toolName(bufferId, "math")}`;
     const frameStart = byteStart;
     const frameEnd = lineContentEndByte(lineContent, byteStart);
     const rowReplacement = buildDiagramRow(rows[0], blockMeasure, blockIndent);
@@ -6894,7 +6904,7 @@ editor.on("lines_changed", (data) => {
           const lang = getFenceLanguage(line.content).toLowerCase();
           if (
             lang && lang !== IMAGE_RENDERER
-            && (hasRenderer(lang) || checkTool(lang) !== null)
+            && (hasRenderer(data.buffer_id, lang) || checkTool(data.buffer_id, lang) !== null)
           ) {
             currentSpecial = {
               kind: "fence",
@@ -6957,7 +6967,7 @@ editor.on("lines_changed", (data) => {
       const openLine = data.lines[b.open];
       const closeLine = data.lines[b.close];
       if (fencedLines.has(openLine.byte_start) || fencedLines.has(closeLine.byte_start)) continue;
-      if (!hasRenderer(b.lang)) continue;
+      if (!hasRenderer(data.buffer_id, b.lang)) continue;
       specialBlocks.push({
         kind: "fence",
         lang: b.lang,
@@ -6991,7 +7001,7 @@ editor.on("lines_changed", (data) => {
           .filter((f) => f !== "").join("\n");
       // A checked block stays code, its report under it.
       if (sb.kind === "fence") {
-        const check = checkTool(sb.lang);
+        const check = checkTool(data.buffer_id, sb.lang);
         if (check) {
           belowBlocks.push({ start, end });
           const { report, busy } = checkReport(
@@ -7019,8 +7029,8 @@ editor.on("lines_changed", (data) => {
         follows(c) ? cursorMarks(data.buffer_id, sb.bodyLines, c.tool.translate === "abc") : [];
       const pictures = picturesIn(data.buffer_id);
       const t = sb.kind === "fence"
-        ? fenceTool(sb.lang, source, pictureWidth, innerWidth, marksFor, pictures)
-        : textTool("math", source, innerWidth);
+        ? fenceTool(data.buffer_id, sb.lang, source, pictureWidth, innerWidth, marksFor, pictures)
+        : textTool(data.buffer_id, "math", source, innerWidth);
       if (t) sb.toolName = commandName(t.tool.command);
       const place = [data.buffer_id, sb.lang, start].join("\u0000");
       // A picture tool before `t` failed on this text (a half-typed line in
@@ -7028,7 +7038,7 @@ editor.on("lines_changed", (data) => {
       // does where the picture tool is the only one, rather than the block
       // turning to code and to the next tool's text until the line is whole.
       const kept = pictures && sb.kind === "fence" && t?.tool.output !== "png" ? lastBlockPictures.get(place) : undefined;
-      if (kept && failedPictureToolBefore(sb.lang, t)) {
+      if (kept && failedPictureToolBefore(data.buffer_id, sb.lang, t)) {
         sb.picture = kept;
         sb.rows = [];
         return true;
@@ -7245,7 +7255,7 @@ editor.on("lines_changed", (data) => {
         ...(sb.kind === "fence" ? { lang: sb.lang } : {}),
         markup,
         drawing: {
-          title: `${label} · ${sb.toolName ?? toolName(sb.lang)}`,
+          title: `${label} · ${sb.toolName ?? toolName(data.buffer_id, sb.lang)}`,
           rows: sb.rows!.map((row) => ({ text: row.text, overlays: rowOverlays(row, "") })),
         },
       });
@@ -7303,7 +7313,7 @@ editor.on("lines_changed", (data) => {
       }
       editor.placeProgramImage(data.buffer_id, sb.closeLine.byte_start, sb.picture.handle, IMAGE_NS, true);
     } else if (sb.kind === "fence") {
-      const rendered = { title: `${sb.lang} · ${sb.toolName ?? toolName(sb.lang)}`, lines: sb.rows! };
+      const rendered = { title: `${sb.lang} · ${sb.toolName ?? toolName(data.buffer_id, sb.lang)}`, lines: sb.rows! };
 
       // Open fence
       const openStart = charToByte(sb.openLine.content, blockIndent, sb.openLine.byte_start);
@@ -7367,7 +7377,7 @@ editor.on("lines_changed", (data) => {
       if (sb.closeFormula) slots.push({ line: sb.closeLine, formula: sb.closeFormula, delimiter: true });
       const rows = sb.rows!;
       const overflow = Math.max(0, rows.length - slots.length);
-      const titled = `${label} · ${sb.toolName ?? toolName("math")}`;
+      const titled = `${label} · ${sb.toolName ?? toolName(data.buffer_id, "math")}`;
 
       // Open fence: the frame's top, concealing the delimiter — or, when the
       // delimiter line is a slot, a virtual line above it.
@@ -7804,9 +7814,8 @@ async function exportCss(bufferId: number): Promise<string | undefined> {
 
 /** The tools that draw `lang` in an export, in order: as `toolsFor`, but a
  * page has pixels whatever the terminal draws, and only a picture or text
- * goes in it. `trusted` false: whether or not the folder is trusted. */
-function exportTools(lang: string, trusted = true): NamedTool[] {
-  if (trusted && !toolsMayRun()) return [];
+ * goes in it. */
+function exportTools(lang: string): NamedTool[] {
   const { tools, languages } = toolTable();
   const out: NamedTool[] = [];
   for (const name of languages.get(lang.toLowerCase()) ?? []) {
@@ -7820,13 +7829,13 @@ function exportTools(lang: string, trusted = true): NamedTool[] {
 
 /** The tools that draw a formula in an export, each with the language it
  * draws it as: the picture tools of `latex`, then the `math` tools. */
-function exportMathTools(trusted = true): Array<{ t: NamedTool; lang: string }> {
+function exportMathTools(): Array<{ t: NamedTool; lang: string }> {
   const seen = new Set<string>();
   const out: Array<{ t: NamedTool; lang: string }> = [];
-  for (const t of exportTools("latex", trusted)) {
+  for (const t of exportTools("latex")) {
     if (t.tool.output === "png" && !seen.has(t.name)) out.push({ t, lang: "latex" }), seen.add(t.name);
   }
-  for (const t of exportTools("math", trusted)) if (!seen.has(t.name)) out.push({ t, lang: "math" }), seen.add(t.name);
+  for (const t of exportTools("math")) if (!seen.has(t.name)) out.push({ t, lang: "math" }), seen.add(t.name);
   return out;
 }
 
@@ -7846,7 +7855,7 @@ function toolDpi(tool: Tool): number | null {
 
 /** A drawing for the page: what the first of the request's tools that
  * draws it makes, or null when none does. */
-async function exportDrawing(req: DrawRequest, ink: InkColors): Promise<Drawing | null> {
+async function exportDrawing(doc: number, req: DrawRequest, ink: InkColors): Promise<Drawing | null> {
   const tools = req.lang === "math" ? exportMathTools() : exportTools(req.lang).map((t) => ({ t, lang: req.lang }));
   for (const { t, lang } of tools) {
     try {
@@ -7866,12 +7875,12 @@ async function exportDrawing(req: DrawRequest, ink: InkColors): Promise<Drawing 
         return { kind: "picture", src: `data:image/png;base64,${data}`, width: info.width * scale, height: info.height * scale };
       }
       const input = toolInput(t.tool, lang, req.source, EXPORT_WIDTH, [], ink);
-      const rows = await runExternal(lang, t, input, EXPORT_WIDTH, ink);
+      const rows = await runExternal(doc, lang, t, input, EXPORT_WIDTH, ink);
       if (rows) {
         return { kind: "text", text: rows.map((r) => r.text.trimEnd()).join("\n"), title: `${req.lang} · ${commandName(t.tool.command)}` };
       }
     } catch (e) {
-      if (e instanceof ToolNotRun) noteNotRun(lang, e.command, e.message);
+      if (e instanceof ToolNotRun) noteNotRun(doc, lang, e.command, e.message);
       editor.debug(`markdown_compose: export: ${t.name} drew no ${req.lang}: ${String(e)}`);
     }
   }
@@ -7907,15 +7916,15 @@ async function eachAtOnce<T>(items: T[], width: number, run: (item: T) => Promis
   await Promise.all(Array.from({ length: Math.min(width, items.length) }, worker));
 }
 
-/** Whether a program draws `lang` (`"math"`: a formula) in an export;
- * `trusted` false: would, were the folder trusted. */
-function exportDrawable(lang: string, trusted: boolean): boolean {
-  return lang === "math" ? exportMathTools(trusted).length > 0 : exportTools(lang, trusted).length > 0;
+/** Whether a program would draw `lang` (`"math"`: a formula) in an export
+ * of a trusted document. */
+function exportDrawable(lang: string): boolean {
+  return lang === "math" ? exportMathTools().length > 0 : exportTools(lang).length > 0;
 }
 
 /** The drawings an export of `blocks` would have a program make. */
 function exportWanted(blocks: ReturnType<typeof parseMarkdown>): DrawRequest[] {
-  return drawRequests(blocks, (lang) => exportDrawable(lang, false)).filter((r) => exportDrawable(r.lang, false));
+  return drawRequests(blocks, exportDrawable).filter((r) => exportDrawable(r.lang));
 }
 
 /** Drawings made for exports and their previews, by request and colors:
@@ -7924,12 +7933,12 @@ function exportWanted(blocks: ReturnType<typeof parseMarkdown>): DrawRequest[] {
 const exportDrawings = new Map<string, Promise<Drawing | null>>();
 const EXPORT_DRAWINGS_LIMIT = 300;
 
-function cachedExportDrawing(req: DrawRequest, ink: InkColors): Promise<Drawing | null> {
+function cachedExportDrawing(doc: number, req: DrawRequest, ink: InkColors): Promise<Drawing | null> {
   const key = `${req.key}\u0001${ink.fg}${ink.bg}${ink.mark}`;
   let drawn = exportDrawings.get(key);
   if (!drawn) {
     if (exportDrawings.size >= EXPORT_DRAWINGS_LIMIT) exportDrawings.clear();
-    drawn = exportDrawing(req, ink);
+    drawn = exportDrawing(doc, req, ink);
     exportDrawings.set(key, drawn);
   }
   return drawn;
@@ -7963,12 +7972,12 @@ async function buildPage(
   const text = listing ? "" : await editor.getBufferText(bufferId);
   const blocks: Block[] = listing ? [listing.block] : parseMarkdown(text);
   const wanted = exportWanted(blocks);
-  const requests = options.draw ? wanted.filter((r) => exportDrawable(r.lang, true)) : [];
+  const requests = options.draw && toolsMayRun(bufferId) ? wanted : [];
   const drawings = new Map<string, Drawing>();
   let done = 0;
   progress?.(0, requests.length);
   await eachAtOnce(requests, EXPORT_PARALLEL, async (r) => {
-    const d = await cachedExportDrawing(r, ink);
+    const d = await cachedExportDrawing(bufferId, r, ink);
     if (d) drawings.set(r.key, d);
     progress?.(++done, requests.length);
   });
@@ -8257,7 +8266,7 @@ async function markdownExport(): Promise<void> {
     name,
     stem,
     dir,
-    trusted: toolsMayRun(),
+    trusted: toolsMayRun(bufferId),
     hasDrawn: markdown && exportWanted(parseMarkdown(text)).length > 0,
     listing: !markdown,
     typesetter: await hasTypesetter(),
@@ -8310,7 +8319,7 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
     }
     const asWritten = page.wanted - page.drawn;
     editor.setStatus(
-      asWritten > 0 && options.draw && !toolsMayRun()
+      asWritten > 0 && options.draw && !toolsMayRun(bufferId)
         ? editor.t("status.exported_untrusted", { path: out })
         : asWritten > 0 && options.draw
         ? editor.t("status.exported_as_written", { path: out, count: String(asWritten) })

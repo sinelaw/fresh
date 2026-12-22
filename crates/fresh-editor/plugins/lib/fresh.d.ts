@@ -7396,8 +7396,11 @@ interface EditorAPI {
 	* `"trusted"`, or `"blocked"` (empty when unavailable). Plugins that run
 	* repo-controlled work
 	* should treat anything other than `"trusted"` as "do not execute".
+	* 
+	* @param path - A file to ask about: the level of its own project, when
+	* it was opened from another than the workspace's
 	*/
-	workspaceTrustLevel(): string;
+	workspaceTrustLevel(path?: string): string;
 	/**
 	* Say that this plugin wants to run `program` in the workspace, which
 	* needs it trusted. If nobody has decided about the folder yet (and the
@@ -7414,8 +7417,10 @@ interface EditorAPI {
 	* folder nobody has decided about yet. A plugin that runs a document's
 	* own code (not the project's tooling) should wait for a chosen
 	* `"trusted"`.
+	* 
+	* @param path - A file to ask about, as for `workspaceTrustLevel`
 	*/
-	workspaceTrustChosen(): boolean;
+	workspaceTrustChosen(path?: string): boolean;
 	/**
 	* Whether an environment is currently active (set via `editor.setEnv`).
 	* Lets the env-manager plugin

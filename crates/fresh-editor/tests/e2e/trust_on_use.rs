@@ -381,10 +381,14 @@ fn checkbox_answers_for_every_folder() {
     harness
         .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
-    for key in ['t', 'a'] {
-        harness
-            .send_key(KeyCode::Char(key), KeyModifiers::NONE)
-            .unwrap();
+    // Letters never tick it, so typing that lands here can't.
+    for key in [KeyCode::Char('a'), KeyCode::Char(' ')] {
+        harness.send_key(key, KeyModifiers::NONE).unwrap();
+    }
+    harness.render().unwrap();
+    harness.assert_screen_not_contains("[x]");
+    for key in [KeyCode::Tab, KeyCode::Char(' '), KeyCode::Char('t')] {
+        harness.send_key(key, KeyModifiers::NONE).unwrap();
     }
     harness.render().unwrap();
     harness.assert_screen_contains("[x]");
@@ -493,4 +497,42 @@ fn a_file_from_another_project_asks_about_its_own() {
         TrustLevel::Trusted,
         "the workspace keeps its own"
     );
+}
+
+/// git goes by the repository of the file it works on, not by the open
+/// folder: one nobody decided about asks, and its answer is its own.
+#[test]
+fn git_in_the_repository_of_an_outside_file_goes_by_that_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    let other = temp.path().canonicalize().unwrap().join("other-repo");
+    std::fs::create_dir_all(other.join(".git")).unwrap();
+    std::fs::write(other.join("notes.txt"), "text\n").unwrap();
+    let mut harness = EditorTestHarness::with_temp_project(WIDTH, HEIGHT).unwrap();
+    harness.trust_folder(&harness.editor().working_dir().to_path_buf());
+    harness.editor_mut().anchor_workspace_trust();
+    harness.open_file(&other.join("notes.txt")).unwrap();
+    let trust = harness.editor().authority().workspace_trust.clone();
+    let git = |dir: &std::path::Path| {
+        use fresh::services::workspace_trust::SpawnDecision;
+        let decision = trust.decide("git", Some(&dir.to_string_lossy()));
+        matches!(decision, SpawnDecision::Allow)
+    };
+    assert!(git(harness.editor().working_dir()));
+    assert!(!git(&other), "nobody trusted the other repository");
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Wants to run: git"))
+        .unwrap();
+    harness.assert_screen_contains("other-repo");
+    for key in [KeyCode::Char('t'), KeyCode::Enter] {
+        harness.send_key(key, KeyModifiers::NONE).unwrap();
+    }
+    harness.render().unwrap();
+    assert!(git(&other), "trusted: git runs there");
+
+    // The other way round: the open folder's restriction doesn't hold back
+    // the project the user trusts, and Blocked holds back everything.
+    trust.set_level(TrustLevel::Restricted);
+    assert!(git(&other));
+    trust.set_level(TrustLevel::Blocked);
+    assert!(!git(&other));
 }

@@ -276,7 +276,7 @@ test.describe("the renderers' notice, a folder not trusted", () => {
     const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
     await expect(doc.locator(".doc-drawing")).toHaveCount(0);
     await notice.getByRole("button", { name: "Workspace Trust…" }).click();
-    await expect(ed.prompt.locator(".list .item.sel")).toContainText("Trust folder & Allow Tooling");
+    await expect(ed.prompt.locator(".list .item.sel")).toContainText("Trust");
     await ed.press("Enter");
     await expect(doc.locator(".doc-drawing")).toContainText("DRAWN x^2");
     await expect(notice).toHaveCount(0);
