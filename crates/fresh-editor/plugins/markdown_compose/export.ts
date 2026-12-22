@@ -17,6 +17,7 @@
 
 import { formulaHtml, formulaPieces, formulaUnicode } from "./math_text.ts";
 import { BASE_CSS, designFor } from "./page_designs.ts";
+import { readableMarkdown, WORD } from "../lib/prose.ts";
 
 /** What a program drew of a block: a picture (`src` a `data:` URL, its size
  * in CSS pixels), or text (a diagram drawn in characters). */
@@ -1414,8 +1415,11 @@ function letterCounts(s: string): { hebrew: number; joined: number; ltr: number 
 export function textDirection(s: string): TextDirection | null {
   let rtlWords = 0;
   let ltrWords = 0;
+  // A word (`WORD`) reads the way its first letter does; a number has none.
   for (const word of s.match(WORD) ?? []) {
-    if (RTL_LETTER.test(word)) rtlWords++;
+    const letter = /\p{L}/u.exec(word)?.[0];
+    if (letter === undefined) continue;
+    if (RTL_LETTER.test(letter)) rtlWords++;
     else ltrWords++;
   }
   if (rtlWords !== ltrWords) return rtlWords > ltrWords ? "rtl" : "ltr";
@@ -1423,11 +1427,6 @@ export function textDirection(s: string): TextDirection | null {
   const rtl = n.hebrew + n.joined;
   return rtl === n.ltr ? null : rtl > n.ltr ? "rtl" : "ltr";
 }
-/** A word: from a letter, a run of letters (and the marks on them), digits
- * and underscores, with an apostrophe, a dot or a geresh between two of
- * them ("isn't", "U.S.A", "צה״ל" are one word each); read the way its
- * first letter is. */
-const WORD = /\p{L}[\p{L}\p{M}\p{N}_]*(?:['’.\u05F3\u05F4"][\p{L}\p{M}\p{N}_]+)*/gu;
 const RTL_LETTER = new RegExp(`^(?:${HEBREW.source}|${JOINED.source})`, "u");
 
 /** `text` without its fenced code blocks: from a fence to the fence that
@@ -1460,11 +1459,12 @@ export function readingOrder(text: string, meta: FrontMatter, locale: string, fi
   dir: TextDirection; joined: boolean; lang: string | undefined;
 } {
   const primary = (tag: string | undefined) => (tag ?? "").toLowerCase().split(/[-_]/)[0];
-  const prose = withoutFences(text.replace(/\r\n?/g, "\n").replace(/^---\n[\s\S]*?\n(?:---|\.\.\.)(?:\n|$)/, ""))
+  // What a reader reads, without its code and formulas: they read left to
+  // right in any language.
+  const prose = withoutFences(readableMarkdown(text))
     .replace(/`[^`\n]*`/g, "")
     .replace(/\$\$[\s\S]*?\$\$|\$[^$\n]+\$/g, "")
-    .replace(/\]\([^)\s]*[^)]*\)/g, "]")
-    .replace(/<[^>\n]*>|https?:\/\/\S+/g, "");
+    .replace(/https?:\/\/\S+/g, "");
   const n = letterCounts(prose);
   const asked = (meta.dir ?? "").toLowerCase();
   const said = primary(meta.lang);
