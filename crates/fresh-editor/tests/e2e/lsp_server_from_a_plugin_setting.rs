@@ -23,6 +23,7 @@ fn diagnostics_shown(h: &EditorTestHarness) -> bool {
 }
 
 #[test]
+#[cfg_attr(target_os = "windows", ignore = "FakeLspServer uses Bash")]
 fn a_server_a_plugin_adds_starts_and_one_it_removes_stops() {
     let temp = tempfile::TempDir::new().unwrap();
     let _server = FakeLspServer::spawn_many_diagnostics(temp.path(), 2).unwrap();
