@@ -20,7 +20,7 @@ eq(countWords("שלום רב לצוות של Northwind Readers"), 6, "Hebrew and
 eq(countWords("我爱北京"), 4, "Chinese: each character a word");
 eq(countWords("東京でFreshを使う"), 7, "Japanese with a Latin name in it");
 eq(countWords("Ünïcödé façade naïve"), 3, "accented letters");
-eq(countWords("ההסכם עם צה״ל ועם צה\"ל"), 6, "a geresh joins a Hebrew word, typed either way");
+eq(countWords("ההסכם עם צה״ל ועם צה\"ל"), 5, "a geresh joins a Hebrew word, typed either way");
 eq(countWords("Run it:\n\n```sh\necho hi\n```\n", "markdown"), 4, "a code fence's language is no word; its code is read");
 
 if (failed > 0) { console.log(`${failed} failed`); throw new Error(`${failed} failed`); }
