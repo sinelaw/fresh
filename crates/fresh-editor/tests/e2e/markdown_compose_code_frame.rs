@@ -59,8 +59,10 @@ fn compose_harness(md: &str) -> (EditorTestHarness, tempfile::TempDir) {
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     harness.wait_for_prompt().unwrap();
-    harness.type_text("Toggle Compose").unwrap();
-    harness.wait_for_screen_contains("Toggle Compose").unwrap();
+    harness.type_text("Markdown: Rendered View").unwrap();
+    harness
+        .wait_for_screen_contains("Markdown: Rendered View")
+        .unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -793,8 +795,10 @@ fn blank_rows_inserted_into_a_block_keep_their_rails() {
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     harness.wait_for_prompt().unwrap();
-    harness.type_text("Toggle Compose").unwrap();
-    harness.wait_for_screen_contains("Toggle Compose").unwrap();
+    harness.type_text("Markdown: Rendered View").unwrap();
+    harness
+        .wait_for_screen_contains("Markdown: Rendered View")
+        .unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();

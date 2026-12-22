@@ -422,6 +422,25 @@ test("a digit typed at a number opens an edit on it; Esc abandons it; a letter i
   assert.deepEqual(r.heard, []);
 });
 
+test("a number's edit is committed before the form acts on a key: one it does not take, or a shortcut", () => {
+  const r = rig();
+  const { mem } = pane(r, sizeForm);
+  press(mem, "1");
+  assert.ok(mem.fire("wfield", "input", { ...blankEvent(), value: "12", caret: 2 }));
+  press(mem, "C-s");
+  assert.deepEqual(r.heard, [["size", "change", { value: 12 }]]);
+  assert.equal(prop(live(mem, "wfield")[0], "readOnly"), "true");
+  // The form's Alt+Enter, run ahead of the control: the size the cell
+  // shows is the form's by then.
+  const seen = [];
+  const s = rig(new Map([["m", [{ key: "M-Enter", run: () => { seen.push(s.heard.length); }, shortcut: true, on: [] }]]]));
+  const { mem: m2 } = pane(s, sizeForm);
+  press(m2, "8");
+  press(m2, "M-Enter");
+  assert.deepEqual(s.heard, [["size", "change", { value: 8 }]]);
+  assert.deepEqual(seen, [1]);
+});
+
 // A dual list: what is left to choose beside what is chosen, the buttons
 // between them, a press on a row its cursor, a double press moving it.
 const fields = {
@@ -455,12 +474,12 @@ test("a dual list's buttons and a double press move items across and reorder the
   ]);
 });
 
-test("a picture is drawn by its handle; with none, the rows it holds are blank", () => {
+test("a picture is drawn by its handle; with none it is blank, holding no terminal rows", () => {
   const { mem } = pane(rig(), { kind: "col", children: [{ kind: "image", key: "i", handle: 7, rows: 4, focusable: true }, { kind: "image", handle: 0, rows: 3 }] });
   const [shown, blank] = live(mem, "wimage");
   assert.deepEqual(shown.children.map((h) => mem.nodes()[h]).filter((n) => n.type === "img").map((n) => n.attrs.find((a) => a.key === "src")?.value), ["blob:seven"]);
   assert.equal(blank.cls, "wimage blank");
-  assert.equal(blank.styles.find((x) => x.key === "height")?.value, "calc(3 * var(--w-lh))");
+  assert.equal(blank.styles.find((x) => x.key === "height"), undefined);
 });
 
 test("at a bound the stepper that would move nothing is off; one past it still steps back in", () => {

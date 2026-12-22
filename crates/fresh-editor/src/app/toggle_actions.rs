@@ -6,7 +6,6 @@
 //! - Reset buffer settings
 //! - Config dump, save, and reload
 
-use crate::types::LspServerConfig;
 use fresh_editor_core::model::host_path::AsHostPath;
 use fresh_i18n::t;
 
@@ -924,6 +923,9 @@ impl Editor {
             .write()
             .unwrap()
             .reload_from_config(&self.config);
+        // ...and the keys plugins show for actions with it.
+        #[cfg(feature = "plugins")]
+        self.refresh_keybinding_labels_snapshot();
 
         // Update clipboard configuration
         self.clipboard.apply_config(&self.config.clipboard);
@@ -934,23 +936,7 @@ impl Editor {
         self.active_window_mut().status_bar_visible = self.config.editor.show_status_bar;
         self.active_window_mut().prompt_line_visible = self.config.editor.show_prompt_line;
 
-        // Update LSP configs
-        let __active_id = self.active_window.clone();
-        if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
-            lsp.set_globally_enabled(self.config.lsp_enabled);
-            for (language, lsp_configs) in &self.config.lsp {
-                lsp.set_language_configs(language.clone(), lsp_configs.as_slice().to_vec());
-            }
-            // Configure universal (global) LSP servers
-            let universal_servers: Vec<LspServerConfig> = self
-                .config
-                .universal_lsp
-                .values()
-                .flat_map(|lc| lc.as_slice().to_vec())
-                .filter(|c| c.enabled)
-                .collect();
-            lsp.set_universal_configs(universal_servers);
-        }
+        self.apply_lsp_config();
 
         // Open buffers re-resolve their language settings (tab size,
         // auto_indent, edit_rules, …) as after a Settings save, keeping

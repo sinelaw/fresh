@@ -74,6 +74,7 @@
             "{remote}",
             "{terminal_restart}",
             "{cursor}",
+            "{word_count:words}",
             "{diagnostics}",
             "{cursor_count}",
             "{search_nav}",
@@ -599,6 +600,7 @@
               "{remote}",
               "{terminal_restart}",
               "{cursor}",
+              "{word_count:words}",
               "{diagnostics}",
               "{cursor_count}",
               "{search_nav}",
@@ -1108,7 +1110,7 @@
       "type": "object",
       "properties": {
         "left": {
-          "description": "Elements on the left side of the status bar.\nDefault: [\"{trust}\", \"{remote}\", \"{terminal_restart}\", \"{cursor}\", \"{diagnostics}\", \"{cursor_count}\", \"{search_nav}\", \"{messages}\"]",
+          "description": "Elements on the left side of the status bar.\nDefault: [\"{trust}\", \"{remote}\", \"{terminal_restart}\", \"{cursor}\", \"{word_count:words}\", \"{diagnostics}\", \"{cursor_count}\", \"{search_nav}\", \"{messages}\"]",
           "type": "array",
           "items": {
             "$ref": "#/$defs/StatusBarElement"
@@ -1118,6 +1120,7 @@
             "{remote}",
             "{terminal_restart}",
             "{cursor}",
+            "{word_count:words}",
             "{diagnostics}",
             "{cursor_count}",
             "{search_nav}",

@@ -88,11 +88,13 @@ fn screen_has(h: &EditorTestHarness, text: &str) -> bool {
     h.screen_to_string().contains(text)
 }
 
-/// With no tool, math and diagrams are shown as written: the inline formula
-/// with its dollars, display math as its line, a Mermaid fence as code.
+/// With no tool, a diagram is shown as code, and math is written as text:
+/// the inline formula in the line, display math in a frame titled only
+/// "math" (no program drew it), a fraction on one line. A formula that
+/// can't be written so (an environment) is shown as written.
 #[test]
-fn without_a_tool_math_and_diagrams_show_their_source() {
-    let md = "# Title\n\nSee $\\alpha^2$ here.\n\n$$E = mc^2$$\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nTail.\n";
+fn without_a_tool_math_is_text_and_diagrams_show_their_source() {
+    let md = "# Title\n\nSee $\\alpha^2$ here.\n\n$$E = \\frac{m}{2} c^2$$\n\n$$\\begin{aligned} a \\end{aligned}$$\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nTail.\n";
     let (mut h, _tmp) = harness_with_renderers(
         md,
         serde_json::json!({
@@ -100,13 +102,16 @@ fn without_a_tool_math_and_diagrams_show_their_source() {
             "mermaid": { "command": "fresh-test-no-such-renderer", "args": ["{file}"] },
         }),
     );
-    run(&mut h, "Markdown: Toggle Compose");
+    run(&mut h, "Markdown: Rendered View");
     h.wait_until(|h| {
-        screen_has(h, "See $\\alpha^2$ here.")
-            && screen_has(h, "$$E = mc^2$$")
+        screen_has(h, "See α² here.")
+            && screen_has(h, "E = m/2\u{2009}c²")
+            && screen_has(h, "── math ─")
+            && screen_has(h, "$$\\begin{aligned} a \\end{aligned}$$")
             && screen_has(h, "graph TD")
             && screen_has(h, "A --> B")
             && !screen_has(h, "math ·")
+            && !screen_has(h, "$$E")
     })
     .unwrap();
 }
@@ -123,7 +128,7 @@ fn without_a_tool_scripts_are_written_with_unicode() {
             "math": { "command": "fresh-test-no-such-renderer", "args": ["{source}"] },
         }),
     );
-    run(&mut h, "Markdown: Toggle Compose");
+    run(&mut h, "Markdown: Rendered View");
     h.wait_until(|h| {
         screen_has(h, "V⁴₃")
             && screen_has(h, "Term xⁿ⁺¹, aᵢ, not $x^q$.")
@@ -161,11 +166,13 @@ fn a_missing_program_is_named_in_a_popup_with_install_help() {
             "mermaid": { "command": "fresh-test-no-such-renderer", "args": ["{file}"] },
         }),
     );
-    run(&mut h, "Markdown: Toggle Compose");
+    run(&mut h, "Markdown: Rendered View");
     h.wait_until(|h| {
-        screen_has(h, "Not installed, so these blocks are")
+        screen_has(h, "Not installed, so these blocks aren't")
             && screen_has(h, "Install help…")
-            && screen_has(h, "fresh-test-no-such-renderer")
+            // The title names the program, cut to the popup's width; the
+            // install help names it whole (below).
+            && screen_has(h, "┌fresh-test-no-such-")
             && screen_has(h, "A --> B")
     })
     .unwrap();
@@ -196,7 +203,7 @@ fn the_notice_leaves_the_keyboard_to_the_document() {
             "mermaid": { "command": "fresh-test-no-such-renderer", "args": ["{file}"] },
         }),
     );
-    run(&mut h, "Markdown: Toggle Compose");
+    run(&mut h, "Markdown: Rendered View");
     h.wait_until(|h| screen_has(h, "Install help…")).unwrap();
     h.type_text("Typed ").unwrap();
     h.wait_until(|h| screen_has(h, "Typed Title") && screen_has(h, "Install help…"))
@@ -231,7 +238,7 @@ fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
             },
         }),
     );
-    run(&mut h, "Markdown: Toggle Compose");
+    run(&mut h, "Markdown: Rendered View");
     h.wait_until(|h| screen_has(h, "termaid, typst") && screen_has(h, "Install help…"))
         .unwrap();
     // Neither block is on screen: what is missing was found by asking.
@@ -321,7 +328,7 @@ fn the_install_notice_can_be_put_away() {
             "dot": { "command": "fresh-test-no-such-dot", "args": ["{file}"] },
         }),
     );
-    run(&mut h, "Markdown: Toggle Compose");
+    run(&mut h, "Markdown: Rendered View");
     h.wait_until(|h| screen_has(h, "Install help…") && screen_has(h, "Don't show again"))
         .unwrap();
     click_text(&mut h, "Don't show again");
@@ -383,18 +390,18 @@ printf 'DIAGRAM<%s>\nDIAGRAM %s lines\n' "$(head -n 1 "$1")" "$(wc -l < "$1" | t
     fn compose_with_stubs(md: &str) -> (EditorTestHarness, tempfile::TempDir, tempfile::TempDir) {
         let tools = tempfile::TempDir::new().unwrap();
         let (mut h, tmp) = harness_with_renderers(md, stubs(tools.path()));
-        run(&mut h, "Markdown: Toggle Compose");
+        run(&mut h, "Markdown: Rendered View");
         (h, tmp, tools)
     }
 
     /// Inline math in every delimiter — `$…$`, `\(…\)`, GitLab's $`…`$ —
     /// is replaced by the tool's drawing when that is one row. A formula the
-    /// tool draws on several rows stays as written.
+    /// tool draws on several rows is written as text on one (`a/b`).
     #[test]
     fn inline_math_is_drawn_by_the_tool_when_it_is_one_row() {
         let md = "# Title\n\nA $x^2$, b \\(\\pi r\\), c $`\\beta_1`$, d $\\frac{a}{b}$.\n\nTail.\n";
         let (mut h, _tmp, _tools) = compose_with_stubs(md);
-        h.wait_until(|h| screen_has(h, "A M<x^2>, b M<\\pi r>, c M<\\beta_1>, d $\\frac{a}{b}$."))
+        h.wait_until(|h| screen_has(h, "A M<x^2>, b M<\\pi r>, c M<\\beta_1>, d a/b."))
             .unwrap();
     }
 
@@ -554,7 +561,7 @@ printf 'DIAGRAM<%s>\nDIAGRAM %s lines\n' "$(head -n 1 "$1")" "$(wc -l < "$1" | t
         let md = "# Doc\n\nSee $x^2$ here.\n\n$$\\frac{a}{b}$$\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nTail.\n";
         let tools = tempfile::TempDir::new().unwrap();
         let (mut h, _tmp) = harness_with_renderers(md, stubs(tools.path()));
-        run(&mut h, "Markdown: Source/Compose Dual Mode");
+        run(&mut h, "Markdown: Source and Rendered Side by Side");
 
         let mid = WIDTH as usize / 2;
         h.wait_until(|h| {
@@ -594,7 +601,7 @@ printf 'DIAGRAM<%s>\nDIAGRAM %s lines\n' "$(head -n 1 "$1")" "$(wc -l < "$1" | t
             md,
             serde_json::json!({ "dot": { "command": dot, "args": ["{lang}", "{file}"] } }),
         );
-        run(&mut h, "Markdown: Toggle Compose");
+        run(&mut h, "Markdown: Rendered View");
         h.wait_until(|h| {
             screen_has(h, "dot · stub-dot")
                 && screen_has(h, "GRAPH<digraph { a -> b }> from dot")
@@ -638,7 +645,7 @@ printf 'DIAGRAM<%s>\nDIAGRAM %s lines\n' "$(head -n 1 "$1")" "$(wc -l < "$1" | t
                 },
             }),
         );
-        run(&mut h, "Markdown: Toggle Compose");
+        run(&mut h, "Markdown: Rendered View");
         h.wait_until(|h| {
             screen_has(h, "dot · stub-prep")
                 && screen_has(h, "DREW<[ a -> b ] >")
@@ -671,7 +678,7 @@ printf 'RESULT 42\n'"#,
         let tools = tempfile::TempDir::new().unwrap();
         let md = "# Title\n\n```proof\ntheorem t :\n  by sorry\n```\n\nTail.\n";
         let (mut h, _tmp) = harness_with_settings(md, check_settings(tools.path()));
-        run(&mut h, "Markdown: Toggle Compose");
+        run(&mut h, "Markdown: Rendered View");
         h.wait_until(|h| {
             screen_has(h, "theorem t :")
                 && screen_has(h, "line 5: error: unfinished")
@@ -686,7 +693,7 @@ printf 'RESULT 42\n'"#,
         let tools = tempfile::TempDir::new().unwrap();
         let md = "# Title\n\n```proof\ntheorem t :\n  by done\n```\n\nTail.\n";
         let (mut h, _tmp) = harness_with_settings(md, check_settings(tools.path()));
-        run(&mut h, "Markdown: Toggle Compose");
+        run(&mut h, "Markdown: Rendered View");
         h.wait_until(|h| {
             screen_has(h, "by done")
                 && screen_has(h, "RESULT 42")
@@ -702,7 +709,7 @@ printf 'RESULT 42\n'"#,
         let tools = tempfile::TempDir::new().unwrap();
         let md = "# Title\n\n```proof\ntheorem t :\n  by sorry\n```\n\nTail.\n";
         let (mut h, _tmp) = harness_with_settings(md, check_settings(tools.path()));
-        run(&mut h, "Markdown: Toggle Compose");
+        run(&mut h, "Markdown: Rendered View");
         h.wait_until(|h| screen_has(h, "✗ stub-check found problems"))
             .unwrap();
 
@@ -726,8 +733,8 @@ printf 'RESULT 42\n'"#,
         .unwrap();
     }
 
-    /// No tool runs until the user trusts the folder themselves: a block's
-    /// text is the document's to write. In a folder nobody has decided about
+    /// No tool runs until the user trusts the folder: a block's text is the
+    /// document's to write. In a folder nobody has decided about
     /// the block is code, and one popup, in
     /// the bottom right corner, names the tool with a button that opens
     /// Workspace Trust — and choosing to trust it draws the block.
@@ -740,8 +747,9 @@ printf 'RESULT 42\n'"#,
             .authority()
             .workspace_trust
             .set_level_transient(fresh::services::workspace_trust::TrustLevel::Restricted);
-        run(&mut h, "Markdown: Toggle Compose");
-        let notice = "Not run until you trust this folder.";
+        run(&mut h, "Markdown: Rendered View");
+        // Its first line: the popup wraps the rest.
+        let notice = "Not run until you trust this folder";
         h.wait_until(|h| {
             screen_has(h, "A --> B")
                 && screen_has(h, notice)
@@ -792,7 +800,7 @@ printf 'RESULT 42\n'"#,
                 "renderer_languages": { "mermaid": { "tools": [] } },
             }),
         );
-        run(&mut h, "Markdown: Toggle Compose");
+        run(&mut h, "Markdown: Rendered View");
         h.wait_until(|h| screen_has(h, "M<x^2>") && screen_has(h, "A --> B"))
             .unwrap();
     }
@@ -805,7 +813,7 @@ printf 'RESULT 42\n'"#,
         table["mermaid"] = serde_json::json!({ "command": "", "args": [] });
         let md = "# Title\n\n```mermaid\ngraph TD\n    A --> B\n```\n\nSee $x^2$.\n";
         let (mut h, _tmp) = harness_with_renderers(md, table);
-        run(&mut h, "Markdown: Toggle Compose");
+        run(&mut h, "Markdown: Rendered View");
         h.wait_until(|h| {
             screen_has(h, "M<x^2>") && screen_has(h, "A --> B") && !screen_has(h, "DIAGRAM")
         })
@@ -899,7 +907,7 @@ printf 'RESULT 42\n'"#,
             md,
             serde_json::json!({ "mermaid": { "command": tall, "args": ["{file}"] } }),
         );
-        run(&mut h, "Markdown: Source/Compose Dual Mode");
+        run(&mut h, "Markdown: Source and Rendered Side by Side");
         h.wait_until(|h| screen_has(h, "ROW 6")).unwrap();
         // Into the block, in the source pane (the one in focus).
         for _ in 0..3 {
@@ -924,13 +932,13 @@ printf 'RESULT 42\n'"#,
             md,
             serde_json::json!({ "mermaid": { "command": later.to_string_lossy(), "args": ["{file}"] } }),
         );
-        run(&mut h, "Markdown: Toggle Compose");
+        run(&mut h, "Markdown: Rendered View");
         h.wait_until(|h| screen_has(h, "A --> B") && screen_has(h, "Not installed"))
             .unwrap();
         // "Install" it.
         stub(tools.path(), "installed-later", r#"printf 'NOW DRAWN\n'"#);
-        run(&mut h, "Markdown: Toggle Compose");
-        run(&mut h, "Markdown: Toggle Compose");
+        run(&mut h, "Markdown: Rendered View");
+        run(&mut h, "Markdown: Rendered View");
         h.wait_until(|h| screen_has(h, "NOW DRAWN") && !screen_has(h, "Install help…"))
             .unwrap();
     }
@@ -956,7 +964,7 @@ printf '\033[44mBLUE\033[49m\n'"#,
             md,
             serde_json::json!({ "dot": { "command": colour, "args": ["{file}"] } }),
         );
-        run(&mut h, "Markdown: Toggle Compose");
+        run(&mut h, "Markdown: Rendered View");
         h.wait_until(|h| {
             screen_has(h, "RED plain") && screen_has(h, "GREEN after") && screen_has(h, "BLUE")
         })
@@ -1034,7 +1042,7 @@ printf '\033[44mBLUE\033[49m\n'"#,
             serde_json::json!({ "mermaid": { "command": tall, "args": ["{file}"] } }),
         );
         h.editor_mut().config_mut().editor.mouse_wheel_scroll_lines = 1;
-        run(&mut h, "Markdown: Source/Compose Dual Mode");
+        run(&mut h, "Markdown: Source and Rendered Side by Side");
         h.wait_until(|h| screen_has(h, "ROW 8")).unwrap();
 
         // The preview is the right half; its first text row is screen row 2.
@@ -1103,7 +1111,7 @@ for i in $(seq 1 14); do printf 'ROW %s\n' $i; done"#,
         // out over the following frames by the clock, so where the panes
         // stood when the screen was read would depend on the machine's speed.
         h.editor_mut().config_mut().editor.mouse_wheel_scroll_lines = 1;
-        run(&mut h, "Markdown: Source/Compose Dual Mode");
+        run(&mut h, "Markdown: Source and Rendered Side by Side");
         h.wait_until(|h| screen_has(h, "Pre 0")).unwrap();
 
         // Wheel the source until the block's fence is in its upper part.
@@ -1164,7 +1172,7 @@ for i in $(seq 1 14); do printf 'ROW %s\n' $i; done"#,
             serde_json::json!({ "mermaid": { "command": tall, "args": ["{file}"] } }),
         );
         h.editor_mut().config_mut().editor.mouse_wheel_scroll_lines = 1;
-        run(&mut h, "Markdown: Toggle Compose");
+        run(&mut h, "Markdown: Rendered View");
         h.wait_until(|h| screen_has(h, "ROW 8")).unwrap();
         let top = |h: &EditorTestHarness| -> String {
             let screen = h.screen_to_string();
@@ -1211,7 +1219,7 @@ for i in $(seq 1 14); do printf 'ROW %s\n' $i; done"#,
             serde_json::json!({ "mermaid": { "command": tall, "args": ["{file}"] } }),
         );
         h.editor_mut().config_mut().editor.mouse_wheel_scroll_lines = 1;
-        run(&mut h, "Markdown: Source/Compose Dual Mode");
+        run(&mut h, "Markdown: Source and Rendered Side by Side");
         h.wait_until(|h| screen_has(h, "ROW 8")).unwrap();
         // The source's top line, read off its gutter.
         let half = (WIDTH / 2) as usize;
@@ -1274,7 +1282,7 @@ for i in $(seq 1 14); do printf 'ROW %s\n' $i; done"#,
             serde_json::json!({ "mermaid": { "command": tall, "args": ["{file}"] } }),
         );
         h.editor_mut().config_mut().editor.mouse_wheel_scroll_lines = 1;
-        run(&mut h, "Markdown: Source/Compose Dual Mode");
+        run(&mut h, "Markdown: Source and Rendered Side by Side");
         h.wait_until(|h| screen_has(h, "ROW 8")).unwrap();
         for _ in 0..5 {
             h.mouse_scroll_down(WIDTH - 20, 15).unwrap();

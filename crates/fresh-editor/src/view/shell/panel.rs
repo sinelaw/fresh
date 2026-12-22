@@ -210,9 +210,12 @@ pub enum Captured {
 }
 
 /// Separate from the tree plumbing so it can be tested without a `Ui`.
-fn captured(km: &Keymap, key: fresh_ui::KeyPress) -> Captured {
+fn captured(km: &Keymap, slot: super::widgets::Slot, key: fresh_ui::KeyPress) -> Captured {
     match km.action(key) {
-        Bound::Run(action) => Captured::Claim(UiMsg::Action(action)),
+        Bound::Run(action) => Captured::Claim(UiMsg::Ui(super::msg::UiFact::PanelShortcut {
+            slot,
+            action,
+        })),
         Bound::Pending => match super::input::crossterm_key_event(key) {
             Some(ev) => Captured::Claim(UiMsg::Ui(super::msg::UiFact::ChordPending {
                 code: ev.code,
@@ -569,14 +572,16 @@ pub fn interior(
     body: Node<UiMsg>,
 ) -> Node<UiMsg> {
     let capture: Option<Capture> = keymap.map(|km| {
-        Rc::new(move |e: &fresh_ui::Event| match captured(&km, e.key?) {
-            Captured::Claim(msg) => {
-                e.stop();
-                Some(msg)
-            }
-            Captured::Report(msg) => Some(msg),
-            Captured::Decline => None,
-        }) as Capture
+        Rc::new(
+            move |e: &fresh_ui::Event| match captured(&km, slot, e.key?) {
+                Captured::Claim(msg) => {
+                    e.stop();
+                    Some(msg)
+                }
+                Captured::Report(msg) => Some(msg),
+                Captured::Decline => None,
+            },
+        ) as Capture
     });
     interior_capturing(slot, capture, rests_empty, body)
 }
@@ -1513,10 +1518,14 @@ mod tests {
         let got = ui.dispatch(enter);
         assert!(got.claimed, "the keymap claims a declared shortcut");
         assert!(
-            got.msgs
-                .iter()
-                .any(|m| matches!(m, UiMsg::Action(Action::Save))),
-            "and the key arrives as the bound action: {:?}",
+            got.msgs.iter().any(|m| matches!(
+                m,
+                UiMsg::Ui(UiFact::PanelShortcut {
+                    action: Action::Save,
+                    ..
+                })
+            )),
+            "and the key arrives as the bound action, for the panel to settle first: {:?}",
             got.msgs
         );
 
@@ -1635,6 +1644,7 @@ mod tests {
             matches!(
                 captured(
                     &km,
+                    crate::view::shell::widgets::Slot::Floating,
                     fresh_ui::KeyPress::with(fresh_ui::KeyCode::Char('x'), Mods::NONE)
                 ),
                 Captured::Report(UiMsg::Ui(UiFact::ChordAbandoned))
@@ -1648,6 +1658,7 @@ mod tests {
         assert!(matches!(
             captured(
                 &idle,
+                crate::view::shell::widgets::Slot::Floating,
                 fresh_ui::KeyPress::with(fresh_ui::KeyCode::Char('x'), Mods::NONE)
             ),
             Captured::Decline

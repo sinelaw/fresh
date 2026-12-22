@@ -104,6 +104,9 @@ pub struct EditorServer {
     size_owner: Option<u64>,
     /// Index of the client that most recently provided input (for per-client detach)
     last_input_client: Option<usize>,
+    /// How many terminals the editor was last told show it
+    /// ([`Self::note_terminal_count`]).
+    terminals_noted: usize,
     /// Next wait ID for --wait tracking
     next_wait_id: u64,
     /// Maps wait_id → client_id for clients waiting on file events
@@ -270,6 +273,7 @@ impl EditorServer {
             term_size: TermSize::new(80, 24), // Default until first client connects
             size_owner: None,
             last_input_client: None,
+            terminals_noted: 0,
             next_wait_id: 1,
             waiting_clients: std::collections::HashMap::new(),
             pending_commands: std::collections::HashMap::new(),
@@ -506,6 +510,10 @@ impl EditorServer {
                     tracing::warn!("Suspend requested but no input source; ignoring");
                 }
                 continue;
+            }
+
+            if self.note_terminal_count() {
+                needs_render = true;
             }
 
             // Handle resize
@@ -881,6 +889,24 @@ impl EditorServer {
     }
 
     /// Handle a new client connection
+    /// Tell the editor when the number of terminals showing it changes: a
+    /// `fresh` run in another terminal joins this editor, and what is typed
+    /// in either goes to both, so each should be able to see that.
+    fn note_terminal_count(&mut self) -> bool {
+        let count = self.clients.len();
+        if count == self.terminals_noted {
+            return false;
+        }
+        let before = std::mem::replace(&mut self.terminals_noted, count);
+        match self.editor.as_mut() {
+            Some(editor) => {
+                editor.note_terminals(before, count);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn handle_new_connection(
         &self,
         conn: ServerConnection,

@@ -118,6 +118,7 @@
  *   language: String,
  *   tab_size: Number,
  *   use_tabs: Boolean,
+ *   paragraph_direction: "auto" | "ltr" | "rtl",
  *   is_preview: Boolean,
  *   splits: Number[],
  * } */
@@ -1532,7 +1533,7 @@
  *   replaceInFile: (filePath: String, matches: Number[][], replacement: String, bufferId?: Number, regex?: {pattern: String, caseSensitive?: Boolean, wholeWords?: Boolean}) => Promise<ReplaceResult>,
  *   replaceRange: (bufferId: Number, start: Number, end: Number, text: String, expectedVersion?: Number) => Promise<Boolean>,
  *   requestWorkspaceTrust: (program: String) => Boolean,
- *   restartLspForLanguage: (language: String) => Boolean,
+ *   restartLspForLanguage: (language: String, server?: String) => Boolean,
  *   runCommand: (name: String) => Promise<Boolean>,
  *   saveBufferToPath: (bufferId: Number, path: String) => Boolean,
  *   saveSetting: <A>(path: String, value: A) => Boolean,

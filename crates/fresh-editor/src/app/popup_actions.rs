@@ -106,6 +106,28 @@ impl Editor {
                 PopupConfirmResult::EarlyReturn
             }
 
+            Some(PopupResolver::EditorAction { .. }) => {
+                let name = self
+                    .global_popups
+                    .top()
+                    .or_else(|| self.active_state().popups.top())
+                    .and_then(|p| p.selected_item())
+                    .and_then(|item| item.data.clone())
+                    .unwrap_or_default();
+                self.hide_popup();
+                if !name.is_empty() {
+                    match crate::input::keybindings::Action::from_str(&name, &Default::default()) {
+                        Some(action) => {
+                            if let Err(e) = self.handle_action(action) {
+                                tracing::warn!("notice action {name} failed: {e}");
+                            }
+                        }
+                        None => tracing::warn!("notice row names no action: {name}"),
+                    }
+                }
+                PopupConfirmResult::EarlyReturn
+            }
+
             Some(PopupResolver::ReadOnly) => {
                 let action_key = self
                     .active_state()
@@ -431,7 +453,7 @@ impl Editor {
                 self.hide_popup();
             }
 
-            Some(PopupResolver::ReadOnly) => {
+            Some(PopupResolver::ReadOnly) | Some(PopupResolver::EditorAction { .. }) => {
                 self.hide_popup();
             }
 
@@ -466,6 +488,89 @@ impl Editor {
     pub(crate) fn completion_accept_key_hint(&self) -> Option<String> {
         // Tab is hardcoded in the completion input handler, so default to "Tab"
         Some("Tab".to_string())
+    }
+
+    /// One of the editor's own notices, by name: a title, a message, and
+    /// rows of `(action, label)`, where `action` is the editor action a
+    /// row runs (empty: the row only closes it). It doesn't take the
+    /// keyboard, and a repeat of the same notice replaces it.
+    pub(crate) fn show_notice(
+        &mut self,
+        notice: &'static str,
+        title: String,
+        message: String,
+        rows: &[(&str, String)],
+    ) {
+        let rows = rows
+            .iter()
+            .map(|(action, label)| {
+                let label = match self.get_keybinding_for_action(action) {
+                    Some(key) if !action.is_empty() => format!("{label} ({key})"),
+                    _ => label.clone(),
+                };
+                (action.to_string(), label)
+            })
+            .collect();
+        let popup = self.action_popup(
+            title,
+            message,
+            rows,
+            crate::view::popup::PopupResolver::EditorAction { notice },
+            false,
+            None,
+        );
+        self.global_popups.show_or_replace_resolver(popup);
+    }
+
+    /// A notice in the bottom right: a title, a message, and a row per
+    /// choice (`(data, label)`), answered by `resolver`. Unfocused, it
+    /// comes up by itself: the keyboard stays where it was, and the title
+    /// says which key gives it to the popup. A plugin's
+    /// (`showActionPopup`) and the editor's own notices are this one popup.
+    pub(crate) fn action_popup(
+        &self,
+        title: String,
+        message: String,
+        rows: Vec<(String, String)>,
+        resolver: crate::view::popup::PopupResolver,
+        focus: bool,
+        width: Option<u16>,
+    ) -> crate::view::popup::Popup {
+        let items: Vec<crate::model::event::PopupListItemData> = rows
+            .into_iter()
+            .map(|(data, text)| crate::model::event::PopupListItemData {
+                // Unique among the rows: the plugin API refuses a
+                // repeated one.
+                id: data.clone(),
+                text,
+                detail: None,
+                icon: None,
+                data: Some(data),
+            })
+            .collect();
+        let popup_data = crate::model::event::PopupData {
+            kind: crate::model::event::PopupKindHint::List,
+            title: Some(title),
+            description: Some(message),
+            transient: false,
+            content: crate::model::event::PopupContentData::List { items, selected: 0 },
+            position: crate::model::event::PopupPositionData::BottomRight,
+            width: width.unwrap_or(60),
+            max_height: 15,
+            bordered: true,
+        };
+        let (popup_bg, popup_border) = {
+            let theme = self.theme();
+            crate::state::popup_styles(&theme)
+        };
+        let mut popup_obj =
+            crate::state::convert_popup_data_to_popup(&popup_data, popup_bg, popup_border);
+        popup_obj.resolver = resolver;
+        if !focus {
+            popup_obj.focused = false;
+            popup_obj.focus_key_hint = self.popup_focus_key_hint();
+        }
+        popup_obj
     }
 
     /// Format the keybinding currently bound to `Action::PopupFocus`,

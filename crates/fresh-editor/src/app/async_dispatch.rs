@@ -267,10 +267,11 @@ impl Editor {
                 }
                 AsyncMessage::LspError {
                     language,
+                    server_name,
                     error,
                     stderr_log_path,
                 } => {
-                    self.handle_lsp_error(language, error, stderr_log_path);
+                    self.handle_lsp_error(language, server_name, error, stderr_log_path);
                 }
                 AsyncMessage::LspCompletion { request_id, items } => {
                     if let Err(e) = self.handle_completion_response(request_id, items) {
@@ -542,6 +543,15 @@ impl Editor {
                 }
                 AsyncMessage::RemoteReconnected { connection_id } => {
                     self.handle_remote_reconnected(connection_id);
+                }
+                AsyncMessage::LspCommandProbed {
+                    window_id,
+                    command,
+                    present,
+                } => {
+                    if let Some(window) = self.windows.get_mut(&window_id) {
+                        window.lsp_command_present.insert(command, present);
+                    }
                 }
                 AsyncMessage::RemoteBufferContentLoaded {
                     window_id,
@@ -894,6 +904,7 @@ impl Editor {
     fn handle_lsp_error(
         &mut self,
         language: String,
+        server_name: String,
         error: String,
         stderr_log_path: Option<std::path::PathBuf>,
     ) {
@@ -913,12 +924,20 @@ impl Editor {
             return;
         }
 
-        // Get server command from config for the hook
+        // The command of the server that failed, for the hook: a language
+        // can have several (Check Spelling adds Harper beside a Markdown
+        // file's own), and the plugin that answers is the one for that
+        // server, not the first configured.
         let server_command = self
             .config
             .lsp
             .get(&language)
-            .and_then(|configs| configs.as_slice().first())
+            .and_then(|configs| {
+                configs
+                    .as_slice()
+                    .iter()
+                    .find(|c| c.display_name() == server_name)
+            })
             .map(|c| c.command.clone())
             .unwrap_or_else(|| "unknown".to_string());
 
@@ -934,6 +953,8 @@ impl Editor {
         }
         .to_string();
 
+        let not_installed = error_type == "not_found";
+
         // Fire the LspServerError hook for plugins
         self.plugin_manager.read().unwrap().run_hook(
             "lsp_server_error",
@@ -946,8 +967,11 @@ impl Editor {
         );
 
         // Open stderr log as read-only buffer if it exists and has content
-        // Opens in background (new tab) without stealing focus
-        if let Some(log_path) = stderr_log_path {
+        // Opens in background (new tab) without stealing focus. Not for a
+        // server that isn't installed: its log is the stub that repeats
+        // this message, and the status bar's install help is the answer
+        // (the LSP popup's View Log still opens it).
+        if let Some(log_path) = stderr_log_path.filter(|_| !not_installed) {
             let has_content = log_path.metadata().map(|m| m.len() > 0).unwrap_or(false);
             if has_content {
                 tracing::info!("Opening LSP stderr log in background: {:?}", log_path);

@@ -338,8 +338,8 @@ fn test_mouse_click_undo_menu_item() {
     // Undo should have reversed the last text insertion
     // Menu should be closed
     harness.assert_screen_not_contains("Undo");
-    // The last character should be undone (type_text inserts char by char)
-    harness.assert_buffer_content("Hello Worl");
+    // The last word should be undone (typing is undone a word at a time)
+    harness.assert_buffer_content("Hello");
 }
 
 /// Test that View menu File Explorer checkbox syncs with actual file explorer state
@@ -474,12 +474,12 @@ fn test_copy_with_formatting_submenu_shows_themes() {
 
     // Navigate down to "Copy with Formatting" submenu
     // Edit menu items: Undo(0), Redo(1), [separator], Cut, Copy, Copy with Formatting, ...
-    // Separators AND disabled items are skipped during navigation
-    // Without a selection, Cut and Copy are disabled, so:
-    // Down 1: Undo -> Redo
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    // Down 2: Redo -> Copy with Formatting (skips separator, Cut, Copy - all disabled)
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    // Separators are skipped during navigation; disabled items are not
+    // (without a selection Cut and Copy are disabled, and still steps), so
+    // it is four Downs: Redo, Cut, Copy, Copy with Formatting.
+    for _ in 0..4 {
+        harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
     harness.render().unwrap();
 
     // Verify we can see the submenu indicator (">") for Copy with Formatting
@@ -1069,4 +1069,50 @@ fn hovering_a_menu_label_asks_for_the_frame_it_changed() {
         !harness.editor_mut().handle_mouse(moved(3)).unwrap(),
         "a move within the same label changed nothing"
     );
+}
+
+/// The arrow keys step onto a disabled item rather than over it, so a count
+/// of presses always reaches the same item. They used to skip it, and in the
+/// usability study nine Downs meant for Close Buffer landed on Quit, because
+/// Save and Save All were disabled on an unmodified file.
+#[test]
+fn the_same_downs_reach_the_same_item_whether_or_not_it_is_enabled() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("note.txt");
+    std::fs::write(&path, "hello\n").unwrap();
+    let mut harness = EditorTestHarness::new(100, 30).unwrap();
+    harness.open_file(&path).unwrap();
+    harness.render().unwrap();
+
+    // File: New File, Open File..., Recent Files..., [separator], Save.
+    let to_save = |harness: &mut EditorTestHarness| {
+        harness
+            .send_key(KeyCode::Char('f'), KeyModifiers::ALT)
+            .unwrap();
+        for _ in 0..3 {
+            harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        }
+        harness
+            .send_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        harness.render().unwrap();
+    };
+
+    // Unmodified: Save is disabled, and choosing it does nothing — the menu
+    // stays open, and no Save As prompt asks for a name.
+    to_save(&mut harness);
+    let screen = harness.screen_to_string();
+    assert!(
+        screen.contains("Save As...") && screen.contains("Recent Files..."),
+        "the menu stays open on a disabled item:\n{screen}"
+    );
+    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+
+    // Modified: the same keys reach Save, now enabled, and it saves.
+    harness.type_text("X").unwrap();
+    to_save(&mut harness);
+    harness
+        .wait_until(|_| std::fs::read_to_string(&path).unwrap() == "Xhello\n")
+        .unwrap();
 }

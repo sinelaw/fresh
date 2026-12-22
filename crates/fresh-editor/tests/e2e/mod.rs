@@ -7,6 +7,7 @@ pub mod auto_read_only;
 pub mod auto_revert;
 pub mod bash_profile_editing;
 pub mod basic;
+pub mod bidi_neutral_line_direction;
 pub mod binary_file;
 pub mod block_selection;
 pub mod blog_showcases;
@@ -35,6 +36,7 @@ pub mod copy_buffer_path;
 pub mod crash_repro;
 pub mod csharp_language_coherence;
 pub mod csi_u_session_input;
+pub mod ctrl_h_legacy_terminal;
 pub mod ctrl_j_legacy_terminal;
 pub mod ctrl_slash_legacy_terminal;
 pub mod cursor_paint_model;
@@ -215,6 +217,8 @@ pub mod suspend_process;
 pub mod close_buffer_shared_split_cursor;
 #[cfg(feature = "plugins")]
 pub mod export_dialog_over_pictures;
+pub mod export_dialog_remembers;
+pub mod export_tells_what_it_did;
 pub mod finder_preview;
 #[cfg(feature = "plugins")]
 pub mod focus_announcer;
@@ -272,6 +276,7 @@ pub mod lsp_plugin_edit_desync;
 pub mod lsp_popup_focus_keybinding;
 pub mod lsp_publish_diagnostics_capability;
 pub mod lsp_semantic_token_flash;
+pub mod lsp_server_from_a_plugin_setting;
 pub mod lsp_server_lifecycle_cleanup;
 pub mod lsp_stop_stale_indicator;
 pub mod lsp_toggle_desync;
@@ -288,6 +293,7 @@ pub mod markdown_compose_code_frame;
 pub mod markdown_compose_diagnostics;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_first_scroll_relayout;
+pub mod markdown_compose_goto_centres;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_mermaid_latex;
 pub mod markdown_compose_page_view_toggle;
@@ -302,8 +308,12 @@ pub mod markdown_compose_scroll_perf;
 pub mod markdown_compose_scroll_reach;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_scrollbar_markers;
+pub mod markdown_compose_select_hidden;
+pub mod markdown_compose_table_align;
 pub mod markdown_compose_table_border;
 pub mod markdown_compose_table_structure;
+pub mod markdown_dual_reflow_width;
+pub mod markdown_export_direction;
 pub mod markdown_fenced_code_highlighting;
 pub mod markdown_list_editing;
 #[cfg(feature = "plugins")]
@@ -482,11 +492,13 @@ pub mod torn_save_not_changed_on_disk;
 pub mod tree_expansion_owner;
 #[cfg(feature = "plugins")]
 pub mod tree_lateral_landing;
+pub mod trust_dialog_plain_folder;
 pub mod trust_on_use;
 #[cfg(feature = "plugins")]
 pub mod typst_compose;
 pub mod undo_bulk_edit_after_save;
 pub mod undo_redo_marker_roundtrip;
+pub mod undo_typing_by_word;
 pub mod unicode_cursor;
 pub mod unicode_prompt_bugs;
 pub mod universal_lsp;
@@ -510,6 +522,7 @@ pub mod warning_indicators;
 pub mod wheel_rows_match_drawn_rows;
 pub mod widget_panel_ownership;
 pub mod window_switch_explorer_first_frame;
+pub mod word_count;
 pub mod word_drag_selection;
 #[cfg(feature = "plugins")]
 pub mod workboard;

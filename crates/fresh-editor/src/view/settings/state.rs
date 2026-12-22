@@ -3933,6 +3933,46 @@ mod tests {
         );
     }
 
+    /// A plugin's element the status bar lists stays in the list when no
+    /// plugin offers it (its plugin is off): adding another element in
+    /// Settings keeps it, rather than dropping it from the saved list.
+    #[test]
+    fn a_status_bar_element_no_plugin_offers_survives_an_edit() {
+        use crate::widgets::kinds::dual_list::DualOp;
+        use fresh_editor_core::config::StatusBarElement;
+
+        let schema = include_str!("../../../plugins/config-schema.json");
+        let mut config = test_config();
+        config.editor.status_bar.left = vec![
+            StatusBarElement::Cursor,
+            StatusBarElement::CustomToken("git:branch".to_string()),
+        ];
+        let mut state = SettingsState::new(schema, &config).unwrap();
+        let page = state
+            .pages
+            .iter()
+            .position(|p| p.path == "/editor")
+            .expect("editor page");
+        state.selected_category = page;
+        state.focus_panel = FocusPanel::Settings;
+        let left = state.pages[page]
+            .items
+            .iter()
+            .position(|i| i.path == "/editor/status_bar/left")
+            .expect("left item");
+        state.selected_item = left;
+        state.dual_list_op(DualOp::Carry(true));
+        let SettingControl::DualList { included, .. } = &state.pages[page].items[left].control
+        else {
+            panic!("expected a dual list");
+        };
+        assert_eq!(included.len(), 3, "{included:?}");
+        assert!(
+            included.contains(&"{git:branch}".to_string()),
+            "{included:?}"
+        );
+    }
+
     /// The status bar's two pickers share one option set: what the left one
     /// takes, the right one's Available column must stop offering. The
     /// carry is the kind's; the sibling's `excluded` follows the change.

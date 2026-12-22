@@ -92,7 +92,7 @@ fn clicking_group_tab_activates_group_in_the_clicked_split() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("switch pane") && s.contains("Initial commit")
+            s.contains("Switch pane") && s.contains("Initial commit")
         })
         .unwrap();
 
@@ -102,10 +102,10 @@ fn clicking_group_tab_activates_group_in_the_clicked_split() {
     let file_tab_col = col_of_text_in_row(&harness, TAB_BAR_ROW, "main.rs");
     advance_past_double_click(&mut harness);
     harness.mouse_click(file_tab_col, TAB_BAR_ROW).unwrap();
-    // Git Log toolbar ("switch pane" hint) is gone because the file tab is
+    // Git Log toolbar ("Switch pane" hint) is gone because the file tab is
     // now active in the single split.
     harness
-        .wait_until(|h| !h.screen_to_string().contains("switch pane"))
+        .wait_until(|h| !h.screen_to_string().contains("Switch pane"))
         .unwrap();
 
     // Step 4: split horizontally via the command palette. This creates a
@@ -157,10 +157,10 @@ fn clicking_group_tab_activates_group_in_the_clicked_split() {
     harness.mouse_click(git_log_tab_col, TAB_BAR_ROW).unwrap();
     // Let the group activate and re-render.
     harness
-        .wait_until(|h| h.screen_to_string().contains("switch pane"))
+        .wait_until(|h| h.screen_to_string().contains("Switch pane"))
         .unwrap();
 
-    // The Git Log's sticky toolbar ("switch pane" hint) must appear in the
+    // The Git Log's sticky toolbar ("Switch pane" hint) must appear in the
     // TOP half of the screen, NOT the BOTTOM half. Without the fix, the
     // activation lands on the newly-created (active) bottom split, so the
     // toolbar shows up below the horizontal separator instead of above it.
@@ -168,7 +168,7 @@ fn clicking_group_tab_activates_group_in_the_clicked_split() {
     let toolbar_rows: Vec<usize> = screen
         .lines()
         .enumerate()
-        .filter(|(_, line)| line.contains("switch pane"))
+        .filter(|(_, line)| line.contains("Switch pane"))
         .map(|(row, _)| row)
         .collect();
 
@@ -179,7 +179,7 @@ fn clicking_group_tab_activates_group_in_the_clicked_split() {
     );
     assert!(
         toolbar_rows.iter().all(|row| *row < top_half_end),
-        "git log activated in the wrong split: 'switch pane' toolbar \
+        "git log activated in the wrong split: 'Switch pane' toolbar \
          appeared on rows {toolbar_rows:?}, but the clicked *Git Log* tab \
          lives in the TOP pane (rows < {top_half_end}). Screen:\n{screen}"
     );

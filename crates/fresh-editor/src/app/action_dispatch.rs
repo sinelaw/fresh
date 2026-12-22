@@ -2350,7 +2350,6 @@ impl Editor {
     /// Whether the active buffer's primary cursor sits in a right-to-left
     /// paragraph (its logical line, under the current paragraph mode).
     pub(crate) fn bidi_cursor_paragraph_rtl(&self) -> bool {
-        use crate::view::folding::indent_folding;
         if !fresh_core::bidi::enabled() {
             return false;
         }
@@ -2364,12 +2363,11 @@ impl Editor {
         }
         let state = self.active_state();
         let pos = self.active_cursors().primary().position;
-        let start = indent_folding::line_start_byte_or_floor(&state.buffer, pos);
-        let end = indent_folding::line_end_byte_or_ceiling(&state.buffer, pos);
-        let end = end.min(start.saturating_add(4096));
-        let bytes = state.buffer.slice_bytes(start..end);
-        let text = String::from_utf8_lossy(&bytes);
-        fresh_core::bidi::line_is_rtl(&text, state.buffer_settings.paragraph_direction)
+        crate::view::line_direction::buffer_line_rtl(
+            &state.buffer,
+            pos,
+            state.buffer_settings.paragraph_direction,
+        )
     }
 
     /// The buffer whose paragraph direction View > Bidirectional Text shows:

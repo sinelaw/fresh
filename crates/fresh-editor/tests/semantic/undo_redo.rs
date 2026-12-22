@@ -24,9 +24,10 @@ use fresh::test_api::Action;
 #[test]
 fn theorem_undo_skips_readonly_movement_actions() {
     // Replaces test_undo_skips_readonly_movement_actions.
-    // Type "hello", move cursor left twice (readonly), then Undo.
+    // Type "hell o", move cursor left twice (readonly), then Undo.
     // The Undo restores the cursor *before* the movements (position 4,
-    // end of "hell") and removes the last typed 'o'.
+    // end of "hell") and removes the last typed word, " o" (typing is
+    // undone a word at a time).
     assert_buffer_scenario(BufferScenario {
         description:
             "Undo restores cursor to before the readonly movements and pops the last write".into(),
@@ -36,6 +37,7 @@ fn theorem_undo_skips_readonly_movement_actions() {
             Action::InsertChar('e'),
             Action::InsertChar('l'),
             Action::InsertChar('l'),
+            Action::InsertChar(' '),
             Action::InsertChar('o'),
             Action::MoveLeft,
             Action::MoveLeft,
@@ -110,14 +112,15 @@ fn theorem_redo_skips_readonly_movement_actions() {
 #[test]
 fn theorem_undo_redo_with_mixed_actions() {
     // Replaces test_undo_redo_with_mixed_actions.
-    // Type "ab", go to start, type "x", scatter motions, then two
-    // undos. First Undo skips motions and removes 'x' → "ab". Second
-    // Undo skips the Home motion and removes 'b' → "a".
+    // Type "a b", go to start, type "x", scatter motions, then two
+    // undos. First Undo skips motions and removes 'x' → "a b". Second
+    // Undo skips the Home motion and removes the word " b" → "a".
     assert_buffer_scenario(BufferScenario {
         description: "Undo correctly walks over interleaved motions and writes".into(),
         initial_text: "".into(),
         actions: vec![
             Action::InsertChar('a'),
+            Action::InsertChar(' '),
             Action::InsertChar('b'),
             Action::MoveLineStart,
             Action::InsertChar('x'),

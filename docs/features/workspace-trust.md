@@ -27,7 +27,7 @@ Once you trust a folder, what waited starts: language servers for the files alre
 You can change the level any time:
 
 - Click the `{trust}` element in the status bar.
-- Run **Workspace Trust…** from the command palette (`Ctrl+P`) to reopen the dialog.
+- Run **Workspace Trust…** from the command palette (`Ctrl+P`) to reopen the dialog. In a folder with no executable markers (a folder of documents) it is titled **Workspace Trust** rather than a security warning, since nothing was found that would run.
 
 In the browser (`fresh --web`), the same question comes up the same way, with the same three choices; **Trust Workspace** in the File menu trusts the folder. The decision belongs to the folder, not the window you answered in: answering in a browser closes the question in the terminal editor and in every other page on the folder, and putting it off there puts it off everywhere.
 

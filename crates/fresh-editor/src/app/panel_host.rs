@@ -447,6 +447,40 @@ pub(crate) trait PanelHost {
     // written instance of it. Bringing the web back should re-derive from the
     // display list rather than restore them.
 
+    /// The focused widget's kind settles (`WidgetImpl::settle`) ahead of a
+    /// shortcut the panel's surface runs: a number's draft is committed,
+    /// and its `change` reaches the plugin before the shortcut's action.
+    fn settle_focused_widget(&mut self, panel_key: &crate::widgets::PanelKey) {
+        let Some(focus_key) = self
+            .widget_registry()
+            .focus_key(panel_key)
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let Some(widget) = self
+            .widget_registry()
+            .get(panel_key)
+            .and_then(|p| crate::widgets::find_widget_by_key(&p.spec, &focus_key).cloned())
+        else {
+            return;
+        };
+        let mut fx = crate::widgets::kinds::KeyFx::default();
+        match self.widget_registry_mut().get_mut(panel_key) {
+            Some(panel) => {
+                crate::widgets::kinds::behavior(&widget).settle(&widget, &focus_key, panel, &mut fx)
+            }
+            None => return,
+        }
+        if fx.events.is_empty() {
+            return;
+        }
+        self.rerender_widget_panel(panel_key);
+        for (event_type, payload) in fx.events {
+            self.emit_widget_event(panel_key, focus_key.clone(), event_type, payload);
+        }
+    }
+
     /// Close the focused field's suggestion list, if it has one up — a press
     /// landed outside it. The kind decides what closing means (and queues
     /// `completion_dismiss`); this applies it.

@@ -715,8 +715,9 @@ impl Editor {
                 range,
                 options,
                 compose_only,
+                epoch,
             } => {
-                self.handle_add_overlay(buffer_id, namespace, range, options, compose_only);
+                self.handle_add_overlay(buffer_id, namespace, range, options, compose_only, epoch);
             }
             PluginCommand::RemoveOverlay { buffer_id, handle } => {
                 self.handle_remove_overlay(buffer_id, handle);
@@ -737,16 +738,20 @@ impl Editor {
                 buffer_id,
                 start,
                 end,
+                epoch,
             } => {
-                self.handle_clear_overlays_in_range(buffer_id, start, end);
+                self.handle_clear_overlays_in_range(buffer_id, start, end, epoch);
             }
             PluginCommand::ClearOverlaysInRangeForNamespace {
                 buffer_id,
                 namespace,
                 start,
                 end,
+                epoch,
             } => {
-                self.handle_clear_overlays_in_range_for_namespace(buffer_id, namespace, start, end);
+                self.handle_clear_overlays_in_range_for_namespace(
+                    buffer_id, namespace, start, end, epoch,
+                );
             }
 
             // ==================== Virtual Text Commands ====================
@@ -2047,8 +2052,8 @@ impl Editor {
                 self.handle_disable_lsp_for_language(language);
             }
 
-            PluginCommand::RestartLspForLanguage { language } => {
-                self.handle_restart_lsp_for_language(language);
+            PluginCommand::RestartLspForLanguage { language, server } => {
+                self.handle_restart_lsp_for_language(language, server);
             }
 
             PluginCommand::RegisterLspUriScheme { scheme } => {
@@ -5047,39 +5052,6 @@ impl Editor {
         // popup's (#3796).
         self.release_plugin_key_hold_for_popup();
 
-        // Build popup list items from actions
-        let items: Vec<crate::model::event::PopupListItemData> = actions
-            .iter()
-            .map(|action| crate::model::event::PopupListItemData {
-                // Unique among the actions: the plugin API refuses a
-                // repeated one.
-                id: action.id.clone(),
-                text: action.label.clone(),
-                detail: None,
-                icon: None,
-                data: Some(action.id.clone()),
-            })
-            .collect();
-
-        // The popup_id lives on the popup itself via its
-        // `PopupResolver::PluginAction` — no side-channel stack.
-        // Drop the incoming `actions` vec; its ids are already
-        // encoded as each list item's `data` field below.
-        drop(actions);
-
-        // Create popup with message + action list
-        let popup_data = crate::model::event::PopupData {
-            kind: crate::model::event::PopupKindHint::List,
-            title: Some(title),
-            description: Some(message),
-            transient: false,
-            content: crate::model::event::PopupContentData::List { items, selected: 0 },
-            position: crate::model::event::PopupPositionData::BottomRight,
-            width: width.unwrap_or(60),
-            max_height: 15,
-            bordered: true,
-        };
-
         // Action popups are buffer-independent notifications; route
         // them to the editor-level popup stack so they remain visible
         // (and dismissible) regardless of which buffer is focused —
@@ -5088,22 +5060,19 @@ impl Editor {
         //
         // The resolver carries the popup_id so confirm/cancel fires
         // `action_popup_result` for exactly THIS popup, even when
-        // multiple plugin popups are stacked concurrently.
-        let (popup_bg, popup_border) = {
-            let theme = self.theme();
-            crate::state::popup_styles(&theme)
-        };
-        let mut popup_obj =
-            crate::state::convert_popup_data_to_popup(&popup_data, popup_bg, popup_border);
-        popup_obj.resolver = crate::view::popup::PopupResolver::PluginAction {
-            popup_id: popup_id.clone(),
-        };
-        if !focus {
-            // Come up by itself: the keyboard stays where it was, and the
-            // title says which key gives it to the popup.
-            popup_obj.focused = false;
-            popup_obj.focus_key_hint = self.popup_focus_key_hint();
-        }
+        // multiple plugin popups are stacked concurrently; each action's
+        // id is its row's `data`.
+        let rows: Vec<(String, String)> = actions.into_iter().map(|a| (a.id, a.label)).collect();
+        let popup_obj = self.action_popup(
+            title,
+            message,
+            rows,
+            crate::view::popup::PopupResolver::PluginAction {
+                popup_id: popup_id.clone(),
+            },
+            focus,
+            width,
+        );
 
         // Buffer-scoped popup: a plugin raised this for one specific buffer
         // (e.g. asm-lsp's `.asm-lsp.toml` offer on `after_file_open`), so it
@@ -5122,16 +5091,7 @@ impl Editor {
             if let Some(stack) = stack {
                 // Dedup by `popup_id` within this buffer's stack — repeated
                 // file-open hooks shouldn't pile up duplicate offers.
-                let existing_idx = stack.all().iter().position(|p| {
-                    matches!(
-                        &p.resolver,
-                        crate::view::popup::PopupResolver::PluginAction { popup_id: id } if id == &popup_id,
-                    )
-                });
-                match existing_idx.and_then(|idx| stack.get_mut(idx)) {
-                    Some(slot) => *slot = popup_obj,
-                    None => stack.show(popup_obj),
-                }
+                stack.show_or_replace_resolver(popup_obj);
                 tracing::info!("Action popup shown on buffer {:?}: id={}", bid, popup_id,);
                 return;
             }
@@ -5168,19 +5128,7 @@ impl Editor {
         // each one re-pushing "rust-lsp-help"), replace it in place
         // instead of stacking another copy. Without this, dismissing
         // one reveals the same popup underneath — #1941 issue 4.
-        let existing_idx = self.global_popups.all().iter().position(|p| {
-            matches!(
-                &p.resolver,
-                crate::view::popup::PopupResolver::PluginAction { popup_id: id } if id == &popup_id,
-            )
-        });
-        if let Some(idx) = existing_idx {
-            if let Some(slot) = self.global_popups.get_mut(idx) {
-                *slot = popup_obj;
-            }
-        } else {
-            self.global_popups.show(popup_obj);
-        }
+        self.global_popups.show_or_replace_resolver(popup_obj);
         tracing::info!(
             "Action popup shown: id={}, stack_depth={}",
             popup_id,
@@ -6904,8 +6852,28 @@ impl Editor {
         self.active_window_mut().warning_domains.lsp.clear();
     }
 
-    fn handle_restart_lsp_for_language(&mut self, language: String) {
-        tracing::info!("Plugin restarting LSP for language: {}", language);
+    fn handle_restart_lsp_for_language(&mut self, language: String, server: Option<String>) {
+        tracing::info!(
+            "Plugin restarting LSP for language: {} ({:?})",
+            language,
+            server
+        );
+        // A server the language's settings no longer have, or have turned
+        // off, is stopped the way the LSP popup's Stop row stops one: its
+        // documents closed, its status and its diagnostics cleared.
+        if let Some(name) = &server {
+            let configured = self.config.lsp.get(&language).is_some_and(|servers| {
+                servers
+                    .as_slice()
+                    .iter()
+                    .any(|c| c.enabled && c.display_name() == *name)
+            });
+            if !configured {
+                self.send_did_close_to_server(&language, name);
+                self.stop_lsp_server_and_cleanup(&language, Some(name));
+                return;
+            }
+        }
         let file_path = self
             .active_window()
             .buffer_metadata
@@ -6913,7 +6881,10 @@ impl Editor {
             .and_then(|meta| meta.file_path().cloned());
         let __active_id = self.active_window.clone();
         let success = if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
-            let (ok, msg) = lsp.manual_restart(&language, file_path.as_deref());
+            let (ok, msg) = match &server {
+                Some(name) => lsp.manual_restart_server(&language, name, file_path.as_deref()),
+                None => lsp.manual_restart(&language, file_path.as_deref()),
+            };
             self.active_window_mut().status_message = Some(msg);
             ok
         } else {
@@ -7205,6 +7176,11 @@ impl Window {
                     language: state.language.clone(),
                     tab_size: state.buffer_settings.tab_size,
                     use_tabs: state.buffer_settings.use_tabs,
+                    paragraph_direction: state
+                        .buffer_settings
+                        .paragraph_direction
+                        .name()
+                        .to_string(),
                     is_preview: self.is_buffer_preview(*buffer_id),
                     splits: Vec::new(),
                 }
@@ -7364,6 +7340,7 @@ impl Window {
                 language: state.language.clone(),
                 tab_size: state.buffer_settings.tab_size,
                 use_tabs: state.buffer_settings.use_tabs,
+                paragraph_direction: state.buffer_settings.paragraph_direction.name().to_string(),
                 is_preview,
                 splits,
             };

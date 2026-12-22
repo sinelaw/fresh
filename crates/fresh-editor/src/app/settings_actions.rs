@@ -17,6 +17,31 @@ use fresh_i18n::t;
 use super::Editor;
 
 impl Editor {
+    /// Hand the language servers' settings to the active window's LSP
+    /// manager: whether servers run at all, each language's servers and the
+    /// universal ones. A server a change adds starts as its file is opened
+    /// (or by `restartLspForLanguage`); one it removes keeps running until
+    /// restarted. Every path that changes the config calls this: a Settings
+    /// save, a config reload, a plugin's `setSetting` or `saveSetting`.
+    pub(crate) fn apply_lsp_config(&mut self) {
+        let __active_id = self.active_window.clone();
+        if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
+            lsp.set_globally_enabled(self.config.lsp_enabled);
+            for (language, lsp_configs) in &self.config.lsp {
+                lsp.set_language_configs(language.clone(), lsp_configs.as_slice().to_vec());
+            }
+            // Configure universal (global) LSP servers
+            let universal_servers: Vec<LspServerConfig> = self
+                .config
+                .universal_lsp
+                .values()
+                .flat_map(|lc| lc.as_slice().to_vec())
+                .filter(|c| c.enabled)
+                .collect();
+            lsp.set_universal_configs(universal_servers);
+        }
+    }
+
     /// Open the settings modal
     pub fn open_settings(&mut self) {
         // Include schema at compile time
@@ -171,23 +196,7 @@ impl Editor {
             .unwrap()
             .reload_from_config(&self.config);
 
-        // Update LSP configs
-        let __active_id = self.active_window.clone();
-        if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
-            lsp.set_globally_enabled(self.config.lsp_enabled);
-            for (language, lsp_configs) in &self.config.lsp {
-                lsp.set_language_configs(language.clone(), lsp_configs.as_slice().to_vec());
-            }
-            // Configure universal (global) LSP servers
-            let universal_servers: Vec<LspServerConfig> = self
-                .config
-                .universal_lsp
-                .values()
-                .flat_map(|lc| lc.as_slice().to_vec())
-                .filter(|c| c.enabled)
-                .collect();
-            lsp.set_universal_configs(universal_servers);
-        }
+        self.apply_lsp_config();
 
         for window in self.windows.values_mut() {
             window.resync_global_display_defaults();

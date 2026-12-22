@@ -47,7 +47,13 @@ pub struct Trust {
     /// 0 = Trust, 1 = Restricted, 2 = Block.
     pub selected: usize,
     pub title: String,
-    /// The "this folder can execute code" line.
+    /// Whether the prompt is a warning: it fired because markers of
+    /// executable tooling were found. The title then carries the ⚠. Opened
+    /// on a folder with none (from the palette, to change its level), it is
+    /// a settings dialog, and says so.
+    pub warning: bool,
+    /// The line under the title: "this folder can execute code" for a
+    /// warning, else what the choice below is.
     pub can_execute: String,
     pub path_label: String,
     pub path: String,
@@ -128,7 +134,11 @@ fn rows(t: &Trust) -> Vec<Node<UiMsg>> {
         // The title takes the dialog's own border accent rather than the
         // status bar's warning colour, so the frame reads as one palette.
         line(
-            format!(" ⚠  {}", t.title),
+            if t.warning {
+                format!(" ⚠  {}", t.title)
+            } else {
+                format!(" {}", t.title)
+            },
             attrs("ui.popup_border_fg", "ui.popup_bg", &["bold"]),
         ),
         rule(ring.clone()),
@@ -271,6 +281,7 @@ mod tests {
             captures: true,
             selected,
             title: "Security Warning".into(),
+            warning: true,
             can_execute: "This folder can execute code.".into(),
             path_label: "Path:".into(),
             path: "/home/u/projects/fresh".into(),

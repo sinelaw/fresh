@@ -254,7 +254,11 @@ done
 ### Detaching
 
 - **Detach** (File → Detach, or "Detach" in the command palette): the client exits and the daemon keeps running.
-- `Ctrl+Q` asks first: **Detach** (the default) leaves Fresh running in the background, and **Quit and Stop All** stops the daemon along with its terminals and agents.
+- `Ctrl+Q` asks first: **Detach** (the default) closes Fresh in this terminal only and leaves it running, and **Quit and Stop All** closes it everywhere, with its terminals and what runs in them.
+
+### More Than One Terminal
+
+A `fresh` run in another terminal joins the editor that is already open rather than starting its own. Both terminals then show the same files, and what is typed in either one goes to the editor. When a terminal joins, every terminal showing the editor gets a notice that says so ("Open in 2 terminals"), with **Detach** in it. The notice doesn't take the keyboard: **Alt+T** focuses it, or keep typing. When one leaves, the status bar says how many are left. After a restore, the status bar says how many files came back, and from which daemon if you named it (`fresh -a NAME`).
 
 ## Terminals That Restore Running Programs (OSC 7577)
 

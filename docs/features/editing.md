@@ -170,7 +170,7 @@ Drop a selection anchor and extend the selection as you move, without holding `S
 | `Ctrl+C` | Copy |
 | `Ctrl+X` | Cut |
 | `Ctrl+V` | Paste |
-| `Ctrl+Z` | Undo |
+| `Ctrl+Z` | Undo (typing is undone a word at a time) |
 | `Ctrl+Y` | Redo |
 | `Tab` | Indent |
 | `Shift+Tab` | Dedent |
@@ -188,6 +188,8 @@ Drop a selection anchor and extend the selection as you move, without holding `S
 | `Ctrl+Backspace` | Delete word backward |
 | `Ctrl+Del` | Delete word forward |
 | `Ctrl+K` | Delete to end of line |
+
+Most terminals send `Ctrl+Backspace` as `Ctrl+H` (PuTTY sends it for `Backspace`), and the editor can't tell the two apart, so `Ctrl+H` deletes the word before the cursor too, not Replace as in some editors; Replace is `Ctrl+R`. The first time `Ctrl+H` deletes text in a session, a notice says so, with **Undo** and **Replace** in it. To give `Ctrl+H` to Replace in a terminal that tells the keys apart, bind it in the [keybinding editor](./keybinding-editor.md).
 
 ### Sort and Transform
 

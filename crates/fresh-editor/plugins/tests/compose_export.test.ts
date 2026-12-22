@@ -1,7 +1,8 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
-  displayWidth, drawKey, drawRequests, frontMatter, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
-  ansiListing, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, terminalExportName, textDirection, type Drawing,
+  displayWidth, drawKey, drawRequests, formulaLanguages, frontMatter, frontMatterLines, leftAsWritten, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
+  ansiListing, plainText, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, terminalExportName, textDirection,
+  type Block, type Drawing, type Inline,
 } from "../markdown_compose/export.ts";
 
 let failures = 0;
@@ -28,6 +29,18 @@ function has(haystack: string, needle: string, name: string): void {
 function body(md: string, drawings: Map<string, Drawing> = new Map(), images: Map<string, string> = new Map()): string {
   const html = renderHtml(parseMarkdown(md), { title: "t", drawings, images });
   return html.slice(html.indexOf("<main>") + 7, html.indexOf("</main>") - 1);
+}
+
+// A drop capital opens a section in the Book and Magazine styles: not a
+// paragraph shorter than it, such as a byline under the title.
+{
+  const long = "word ".repeat(40).trim();
+  eq(body(`# Essay\n\n*by Marcus Hale*\n\n${long}`),
+    `<h1 id="essay">Essay</h1>\n<p class="short"><em>by Marcus Hale</em></p>\n<p>${long}</p>`, "a short paragraph is marked");
+  for (const style of ["book", "magazine"] as const) {
+    const page = renderHtml(parseMarkdown("# E\n\ntext"), { title: "t", drawings: new Map(), images: new Map(), style });
+    eq(page.includes("h1:not(.title) + p:not(.short)::first-letter"), true, `${style}: no drop capital on a short paragraph`);
+  }
 }
 
 // Inline markup.
@@ -75,7 +88,20 @@ eq(reqs.map((r) => [r.lang, r.source, r.inline]), [
   ["lilypond", "{ c' d' e' }", false],
   ["mermaid", "graph TD", false],
 ], "drawings asked for, in order, each language a program draws");
+eq(leftAsWritten(reqs, () => false), 2,
+  "with nothing drawn, the diagrams are shown as written; the formulas are set as text");
+eq(leftAsWritten(reqs, (key) => key === reqs[2].key), 1, "a drawn diagram is not");
+eq(leftAsWritten(drawRequests(parseMarkdown("$$\\begin{aligned} a \\end{aligned}$$"), () => true), () => false), 1,
+  "a formula that can't be set as text is");
 eq(imageSources(blocks), ["cat.png"], "images");
+// A document's formulas are drawn by a program as its fences are: its
+// install help and trust notice must know of them.
+eq(formulaLanguages("Energy: $E = mc^2$, as Einstein had it."), ["math"], "an inline formula is drawn");
+eq(formulaLanguages("$$\n\\int_0^1 x\\,dx\n$$"), ["math"], "a display formula is drawn");
+eq(formulaLanguages("It costs $5 or so.\n\n```\n$x$\n```\n\nSay `$x$`."), [], "a dollar sign, or one in code, is no formula");
+eq(formulaLanguages("From $5-$10, or \\$x\\$."), [], "nor a range of prices, nor escaped dollars");
+eq(formulaLanguages("GitLab's $`x^2`$ and $x$ too"), ["math"], "GitLab's inline math is drawn");
+eq(formulaLanguages("$x ".repeat(30000)), [], "a long line of dollars is read once, not once a dollar");
 const pic = (src: string): Drawing => ({ kind: "picture", src, width: 100, height: 20 });
 const drawings = new Map<string, Drawing>([
   [drawKey("math", "e^{i\\pi}+1=0", true), pic("data:image/png;base64,AA")],
@@ -89,9 +115,58 @@ has(page, `<div class="math display"><img class="math" src="data:image/png;base6
 has(page, `<figure class="drawing" data-lang="lilypond"><img class="drawing" src="data:image/png;base64,CC"`, "music as a picture");
 has(page, `<pre class="drawing" data-lang="mermaid">┌─┐\n└─┘</pre>`, "a text drawing");
 has(page, `<code class="language-rust">fn x() {}</code>`, "code no program draws stays code");
-has(page, `<p class="figure"><img src="data:image/png;base64,DD" alt="cat"></p>`, "an image put in the page");
+has(page, `<figure class="figure"><img src="data:image/png;base64,DD" alt="cat">\n<figcaption>cat</figcaption></figure>`, "an image put in the page, its alt text its caption");
+
+// A figure's caption: the image's title, or else its alt text; none for
+// an image in a line of text, or one with neither.
+has(body(`![A cat](cat.png "Figure 1. The cat, asleep.")`), `<figcaption>Figure 1. The cat, asleep.</figcaption>`, "a figure's title is its caption");
+eq(body(`![](cat.png)`), `<figure class="figure"><img src="cat.png" alt=""></figure>`, "an image with neither has no caption");
+eq(body(`A cat ![cat](cat.png) here.`).includes("figcaption"), false, "an image in a line of text is no figure");
+
+// Raised and lowered text: HTML's <sup> and <sub>, kept as such.
+eq(parseInline("E = mc<sup>2</sup> and H<sub>2</sub>O"), [
+  { t: "text", v: "E = mc" }, { t: "sup", c: [{ t: "text", v: "2" }] }, { t: "text", v: " and H" },
+  { t: "sub", c: [{ t: "text", v: "2" }] }, { t: "text", v: "O" },
+], "sup and sub are raised and lowered text");
+eq(parseInline("*the 1<sup>st</sup>*"), [{ t: "em", c: [{ t: "text", v: "the 1" }, { t: "sup", c: [{ t: "text", v: "st" }] }] }], "in emphasis too");
+eq(parseInline("a <sup>b"), [{ t: "text", v: "a " }, { t: "html", v: "<sup>" }, { t: "text", v: "b" }], "a tag without its pair stays HTML");
+has(body("x<sup>2</sup>"), "x<sup>2</sup>", "the page has them");
+
+// Footnotes: numbered as the text cites them, after the text.
+{
+  const md = [
+    "Water boils[^heat] and freezes.[^cold] Boiling again.[^heat] Not a note: [^none].",
+    "",
+    "[^cold]: At 0 °C.",
+    "[^heat]: At 100 °C, at sea level.",
+    "    Less on a mountain.",
+    "",
+    "    A second paragraph, indented.",
+    "[^unused]: Never cited.",
+    "[^ibid]: Ibid.",
+  ].join("\n");
+  const blocks = parseMarkdown(md);
+  eq(blocks.length, 2, "the text, then its notes");
+  eq((blocks[0] as { c: unknown[] }).c.filter((n) => (n as { t: string }).t === "note"),
+    [{ t: "note", n: 1 }, { t: "note", n: 2 }, { t: "note", n: 1 }], "a note's number is the order it is first cited in");
+  eq(JSON.stringify(blocks[0]).includes("Not a note: [^none]."), true, "a mark of no note is text");
+  const notes = blocks[1] as Extract<Block, { t: "notes" }>;
+  eq(notes.items.map((n) => n.n), [1, 2], "the notes cited, in order; one never cited left out");
+  eq(notes.items[0].c.map((b) => b.t), ["para", "para"], "a note's lines and its indented paragraphs are its own");
+  eq(plainText((notes.items[0].c[0] as { c: Inline[] }).c), "At 100 °C, at sea level. Less on a mountain.", "its first paragraph");
+  eq(parseMarkdown("See[^i].\n\n[^i]: Ibid.").length, 2, "a one-word note is a note, not a link's reference");
+  const html = body(md);
+  has(html, `boils<sup class="note-ref" id="fnref-1"><a href="#fn-1">1</a></sup>`, "the mark links to its note");
+  has(html, `again.<sup class="note-ref"><a href="#fn-1">1</a></sup>`, "a second mark of one note, without the first's anchor");
+  has(html, `<section class="notes" role="doc-endnotes">\n<ol>\n<li id="fn-1">`, "the notes after the text");
+  has(html, `<li id="fn-2">At 0 °C. <a class="note-back" href="#fnref-2">\u21A9\uFE0E</a></li>`, "a note links back to its mark");
+  eq(drawRequests(parseMarkdown("A[^m].\n\n[^m]: $x^2$"), () => true).map((r) => r.source), ["x^2"], "a formula in a note is drawn");
+}
 has(body("```tikz\n\\draw (0,0);\n```"), `<code class="language-tikz">\\draw (0,0);</code>`, "a block not drawn stays code");
-has(body("$$x$$"), `<pre class="math"><code>x</code></pre>`, "a formula not drawn, as written");
+has(body("$$x^2$$"), `<div class="math display"><i>x</i><sup>2</sup></div>`, "a formula no program draws is set as text");
+has(body("Energy: $E = mc^2$."), `<span class="math"><i>E</i> = <i>mc</i><sup>2</sup></span>`, "an inline one too");
+has(body("$$\\begin{aligned} a \\end{aligned}$$"), `<pre class="math"><code>\\begin{aligned} a \\end{aligned}</code></pre>`,
+  "one that can't be read as text, as written");
 
 // The terminal style: the compose view's page.
 function termPage(md: string, columns = 40): string {
@@ -124,6 +199,18 @@ eq(frontMatter("---\ntitle: \"A: B\"\nauthor:\n  - Ann\n  - name: Bo\ndate: 2026
   { title: "A: B", author: "Ann, Bo", date: "2026", lang: "de" }, "front matter: title, authors, date, language");
 eq(frontMatter("---\nauthors: [Ann, Bo]\n---"), { author: "Ann, Bo" }, "front matter: a list of authors");
 eq(frontMatter("# no front matter"), {}, "no front matter");
+{
+  // Each line of the front matter, and where its value reads once the key
+  // and the quotes are hidden (compose's title block shows just that).
+  const src = ["---", 'title: "A: B"', "author:", "  - Ann", "  - name: Bo", "tags: [x, y]  # two", "# note", "---", "# x"];
+  const fm = frontMatterLines(src)!;
+  eq(fm.map((l) => l.kind), ["fence", "field", "field", "item", "item", "field", "other", "fence"], "front matter lines: their kinds");
+  const seen = fm.map((l, k) => (l.shown ? src[k].slice(...l.shown) : null));
+  eq(seen, [null, "A: B", null, "Ann", "Bo", "x, y", null, null], "front matter lines: each value as it reads");
+  eq(fm[3].key, "author", "an item is of the field above it");
+  eq(frontMatterLines(["---", "title: x"]), null, "front matter never closed");
+  eq(frontMatterLines(["# Title"]), null, "no front matter lines");
+}
 eq(parseMarkdown("---\ntitle: T\n---\nbody").length, 1, "front matter is not the document's text");
 for (const style of ["book", "article", "modern", "magazine", "document", "terminal"] as const) {
   const page = renderHtml(parseMarkdown("# H\n\ntext"), {
@@ -205,6 +292,11 @@ eq(textDirection("Fresh הוא עורך טקסט"), "rtl", "a Hebrew sentence th
 eq(textDirection("hello, שלום"), "ltr", "mostly English reads left to right");
 eq(textDirection("123 — !"), null, "no letters, no direction");
 eq(textDirection("abcd שלום"), null, "as many each way: the page's");
+eq(textDirection("שלום רב לצוות של Northwind Readers,"), "rtl",
+  "a Hebrew greeting to an English name: most of its words read right to left, though most of its letters are English");
+eq(textDirection("The word שלום is how you greet a friend"), "ltr", "an English sentence with a Hebrew word in it");
+eq(textDirection("שלום U.S.A."), "rtl", "initials are one word");
+eq(readingOrder("שלום רב לצוות של Northwind Readers,", {}, "en").dir, "rtl", "a page reads the way its paragraphs do");
 eq(readingOrder("# כותרת\n\nזו פסקה בעברית עם `some_code()` ו-[קישור](https://example.com/long/english/path).\n", {}, "en"),
   { dir: "rtl", joined: false, lang: "he" }, "a Hebrew document: right to left, in Hebrew");
 eq(readingOrder("# مرحبا\n\nهذه فقرة بالعربية.\n\n```rust\nfn main() { println!(\"a long english line of code\"); }\n```\n", {}, "en"),
@@ -214,6 +306,20 @@ eq(readingOrder("این یک متن فارسی است.", {}, "fa-IR"), { dir: "r
 eq(readingOrder("Plain English text.", {}, "he"), { dir: "ltr", joined: false, lang: undefined },
   "an English document is not in the editor's Hebrew");
 eq(readingOrder("Plain English text.", { dir: "rtl" }, "en").dir, "rtl", "the front matter's dir");
+// The file's direction as the editor is set to show it, where the front
+// matter says none: a Hebrew letter typed in English prose, a page of
+// numbers, are still the way the writer set the file to read.
+eq(readingOrder("Plain English text.", {}, "en", "rtl").dir, "rtl", "the file is set right to left");
+{
+  const md = "## כותרת\n\nAn English paragraph.\n";
+  const page = (fixedDir: boolean) => renderHtml(parseMarkdown(md), { title: "t", drawings: new Map(), images: new Map(), dir: "rtl", fixedDir });
+  has(page(false), `<p dir="ltr">An English paragraph.</p>`, "a page that lets each paragraph read its own way");
+  has(page(true), `<p>An English paragraph.</p>`, "the file set right to left: every paragraph reads the page's way");
+}
+eq(readingOrder("שלום עולם", {}, "en", "ltr").dir, "ltr", "the file is set left to right");
+eq(readingOrder("שלום עולם", {}, "en", "auto").dir, "rtl", "automatic: the prose decides");
+eq(readingOrder("Plain English text.", { dir: "ltr" }, "en", "rtl").dir, "ltr", "the front matter's dir before the file's");
+eq(readingOrder("Plain text.", { lang: "en" }, "en", "rtl").dir, "rtl", "the file's direction before the front matter's lang");
 eq(readingOrder("Plain English text.", { lang: "yi" }, "en"), { dir: "rtl", joined: false, lang: "yi" },
   "the front matter's language says the direction");
 eq(mirrorCss("ul { padding-left: 1.5em; } p { float: left; text-align: start; margin: 0 0.5em 0 calc(-1 * 2em); }"),
@@ -227,8 +333,13 @@ eq(mirrorCss("@page { @bottom-right { content: counter(page); } } a { border-rad
   const page = renderHtml(parseMarkdown("# כותרת\n\nפסקה בעברית.\n\nAn English paragraph.\n\n- פריט\n- an item\n\n```\ncode\n```"),
     { ...opts, style: "book" });
   has(page, `<html lang="he" dir="rtl">`, "a right-to-left page");
-  has(page, `<p>פסקה בעברית.</p>`, "a block that reads the page's way has no dir of its own");
+  has(page, `<p class="short">פסקה בעברית.</p>`, "a block that reads the page's way has no dir of its own");
   has(page, `<p dir="ltr">An English paragraph.</p>`, "an English paragraph on a Hebrew page reads left to right");
+  has(renderHtml(parseMarkdown("שלום רב לצוות של Northwind Readers,"), { ...opts, style: "book" }),
+    `<p>שלום רב לצוות של Northwind Readers,</p>`, "a Hebrew greeting to an English name reads the page's way");
+  const technical = renderHtml(parseMarkdown("הנוסחה $a^2 + b^2 = c^2$ ידועה.\n\nקראו לפונקציה `get_user_by_id(user_id)` עם המזהה."), { ...opts, style: "book" });
+  eq(technical.includes(`<p dir="ltr">`), false, "a Hebrew paragraph with a formula or code in it reads the page's way: they are not counted");
+  has(renderHtml(parseMarkdown("`get_user_by_id(user_id)`"), { ...opts, style: "book" }), `<p dir="ltr">`, "a paragraph of only code reads its way");
   has(page, `<li><bdi dir="ltr">an item</bdi></li>`, "an English item too, beside its bullet on the right");
   has(renderHtml(parseMarkdown("- פריט\n\n- an item."), { ...opts, style: "book" }), `<li><p><bdi dir="ltr">an item.</bdi></p></li>`,
     "a loose list's English item too");
@@ -282,6 +393,26 @@ eq(pngInfo("R0lGODlh"), null, "not a PNG");
   eq(pale !== "DCDCAA" && parseInt(pale.slice(0, 2), 16) < 0x90, true, "a dark theme's pale yellow is darkened for paper");
   const dim = readableOn("101060", "1E1E1E");
   eq(parseInt(dim.slice(4, 6), 16) > 0x60, true, "a dark color is lightened for a dark page");
+}
+
+// Straight quotes are set as the document's language's quotation marks.
+{
+  const text = (md: string, lang?: string) => plainText((parseMarkdown(md, lang)[0] as { c: Inline[] }).c);
+  eq(text(`She said "go" and 'stay'.`, "en"), "She said \u201Cgo\u201D and \u2018stay\u2019.", "a quotation opens after a space and closes after a word");
+  eq(text(`Don't "*mind*" the '90s, the writers' room.`, "en"),
+    "Don\u2019t \u201Cmind\u201D the \u201990s, the writers\u2019 room.", "apostrophes, and a quotation around emphasis");
+  eq(text(`"A 'b' c"`, "en"), "\u201CA \u2018b\u2019 c\u201D", "a quotation inside one has the inner marks");
+  eq(text(`Er sagte "ja".`, "de"), "Er sagte \u201Eja\u201C.", "German quotes low and high");
+  eq(text(`Il a dit "oui".`, "fr"), "Il a dit \u00AB\u202Foui\u202F\u00BB.", "French guillemets, set off");
+  eq(text(`צה"ל "שלום"`, "he"), `צה"ל "שלום"`, "Hebrew keeps what was typed: a mark inside a word is gershayim");
+  eq(text(`Use \`"x"\` here`, "en"), `Use "x" here`, "code is left as written");
+  eq(text(`She said "go".`), `She said "go".`, "without a language asked for, quotes are as typed");
+}
+
+// Book indents a paragraph's first line, but not one set in lines of its own.
+{
+  const html = renderHtml(parseMarkdown("One.\n\nWith thanks,  \nDana"), { title: "t", drawings: new Map(), images: new Map(), style: "book" });
+  has(html, "p + p:has(br) { text-indent: 0; }", "a sign-off's paragraph isn't indented");
 }
 
 // A terminal's export: named for its program, titled with its tab's label.

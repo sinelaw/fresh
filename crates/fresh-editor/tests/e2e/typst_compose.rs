@@ -56,7 +56,7 @@ fn compose(h: &mut EditorTestHarness, root: &std::path::Path, text: &str) {
     std::fs::write(&path, text).unwrap();
     h.open_file(&path).unwrap();
     h.wait_for_screen_contains("doc.typ").unwrap();
-    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.run_palette_command("Markdown: Rendered View").unwrap();
     h.wait_for_prompt_closed().unwrap();
 }
 
@@ -298,7 +298,8 @@ fn typst_figures_wait_until_the_user_trusts_the_folder() {
         &root,
         "= Pictures\n\n#figure(rect(), caption: [Waiting])\n\n#figure(rect(), caption: [Also])\n\nTail.\n",
     );
-    let notice = "Not run until you trust this folder.";
+    // Its first line: the popup wraps the rest.
+    let notice = "Not run until you trust this folder";
     h.wait_until(|h| {
         screen_has(h, "caption: [Waiting]")
             && screen_has(h, "caption: [Also]")
