@@ -8013,7 +8013,17 @@ async function buildPage(
   // written, under its name.
   const listing = isMarkdownBuffer(bufferId) ? null : await listingOf(bufferId, ink.bg, !theme);
   const text = listing ? "" : await editor.getBufferText(bufferId);
-  const blocks: Block[] = listing ? [listing.block] : parseMarkdown(text);
+  const meta: FrontMatter = listing ? { title: listing.title, subtitle: listing.subtitle } : frontMatter(text);
+  // Which way the page reads (a Hebrew or Arabic document right to left, or
+  // the way the file is set to in the editor), and the language a justified page hyphenates and quotes by: the document's, or
+  // else the editor's when it is written in the document's script. A
+  // listing is code: left to right.
+  const fileDir = editor.getBufferInfo(bufferId)?.paragraph_direction ?? "auto";
+  const order = listing
+    ? { dir: "ltr" as const, joined: false, lang: undefined }
+    : readingOrder(text, meta, editor.getCurrentLocale(), fileDir);
+  // Straight quotes are set as the language's quotation marks.
+  const blocks: Block[] = listing ? [listing.block] : parseMarkdown(text, order.lang ?? "");
   const wanted = exportWanted(blocks);
   const requests = options.draw ? wanted.filter((r) => exportDrawable(r.lang, true)) : [];
   const drawings = new Map<string, Drawing>();
@@ -8039,15 +8049,6 @@ async function buildPage(
   // The terminal style's headings in the compose view's colors, by level.
   const headings = ["keyword", "function", "type", "type", "constant", "constant"]
     .map((k) => themeColorHex("syntax", k, ink.fg));
-  const meta: FrontMatter = listing ? { title: listing.title, subtitle: listing.subtitle } : frontMatter(text);
-  // Which way the page reads (a Hebrew or Arabic document right to left, or
-  // the way the file is set to in the editor), and the language a justified page hyphenates by: the document's, or
-  // else the editor's when it is written in the document's script. A
-  // listing is code: left to right.
-  const fileDir = editor.getBufferInfo(bufferId)?.paragraph_direction ?? "auto";
-  const order = listing
-    ? { dir: "ltr" as const, joined: false, lang: undefined }
-    : readingOrder(text, meta, editor.getCurrentLocale(), fileDir);
   const page: PageOptions = {
     title: meta.title ?? title, drawings, images, meta,
     lang: order.lang, dir: order.dir, joined: order.joined,

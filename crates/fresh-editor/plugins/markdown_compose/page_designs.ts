@@ -91,9 +91,12 @@ header.title-block p { margin: 0.5em 0 0; text-indent: 0; }
 }`;
 
 /** Paragraphs as a book sets them: justified, hyphenated, the first line of
- * each after the first indented rather than a blank line between them. */
+ * each after the first indented rather than a blank line between them.
+ * One set in lines of its own (a sign-off, an address) isn't indented: its
+ * first line would stand out from the rest. */
 const BOOK_PARAGRAPHS = `main { text-align: justify; hyphens: auto; -webkit-hyphens: auto; }
-p + p { margin-top: calc(-1 * var(--gap)); text-indent: 1.5em; }`;
+p + p { margin-top: calc(-1 * var(--gap)); text-indent: 1.5em; }
+p + p:has(br) { text-indent: 0; }`;
 
 /** Tables ruled as typesetters rule them (booktabs): a heavy rule above
  * and below, a light one under the head, none between columns. */

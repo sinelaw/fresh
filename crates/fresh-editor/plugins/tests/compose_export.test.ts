@@ -395,6 +395,26 @@ eq(pngInfo("R0lGODlh"), null, "not a PNG");
   eq(parseInt(dim.slice(4, 6), 16) > 0x60, true, "a dark color is lightened for a dark page");
 }
 
+// Straight quotes are set as the document's language's quotation marks.
+{
+  const text = (md: string, lang?: string) => plainText((parseMarkdown(md, lang)[0] as { c: Inline[] }).c);
+  eq(text(`She said "go" and 'stay'.`, "en"), "She said \u201Cgo\u201D and \u2018stay\u2019.", "a quotation opens after a space and closes after a word");
+  eq(text(`Don't "*mind*" the '90s, the writers' room.`, "en"),
+    "Don\u2019t \u201Cmind\u201D the \u201990s, the writers\u2019 room.", "apostrophes, and a quotation around emphasis");
+  eq(text(`"A 'b' c"`, "en"), "\u201CA \u2018b\u2019 c\u201D", "a quotation inside one has the inner marks");
+  eq(text(`Er sagte "ja".`, "de"), "Er sagte \u201Eja\u201C.", "German quotes low and high");
+  eq(text(`Il a dit "oui".`, "fr"), "Il a dit \u00AB\u202Foui\u202F\u00BB.", "French guillemets, set off");
+  eq(text(`צה"ל "שלום"`, "he"), `צה"ל "שלום"`, "Hebrew keeps what was typed: a mark inside a word is gershayim");
+  eq(text(`Use \`"x"\` here`, "en"), `Use "x" here`, "code is left as written");
+  eq(text(`She said "go".`), `She said "go".`, "without a language asked for, quotes are as typed");
+}
+
+// Book indents a paragraph's first line, but not one set in lines of its own.
+{
+  const html = renderHtml(parseMarkdown("One.\n\nWith thanks,  \nDana"), { title: "t", drawings: new Map(), images: new Map(), style: "book" });
+  has(html, "p + p:has(br) { text-indent: 0; }", "a sign-off's paragraph isn't indented");
+}
+
 // A terminal's export: named for its program, titled with its tab's label.
 eq(terminalExportName("bash \u2014 root@vm: /tmp/demo"), { name: "bash", title: "bash", subtitle: "root@vm: /tmp/demo" },
   "a terminal's program names its export, the rest is its subtitle");

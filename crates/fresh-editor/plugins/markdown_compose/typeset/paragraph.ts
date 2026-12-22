@@ -52,6 +52,9 @@ const INF = 10000;
 const FILL = 1e6;
 const HYPHEN_PENALTY = 50;
 const FLAGGED_DEMERITS = 3000;
+/** A hyphen ending the line before the last: the last is then a word's
+ * tail ("ter."), alone. TeX's `\finalhyphendemerits`. */
+const FINAL_HYPHEN_DEMERITS = 5000;
 const FITNESS_DEMERITS = 100;
 const LINE_PENALTY = 10;
 /** A ragged line's stretch, ems: how unequal its lines may be. */
@@ -66,8 +69,11 @@ export function setParagraph(m: Measured, id: number, o: SetOptions): Line[] {
   const items = itemsOf(m, p, attrs, o);
   const width = (l: number) => Math.max(1, o.width(l) - (o.indent?.(l) ?? 0));
   let breaks = o.greedy ? firstFit(items, width) : null;
-  if (!breaks) breaks = bestBreaks(items, width, o.justify, 2) ?? bestBreaks(items, width, o.justify, 8) ??
-    bestBreaks(items, width, o.justify, Infinity) ?? firstFit(items, width);
+  // As TeX does: first without hyphens, if no line need stretch past its
+  // glue; only then with them. A narrow column is then hyphenated only
+  // where its spacing would otherwise suffer.
+  if (!breaks) breaks = bestBreaks(items, width, o.justify, 1, false) ?? bestBreaks(items, width, o.justify, 2) ??
+    bestBreaks(items, width, o.justify, 8) ?? bestBreaks(items, width, o.justify, Infinity) ?? firstFit(items, width);
   const lines: Line[] = [];
   let start = 0;
   breaks.forEach((b, li) => {
@@ -259,8 +265,9 @@ export function widths(m: Measured, id: number): { natural: number; least: numbe
 type Node = { pos: number; line: number; fit: number; total: number; prev: Node | null };
 
 /** The best breaks (each an index into `items`) by Knuth and Plass, no
- * line stretched past `tolerance`; null when there are none such. */
-function bestBreaks(items: Item[], width: (l: number) => number, justify: boolean, tolerance: number): number[] | null {
+ * line stretched past `tolerance`, words hyphenated only if `hyphens`;
+ * null when there are none such. */
+function bestBreaks(items: Item[], width: (l: number) => number, justify: boolean, tolerance: number, hyphens = true): number[] | null {
   const n = items.length;
   const sw = new Float64Array(n + 1);
   const sy = new Float64Array(n + 1);
@@ -281,7 +288,10 @@ function bestBreaks(items: Item[], width: (l: number) => number, justify: boolea
   const starts = new Map<Node, number>([[active[0], startAfter(-1)]]);
   for (let i = 0; i < n; i++) {
     const it = items[i];
-    const legal = it.t === "pen" ? it.p < INF : it.t === "glue" && i > 0 && items[i - 1].t === "box";
+    // Not at the glue that fills a paragraph's (or a hard break's) last
+    // line: the line after it would be empty, as TeX's \parfillskip
+    // forbids.
+    const legal = it.t === "pen" ? it.p < INF && (hyphens || !it.hyphen) : it.t === "glue" && !it.fill && i > 0 && items[i - 1].t === "box";
     if (!legal) continue;
     const forced = it.t === "pen" && it.p <= -INF;
     const best: (Node | null)[] = [null, null, null, null];
@@ -301,10 +311,9 @@ function bestBreaks(items: Item[], width: (l: number) => number, justify: boolea
         let d = Math.pow(LINE_PENALTY + bad, 2);
         if (pen > 0) d += pen * pen;
         else if (pen > -INF) d -= pen * pen;
-        if (it.t === "pen" && it.flagged && a.pos >= 0) {
-          const prev = items[a.pos];
-          if (prev.t === "pen" && prev.flagged) d += FLAGGED_DEMERITS;
-        }
+        const prev = a.pos >= 0 ? items[a.pos] : null;
+        if (it.t === "pen" && it.flagged && prev?.t === "pen" && prev.flagged) d += FLAGGED_DEMERITS;
+        if (forced && prev?.t === "pen" && prev.hyphen) d += FINAL_HYPHEN_DEMERITS;
         const fit = r < -0.5 ? 0 : r <= 0.5 ? 1 : r <= 1 ? 2 : 3;
         if (Math.abs(fit - a.fit) > 1) d += FITNESS_DEMERITS;
         const total = a.total + d;

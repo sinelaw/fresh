@@ -503,8 +503,11 @@ function normalizeLabel(label: string): string {
 export type NoteCites = { defined: ReadonlySet<string>; cited: string[] };
 
 /** The document's blocks, front matter (`---` … `---` at the top) left
- * out; its footnotes, those the text cites, last, as a `notes` block. */
-export function parseMarkdown(text: string): Block[] {
+ * out; its footnotes, those the text cites, last, as a `notes` block.
+ * With `quotes`, a language (`en`, `de-AT`; `""` for none in particular),
+ * the text's straight quotes become that language's quotation marks
+ * ([`curlQuotes`]). */
+export function parseMarkdown(text: string, quotes?: string): Block[] {
   let lines = text.replace(/\r\n?/g, "\n").split("\n");
   if (lines[0] === "---") {
     const end = lines.findIndex((l, k) => k > 0 && (l === "---" || l === "..."));
@@ -514,7 +517,11 @@ export function parseMarkdown(text: string): Block[] {
   const defs: NoteDefs = new Map();
   const raw = parseRawBlocks(lines, refs, defs);
   const notes: NoteCites = { defined: new Set(defs.keys()), cited: [] };
-  const inline = (src: string) => parseInline(src, refs, notes);
+  const marks = quotes === undefined ? null : quoteMarks(quotes);
+  const inline = (src: string) => {
+    const items = parseInline(src, refs, notes);
+    return marks ? curlQuotes(items, marks) : items;
+  };
   const cook = (b: RawBlock): Block => {
     switch (b.t) {
       case "heading": return { t: "heading", level: b.level, c: inline(b.raw) };
@@ -617,6 +624,98 @@ function linkTail(s: string, at: number): { href: string; title: string; end: nu
   }
   if (s[i] !== ")") return null;
   return { href, title, end: i + 1 };
+}
+
+/** A language's quotation marks: the outer pair, the inner pair, and its
+ * apostrophe. */
+export type QuoteMarks = { open: string; close: string; open2: string; close2: string; apostrophe: string };
+
+/** The marks a language quotes with; `null` where a straight mark is more
+ * than a quote. Hebrew writes `"` and `'` inside words as gershayim and
+ * geresh (צה"ל), and in right-to-left text a curly mark's look depends on
+ * the font's mirroring: Hebrew and Arabic keep what was typed. */
+export function quoteMarks(lang: string): QuoteMarks | null {
+  const l = lang.toLowerCase().split(/[-_]/)[0];
+  const marks = (open: string, close: string, open2: string, close2: string): QuoteMarks =>
+    ({ open, close, open2, close2, apostrophe: "\u2019" });
+  switch (l) {
+    case "he": case "yi": case "ar": case "fa": case "ur": return null;
+    case "de": case "cs": case "sk": case "bg": case "lt": case "is": return marks("\u201E", "\u201C", "\u201A", "\u2018");
+    case "ru": case "uk": case "be": return marks("\u00AB", "\u00BB", "\u201E", "\u201C");
+    // French sets its guillemets off with a narrow no-break space.
+    case "fr": return marks("\u00AB\u202F", "\u202F\u00BB", "\u201C", "\u201D");
+    case "es": case "it": case "ca": case "el": return marks("\u00AB", "\u00BB", "\u201C", "\u201D");
+    case "ja": return marks("\u300C", "\u300D", "\u300E", "\u300F");
+    case "pl": case "hu": case "ro": case "nl": return marks("\u201E", "\u201D", "\u201A", "\u2019");
+    default: return marks("\u201C", "\u201D", "\u2018", "\u2019");
+  }
+}
+
+/** `items` with straight quotes curled, as a typesetter would: a `"` or
+ * `'` opens after a space, an opening bracket or dash, or at the start,
+ * and closes elsewhere; a `'` between letters, or before a digit at a
+ * word's start ('90s), is an apostrophe. The marks are read across the
+ * inline's parts, so `"*word*"` is quoted, and code, math, raw HTML and
+ * pictures are left as written. */
+export function curlQuotes(items: Inline[], m: QuoteMarks): Inline[] {
+  // The text as one string, each part not to change one letter-like
+  // stand-in, so a mark sees what is next to it.
+  const texts: { node: { v: string }; at: number }[] = [];
+  let flat = "";
+  const copy = (xs: Inline[]): Inline[] => xs.map((x): Inline => {
+    switch (x.t) {
+      case "text": {
+        const node = { ...x };
+        texts.push({ node, at: flat.length });
+        flat += x.v;
+        return node;
+      }
+      case "em": case "strong": case "del": case "sup": case "sub": case "link":
+        return { ...x, c: copy(x.c) };
+      case "br": case "soft":
+        flat += " ";
+        return x;
+      default:
+        flat += "x";
+        return x;
+    }
+  });
+  const out = copy(items);
+  const letter = (c: string) => /[\p{L}\p{N}]/u.test(c);
+  const opens = (c: string) => c === "" || /[\s([{\u2014\u2013\u201C\u2018«-]/u.test(c);
+  const chars = [...flat];
+  const at: number[] = [];
+  for (let k = 0, u = 0; k < chars.length; u += chars[k].length, k++) at.push(u);
+  const put = new Map<number, string>();
+  // Single quotes open: a `'` after a word closes one only if one is open
+  // (else it is an apostrophe: "the writers' room").
+  let single = 0;
+  for (let k = 0; k < chars.length; k++) {
+    const c = chars[k];
+    if (c !== '"' && c !== "'") continue;
+    const prev = chars[k - 1] ?? "";
+    const next = chars[k + 1] ?? "";
+    if (c === "'" && ((letter(prev) && letter(next)) || (opens(prev) && /\p{N}/u.test(next)))) {
+      put.set(at[k], m.apostrophe);
+    } else if (opens(prev) && next !== "" && !/\s/u.test(next)) {
+      put.set(at[k], c === '"' ? m.open : m.open2);
+      if (c === "'") single++;
+    } else if (c === '"') {
+      put.set(at[k], m.close);
+    } else if (single > 0) {
+      put.set(at[k], m.close2);
+      single--;
+    } else {
+      put.set(at[k], m.apostrophe);
+    }
+  }
+  if (put.size === 0) return items;
+  for (const { node, at: start } of texts) {
+    let v = "";
+    for (let u = 0; u < node.v.length; u++) v += put.get(start + u) ?? node.v[u];
+    node.v = v;
+  }
+  return out;
 }
 
 /** The inline markup of `src`; `notes`, the document's footnotes, for
@@ -1789,10 +1888,12 @@ function pageStyle(opts: PageOptions, size: number, columns: number): string {
   const fonts = opts.fonts ?? { text: "", code: "", size };
   const term = opts.style === "terminal";
   const design = designFor(opts.style ?? "article");
-  // The face chosen in the dialog sets the headings too, so a page is in
-  // the one face asked for.
+  // The face chosen in the dialog is the text's. A style with headings of
+  // their own (Magazine's bold sans) keeps them, the chosen face behind
+  // them for what they lack; one whose headings are in its text face
+  // (Book) has them in the chosen one.
   const text = term ? fontStack(fonts.text, TEXT_FONTS) : fontStack(fonts.text, design.text);
-  const heading = fonts.text.trim() !== "" || design.heading === "" ? text : design.heading;
+  const heading = design.heading === "" ? text : `${design.heading}, ${text}`;
   const values: Record<string, string> = {
     fg: css(ink.fg), bg: css(ink.bg), link: css(ink.link),
     muted: css(ink.muted), line: css(ink.line), shade: css(ink.shade), shade2: css(ink.shade2),

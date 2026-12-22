@@ -61,6 +61,12 @@ function prepareBlock(b: Block, doc: Doc, ctx: Ctx): Prep {
   }
 }
 
+/** Whether `c` breaks its line where written (two spaces or a backslash
+ * at a line's end). */
+function hasHardBreak(c: Inline[]): boolean {
+  return c.some((x) => x.t === "br" || ("c" in x && hasHardBreak(x.c)));
+}
+
 /** A paragraph: justified or ragged as the design sets it, its first line
  * indented after another paragraph, opened by a drop capital after a
  * section's heading when it has as many lines as the capital; an image
@@ -91,7 +97,10 @@ function prepareParagraph(c: Inline[], doc: Doc, ctx: Ctx): Prep {
   // title, is set without it.
   const uncapped = capId >= 0 ? prepareParagraph(c, doc, { ...ctx, top: false }) : null;
   const leading = cap ? cap.leading : spec.leading;
-  const firstIndent = spec.indent > 0 && !ctx.plain && !ctx.tight && ctx.prev !== null && isTextParagraph(ctx.prev);
+  // One set in lines of its own (a sign-off, an address) isn't indented:
+  // its first line would stand out from the rest.
+  const firstIndent = spec.indent > 0 && !ctx.plain && !ctx.tight && ctx.prev !== null && isTextParagraph(ctx.prev) &&
+    !hasHardBreak(c);
   return (env, box) => {
     const inner = env.inner(box, env.col);
     const lineH = look.size * leading;

@@ -6,6 +6,9 @@ import { fill } from "../markdown_compose/typeset/flow.ts";
 import { typesetDocument } from "../markdown_compose/typeset/index.ts";
 import { columnWidths } from "../markdown_compose/typeset/tables.ts";
 import type { FlowLine } from "../markdown_compose/typeset/draw.ts";
+import { specFor } from "../markdown_compose/typeset/design.ts";
+import { setParagraph } from "../markdown_compose/typeset/paragraph.ts";
+import { Collector, Measured } from "../markdown_compose/typeset/text.ts";
 
 let failures = 0;
 function eq(actual: unknown, expected: unknown, name: string): void {
@@ -138,6 +141,51 @@ const run = async () => {
     ok(spans.length > 10 && new Set(spans.slice(0, -1)).size === 1, "every justified line but the last is as wide as the others");
     const folio = linesOf(page).pop();
     eq(folio, "1", "the page's number at its foot");
+  }
+
+  // A paragraph `w` points wide, justified or not, each line's text.
+  const setLines = async (text: string, w: number, justify = true) => {
+    const c = new Collector({ text: ["Fake"], heading: ["Fake"], code: ["Fake"] });
+    const id = c.para([{ text, attrs: { face: "text", size: 10, color: "000000" } }], { lang: "en", hyphenate: true, dir: "ltr" });
+    const m = new Measured(c, await fakeMeasure(c.request()));
+    return setParagraph(m, id, { width: () => w, justify, align: "start" })
+      .map((l) => l.pieces.map((p) => (p.kind === "text" ? p.text.slice(0, p.end) : "")).join(" "));
+  };
+  {
+    // As TeX sets them: no hyphen where the spacing is fine without one,
+    const plain = await setLines("a shimmered considerably the the river to a of river remembered garden to the beautifully quietly", 314);
+    ok(plain.every((l) => !l.endsWith("-")), `no word is hyphenated when the lines space well without it: ${JSON.stringify(plain)}`);
+    // and not so that a word's tail is the paragraph's last line.
+    const tail = await setLines("a remembered garden to quietly beautifully garden beautifully in morning morning we morning in a morning", 237, false);
+    const last = tail[tail.length - 1];
+    ok(!tail[tail.length - 2].endsWith("-") || last.includes(" "), `a word's tail isn't the last line alone: ${JSON.stringify(tail)}`);
+    // Nor is a last line left empty to dodge that.
+    const full = await setLines("a considerably remembered shimmered we garden considerably of considerably the the to remembered light to considerably considerably garden the", 342);
+    ok(full.every((l) => l !== ""), `no line is empty: ${JSON.stringify(full)}`);
+  }
+
+  // A page alone has no number: no "1" under a flyer.
+  {
+    const req = await typesetDocument(parseMarkdown("A flyer."), opts({ style: "article" }), fakeMeasure);
+    eq(linesOf(req.pages[0]), ["A flyer."], "a one-page document has no page number");
+  }
+
+  // A text font chosen for Magazine leaves its headline in its own sans.
+  {
+    const spec = specFor(opts({ style: "magazine", fonts: { text: "Lora", code: "", size: 0 } }));
+    ok(spec.families.text[0] === "Lora" && spec.families.heading[0] !== "Lora" && spec.families.heading.includes("Lora"),
+      "the style's heading face stays, the chosen text face behind it");
+    const book = specFor(opts({ style: "book", fonts: { text: "Lora", code: "", size: 0 } }));
+    eq(book.families.heading[0], "Lora", "a style whose headings are in its text face has them in the chosen one");
+  }
+
+  // Book indents a paragraph's first line, but not one set in lines of its
+  // own: a sign-off's name lines up under its greeting.
+  {
+    const req = await typesetDocument(parseMarkdown("Thank you for the letter.\n\nWith thanks,  \nDana"), opts({ style: "book" }), fakeMeasure);
+    const g = glyphTexts(req.pages[0]);
+    const x = (word: string) => g.find((i) => i.glyphs.map((q) => String.fromCodePoint(q[0])).join("") === word)!.x;
+    eq(x("With"), x("Dana"), "a sign-off's first line isn't indented");
   }
 
   // Hyphens: a word broken across lines ends in a hyphen that copies as one.
