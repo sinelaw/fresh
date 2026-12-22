@@ -485,7 +485,7 @@ impl WorkspaceTrust {
                 self.projects()
                     .known
                     .iter()
-                    .filter(|k| (!k.wanted.is_empty()))
+                    .filter(|k| !k.wanted.is_empty())
                     .map(|k| Question {
                         folder: k.folder.clone(),
                         own: false,
