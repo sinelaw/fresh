@@ -34,7 +34,7 @@ If you had turned off the old `markdown_source` plugin (`"plugins": {"markdown_s
 
 ## Compose Mode
 
-**View ▸ Markdown: Rendered View** (or the same command in the palette) turns the current file into a distraction-free, preview-style page: markup is hidden and headings, lists, quotes, code blocks (highlighted in their own language) and tables are styled, in a centered column; adjust its width with "Markdown: Set Compose Width" (or **Page Width** in Settings, 80 columns by default). Headings are also marked on the scrollbar. "Markdown: Rendered View for Every File" does the same for every open and future Markdown file.
+**View ▸ Markdown: Rendered View** (or the same command in the palette) turns the current file into a distraction-free, preview-style page: markup is hidden and headings, lists, quotes, code blocks (highlighted in their own language) and tables are styled (a table's columns aligned as its delimiter row sets them: `:--`, `--:`, `:-:`), in a centered column; adjust its width with "Markdown: Set Compose Width" (or **Page Width** in Settings, 80 columns by default). Headings are also marked on the scrollbar. "Markdown: Rendered View for Every File" does the same for every open and future Markdown file.
 
 Compose mode reads the document the way markdown defines it, so a paragraph, list item or quote written across several source lines is re-flowed into one block at the page width — a hard-wrapped file reads as prose rather than as its source layout. The things markdown treats as their own block still are: a blank line, a heading, a thematic break, a table row, a fenced code block, a new list marker, and a hard break (two trailing spaces or a trailing backslash).
 

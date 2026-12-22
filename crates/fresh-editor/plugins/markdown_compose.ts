@@ -3730,6 +3730,29 @@ let currentRowWidths: Map<number, number[]> = new Map();
  * so the renderer lays even an all-English row of it out right to left, with
  * the first column on the right and the frame mirrored. */
 let currentRowRtl: Map<number, boolean> = new Map();
+/** Per row (keyed by `byte_start`): its table's column alignments, from the
+ * delimiter row (`null`: as written, which is the start of the cell). */
+let currentRowAlign: Map<number, Array<DocumentAlign | null>> = new Map();
+
+/** How a cell's `pad` blank columns split around its content: `before` it
+ * and `after` it, in the row's logical order. The cell is drawn
+ * `␣ before content after`, so a right-aligned one keeps a blank before its
+ * divider as a left-aligned one does after its own. */
+function cellPadSplit(byteStart: number, col: number, pad: number): { before: number; after: number } {
+  const align = currentRowAlign.get(byteStart)?.[col] ?? null;
+  const ltr = align === "right"
+    ? { before: Math.max(0, pad - 1), after: Math.min(1, pad) }
+    : align === "center"
+    ? { before: Math.floor(pad / 2), after: pad - Math.floor(pad / 2) }
+    : { before: 0, after: pad };
+  // Alignment is physical (`--:` is the right edge in either direction),
+  // and an RTL row draws its logical start on the right, so an RTL row
+  // mirrors an explicit left or right; a column with none keeps to its
+  // start, as written.
+  if (!currentRowRtl.get(byteStart) || (align !== "left" && align !== "right")) return ltr;
+  const before = Math.max(0, ltr.after - 1);
+  return { before, after: pad - before };
+}
 
 /** Whether `s`'s first strong letter is right-to-left (`null`: none). */
 function firstStrongRtl(s: string): boolean | null {
@@ -5559,12 +5582,17 @@ function processLineConceals(
             if (norm && !norm.truncate) {
               // Normalised: `␣` + content + pad, the two whitespace runs
               // concealed away so the content keeps its own decorations.
+              // The pad goes where the column's alignment puts it: after
+              // the content, before it (`--:`), or either side (`:-:`).
+              const { before, after } = cellPadSplit(
+                byteStart, cellIdx, Math.max(0, allocatedWidth - 1 - norm.width),
+              );
               if (norm.lead > 0) {
                 addComposeConceal(
                   bufferId, "md-syntax",
                   charToByte(lineContent, norm.charStart, byteStart),
                   charToByte(lineContent, norm.charStart + norm.lead, byteStart),
-                  " ", "unless-cursor-in", byteStart, lineScope,
+                  " " + " ".repeat(before), "unless-cursor-in", byteStart, lineScope,
                 );
               }
               if (norm.trail > 0) {
@@ -5574,8 +5602,7 @@ function processLineConceals(
                   pipeByte, "", "unless-cursor-in", byteStart, lineScope,
                 );
               }
-              const padCount = allocatedWidth - 1 - norm.width;
-              if (padCount > 0) padOff = " ".repeat(padCount);
+              if (after > 0) padOff = " ".repeat(after);
             } else if (norm) {
               // Content too wide even trimmed: replace the whole cell, leading
               // space included, and mark the range so the inline passes below
@@ -5624,7 +5651,12 @@ function processLineConceals(
             // cell raw (no padding, no truncation) so it stays editable.
           }
           const opening = cellNorms.get(pipeIdx);
-          if (opening && opening.lead === 0 && !opening.truncate) leadOff = " ";
+          if (opening && opening.lead === 0 && !opening.truncate && colWidths) {
+            const { before } = cellPadSplit(
+              byteStart, pipeIdx, Math.max(0, colWidths[pipeIdx] - 1 - opening.width),
+            );
+            leadOff = " " + " ".repeat(before);
+          }
 
           let glyph = "│";
           if (isSeparator) {
@@ -5651,7 +5683,9 @@ function processLineConceals(
             );
           }
           pipeIdx++;
-        } else if (isSeparator && lineContent[i] === '-') {
+        } else if (isSeparator && (lineContent[i] === '-' || lineContent[i] === ':')) {
+          // A delimiter row is the rule under the header: its alignment
+          // colons are drawn as rule too (the columns show the alignment).
           // Per-character conceals inside a truncated cell are suppressed in
           // the cursor-off state — the cell-wide truncate conceal already
           // renders the replacement; if both fired, the cell would come out
@@ -6533,6 +6567,7 @@ function groupTableRows(lines: LineInfoLike[]): LineInfoLike[][] {
 function computeRowWidths(bufferId: number, lines: LineInfoLike[]): boolean {
   currentRowWidths = new Map();
   currentRowRtl = new Map();
+  currentRowAlign = new Map();
   let grew = false;
   for (const group of groupTableRows(lines)) {
     const gStart = group[0].byte_start;
@@ -6601,12 +6636,25 @@ function computeRowWidths(bufferId: number, lines: LineInfoLike[]): boolean {
         if (d !== null) { rtl = d; break; }
       }
     }
-    editor.createMarker(bufferId, id, start, end, rtl === null ? { maxW: acc } : { maxW: acc, rtl });
+    // The columns' alignment (`:--`, `--:`, `:-:`), read from the delimiter
+    // row and remembered with the widths, the way the direction is: a batch
+    // that starts below the header still aligns the columns, and one that
+    // holds the delimiter row reads it again, so an edit to it shows.
+    const delimiter = group.find((line) => isSepRowContent(line.content));
+    const align: Array<DocumentAlign | null> = delimiter
+      ? tableCells(delimiter.content).map(columnAlign)
+      : ((existing?.payload || {}) as { align?: Array<DocumentAlign | null> }).align ?? [];
+    editor.createMarker(bufferId, id, start, end, {
+      maxW: acc,
+      ...(rtl === null ? {} : { rtl }),
+      ...(align.some((x) => x !== null) ? { align } : {}),
+    });
 
     const widths = allocatedFor(acc);
     for (const line of group) {
       currentRowWidths.set(line.byte_start, widths);
       currentRowRtl.set(line.byte_start, rtl === true);
+      currentRowAlign.set(line.byte_start, align);
     }
   }
   return grew;
