@@ -274,12 +274,14 @@ body {
 .panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 4px 6px; gap: 4px; overflow: hidden; }
 .panel-bar .panel-body { flex-direction: row; padding: 4px 8px; }
 /* A plugin's sidebar section (sections.js): its body a widget panel the
-   server draws in cells, as tall as the rows its plugin asks for (or what
-   the column has left); its head lit while it holds the keyboard. */
-.panel-section.sized { flex: 0 0 auto; }
-/* Its body as tall as the rows asked for (a panel body's `flex: 1` would
-   size it by its cells, none before it is mounted). */
-.panel-section.sized .section-body { flex: 0 0 auto; }
+   page draws. One that asks for rows (the terminal's) is as tall as what
+   it shows, up to half the column, and scrolls past that; one that asks
+   for none has what the column has left. Its head is lit while it holds
+   the keyboard. */
+.panel-section.sized { flex: 0 1 auto; min-height: 0; max-height: 50%; }
+.panel-section.sized .section-body { flex: 0 1 auto; }
+.panel-section.sized .section-surface { height: auto; min-height: 0; }
+.panel-section.sized .section-surface > .wpanel { flex: 0 1 auto; }
 .panel-section.focused .panel-head { color: var(--fg); }
 .section-body { padding: 0; }
 .section-surface { position: relative; height: 100%; overflow: hidden; display: flex; flex-direction: column; cursor: default; }

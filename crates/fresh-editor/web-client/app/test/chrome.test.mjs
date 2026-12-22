@@ -183,15 +183,18 @@ test("a plugin's section is drawn in the sidebar after its panels, its body its 
   assert.equal(attr(mem.nodes()[sec[0].parent], "id"), "side-panels");
   assert.equal(attr(sec[0], "data-section-plugin"), "markdown_toc");
   assert.equal(attr(sec[0], "data-section-panel"), "1");
-  // As tall as the rows it asks for, its panel drawn in its own element,
+  // As tall as what it shows (the stylesheet's), not the rows it asks
+  // for in the terminal's lines; its panel drawn in its own element,
   // placed in it.
-  assert.equal(style(byClass(mem, "section-body")[0], "height"), "calc(10 * var(--lh))");
+  assert.equal(style(byClass(mem, "section-body")[0], "height"), undefined);
   assert.ok(mem.dump().includes("placed:surface"));
   assert.deepEqual(p.shown, [s.el]);
-  // The rows it asks for again (`sidebar_rows`).
+  // The rows it asks for again (`sidebar_rows`): still sized by what it
+  // shows.
   sections.setRows(s, 4);
   chrome.flush();
-  assert.equal(style(byClass(mem, "section-body")[0], "height"), "calc(4 * var(--lh))");
+  assert.ok(byClass(mem, "panel-section")[0].cls.includes("sized"));
+  assert.equal(style(byClass(mem, "section-body")[0], "height"), undefined);
   // A remount keeps its place and its element: a new panel drawn there,
   // under the new title; the old one goes.
   const again = sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents (stale)", 4, true, { buffer: null, window: null });
