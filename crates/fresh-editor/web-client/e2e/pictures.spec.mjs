@@ -272,7 +272,7 @@ test.describe("the renderers' notice, a folder not trusted", () => {
     await ed.open("untrusted.md");
     await ed.command("Markdown: Rendered View");
     const notice = page.locator("#notices .notice");
-    await expect(notice).toContainText("Not run until you trust this folder yourself.");
+    await expect(notice).toContainText("Not run until you trust this folder.");
     const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
     await expect(doc.locator(".doc-drawing")).toHaveCount(0);
     await notice.getByRole("button", { name: "Workspace Trust…" }).click();
