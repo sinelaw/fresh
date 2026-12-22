@@ -6490,7 +6490,7 @@ interface SidebarConfig {
 interface StatusBarConfig {
 		/**
 		* Elements on the left side of the status bar.
-		* Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
+		* Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{word_count:words}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
 		*/
 		left?: StatusBarElement[];
 		/**
@@ -9732,8 +9732,13 @@ interface EditorAPI {
 	disableLspForLanguage(language: string): boolean;
 	/**
 	* Restart LSP server for a specific language
+	* 
+	* With `server`, only the language's server of that name: it starts
+	* anew from the language's settings, or stops if they no longer have
+	* it. A plugin that adds or removes one server with `saveSetting`
+	* applies the change to open files this way, leaving the others be.
 	*/
-	restartLspForLanguage(language: string): boolean;
+	restartLspForLanguage(language: string, server?: string): boolean;
 	/**
 	* Claim an LSP URI scheme (e.g. "slang-synth"). LSP navigations that
 	* resolve to a non-file URI with this scheme are routed to the

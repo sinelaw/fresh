@@ -6649,6 +6649,11 @@ pub enum PluginCommand {
     RestartLspForLanguage {
         /// The language to restart LSP for (e.g., "python", "rust")
         language: String,
+        /// Just this server of the language's, by its name: started anew
+        /// from the language's settings, or stopped if they no longer have
+        /// it. `None`: every server of the language's.
+        #[serde(default)]
+        server: Option<String>,
     },
 
     /// Claim an LSP URI scheme (e.g. `slang-synth`). When an LSP navigation

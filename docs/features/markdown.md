@@ -282,6 +282,14 @@ Any program that prints its drawing as text works, in colour too. The colours a 
 
 A picture's pixels are drawn one for one at your terminal's cell size, so a drawing made for a larger font looks larger. Size a tool's output (a TeX `-r` resolution, Typst `--ppi`, Graphviz `-Gdpi`) to the text around it.
 
+## Words and Spelling
+
+The status bar counts the words of a Markdown, plain text, LaTeX or Typst file as you write: `Words: 900`, or `Words: 120 of 900` while text is selected. The count leaves out the markup — front matter, link addresses, HTML tags — and counts each Chinese or Japanese character as a word. It is the `{word_count:words}` element of `editor.status_bar.left`; take it out of that list to hide it.
+
+**Edit → Check Spelling** (also in the command palette) underlines misspelled words and repeated words in Markdown, plain text and Typst files as you type. The checking is done by [Harper](https://writewithharper.com), a grammar checker that runs on your computer; if it is not installed, Fresh offers the commands to install it (`brew install harper` or `cargo install harper-ls --locked`). On an underlined word, **Alt+.** (Code Actions) offers the corrections and adds the word to your own, the folder's or the file's dictionary.
+
+Check Spelling adds Harper to the language servers of those languages in your settings, beside the ones a language already has, and starts it for the open files; turned off, it takes Harper out and stops it. The setting is kept, so spelling is checked in later sessions too. Harper's entry can be edited like any other server in `lsp.markdown` — its `initialization_options` take [Harper's settings](https://writewithharper.com/docs/integrations/language-server), such as the dialect.
+
 ## Exporting
 
 **Export…** (command palette, or **File → Export...**) writes the document as an HTML page or a PDF. The dialog has the options on the left and, on the right, a picture of the page as it will come out. The picture is drawn with kitty graphics, sixel or half blocks, whichever your terminal shows, and is drawn again as you change the options.

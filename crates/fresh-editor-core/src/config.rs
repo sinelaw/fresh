@@ -1059,6 +1059,10 @@ fn default_status_bar_left() -> Vec<StatusBarElement> {
         // where users already look.
         StatusBarElement::TerminalRestart,
         StatusBarElement::Cursor,
+        // The word count of a file written to be read (Markdown, plain text,
+        // LaTeX, Typst), from the word_count plugin: empty, so not shown,
+        // in any other buffer or without the plugin.
+        StatusBarElement::CustomToken("word_count:words".to_string()),
         StatusBarElement::Diagnostics,
         StatusBarElement::CursorCount,
         // Renders only while a search is active. Ahead of `{messages}`: the
@@ -1093,7 +1097,7 @@ fn default_status_bar_right() -> Vec<StatusBarElement> {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct StatusBarConfig {
     /// Elements on the left side of the status bar.
-    /// Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
+    /// Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{word_count:words}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
     #[serde(default = "default_status_bar_left")]
     #[schemars(extend("x-section" = "Status Bar", "x-dual-list-sibling" = "/editor/status_bar/right", "x-dynamically-extendable-status-bar-elements" = true))]
     pub left: Vec<StatusBarElement>,

@@ -2047,8 +2047,8 @@ impl Editor {
                 self.handle_disable_lsp_for_language(language);
             }
 
-            PluginCommand::RestartLspForLanguage { language } => {
-                self.handle_restart_lsp_for_language(language);
+            PluginCommand::RestartLspForLanguage { language, server } => {
+                self.handle_restart_lsp_for_language(language, server);
             }
 
             PluginCommand::RegisterLspUriScheme { scheme } => {
@@ -6897,8 +6897,28 @@ impl Editor {
         self.active_window_mut().warning_domains.lsp.clear();
     }
 
-    fn handle_restart_lsp_for_language(&mut self, language: String) {
-        tracing::info!("Plugin restarting LSP for language: {}", language);
+    fn handle_restart_lsp_for_language(&mut self, language: String, server: Option<String>) {
+        tracing::info!(
+            "Plugin restarting LSP for language: {} ({:?})",
+            language,
+            server
+        );
+        // A server the language's settings no longer have, or have turned
+        // off, is stopped the way the LSP popup's Stop row stops one: its
+        // documents closed, its status and its diagnostics cleared.
+        if let Some(name) = &server {
+            let configured = self.config.lsp.get(&language).is_some_and(|servers| {
+                servers
+                    .as_slice()
+                    .iter()
+                    .any(|c| c.enabled && c.display_name() == *name)
+            });
+            if !configured {
+                self.send_did_close_to_server(&language, name);
+                self.stop_lsp_server_and_cleanup(&language, Some(name));
+                return;
+            }
+        }
         let file_path = self
             .active_window()
             .buffer_metadata
@@ -6906,7 +6926,10 @@ impl Editor {
             .and_then(|meta| meta.file_path().cloned());
         let __active_id = self.active_window.clone();
         let success = if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
-            let (ok, msg) = lsp.manual_restart(&language, file_path.as_deref());
+            let (ok, msg) = match &server {
+                Some(name) => lsp.manual_restart_server(&language, name, file_path.as_deref()),
+                None => lsp.manual_restart(&language, file_path.as_deref()),
+            };
             self.active_window_mut().status_message = Some(msg);
             ok
         } else {

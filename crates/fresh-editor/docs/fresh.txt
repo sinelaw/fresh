@@ -123,6 +123,18 @@
     date: December 2026
     ---
 
+[1m[95mWords and Spelling[0m
+[2m────────────────────────────────────────────────────────────[0m
+  The status bar counts the words of a Markdown, text or Typst file
+  as you write, leaving out the markup, and the words selected when
+  there is a selection: "Words: 120 of 900".
+
+  Edit ▸ Check Spelling underlines misspelled words and repeated
+  words as you type, using Harper (writewithharper.com), which runs
+  on your computer. Alt+. on an underlined word offers corrections
+  and adds the word to your dictionary. Fresh says how to install
+  Harper the first time, and the choice is kept in your settings.
+
 [1m[96m╔════════════════════════════════════════════════════════════╗[0m
 [1m[96m║[0m                  [1m[93mINTEGRATED TERMINAL[0m                       [1m[96m║[0m
 [1m[96m╚════════════════════════════════════════════════════════════╝[0m

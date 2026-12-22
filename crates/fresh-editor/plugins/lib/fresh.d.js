@@ -1532,7 +1532,7 @@
  *   replaceFileBase64Async: (path: String | LocalPath | WindowPath | AuthorityPath, base64: String) => Promise<Boolean>,
  *   replaceInFile: (filePath: String, matches: Number[][], replacement: String, bufferId?: Number, regex?: {pattern: String, caseSensitive?: Boolean, wholeWords?: Boolean}) => Promise<ReplaceResult>,
  *   replaceRange: (bufferId: Number, start: Number, end: Number, text: String, expectedVersion?: Number) => Promise<Boolean>,
- *   restartLspForLanguage: (language: String) => Boolean,
+ *   restartLspForLanguage: (language: String, server?: String) => Boolean,
  *   runCommand: (name: String) => Promise<Boolean>,
  *   saveBufferToPath: (bufferId: Number, path: String) => Boolean,
  *   saveSetting: <A>(path: String, value: A) => Boolean,

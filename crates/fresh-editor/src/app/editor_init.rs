@@ -317,7 +317,27 @@ pub(crate) fn pointer_is_a_real_setting(
     let Ok(round) = serde_json::to_value(&partial) else {
         return false;
     };
-    round.pointer(pointer) == Some(value)
+    round
+        .pointer(pointer)
+        .is_some_and(|kept| survives(value, kept))
+}
+
+/// Whether everything `written` says is in `kept`, what reading it back
+/// made of it: each key with what it holds, each list item for item. `kept`
+/// may say more — the defaults a setting's type fills in for a field left
+/// out, as a language server's `env` is for one written without it — but
+/// a key it lost is a key serde dropped, which is what the check is for.
+fn survives(written: &serde_json::Value, kept: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (written, kept) {
+        (Value::Object(w), Value::Object(k)) => w
+            .iter()
+            .all(|(key, v)| k.get(key).is_some_and(|kv| survives(v, kv))),
+        (Value::Array(w), Value::Array(k)) => {
+            w.len() == k.len() && w.iter().zip(k).all(|(v, kv)| survives(v, kv))
+        }
+        _ => written == kept,
+    }
 }
 
 /// Discover startup plugin directories and load every plugin found in them.
@@ -2336,6 +2356,7 @@ impl Editor {
                     .unwrap()
                     .reload_from_config(&self.config);
                 self.clipboard.apply_config(&self.config.clipboard);
+                self.apply_lsp_config();
                 {
                     let cfg = self.config.editor.clone();
                     let win = self.active_window_mut();
@@ -2857,5 +2878,40 @@ mod discovered_plugin_tests {
             p.settings["tools"],
             json!({ "mine": { "command": "x" }, "built": { "command": "y" } })
         );
+    }
+}
+
+#[cfg(test)]
+mod save_setting_tests {
+    use super::{json_pointer_for_dot_path, pointer_is_a_real_setting};
+    use serde_json::json;
+
+    fn real(path: &str, value: serde_json::Value) -> bool {
+        pointer_is_a_real_setting(path, &json_pointer_for_dot_path(path), &value)
+    }
+
+    /// A language's servers written with only the fields that matter: the
+    /// rest are their defaults when read back, and the write is a setting
+    /// (a spell checker added beside a language's server is written so).
+    #[test]
+    fn a_setting_written_without_its_default_fields_is_one() {
+        assert!(real(
+            "lsp.markdown",
+            json!([{ "command": "harper-ls", "args": ["--stdio"], "name": "Harper",
+                     "only_features": ["diagnostics", "code_action"] }])
+        ));
+        assert!(real("editor.tab_size", json!(2)));
+    }
+
+    /// What serde would drop is still refused: an unknown setting, and an
+    /// unknown key inside a known one.
+    #[test]
+    fn what_reading_back_would_lose_is_not_a_setting() {
+        assert!(!real("editor.no_such_setting", json!(true)));
+        assert!(!real(
+            "lsp.markdown",
+            json!([{ "command": "x", "comand": "y" }])
+        ));
+        assert!(!real("editor.tab_size", json!("two")));
     }
 }

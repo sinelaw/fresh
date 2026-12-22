@@ -272,6 +272,7 @@ pub mod lsp_plugin_edit_desync;
 pub mod lsp_popup_focus_keybinding;
 pub mod lsp_publish_diagnostics_capability;
 pub mod lsp_semantic_token_flash;
+pub mod lsp_server_from_a_plugin_setting;
 pub mod lsp_server_lifecycle_cleanup;
 pub mod lsp_stop_stale_indicator;
 pub mod lsp_toggle_desync;
@@ -510,6 +511,7 @@ pub mod warning_indicators;
 pub mod wheel_rows_match_drawn_rows;
 pub mod widget_panel_ownership;
 pub mod window_switch_explorer_first_frame;
+pub mod word_count;
 pub mod word_drag_selection;
 #[cfg(feature = "plugins")]
 pub mod workboard;

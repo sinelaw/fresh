@@ -8252,9 +8252,21 @@ impl JsEditorApi {
     }
 
     /// Restart LSP server for a specific language
-    pub fn restart_lsp_for_language(&self, language: String) -> bool {
+    ///
+    /// With `server`, only the language's server of that name: it starts
+    /// anew from the language's settings, or stops if they no longer have
+    /// it. A plugin that adds or removes one server with `saveSetting`
+    /// applies the change to open files this way, leaving the others be.
+    pub fn restart_lsp_for_language(
+        &self,
+        language: String,
+        server: fresh_js::function::Opt<String>,
+    ) -> bool {
         self.command_sender
-            .send(PluginCommand::RestartLspForLanguage { language })
+            .send(PluginCommand::RestartLspForLanguage {
+                language,
+                server: server.0,
+            })
             .is_ok()
     }
 
