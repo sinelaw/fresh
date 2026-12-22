@@ -377,6 +377,8 @@
 
 /* ---- plugins' panels (.w*) -------------------------------------------------- */
 .skin-manual .wpanel { --w-font-size: 16px; --w-mono-size: 16px; --w-small: 16px; --w-lh: 24px; --w-ctl-h: 24px; --wgap: 8px; padding: 4px 8px; }
+/* Its type is the pixel font at the line's own size: a control in a pane
+   takes the whole line. */
 .skin-manual .surface.panel .wpanel { --w-lh: var(--lh); --w-ctl-h: var(--lh); }
 .skin-manual :is(.wlabel.note, .wlabel.count) { color: var(--mn-navy); }
 .skin-manual .wlabel.warning { color: var(--mn-orange); }

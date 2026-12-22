@@ -213,9 +213,14 @@ body {
 /* A plugin's panel (widget_runtime.js), in place of the buffer's text. */
 .widget-panel { display: none; }
 .surface.panel .widget-panel { display: flex; flex-direction: column; position: absolute; inset: 0; overflow: hidden; cursor: default; }
-/* A panel in a pane (a buffer group's toolbar) is laid out in its rows: its
-   controls one editor line high, as in the terminal. */
-.surface.panel .wpanel { --w-lh: var(--lh); --w-ctl-h: var(--lh); padding-block: 0; }
+/* A panel in a pane (a buffer group's toolbar) is laid out in its rows, as
+   in the terminal: a control takes one editor line. A boxed one is a little
+   shorter than the line, in the small type, so a row of buttons keeps clear
+   of the tabs above it and the pane under it: its margins make up the
+   line, so the row stays one line high. */
+.surface.panel .wpanel { --w-lh: var(--lh); --w-ctl-h: calc(var(--lh) - 4px); padding-block: 0; }
+.surface.panel :is(.wbutton:not(.bare), .wtab, .wdropdown-value, input.wfield) { margin-block: calc((var(--w-lh) - var(--w-ctl-h)) / 2); }
+.surface.panel :is(.wbutton:not(.bare), .wtab, .wdropdown-value) { font-size: var(--w-small); line-height: 1; padding-inline: 1.2ch; }
 .surface.panel .gutter, .surface.panel .text, .surface.panel .carets, .surface.panel .rulers, .surface.panel .scrollbar, .surface.panel .doc { display: none; }
 /* A composite buffer (composite.js): rows of panes, each a fixed number of cells. */
 .composite-view { display: none; }
