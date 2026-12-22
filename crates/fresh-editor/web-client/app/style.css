@@ -213,12 +213,13 @@ body {
 /* A plugin's panel (widget_runtime.js), in place of the buffer's text. */
 .widget-panel { display: none; }
 .surface.panel .widget-panel { display: flex; flex-direction: column; position: absolute; inset: 0; overflow: hidden; cursor: default; }
-/* A pane over or under the rest of a buffer group (`fixed`: its toolbar,
-   its footer). Showing a buffer's text it has the lines the plugin asked
-   for; showing a panel it is as high as the panel is, the skin's controls
-   as the skin draws them: the panel is in the page's flow, not laid over
-   the pane. */
-.pane.fixed { flex: 0 0 calc(var(--fixed-lines) * var(--lh)); }
+/* A pane over, under or beside the rest of a buffer group (`fixed`: its
+   toolbar, its footer; `cols` beside it). Showing a buffer's text it has
+   the lines (columns) of text the plugin asked for; showing a panel it is
+   as big as the panel is, the skin's controls as the skin draws them: the
+   panel is in the page's flow, not laid over the pane. */
+.pane.fixed { flex: 0 0 calc(var(--fixed-cells) * var(--lh)); }
+.pane.fixed.cols { flex-basis: calc(var(--fixed-cells) * var(--cw)); }
 .pane.fixed:has(> .surface.panel) { flex: 0 0 auto; }
 .pane.fixed > .surface.panel { flex: 0 0 auto; contain: layout paint style; }
 .pane.fixed > .surface.panel .widget-panel { position: static; }

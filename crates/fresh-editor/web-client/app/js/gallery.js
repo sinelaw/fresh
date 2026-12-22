@@ -86,7 +86,13 @@ export function miniLayout(w, n) {
     return { kind: "pane", key: `${w.id}:${pane.id}`, html: paneHtml(pane.picture, w.screen), active: pane === w.activePane };
   }
   for (const f of listOf(forkAt(n))) {
-    const grow = sidesFlex(f);
+    // A fixed side as big as it was drawn (its panes' box).
+    const grow = sidesFlex(f, (side) => {
+      const boxes = panesOf(side).map((p) => p.box);
+      const from = boxes.reduce((m, r) => Math.min(m, f.dir === "h" ? r.left : r.top), Infinity);
+      const to = boxes.reduce((m, r) => Math.max(m, f.dir === "h" ? r.right : r.bottom), -Infinity);
+      return `0 0 ${boxes.length > 0 ? to - from : 0}px`;
+    });
     return { kind: "split", dir: f.dir, flexA: grow.a, flexB: grow.b, a: miniLayout(w, f.a), b: miniLayout(w, f.b) };
   }
   throw new Error("a layout is a split or a pane");
