@@ -86,6 +86,7 @@ function page() {
     sectionsShown: () => sections.shown().length > 0,
     editorArea: (b) => { b.place("editor-area", owned.area); },
     status: (b) => { b.leaf("span", "status-left", "", said.status); b.attr("id", "status-left"); },
+    notices: (_b) => {},
     overlays: (b) => { palette.view(b); kit.dialogs(b); layer.view(b); },
     input: owned.input,
     sizes: () => said.sizes,

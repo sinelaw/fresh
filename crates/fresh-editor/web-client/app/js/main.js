@@ -730,11 +730,11 @@ async function main() {
     sectionsShown: () => sections.shown().length > 0,
     editorArea: (b) => { app.areaView(b); },
     status: (b) => { app.statusView(b); },
+    notices: (b) => { app.noticeView(b); },
     overlays: (b) => {
       floats.view(b);
       gallery.view(b);
       prompt.view(b);
-      app.noticeView(b);
       app.popupView(b);
       app.ui.dialogs(b);
       layer.view(b);
