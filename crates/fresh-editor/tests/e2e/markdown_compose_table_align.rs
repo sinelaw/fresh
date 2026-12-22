@@ -18,6 +18,13 @@ const DOC: &str = "Intro.\n\n| Name | Score | Grade |\n|:-----|------:|:-----:|\
 
 #[cfg(feature = "plugins")]
 fn rendered(md: &str) -> (EditorTestHarness, tempfile::TempDir) {
+    rendered_until(md, 100, "│ Bartholomew │")
+}
+
+/// `md` in the Rendered view in a window `width` columns wide, once `ready`
+/// is on screen.
+#[cfg(feature = "plugins")]
+fn rendered_until(md: &str, width: u16, ready: &str) -> (EditorTestHarness, tempfile::TempDir) {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let root = temp_dir.path().join("project");
     std::fs::create_dir(&root).unwrap();
@@ -28,7 +35,7 @@ fn rendered(md: &str) -> (EditorTestHarness, tempfile::TempDir) {
     let path = root.join("t.md");
     std::fs::write(&path, md).unwrap();
     let mut h = EditorTestHarness::create(
-        100,
+        width,
         30,
         HarnessOptions::new()
             .with_working_dir(root.clone())
@@ -48,7 +55,7 @@ fn rendered(md: &str) -> (EditorTestHarness, tempfile::TempDir) {
     h.wait_for_prompt_closed().unwrap();
     // The cursor on the first line, away from the table, which then
     // draws as it reads.
-    h.wait_until(|h| h.screen_to_string().contains("│ Bartholomew │"))
+    h.wait_until(|h| h.screen_to_string().contains(ready))
         .unwrap();
     (h, temp_dir)
 }
@@ -101,4 +108,42 @@ fn a_table_draws_its_columns_aligned_and_its_rule_without_colons() {
         assert_eq!(a.chars().count(), b.chars().count(), "{ann:?} vs {bart:?}");
     }
     assert!(bart[1].ends_with(" 1234 "), "{bart:?}");
+}
+
+/// A cell written against its closing pipe, and a long cell that has to
+/// wrap: the short columns keep their width and their alignment. In the
+/// study's document `| Shade|` was measured one column short, so it wrapped
+/// as `Shad`/`e` and its row lost its alignment; and a long description
+/// beside them shrank `Water` and `Sun` in proportion until they wrapped
+/// too.
+#[cfg(feature = "plugins")]
+#[test]
+fn short_columns_keep_their_width_beside_a_long_cell() {
+    let md = "Intro.\n\n| Plant | Water | Sun |\n|:------|------:|:---:|\n\
+              | Fern  |    10 | Shade|\n\
+              | Rosemary, the evergreen herb of remembrance and of the kitchen garden | 3 | Full |\n\
+              \nAfter.\n";
+    let (h, _tmp) = rendered_until(md, 80, "Shade");
+    let screen = h.screen_to_string();
+
+    let header = cells(&screen, "Plant");
+    assert_eq!(header[1].trim(), "Water", "{header:?}\n{screen}");
+    assert_eq!(header[2].trim(), "Sun", "{header:?}\n{screen}");
+
+    let fern = cells(&screen, "Fern");
+    assert_eq!(fern[2].trim(), "Shade", "{fern:?}\n{screen}");
+    assert!(fern[1].ends_with(" 10 "), "{fern:?}");
+
+    // The long cell wraps, and its row's short cells keep their alignment.
+    let rosemary = cells(&screen, "Rosemary");
+    assert!(rosemary[1].ends_with(" 3 "), "{rosemary:?}\n{screen}");
+    let lead = rosemary[2].len() - rosemary[2].trim_start().len();
+    let trail = rosemary[2].len() - rosemary[2].trim_end().len();
+    assert!(lead.abs_diff(trail) <= 1, "{rosemary:?}");
+    assert!(
+        !screen
+            .lines()
+            .any(|l| l.contains("Rosemary") && l.contains("kitchen garden")),
+        "the long cell wraps:\n{screen}"
+    );
 }

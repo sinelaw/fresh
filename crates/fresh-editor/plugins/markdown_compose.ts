@@ -3823,6 +3823,7 @@ interface TableRowLayout { visualLines: string[]; breakChars: number[] }
 function tableRowLayout(
   lineContent: string,
   colWidths: number[],
+  byteStart: number,
 ): TableRowLayout | null {
   let inner = lineContent.trim();
   if (inner.startsWith('|')) inner = inner.slice(1);
@@ -3865,7 +3866,12 @@ function tableRowLayout(
     for (let ci = 0; ci < numCols; ci++) {
       const wrapW = Math.max(1, colWidths[ci] - 2);
       const text = cellWrapped[ci][vl] ?? '';
-      vline += ' ' + text + ' '.repeat(Math.max(0, wrapW - displayWidth(text))) + ' │';
+      // Laid out as a single-line cell is: `␣`, then the content placed as
+      // the column's alignment says, in the rest of the column.
+      const { before, after } = cellPadSplit(
+        byteStart, ci, Math.max(0, wrapW + 1 - displayWidth(text)),
+      );
+      vline += ' ' + ' '.repeat(before) + text + ' '.repeat(after) + '│';
     }
     visualLines.push(vline);
   }
@@ -5000,9 +5006,13 @@ function effectiveComposeWidth(viewportWidth: number): number {
 }
 
 /**
- * W3C-inspired column width distribution.
- * Constrains columns to fit within `available` width, distributing space
- * proportionally to each column's natural (max) width.
+ * Fit a table's columns into `available` columns.
+ *
+ * A column that fits in an even share of the room keeps its natural width,
+ * and the columns wider than that share what is left, in proportion to
+ * their natural widths. Shrinking every column in proportion instead wrapped
+ * a 5-wide `Water` column under a long description cell beside it, though
+ * the short column's width was a sliver of the cut it was asked to take.
  */
 function distributeColumnWidths(maxW: number[], available: number): number[] {
   const numCols = maxW.length;
@@ -5010,12 +5020,26 @@ function distributeColumnWidths(maxW: number[], available: number): number[] {
   if (total <= available) return maxW;
   if (numCols * MIN_COL_W >= available) return maxW.map(() => MIN_COL_W);
 
-  const remaining = available - numCols * MIN_COL_W;
-  const excess = maxW.reduce((s, w) => s + Math.max(0, w - MIN_COL_W), 0);
-  return maxW.map(w => {
-    const extra = excess > 0 ? Math.floor(remaining * Math.max(0, w - MIN_COL_W) / excess) : 0;
-    return MIN_COL_W + extra;
-  });
+  const widths = maxW.map(() => 0);
+  let open = maxW.map((_, c) => c);
+  let left = available;
+  // Settle the columns that fit in an even share, until none does.
+  for (;;) {
+    const share = Math.floor(left / open.length);
+    const fits = open.filter((c) => maxW[c] <= share);
+    if (fits.length === 0) break;
+    for (const c of fits) {
+      widths[c] = Math.max(MIN_COL_W, maxW[c]);
+      left -= widths[c];
+    }
+    open = open.filter((c) => maxW[c] > share);
+    if (open.length === 0) return widths;
+  }
+  const openTotal = open.reduce((s, c) => s + maxW[c], 0);
+  for (const c of open) {
+    widths[c] = Math.max(MIN_COL_W, Math.floor(left * maxW[c] / openTotal));
+  }
+  return widths;
 }
 
 /**
@@ -5422,7 +5446,7 @@ function processLineConceals(
     // the wrapped rendering is the cursor-OFF variant).
     let handledByWrapping = false;
     if (colWidths && !isSeparator) {
-      const layout = tableRowLayout(lineContent, colWidths);
+      const layout = tableRowLayout(lineContent, colWidths, byteStart);
       if (layout) {
         const { visualLines, breakChars } = layout;
 
@@ -6379,7 +6403,7 @@ function processFlowBlock(
       const colWidths = widthsForRow(byteStart);
       // Exactly the positions `processLineConceals` cut its segments at — one
       // layout, so a fold can never land somewhere no conceal ends.
-      const layout = colWidths ? tableRowLayout(lineContent, colWidths) : null;
+      const layout = colWidths ? tableRowLayout(lineContent, colWidths, byteStart) : null;
       for (const charPos of layout?.breakChars ?? []) {
         const breakBytePos = byteStart + editor.utf8ByteLength(lineContent.slice(0, charPos));
         editor.addSoftBreak(
@@ -6581,8 +6605,12 @@ function computeRowWidths(bufferId: number, lines: LineInfoLike[]): boolean {
       for (let c = 0; c < cells.length; c++) {
         // Separator-row cells (`---`) adapt to data rows: width 0. Use RAW
         // display width (not concealed) so columns fit revealed emphasis markers
-        // and wide/CJK/emoji cells.
-        const w = isSep || /^[-:\s]+$/.test(cells[c]) ? 0 : displayWidth(cells[c]);
+        // and wide/CJK/emoji cells — and at least the content and the blank
+        // either side of it that a cell is drawn with, so a cell written
+        // against its pipe (`| Shade|`) is not one column short and wrapped.
+        const w = isSep || /^[-:\s]+$/.test(cells[c])
+          ? 0
+          : Math.max(displayWidth(cells[c]), displayWidth(cells[c].trim()) + 2);
         batchMaxW[c] = Math.max(batchMaxW[c] ?? 0, w);
       }
     }
