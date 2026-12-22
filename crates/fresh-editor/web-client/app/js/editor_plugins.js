@@ -546,8 +546,10 @@ function inOrderIn(plugins, plugin, what, f) {
 
 // A plugin's value that is an object's fields (none given: no fields;
 // another value: `what` is refused).
-/** function fieldsOf(v: PluginValue, what: String) => Dict<PluginValue> */
+/** function fieldsOf(v: PluginValue | Undefined, what: String) => Dict<PluginValue> */
 function fieldsOf(v, what) {
+  // (Left out: an optional argument the plugin did not pass.)
+  if (v === undefined) return {};
   const w = viewOf(v);
   if (w.kind === "none") return {};
   if (w.kind !== "object") throw new Error(`${what} are not an object`);
@@ -2000,7 +2002,7 @@ export class EditorPlugins {
    *   id: Number,
    *   bufferId: Number,
    *   spec: PluginValue,
-   *   options: PluginValue,
+   *   options: PluginValue | Undefined,
    * ) => Boolean */
   mountPanel(plugin, id, bufferId, spec, options) {
     const ed = this.editor;
@@ -2030,7 +2032,7 @@ export class EditorPlugins {
    *   spec: PluginValue,
    *   title: String,
    *   rows: Number,
-   *   opts: PluginValue,
+   *   opts: PluginValue | Undefined,
    * ) => Boolean */
   mountSection(plugin, id, spec, title, rows, opts) {
     const ed = this.editor;
@@ -2062,13 +2064,13 @@ export class EditorPlugins {
    *   spec: PluginValue,
    *   widthPct: Number,
    *   heightPct: Number,
-   *   rest: PluginValue[],
+   *   rest: (PluginValue | Undefined)[],
    * ) => Boolean */
   mountFloat(plugin, id, spec, widthPct, heightPct, rest) {
     /** const flag: (Number) => Boolean */
-    const flag = (i) => { const v = viewOf(rest[i]); return v.kind === "boolean" && v.value; };
+    const flag = (i) => { const x = rest[i]; if (x === undefined) return false; const v = viewOf(x); return v.kind === "boolean" && v.value; };
     /** const text: (Number) => String | Null */
-    const text = (i) => { const v = viewOf(rest[i]); return v.kind === "string" && v.value !== "" ? v.value : null; };
+    const text = (i) => { const x = rest[i]; if (x === undefined) return null; const v = viewOf(x); return v.kind === "string" && v.value !== "" ? v.value : null; };
     const pct = (n) => Math.round(Math.min(100, Math.max(1, n)));
     if (flag(0)) this.dockReserved = false;
     this.editor.floats.mount(plugin, id, spec, {
@@ -2878,11 +2880,12 @@ export class EditorPlugins {
       },
       createWindowWithTerminal: (o) => tracked(this, (async () => {
         const cwd = o.cwd ?? o.root;
+        const adoptWindow = o.adoptWindow;
         if (cwd !== o.root) throw new Error(`createWindowWithTerminal: a terminal starts in its workspace's folder here, not ${cwd}`);
         if (o.env !== undefined && o.env !== null && Object.keys(o.env).length > 0) throw new Error("createWindowWithTerminal: this client starts no terminal with an environment of its own");
         const { workspace, terminal } = await this.openWindow({
           root: o.root, label: o.label ?? "", host: { kind: "local" }, command: o.command ?? [], resume: o.resume ?? [],
-          adopt: o.adoptWindow === undefined || o.adoptWindow === null ? [] : [o.adoptWindow],
+          adopt: adoptWindow === undefined || adoptWindow === null ? [] : [adoptWindow],
         });
         return { windowId: workspace.id, terminalId: terminal, bufferId: 0 };
       })()),
@@ -3487,6 +3490,7 @@ export class EditorPlugins {
       createBufferGroup: async (name, mode, layout, options) => {
         const win = windowOf(ed);
         const inTabOf = options === undefined || options === null ? [] : listOf(options.inTabOf).flatMap((id) => {
+          if (id === undefined) return [];
           const b = found(ed.buffer(id));
           if (b.length === 0) throw new Error(`createBufferGroup: inTabOf names no buffer ${id}`);
           return b;
@@ -3805,7 +3809,8 @@ export class EditorPlugins {
             /** const exact: Promise<SyntaxRuns> */
             const exact = new Promise((ok, fail) => {
               setTimeout(() => { fail(new Error("timed out")); }, HIGHLIGHTS_WAIT_MS);
-              ed.highlightsOf(b, start, end).then(ok).catch(fail);
+              // (A rejection may be anything: made an `Error` to reject with.)
+              ed.highlightsOf(b, start, end).then(ok).catch((e) => { fail(new Error(failure(e))); });
             });
             runs = (await exact).runs;
           } catch (_e) { return []; }
@@ -3887,7 +3892,8 @@ export class EditorPlugins {
             // marker ends where that line starts).
             const start = m.position ?? this.lineStart(bufferId, m.line ?? -1).at(0);
             if (start === undefined) continue;
-            const end = m.end ?? (m.endLine === undefined ? start : this.lineStart(bufferId, m.endLine).at(0) ?? start);
+            const endLine = m.endLine;
+            const end = m.end ?? (endLine === undefined ? start : this.lineStart(bufferId, endLine).at(0) ?? start);
             buf.decor.addScroll({ ns, start, end: Math.max(start, end), color: m.color, priority: m.priority ?? 0 });
           }
           ed.renderBuffer(bufferId);
@@ -3903,7 +3909,8 @@ export class EditorPlugins {
           for (const m of markers) {
             const from = m.position ?? this.lineStart(bufferId, m.line ?? -1).at(0);
             if (from === undefined) continue;
-            const to = m.end ?? (m.endLine === undefined ? from : this.lineStart(bufferId, m.endLine).at(0) ?? from);
+            const endLine = m.endLine;
+            const to = m.end ?? (endLine === undefined ? from : this.lineStart(bufferId, endLine).at(0) ?? from);
             buf.decor.addScroll({ ns, start: from, end: Math.max(from, to), color: m.color, priority: m.priority ?? 0 });
           }
           ed.renderBuffer(bufferId);
