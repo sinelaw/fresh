@@ -16,6 +16,10 @@
  * truth, so the choice outlives the session and Settings shows it. Before
  * turning it on, it looks for the program, and offers the ways to install
  * it when it isn't there, rather than leave a server that fails to start.
+ * When Harper fails to start all the same (on another computer, or once
+ * uninstalled), the same help answers a click on the status bar's LSP
+ * indicator, with a row to try again and one to stop checking; the
+ * language's own install help (lsp_help.ts) is for its own server.
  */
 
 import { hasChecker, serverList, withChecker } from "./spell_check/servers.ts";
@@ -60,18 +64,47 @@ async function installed(): Promise<boolean> {
   }
 }
 
+/** Whether Harper, turned on, has failed to start since. */
+let failed = false;
+
+/** Starts Harper again, or stops it, in the languages of the files open
+ * now; their other servers are left be. */
+function restartForOpenFiles(): void {
+  const open = new Set(editor.listBuffers().map((b) => b.language));
+  for (const language of LANGUAGES) {
+    if (open.has(language)) editor.restartLspForLanguage(language, NAME);
+  }
+}
+
 function setChecking(on: boolean): void {
   for (const language of LANGUAGES) {
     editor.saveSetting(`lsp.${language}`, withChecker(serversOf(language), HARPER, on));
   }
   editor.setContext(CONTEXT, on);
-  // The files open now are checked, or no longer, from now: Harper starts
-  // for their languages, or stops, and their other servers are left be.
-  const open = new Set(editor.listBuffers().map((b) => b.language));
-  for (const language of LANGUAGES) {
-    if (open.has(language)) editor.restartLspForLanguage(language, NAME);
-  }
+  failed = false;
+  restartForOpenFiles();
   editor.setStatus(editor.t(on ? "status.on" : "status.off"));
+}
+
+/** The ways to install Harper: before it is turned on, or (`failed`) once
+ * it has failed to start, with a row to try again and one to stop. */
+function showInstallHelp(failedToStart: boolean): void {
+  const rows = failedToStart
+    ? [
+        { id: "retry", label: editor.t("failed.retry") },
+        { id: "stop", label: editor.t("failed.stop") },
+      ]
+    : [];
+  editor.showActionPopup({
+    id: INSTALL_POPUP,
+    title: editor.t(failedToStart ? "failed.title" : "install.title"),
+    message: editor.t(failedToStart ? "failed.message" : "install.message"),
+    actions: [
+      ...INSTALL.map((c) => ({ id: c.id, label: editor.t("install.copy", { value: c.value }) })),
+      ...rows,
+      { id: "dismiss", label: editor.t("install.dismiss") },
+    ],
+  });
 }
 
 async function checkSpelling(): Promise<void> {
@@ -80,22 +113,34 @@ async function checkSpelling(): Promise<void> {
     return;
   }
   if (!(await installed())) {
-    editor.showActionPopup({
-      id: INSTALL_POPUP,
-      title: editor.t("install.title"),
-      message: editor.t("install.message"),
-      actions: [
-        ...INSTALL.map((c) => ({ id: c.id, label: editor.t("install.copy", { value: c.value }) })),
-        { id: "dismiss", label: editor.t("install.dismiss") },
-      ],
-    });
+    showInstallHelp(false);
     return;
   }
   setChecking(true);
 }
 
+editor.on("lsp_server_error", (data) => {
+  if (data.server_command !== COMMAND) return;
+  failed = true;
+  editor.setStatus(editor.t("failed.status"));
+});
+
+editor.on("lsp_status_clicked", (data) => {
+  if (!checking() || !(failed || data.missing_servers.includes(COMMAND))) return;
+  showInstallHelp(true);
+});
+
 editor.on("action_popup_result", (data) => {
   if (data.popup_id !== INSTALL_POPUP) return;
+  if (data.action_id === "retry") {
+    failed = false;
+    restartForOpenFiles();
+    return;
+  }
+  if (data.action_id === "stop") {
+    setChecking(false);
+    return;
+  }
   const copy = INSTALL.find((c) => c.id === data.action_id);
   if (!copy) return;
   editor.setClipboard(copy.value);

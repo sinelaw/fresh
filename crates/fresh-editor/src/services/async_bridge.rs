@@ -185,6 +185,9 @@ pub enum AsyncMessage {
     /// LSP server crashed or failed
     LspError {
         language: String,
+        /// The server that failed (`LspServerConfig::display_name`): a
+        /// language can have several.
+        server_name: String,
         error: String,
         /// Path to the stderr log file for this LSP session
         stderr_log_path: Option<std::path::PathBuf>,
@@ -986,6 +989,7 @@ mod tests {
         sender
             .send(AsyncMessage::LspError {
                 language: "rust".to_string(),
+                server_name: "rust-analyzer".to_string(),
                 error: "Failed to initialize".to_string(),
                 stderr_log_path: None,
             })
@@ -997,10 +1001,12 @@ mod tests {
         match &messages[0] {
             AsyncMessage::LspError {
                 language,
+                server_name,
                 error,
                 stderr_log_path,
             } => {
                 assert_eq!(language, "rust");
+                assert_eq!(server_name, "rust-analyzer");
                 assert_eq!(error, "Failed to initialize");
                 assert!(stderr_log_path.is_none());
             }
