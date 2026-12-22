@@ -312,42 +312,45 @@ fn scroll_view_by_lines(
         view_state.viewport.set_skip_ensure_visible();
         return;
     }
-    let soft_breaks = state.collect_soft_break_positions(view_state.is_page_view());
-    let virtual_lines = state.collect_virtual_line_positions(view_state.is_page_view());
-    // Resolved before the mutable buffer borrow below: the
-    // row-space path needs only `&Buffer`.
-    let scroll_geometry = wrap_scroll_geometry(view_state, state);
-    let hidden_ranges = collapsed_hidden_ranges(view_state, state);
-    if let Some(geometry) = scroll_geometry {
-        // Row arithmetic off the wrap index: no text is read, so a
-        // wheel event on a file that is one enormous line costs the
-        // same as on any other. The byte-walking fallback below only
-        // runs before the index has been built for this geometry.
-        let index = state
+    let geometry = wrap_scroll_geometry(view_state, state);
+    let index = geometry.and_then(|g| {
+        state
             .wrap_indices
-            .get(&geometry)
-            .expect("geometry resolved from a built index");
+            .get(&g)
+            .filter(|index| index.is_built_for(&g, state.pipeline_inputs()))
+    });
+    if let Some(index) = index {
+        // A current index already includes the virtual rows. Don't wrap
+        // their text again on every wheel event.
         view_state
             .viewport
             .scroll_visual_rows(index, &state.buffer, delta as isize);
-    } else if delta < 0 {
-        let lines_to_scroll = delta.unsigned_abs() as usize;
-        view_state.viewport.scroll_up(
-            &mut state.buffer,
-            &soft_breaks,
-            &virtual_lines,
-            &hidden_ranges,
-            lines_to_scroll,
-        );
     } else {
-        let lines_to_scroll = delta as usize;
-        view_state.viewport.scroll_down(
-            &mut state.buffer,
-            &soft_breaks,
-            &virtual_lines,
-            &hidden_ranges,
-            lines_to_scroll,
-        );
+        let compose = view_state.is_page_view();
+        let soft_breaks = state.collect_soft_break_positions(compose);
+        let virtual_lines: Vec<_> = state
+            .virtual_rows(compose, geometry.map(|g| g.rule))
+            .map(|(pos, _)| pos)
+            .collect();
+        let hidden_ranges = collapsed_hidden_ranges(view_state, state);
+        let lines = delta.unsigned_abs() as usize;
+        if delta < 0 {
+            view_state.viewport.scroll_up(
+                &mut state.buffer,
+                &soft_breaks,
+                &virtual_lines,
+                &hidden_ranges,
+                lines,
+            );
+        } else {
+            view_state.viewport.scroll_down(
+                &mut state.buffer,
+                &soft_breaks,
+                &virtual_lines,
+                &hidden_ranges,
+                lines,
+            );
+        }
     }
     view_state.viewport.set_skip_ensure_visible();
 
@@ -2416,44 +2419,13 @@ impl Window {
     /// through `scroll_split_by_lines`. Returns true if a preview was present
     /// and scrolled.
     pub fn scroll_overlay_preview_by_lines(&mut self, delta: i32) -> bool {
-        let (buffer_id, compose) = match self.overlay_preview_state.as_ref() {
-            Some(ps) if !ps.blanked => (
-                ps.buffer_id,
-                ps.view_state.buffer_tab_state().is_page_view(),
-            ),
-            _ => return false,
-        };
-        // Gather buffer-derived inputs first so the mutable borrows below stay
-        // disjoint (buffer store vs. overlay preview state).
-        let (soft_breaks, virtual_lines) = match self.buffers.get(&buffer_id) {
-            Some(s) => (
-                s.collect_soft_break_positions(compose),
-                s.collect_virtual_line_positions(compose),
-            ),
-            None => return false,
-        };
-        let Some(state) = self.buffers.get_mut(&buffer_id) else {
+        let Some(ps) = self.overlay_preview_state.as_mut().filter(|ps| !ps.blanked) else {
             return false;
         };
-        let buffer = &mut state.buffer;
-        let Some(ps) = self.overlay_preview_state.as_mut() else {
+        let Some(state) = self.buffers.get_mut(&ps.buffer_id) else {
             return false;
         };
-        let viewport = &mut ps.view_state.buffer_tab_state_mut().viewport;
-        // The preview loads plain file buffers and exposes no fold controls,
-        // so there are never collapsed regions to skip here.
-        if delta < 0 {
-            viewport.scroll_up(
-                buffer,
-                &soft_breaks,
-                &virtual_lines,
-                &[],
-                delta.unsigned_abs() as usize,
-            );
-        } else {
-            viewport.scroll_down(buffer, &soft_breaks, &virtual_lines, &[], delta as usize);
-        }
-        viewport.set_skip_ensure_visible();
+        scroll_view_by_lines(state, ps.view_state.buffer_tab_state_mut(), delta);
         true
     }
 
@@ -5856,31 +5828,21 @@ fn flat_scroll_rows<'a>(
         .filter(|rows| rows.has_virtual_lines())
 }
 
-/// The wrap-index geometry for a split, when one is already built for it.
-///
-/// `None` means the byte-walking scroll path must be used — before the first
-/// render there is nothing to read row positions from, and building an index
-/// here would trade a cheap walk for an O(buffer) pass.
+/// Both the index and the byte-walking fallback use the pane's wrap width.
 fn wrap_scroll_geometry(
     view_state: &crate::view::split::BufferViewState,
     state: &crate::state::EditorState,
 ) -> Option<crate::view::wrap_index::WrapIndexGeometry> {
-    if !view_state.viewport.line_wrap_enabled || state.wrap_indices.is_empty() {
+    if !view_state.viewport.line_wrap_enabled {
         return None;
     }
-    let inputs = state.pipeline_inputs();
-    let geometry = crate::view::ui::split_rendering::wrap_index_geometry_for(
+    Some(crate::view::ui::split_rendering::wrap_index_geometry_for(
         &view_state.viewport,
         state,
         view_state.viewport.line_wrap_enabled,
         &view_state.view_mode,
         crate::view::wrap_index::fold_signature(&state.fold_ranges(&view_state.folds)),
-    );
-    state
-        .wrap_indices
-        .get(&geometry)
-        .is_some_and(|index| index.is_built_for(&geometry, inputs))
-        .then_some(geometry)
+    ))
 }
 
 // Label-defaulting unit tests (`empty_label_defaults_to_root_basename`,

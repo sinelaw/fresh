@@ -1330,9 +1330,18 @@ impl Viewport {
                 iter = buffer.line_iterator(line_start, 80);
             }
 
-            // Check for end of buffer
+            // Starting a new line iterator at EOF can rewind to the last
+            // line and count its wrapped virtual rows a second time.
             if line_start >= buffer_len {
-                self.set_top_byte_with_limit(buffer, soft_breaks, virtual_lines, line_start);
+                let (byte, offset) = self.find_max_visual_scroll_position(
+                    buffer,
+                    soft_breaks,
+                    virtual_lines,
+                    &wrap_config,
+                    self.visible_line_count().max(1),
+                );
+                self.set_top_byte(byte);
+                self.set_top_view_line_offset(offset);
                 return;
             }
 
@@ -1361,7 +1370,7 @@ impl Viewport {
             // Not enough rows in this line, continue to next
             rows_remaining -= visual_rows_in_line;
 
-            if rows_remaining == 0 {
+            if rows_remaining == 0 && iter.current_position() < buffer_len {
                 // Exactly consumed this line, position at start of next
                 let next_pos = iter.current_position();
                 self.set_top_byte(next_pos);
@@ -3152,6 +3161,20 @@ mod tests {
             vp.top_byte(),
             lines - 5
         );
+    }
+
+    #[test]
+    fn scroll_past_wrapped_virtual_rows_on_the_last_line() {
+        let mut buffer = Buffer::from_str_test("a\nb");
+        let mut vp = Viewport::new(80, 3);
+        vp.line_wrap_enabled = true;
+
+        // A deletion at the last line occupies five rows. A full last
+        // page starts three rows into that line, even on repeated scroll.
+        for delta in [7, 8] {
+            vp.scroll_down(&mut buffer, &[], &[2; 5], &[], delta);
+            assert_eq!((vp.top_byte(), vp.top_view_line_offset()), (2, 3));
+        }
     }
 
     /// The capped count agrees with the plain one whenever it does not

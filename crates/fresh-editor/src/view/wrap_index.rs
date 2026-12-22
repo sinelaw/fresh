@@ -97,8 +97,8 @@ pub struct IndexDecorations {
     /// Collapsed byte ranges, sorted by start. Per split, unlike the rest —
     /// see [`WrapIndexGeometry::fold_signature`], which keys the index on them.
     pub folds: Vec<std::ops::Range<usize>>,
-    /// Sorted anchor bytes of plugin virtual *lines* (whole extra rows, e.g.
-    /// markdown_compose's table borders). Part of the snapshot so the index
+    /// Sorted anchor bytes of plugin virtual lines, repeated once per drawn
+    /// row (e.g. a wrapped deletion). Part of the snapshot so the index
     /// derives per-line virtual row counts itself — callers used to pass a
     /// closure over a side list, which left the snapshot incomplete and the
     /// virtual half undiffable.
@@ -119,14 +119,14 @@ impl IndexDecorations {
             && self.virtual_lines.is_empty()
     }
 
-    /// Virtual lines anchored in `start..end`.
+    /// Virtual rows anchored in `start..end`.
     pub fn virtual_rows_in(&self, start: usize, end: usize) -> u32 {
         let lo = self.virtual_lines.partition_point(|p| *p < start);
         let hi = self.virtual_lines.partition_point(|p| *p < end);
         (hi - lo) as u32
     }
 
-    /// Virtual lines anchored in `start..end` that are drawn above their line.
+    /// Virtual rows anchored in `start..end` that are drawn above their line.
     pub fn virtual_rows_above_in(&self, start: usize, end: usize) -> u32 {
         let lo = self.virtual_lines_above.partition_point(|p| *p < start);
         let hi = self.virtual_lines_above.partition_point(|p| *p < end);

@@ -23,7 +23,8 @@ use crate::view::popup::{
 };
 use crate::view::reference_highlight_overlay::ReferenceHighlightOverlay;
 use crate::view::soft_break::SoftBreakManager;
-use crate::view::virtual_text::VirtualTextManager;
+use crate::view::virtual_text::{VirtualTextManager, VirtualTextPosition};
+use crate::view::wrap_machine::WrapRule;
 use anyhow::Result;
 use fresh_markers::marker::{MarkerId, MarkerList};
 use ratatui::style::{Color, Style};
@@ -860,6 +861,16 @@ impl EditorState {
         folds: Vec<std::ops::Range<usize>>,
         cursors: &[usize],
     ) -> crate::view::wrap_index::IndexDecorations {
+        self.index_decorations_for_rule(view_mode, folds, cursors, None)
+    }
+
+    fn index_decorations_for_rule(
+        &self,
+        view_mode: crate::view::line_wrap_cache::CacheViewMode,
+        folds: Vec<std::ops::Range<usize>>,
+        cursors: &[usize],
+        rule: Option<WrapRule>,
+    ) -> crate::view::wrap_index::IndexDecorations {
         use crate::view::line_wrap_cache::CacheViewMode;
         let end = self.buffer.len().saturating_add(1);
         let no_cursors = cursors;
@@ -895,25 +906,14 @@ impl EditorState {
             )
         };
 
-        // Compose's frame lines and list spacers are drawn only in a
-        // composing pane. Every caller labels its index with the mode of the
-        // pane it serves (`wrap_index_geometry_for`), so a composing pane
-        // counts them and a source pane beside it does not.
-        let virtual_lines = self.collect_virtual_line_positions(is_compose);
-        // Which of them are drawn above their line, so the index can order a
-        // line's rows as the renderer draws them (`inject_virtual_lines`).
-        let virtual_lines_above = if virtual_lines.is_empty() {
-            Vec::new()
-        } else {
-            self.virtual_texts
-                .all_lines(is_compose)
-                .into_iter()
-                .filter(|(_, vt)| {
-                    vt.position == crate::view::virtual_text::VirtualTextPosition::LineAbove
-                })
-                .map(|(pos, _)| pos)
-                .collect()
-        };
+        let mut virtual_lines = Vec::new();
+        let mut virtual_lines_above = Vec::new();
+        for (pos, placement) in self.virtual_rows(is_compose, rule) {
+            virtual_lines.push(pos);
+            if placement == VirtualTextPosition::LineAbove {
+                virtual_lines_above.push(pos);
+            }
+        }
 
         crate::view::wrap_index::IndexDecorations {
             soft_breaks,
@@ -945,7 +945,12 @@ impl EditorState {
             .is_built_for(&geometry, inputs)
         {
             let line_ending = self.buffer.line_ending();
-            let decorations = self.index_decorations(geometry.view_mode, fold_ranges, &[]);
+            let decorations = self.index_decorations_for_rule(
+                geometry.view_mode,
+                fold_ranges,
+                &[],
+                Some(geometry.rule),
+            );
             self.wrap_indices.entry(geometry).ensure_built(
                 &mut self.buffer,
                 geometry,
@@ -1979,30 +1984,33 @@ impl EditorState {
         Ok(())
     }
 
-    /// Resolve all plugin-injected virtual-line anchor byte positions
-    /// for this buffer.  Sorted ascending.
-    ///
-    /// Used by `Viewport::scroll_down` / `scroll_up` /
-    /// `find_max_visual_scroll_position` so the scroll math counts the
-    /// rows the renderer actually draws (e.g. markdown_compose's
-    /// `┌─┬─┐` table borders) when computing `max_scroll_row`.  Without
-    /// this, mouse wheel and PageDown clamp to a row count that
-    /// ignores virtual lines and stop short of the buffer's real tail.
-    ///
-    /// `is_compose` is whether the pane scrolling is in page view: the lines a
-    /// plugin added as `composeOnly` are drawn only there, so a source pane
-    /// sharing the buffer with a composing one (dual mode) must not count
-    /// them, or its scroll stalls on rows it never draws.
-    ///
-    /// Empty when no plugin has added virtual lines.
-    pub fn collect_virtual_line_positions(&self, is_compose: bool) -> Vec<usize> {
-        if self.virtual_texts.is_empty() {
-            return Vec::new();
-        }
+    /// One sorted anchor per drawn row, so the index and the viewport walk
+    /// both count continuations of a wrapped virtual line (#3312).
+    pub(crate) fn virtual_rows(
+        &self,
+        is_compose: bool,
+        rule: Option<WrapRule>,
+    ) -> impl Iterator<Item = (usize, VirtualTextPosition)> + '_ {
+        let width = rule
+            .filter(|rule| !matches!(rule, WrapRule::Chop { .. }) && rule.available_width() >= 2)
+            .map(|rule| rule.available_width());
         self.virtual_texts
             .all_lines(is_compose)
             .into_iter()
-            .map(|(pos, _vt)| pos)
+            .flat_map(move |(pos, line)| {
+                let rows = width.map_or(1, |w| {
+                    crate::primitives::visual_layout::wrap_str_to_width(&line.text, w)
+                        .len()
+                        .max(1)
+                });
+                std::iter::repeat_n((pos, line.position), rows)
+            })
+    }
+
+    /// Sorted virtual-line anchors for a pane, independent of wrapping.
+    pub fn collect_virtual_line_positions(&self, is_compose: bool) -> Vec<usize> {
+        self.virtual_rows(is_compose, None)
+            .map(|(pos, _)| pos)
             .collect()
     }
 
