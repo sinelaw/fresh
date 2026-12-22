@@ -5091,16 +5091,7 @@ impl Editor {
             if let Some(stack) = stack {
                 // Dedup by `popup_id` within this buffer's stack — repeated
                 // file-open hooks shouldn't pile up duplicate offers.
-                let existing_idx = stack.all().iter().position(|p| {
-                    matches!(
-                        &p.resolver,
-                        crate::view::popup::PopupResolver::PluginAction { popup_id: id } if id == &popup_id,
-                    )
-                });
-                match existing_idx.and_then(|idx| stack.get_mut(idx)) {
-                    Some(slot) => *slot = popup_obj,
-                    None => stack.show(popup_obj),
-                }
+                stack.show_or_replace_resolver(popup_obj);
                 tracing::info!("Action popup shown on buffer {:?}: id={}", bid, popup_id,);
                 return;
             }
@@ -5137,19 +5128,7 @@ impl Editor {
         // each one re-pushing "rust-lsp-help"), replace it in place
         // instead of stacking another copy. Without this, dismissing
         // one reveals the same popup underneath — #1941 issue 4.
-        let existing_idx = self.global_popups.all().iter().position(|p| {
-            matches!(
-                &p.resolver,
-                crate::view::popup::PopupResolver::PluginAction { popup_id: id } if id == &popup_id,
-            )
-        });
-        if let Some(idx) = existing_idx {
-            if let Some(slot) = self.global_popups.get_mut(idx) {
-                *slot = popup_obj;
-            }
-        } else {
-            self.global_popups.show(popup_obj);
-        }
+        self.global_popups.show_or_replace_resolver(popup_obj);
         tracing::info!(
             "Action popup shown: id={}, stack_depth={}",
             popup_id,

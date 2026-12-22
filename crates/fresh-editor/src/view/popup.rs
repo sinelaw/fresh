@@ -881,6 +881,22 @@ impl PopupManager {
         }
     }
 
+    /// Show a popup, replacing in place one that answers the same way (the
+    /// same [`PopupResolver`]: a plugin's popup id, an editor notice), so a
+    /// repeat updates it rather than stacking a copy that a dismissal would
+    /// uncover. Otherwise the new popup is pushed on top.
+    pub fn show_or_replace_resolver(&mut self, popup: Popup) {
+        if let Some(pos) = self
+            .popups
+            .iter()
+            .position(|p| p.resolver == popup.resolver)
+        {
+            self.popups[pos] = popup;
+        } else {
+            self.popups.push(popup);
+        }
+    }
+
     /// Hide the topmost popup
     pub fn hide(&mut self) -> Option<Popup> {
         self.popups.pop()

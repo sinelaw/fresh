@@ -519,13 +519,7 @@ impl Editor {
             false,
             None,
         );
-        let same = self.global_popups.all().iter().position(
-            |p| matches!(p.resolver, crate::view::popup::PopupResolver::EditorAction { notice: n } if n == notice),
-        );
-        match same.and_then(|i| self.global_popups.get_mut(i)) {
-            Some(slot) => *slot = popup,
-            None => self.global_popups.show(popup),
-        }
+        self.global_popups.show_or_replace_resolver(popup);
     }
 
     /// A notice in the bottom right: a title, a message, and a row per
