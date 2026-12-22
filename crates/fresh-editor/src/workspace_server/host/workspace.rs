@@ -3427,6 +3427,22 @@ mod tests {
         None
     }
 
+    /// The first `ev` among the events already queued for a client, the
+    /// others before it dropped; none when none is queued. For a test whose
+    /// every event is sent by a call it made, which has returned: nothing
+    /// is waited for, as nothing more can come.
+    fn queued(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::workspace_server::host::hub::Message>,
+        ev: &str,
+    ) -> Option<Value> {
+        while let Ok(m) = rx.try_recv() {
+            if m["ev"] == ev {
+                return Some(Value::clone(&m));
+            }
+        }
+        None
+    }
+
     /// A client's event stream, keeping what a wait for one kind of event
     /// passes over, for a later look.
     struct Events {
@@ -4210,6 +4226,14 @@ mod tests {
         let p = dir.path().join("a.txt");
         std::fs::write(&p, "one\ntwo\nthree\n").unwrap();
         let (c, mut rx) = client(&orch);
+        // This test looks at the disk itself (`check_disk`), as an editor
+        // paces it: the server's own follower stands aside. Left running,
+        // it could look while a write below is half done and send the
+        // first half as edits of its own, ahead of the test's look. With
+        // it aside, every event comes from a `check_disk` here, which has
+        // sent it by the time it returns: what a look sent is already
+        // queued, and nothing more is coming.
+        orch.ask(&c, "disk.pace", &json!({})).unwrap();
         let a = orch.ask(&c, "doc.open", &json!({"path": "a.txt"})).unwrap()["doc"]
             .as_u64()
             .unwrap();
@@ -4230,14 +4254,14 @@ mod tests {
         // Unmodified: the change arrives as edits from the server.
         std::fs::write(&p, "zero\none\n2\nthree\nfour\n").unwrap();
         s.check_disk();
-        let ev = event(&mut rx, "doc.ops", Duration::from_secs(1)).unwrap();
+        let ev = queued(&mut rx, "doc.ops").expect("doc.ops");
         assert_eq!(
             (ev["client"].clone(), ev["modified"].clone()),
             (json!(0), json!(false))
         );
         assert_eq!(text(&s), "zero\none\n2\nthree\nfour\n");
         s.check_disk();
-        assert!(event(&mut rx, "doc.ops", Duration::from_millis(50)).is_none());
+        assert!(queued(&mut rx, "doc.ops").is_none(), "followed once");
 
         // Unsaved edits: reported once; a reload takes the disk's text.
         orch.ask(
@@ -4248,9 +4272,12 @@ mod tests {
         .unwrap();
         std::fs::write(&p, "theirs\n").unwrap();
         s.check_disk();
-        assert!(event(&mut rx, "doc.changed_on_disk", Duration::from_secs(1)).is_some());
+        assert!(queued(&mut rx, "doc.changed_on_disk").is_some());
         s.check_disk();
-        assert!(event(&mut rx, "doc.changed_on_disk", Duration::from_millis(50)).is_none());
+        assert!(
+            queued(&mut rx, "doc.changed_on_disk").is_none(),
+            "reported once"
+        );
         assert_eq!(text(&s), "mine zero\none\n2\nthree\nfour\n");
         let info = orch.ask(&c, "doc.reload", &json!({"doc": a})).unwrap();
         assert_eq!(info["modified"], false);
@@ -4259,7 +4286,7 @@ mod tests {
         // Deleted outside: kept, unsaved.
         std::fs::remove_file(&p).unwrap();
         s.check_disk();
-        let ev = event(&mut rx, "doc.deleted", Duration::from_secs(1)).unwrap();
+        let ev = queued(&mut rx, "doc.deleted").expect("doc.deleted");
         assert_eq!(ev["info"]["modified"], true);
     }
 
