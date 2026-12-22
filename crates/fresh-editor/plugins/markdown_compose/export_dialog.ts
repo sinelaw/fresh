@@ -137,11 +137,16 @@ export type FontOffer = {
   unavailable: string[];
 };
 
-/** The fonts the dialog offers, and their download under way or failed. */
-type Fonts = { offer: FontOffer | null; busy: string; error: string };
+/** The fonts the dialog offers, and their download under way, failed or
+ * done (`done`: those it downloaded). */
+type Fonts = { offer: FontOffer | null; busy: string; error: string; done: string };
+
+/** What is at the path now: a file the export replaces, or no folder yet,
+ * which the export makes. */
+type Target = { replaces: boolean; newFolder: string };
 
 type State = Kept & {
-  path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview; fonts: Fonts;
+  path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview; fonts: Fonts; target: Target;
   /** The key of the control that has the focus. */
   focus: string;
 };
@@ -291,6 +296,7 @@ async function downloadFonts(): Promise<void> {
   s.fonts.busy = "";
   if (failed !== null) s.fonts.error = failed;
   else {
+    s.fonts.done = s.fonts.offer?.families.join(", ") ?? "";
     // The button goes with the offer: the focus goes back to the font.
     s.fonts.offer = s.fonts.offer && s.fonts.offer.unavailable.length > 0
       ? { ...s.fonts.offer, families: [], download: null }
@@ -407,6 +413,8 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   add(text({ value: s.path, label: t("export.path"), labelWidth: lw, fullWidth: true, elide: "head", key: "export-path" }));
   const blocked = pdfBlocked(s);
   if (blocked) note(t(blocked));
+  if (s.target.replaces) note(t("export.replaces", { name: editor.pathBasename(options(s).path) }));
+  if (s.target.newFolder) note(t("export.new_folder", { dir: s.target.newFolder }));
   gap();
   heading("export.section_page");
   choice(STYLES.map((st) => t(`export.style_${st}`)), STYLES.indexOf(s.style), t("export.style"), "export-style");
@@ -435,6 +443,7 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   if (offer && offer.unavailable.length > 0) note(t("export.fonts_unavailable", { names: offer.unavailable.join(", ") }));
   if (s.fonts.busy) note(s.fonts.busy);
   if (s.fonts.error) note(`✗ ${s.fonts.error}`);
+  if (s.fonts.done) note(`✓ ${t("export.fonts_done", { names: s.fonts.done })}`);
   gap();
   heading("export.section_options");
   // Toggles chip first: in the field column when each one's words fit on
@@ -482,7 +491,7 @@ function footerSpec(s: State, f: Frame): WidgetSpec[] {
     flexSpacer(),
     button(t("export.cancel"), { key: "export-cancel", hint: "Esc" }),
     spacer(3),
-    button(t("export.run"), {
+    button(t(s.target.replaces ? "export.replace" : "export.run"), {
       intent: "primary", key: "export-run", hint: "Ctrl+Enter", disabled: pdfBlocked(s) !== null,
     }),
     spacer(PAD),
@@ -493,6 +502,23 @@ function footerSpec(s: State, f: Frame): WidgetSpec[] {
 
 function render(): void {
   if (panel && state) panel.update(spec(state));
+}
+
+/** Looks at what is at the path, for the notes under it: a file there, or
+ * no folder yet. */
+async function checkTarget(): Promise<void> {
+  const s = state;
+  if (!s) return;
+  const path = options(s).path;
+  const dir = path === "" ? "" : editor.pathDirname(path);
+  const [there, folder] = path === "" ? [false, true] : await Promise.all([editor.fileExistsAsync(path), editor.fileExistsAsync(dir)]);
+  // The path changed while it looked: the later look answers.
+  if (state !== s || options(s).path !== path) return;
+  const target: Target = { replaces: there, newFolder: folder || dir === "" ? "" : dir };
+  if (target.replaces !== s.target.replaces || target.newFolder !== s.target.newFolder) {
+    s.target = target;
+    render();
+  }
 }
 
 /** The preview is drawn again a moment after the last change. */
@@ -549,7 +575,7 @@ export function openExportDialog(ctx: ExportDialogContext): void {
   const path = `${ctx.stem}.${k.format}`;
   state = {
     ...k, path, error: "", ctx, room: frame().room, preview: { message: t("export.preview_wait") },
-    fonts: { offer: null, busy: "", error: "" }, focus: "export-run",
+    fonts: { offer: null, busy: "", error: "", done: "" }, target: { replaces: false, newFolder: "" }, focus: "export-run",
   };
   panel = new FloatingWidgetPanel();
   panel.mount(spec(state), {
@@ -565,6 +591,7 @@ export function openExportDialog(ctx: ExportDialogContext): void {
   editor.floatingPanelControl(panel.id(), "fill", 1);
   panel.setFocusKey("export-run");
   changed();
+  void checkTarget();
 }
 
 function handle(e: WidgetEvt): void {
@@ -580,6 +607,7 @@ function handle(e: WidgetEvt): void {
             s.error = "";
             render();
           }
+          void checkTarget();
           return;
         case "export-text-font":
         case "export-code-font":
@@ -603,6 +631,7 @@ function handle(e: WidgetEvt): void {
           }
           render();
           changed();
+          void checkTarget();
           return;
         }
         case "export-style":

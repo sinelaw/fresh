@@ -633,7 +633,10 @@ pub fn default_system_opener() -> SystemOpener {
     std::sync::Arc::new(|path: &std::path::Path| {
         #[cfg(feature = "runtime")]
         {
-            open::that(path).map_err(|e| e.to_string())
+            open::that(path).map_err(|e| {
+                tracing::warn!("opening {} in the system's app failed: {e}", path.display());
+                open_failure_reason(&e)
+            })
         }
         #[cfg(not(feature = "runtime"))]
         {
@@ -641,6 +644,55 @@ pub fn default_system_opener() -> SystemOpener {
             Err("not available in this build".to_string())
         }
     })
+}
+
+/// Why the system's launcher did not open a file, in the words of someone
+/// who asked for it to be opened: the launcher's own message (its command
+/// line and exit status) goes to the log.
+#[cfg_attr(not(feature = "runtime"), allow(dead_code))]
+fn open_failure_reason(e: &std::io::Error) -> String {
+    match e.kind() {
+        // None of the system's launchers (xdg-open, gio…) is installed.
+        std::io::ErrorKind::NotFound => {
+            "this computer has no program for opening files".to_string()
+        }
+        std::io::ErrorKind::PermissionDenied => {
+            "the program for opening files may not be run".to_string()
+        }
+        // The launcher ran and gave up: nothing opens this kind of file.
+        _ => "no program on this computer is set to open this kind of file".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod open_failure_tests {
+    use super::open_failure_reason;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn a_launcher_that_gave_up_reads_as_no_program_for_the_file() {
+        let e = Error::other(
+            "Launcher \"gio\" \"open\" \"/x/paper.pdf\" failed with ExitStatus(unix_wait_status(512))",
+        );
+        let reason = open_failure_reason(&e);
+        assert_eq!(
+            reason,
+            "no program on this computer is set to open this kind of file"
+        );
+        assert!(!reason.contains("gio"), "{reason}");
+    }
+
+    #[test]
+    fn no_launcher_reads_as_no_program_for_opening_files() {
+        let e = Error::new(
+            ErrorKind::NotFound,
+            "No such file or directory (os error 2)",
+        );
+        assert_eq!(
+            open_failure_reason(&e),
+            "this computer has no program for opening files"
+        );
+    }
 }
 
 /// The main editor struct - manages multiple buffers, clipboard, and rendering

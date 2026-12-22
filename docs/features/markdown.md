@@ -297,7 +297,7 @@ Check Spelling adds Harper to the language servers of those languages in your se
 | Option | What it does |
 |---|---|
 | Format | **HTML** writes one page, its styles and pictures inside it. **PDF** writes the document typeset for printed pages (see below). |
-| Save to | The file to write. It starts as the document's own name with the format's extension. |
+| Save to | The file to write. It starts as the document's own name with the format's extension. When a file is there already the dialog says so and its button reads **Replace**; when the folder isn't there yet, the dialog says the export makes it. |
 | Style | Four typeset designs, or the terminal's layout (see [Export styles](#export-styles)). |
 | Text font, Code font (Font) | A font family installed on this computer or downloaded for the styles (suggested as you type), or the style's own when left empty. The Terminal style uses one font. |
 | Size (px) | The text's size. |
@@ -305,6 +305,8 @@ Check Spelling adds Harper to the language servers of those languages in your se
 | Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too, except a formula, which is set as text: its letters in italic, its scripts raised and lowered (as in the compose view, below). |
 | Put images in the file | The document's images (`![…](…)`) are put in the page, so the one file is the whole export. Off: an HTML page links to them. A PDF always has its images in it. |
 | Open the file when done | Opens the export in the program your system opens it with. |
+
+When the export is written, a notice names the file and its folder in full, and says what to know about it: that it replaced a file, that its folder was made, that a style's font isn't installed so the PDF is set in one this computer has, or that blocks are shown as written. Its **Open** and **Show folder** open the file or its folder; it doesn't take the keyboard, and Esc puts it away. A file that can't be opened says why there.
 
 The page has what a paper needs beyond the text:
 

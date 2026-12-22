@@ -8335,6 +8335,28 @@ async function freeStem(stem: string): Promise<string> {
   return stem;
 }
 
+/** The notice an export ends with: where the file went and what to know
+ * about it, with Open and Show folder. */
+const EXPORT_DONE_POPUP = "markdown-export-done";
+let exportedLast: { bufferId: number; path: string } | null = null;
+
+/** Opens `path` (a file or a folder) in the program the system opens it
+ * with: null once it has, else why not. */
+async function openExported(path: string): Promise<string | null> {
+  const opened = await editor.openInSystemApp(editor.windowPath(editor.activeWindow(), path));
+  return opened.kind === "failed" ? opened.error : null;
+}
+
+editor.on("action_popup_result", (data) => {
+  if (data.popup_id !== EXPORT_DONE_POPUP || !exportedLast) return;
+  const target = data.action_id === "open" ? exportedLast.path
+    : data.action_id === "folder" ? editor.pathDirname(exportedLast.path) : null;
+  if (target === null) return;
+  void openExported(target).then((failed) => {
+    if (failed !== null) editor.setStatus(editor.t("export_done.open_failed", { reason: failed }));
+  });
+});
+
 /** Exports `bufferId`'s document as `options` say. */
 async function exportDocument(bufferId: number, options: ExportOptions): Promise<void> {
   if (exporting) {
@@ -8342,8 +8364,13 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
     return;
   }
   const out = options.path;
+  const dir = editor.pathDirname(out);
   exporting = true;
   try {
+    // What the notice says it did: put a file in place of one, or made
+    // the folder for it.
+    const replaced = await editor.fileExistsAsync(out);
+    const madeFolder = dir !== "" && !(await editor.fileExistsAsync(dir));
     // A PDF has its pictures in it whatever the choice.
     const page = await buildPage(bufferId, options, options.format === "pdf", (done, total) => {
       if (total > 0) editor.setStatus(editor.t("status.export_drawing", { done: String(done), total: String(total) }));
@@ -8364,18 +8391,40 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
         return;
       }
     }
-    const asWritten = page.asWritten;
-    editor.setStatus(
-      asWritten > 0 && options.draw && !toolsMayRun()
-        ? editor.t("status.exported_untrusted", { path: out })
-        : asWritten > 0 && options.draw
-        ? editor.t("status.exported_as_written", { path: out, count: String(asWritten) })
-        : editor.t("status.exported", { path: out }),
-    );
-    if (options.open) {
-      const opened = await editor.openInSystemApp(editor.windowPath(editor.activeWindow(), out));
-      if (opened.kind === "failed") editor.setStatus(editor.t("status.export_open_failed", { path: out, reason: opened.error }));
+    const notes: string[] = [editor.t("export_done.where", { dir })];
+    if (replaced) notes.push(editor.t("export_done.replaced"));
+    if (madeFolder) notes.push(editor.t("export_done.made_folder"));
+    // A PDF is set in the fonts this computer has; a page names its own,
+    // which the reader's browser fetches.
+    if (options.format === "pdf") {
+      const missing = fontsToOffer(page.page, scriptsOf(await editor.getBufferText(bufferId)), await installedFamilies());
+      if (missing.length > 0) notes.push(editor.t("export_done.fonts", { names: missing.map((w) => w.family).join(", ") }));
     }
+    const asWritten = page.asWritten;
+    if (asWritten > 0 && options.draw) {
+      notes.push(toolsMayRun()
+        ? editor.t("export_done.as_written", { count: String(asWritten) })
+        : editor.t("export_done.untrusted"));
+    }
+    if (options.open) {
+      const opened = await openExported(out);
+      if (opened !== null) notes.push(editor.t("export_done.open_failed", { reason: opened }));
+    }
+    const title = editor.t("export_done.title", { name: editor.pathBasename(out) });
+    editor.setStatus(title);
+    exportedLast = { bufferId, path: out };
+    editor.showActionPopup({
+      id: EXPORT_DONE_POPUP,
+      title,
+      message: notes.join("\n"),
+      actions: [
+        { id: "open", label: editor.t("export_done.open") },
+        { id: "folder", label: editor.t("export_done.show_folder") },
+        { id: "dismiss", label: editor.t("export_done.close") },
+      ],
+      buffer_id: bufferId,
+      focus: false,
+    });
   } catch (e) {
     editor.setStatus(editor.t("status.export_failed", { reason: String(e) }));
   } finally {

@@ -207,12 +207,11 @@ fn footnotes_and_scripts_read_raised() {
         .wait_until_stable(|h| !h.screen_to_string().contains("<sup>"))
         .unwrap();
     let screen = harness.screen_to_string();
-    for shown in ["level,ˢᵉᵃ in s⁻¹, as H₂O.²"] {
-        assert!(
-            screen.contains(shown),
-            "'{shown}' is shown.\nScreen:\n{screen}"
-        );
-    }
+    let shown = "level,ˢᵉᵃ in s⁻¹, as H₂O.²";
+    assert!(
+        screen.contains(shown),
+        "'{shown}' is shown.\nScreen:\n{screen}"
+    );
     let first = line_with(&harness, "Lower at altitude.");
     assert!(
         first.trim_start().starts_with("ˢᵉᵃ Lower") && !first.contains("Distilled"),

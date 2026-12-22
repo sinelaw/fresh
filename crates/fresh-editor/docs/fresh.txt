@@ -114,6 +114,14 @@
   without one, a formula is set as text. "Markdown: Install Help
   for Renderers" says which programs a document's blocks need.
 
+  The dialog says when Save to names a file that is there already
+  (its button then reads Replace). When the export is written, a
+  notice says where, with Open and Show folder.
+
+  The dialog says when Save to names a file that is there already
+  (its button then reads Replace). When the export is written, a
+  notice says where, with Open and Show folder.
+
   Footnotes print as a paper's: [^1] in the text, and the note on a
   line of its own, "[^1]: The note.". An image alone in its paragraph
   is a figure captioned by its title, or else its alt text; <sup> and
