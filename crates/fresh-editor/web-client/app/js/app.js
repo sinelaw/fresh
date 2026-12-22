@@ -742,26 +742,34 @@ export class App {
       this.areaBox = boxOf(e);
       this.renderAll();
     });
-    this.layoutView(b, this.win.layoutTree, "root", "1 1 0");
+    this.layoutView(b, this.win.layoutTree, "root", "1 1 0", []);
     b.close();
   }
 
   // Layout `n` (at `key`, its place in the layout), grown as `flex` says
   // in the split it is in: a split, its two sides with a sash between
   // them; a pane; or a pane showing a buffer group: its tabs over the
-  // group's panels.
-  /** method layoutView(b: Builder, n: Layout<Pane>, key: String, flex: String) => Undefined */
-  layoutView(b, n, key, flex) {
+  // group's panels. `fixed`, when given, is the lines a plugin asked for a
+  // pane over or under the rest (a group's toolbar): the pane, not `flex`,
+  // says how high it is (`paneView`).
+  /** method layoutView(
+   *   b: Builder,
+   *   n: Layout<Pane>,
+   *   key: String,
+   *   flex: String,
+   *   fixed: Number[],
+   * ) => Undefined */
+  layoutView(b, n, key, flex, fixed) {
     for (const pane of listOf(paneAt(n))) {
       for (const g of pane.groupShown) {
         b.open("div", `group-${pane.id}`, "group-host");
         b.style("flex", flex);
         pane.tabsView(b, [], (_e, _d) => {});
-        this.layoutView(b, shownTree(g), `${key}g`, "1 1 0");
+        this.layoutView(b, shownTree(g), `${key}g`, "1 1 0", []);
         b.close();
         return;
       }
-      this.paneView(b, pane, flex);
+      this.paneView(b, pane, flex, fixed);
       return;
     }
     for (const f of listOf(forkAt(n))) {
@@ -771,14 +779,19 @@ export class App {
       b.style("flex", flex);
       b.on("resize", (e) => { this.win.splitSizes.set(key, x ? e.targetWidth : e.targetHeight); });
       const grow = sidesFlex(f);
-      // One side a number of rows (or columns): there is no sash.
+      // One side a number of rows (or columns): there is no sash. Rows
+      // over or under the rest are the pane's to size (`paneView`).
       if (size.fixed.length > 0) {
-        this.layoutView(b, f.a, `${key}a`, grow.a);
-        this.layoutView(b, f.b, `${key}b`, grow.b);
+        /** const fixedA: Number[] */
+        const fixedA = x ? [] : size.fixed.filter((r) => r.side === "a").map((r) => r.cells);
+        /** const fixedB: Number[] */
+        const fixedB = x ? [] : size.fixed.filter((r) => r.side === "b").map((r) => r.cells);
+        this.layoutView(b, f.a, `${key}a`, grow.a, fixedA);
+        this.layoutView(b, f.b, `${key}b`, grow.b, fixedB);
         b.close();
         return;
       }
-      this.layoutView(b, f.a, `${key}a`, grow.a);
+      this.layoutView(b, f.a, `${key}a`, grow.a, []);
       // Its sash moves the line between them; the panes redraw at their
       // new sizes (each observes its own).
       sashView(b, {
@@ -798,7 +811,7 @@ export class App {
           this.win.memory.remember();
         },
       });
-      this.layoutView(b, f.b, `${key}b`, grow.b);
+      this.layoutView(b, f.b, `${key}b`, grow.b, []);
       b.close();
     }
   }
@@ -806,10 +819,14 @@ export class App {
   // A split: its tabs, its surface (or a terminal's screen), each its own
   // element the page places; active while it has the editor's keys, `max`
   // while maximized, `panel` as a buffer group's panel, `terminal` while it
-  // shows a terminal. A tab dragged over it marks where it would drop: all
-  // of it, or the half a new split on that side would take.
-  /** method paneView(b: Builder, pane: Pane, flex: String) => Undefined */
-  paneView(b, pane, flex) {
+  // shows a terminal, `fixed` over or under the rest of a buffer group
+  // (`layoutView`'s `fixed`: the lines asked for, which its stylesheet
+  // reads as so many lines of a buffer's text, and ignores for a panel,
+  // which is as high as the skin draws it). A tab dragged over it marks
+  // where it would drop: all of it, or the half a new split on that side
+  // would take.
+  /** method paneView(b: Builder, pane: Pane, flex: String, fixed: Number[]) => Undefined */
+  paneView(b, pane, flex, fixed) {
     const drop = this.tabDrag.flatMap((t) => t.over).filter((d) => d.pane === pane);
     /** const cls: String[] */
     const cls = ["pane"];
@@ -817,9 +834,11 @@ export class App {
     if (this.maximizedShown().includes(pane)) cls.push("max");
     if (pane.panelOf.length > 0) cls.push("panel");
     if (pane.showsTerminal()) cls.push("terminal");
+    if (fixed.length > 0) cls.push("fixed");
     for (const d of drop.filter((x) => x.tab === -1)) cls.push(`drop-${d.side}`);
     b.open("div", `pane-${pane.id}`, cls.join(" "));
-    b.style("flex", flex);
+    if (fixed.length === 0) b.style("flex", flex);
+    for (const lines of fixed) b.style("--fixed-lines", String(lines));
     b.on("resize", (e) => { pane.box = boxOf(e); });
     // Dragged over (not over its tabs): near an edge, a new split on that
     // side; else into it. Not a group's panel: its tabs are the group's.
