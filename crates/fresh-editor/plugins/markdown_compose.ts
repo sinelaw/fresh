@@ -8502,7 +8502,9 @@ editor.registerCommand(
 // View ▸ the document's views, after the line-wrap toggle: enabled in a
 // Markdown document, the view it is in checked. Choosing the checked one
 // goes back to the source, as its command does. Each row follows the one
-// before it, so they keep this order.
+// before it, so they keep this order. The contexts are set first: a row's
+// keys are the plugin's own once it has set them.
+updateViewContexts();
 {
   let after = "toggle_line_wrap";
   for (const [mode, action] of [
@@ -8519,7 +8521,6 @@ editor.registerCommand(
     after = action;
   }
 }
-updateViewContexts();
 
 // File ▸ Export…, under Reload with Encoding: a row any buffer has (one
 // that isn't Markdown goes out as a listing: a program's source, text, a

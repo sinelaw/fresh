@@ -6377,6 +6377,11 @@ impl Editor {
         let display_name = display_name_owned.as_str();
         let status_message = self.active_window().status_message.clone();
         let plugin_status_message = self.active_window().plugin_status_message.clone();
+        let new_message = self.note_status_message(&format!(
+            "{}\n{}",
+            status_message.as_deref().unwrap_or(""),
+            plugin_status_message.as_deref().unwrap_or("")
+        ));
         // Compute a simple buffer-aware LSP indicator.
         // Compose the LSP status-bar segment for the active buffer. This
         // runs every render — the editor has no precomputed LSP-status
@@ -6654,6 +6659,7 @@ impl Editor {
                     base_theme: pair("ui.status_bar_fg", "ui.status_bar_bg"),
                     sep_theme: pair("ui.status_separator_fg", "ui.status_separator_bg"),
                     sections: section_glyphs.clone(),
+                    new_message,
                     grounds: Vec::new(),
                 };
                 bar.resolve_grounds(&self.theme.read().unwrap());

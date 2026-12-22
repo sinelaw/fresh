@@ -859,6 +859,7 @@ impl Editor {
             paste_pending: std::collections::HashMap::new(),
             paste_slow_path_just_armed: false,
             paste_render_suppress_until: None,
+            status_message_age: None,
             system_clipboard_reader: None,
             system_clipboard_probe: None,
             paste_inline_wait: None,

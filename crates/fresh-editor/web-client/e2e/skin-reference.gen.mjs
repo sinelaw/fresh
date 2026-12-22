@@ -136,9 +136,9 @@ const SCENES = [
     run: async (ed, page) => { await ed.type("// edited\n"); await ed.activeTab.locator(".x, .close").first().click(); await page.waitForTimeout(500); } },
 
   { id: "markdown-compose", group: "Plugins", title: "Markdown compose", about: "A Markdown file drawn as a document: headings, emphasis, a table, a list.", open: "guide.md",
-    run: async (ed) => { await ed.command("Markdown: Toggle Compose/Preview"); } },
+    run: async (ed) => { await ed.command("Markdown: Rendered View"); } },
   { id: "markdown-toc", group: "Plugins", title: "Markdown contents", about: "The headings in a sidebar section.", open: "guide.md",
-    run: async (ed) => { await ed.command("Markdown: Toggle Table of Contents"); } },
+    run: async (ed) => { await ed.command("Markdown: Contents"); } },
   { id: "git-log", group: "Plugins", title: "Git log", about: "The commits beside the selected one's diff: a buffer group.", open: "main.rs",
     run: async (ed) => { await ed.command("Git Log"); } },
   { id: "git-blame", group: "Plugins", title: "Git blame", about: "The file with a header over each block.", open: "main.rs",

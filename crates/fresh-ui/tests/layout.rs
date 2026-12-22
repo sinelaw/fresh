@@ -683,6 +683,36 @@ fn a_higher_priority_child_is_sized_before_a_lower_one() {
     assert!(left.x < right.x, "placement is still declaration order");
 }
 
+/// **A priority changed on a live tree lays the row out again.** The same
+/// row described twice into one `Ui`, the second time with the other child
+/// reserved: the shares follow the new description, not the first frame's.
+/// (A status bar's word count yields to a message while it is new, then ranks
+/// with the rest again; a row that kept its old shares left the count cut to
+/// "…" after the message was old.)
+#[test]
+fn a_priority_changed_on_a_live_tree_reshares_the_row() {
+    let row_of = |left_priority: u8, right_priority: u8| {
+        row().children([
+            text("a-very-long-left-hand-label")
+                .w(Sizing::Cells(26))
+                .priority(left_priority),
+            text("RIGHT").w(Sizing::Cells(5)).priority(right_priority),
+        ])
+    };
+    let mut ui = ui();
+    ui.frame(row_of(0, 1), Size::new(29, 1));
+    assert_eq!(
+        ui.rect(ui.at(&[1]).unwrap()).w,
+        5,
+        "first, the right is reserved"
+    );
+    ui.frame(row_of(1, 0), Size::new(29, 1));
+    assert_eq!(ui.rect(ui.at(&[0]).unwrap()).w, 26, "now the left is");
+    assert_eq!(ui.rect(ui.at(&[1]).unwrap()).w, 3, "and the right yields");
+    ui.frame(row_of(0, 1), Size::new(29, 1));
+    assert_eq!(ui.rect(ui.at(&[1]).unwrap()).w, 5, "and back");
+}
+
 /// The default costs nothing: with no priority set anywhere, layout is
 /// byte-identical to what it was before the concept existed.
 #[test]

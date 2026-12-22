@@ -587,7 +587,7 @@ export function menuItemOf(opts, pluginActions, context) {
   /** const contextKey: (String) => String | Null */
   const contextKey = (k) => {
     for (const name of optional(k)) {
-      if (context(name).length === 0) throw new Error(`addMenuItem: \`${k}\` names the editor's menu context key "${name}", which this client has no value for`);
+      if (context(name).length === 0) throw new Error(`addMenuItem: \`${k}\` names the editor's menu context key "${name}", which this client has no value for (a plugin's own key is known once it sets it: setContext)`);
       return name;
     }
     return null;
@@ -790,6 +790,11 @@ export class EditorPlugins {
     // is of its name, as the editor lists it.
     /** this.contexts: Set<String> */
     this.contexts = new Set();
+    // Every context a plugin has set, on or off: a key of the plugin's own,
+    // which its menu rows may read (`addMenuItem`'s `checkbox` and `when`),
+    // as the editor reads a plugin's contexts beside its own keys.
+    /** this.ownContexts: Set<String> */
+    this.ownContexts = new Set();
     // The editor's data folder (`getDataDir`) and the user's home folder
     // (`getHomeDir`), from the server.
     this.dataDir = "";
@@ -1196,6 +1201,13 @@ export class EditorPlugins {
     // The editor's `editor_initialized`, which it fires once its plugins
     // are loaded and it is made.
     this.fire({ hook: "editor_initialized", args: {} });
+  }
+
+  // A plugin's own context `name` (one it has set, on or off): whether it
+  // is on; none for a name no plugin has set.
+  /** method pluginContext(name: String) => Boolean[] */
+  pluginContext(name) {
+    return this.ownContexts.has(name) ? [this.contexts.has(name)] : [];
   }
 
   // Theme `name` as the server gives it, as JSON, asked of it once (null:
@@ -2493,6 +2505,7 @@ export class EditorPlugins {
         return false;
       },
       setContext: (name, active) => {
+        this.ownContexts.add(name);
         if (active) this.contexts.add(name); else this.contexts.delete(name);
         return true;
       },

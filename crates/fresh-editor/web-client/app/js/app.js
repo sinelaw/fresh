@@ -1809,7 +1809,9 @@ export class App {
       case "line_wrap": return [this.stateOn("wrap")];
       case "page_view": case "compose_mode": return [this.stateOn("compose")];
       case "inlay_hints": case "scroll_sync": return [this.settings.flags[name] === true];
-      default: return [];
+      // Else a plugin's own context, as the editor reads a plugin's
+      // contexts beside its keys.
+      default: return this.editorPlugins.pluginContext(name);
     }
   }
 

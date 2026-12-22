@@ -249,6 +249,11 @@ pub fn editor_tick(
     if editor.check_dock_scrollbar_flash_expiry() {
         needs_render = true;
     }
+    // A plugin's element on the status bar comes back once the message it
+    // made room for is old.
+    if editor.check_status_message_age() {
+        needs_render = true;
+    }
     if editor.active_window().check_semantic_highlight_timer() {
         needs_render = true;
     }
@@ -695,6 +700,52 @@ mod open_failure_tests {
     }
 }
 
+/// How long a status message counts as new: a plugin's element on the bar
+/// gives it room this long (`Editor::status_message_age`).
+pub(crate) const STATUS_MESSAGE_NEW_FOR: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// The status message on the bar, and since when (`Editor::status_message_age`).
+#[derive(Debug, Clone)]
+pub(crate) struct StatusMessageAge {
+    text: String,
+    since: std::time::Instant,
+    /// The bar has been drawn again since it went old.
+    aged: bool,
+}
+
+impl Editor {
+    /// Note the message the bar is about to show: whether it is new.
+    pub(crate) fn note_status_message(&mut self, text: &str) -> bool {
+        let now = self.time_source.now();
+        match &self.status_message_age {
+            Some(a) if a.text == text => {}
+            _ => {
+                self.status_message_age = (!text.is_empty()).then(|| StatusMessageAge {
+                    text: text.to_string(),
+                    since: now,
+                    aged: false,
+                })
+            }
+        }
+        self.status_message_age
+            .as_ref()
+            .is_some_and(|a| now.duration_since(a.since) < STATUS_MESSAGE_NEW_FOR)
+    }
+
+    /// On the tick: the bar is drawn again once the message on it goes old,
+    /// so a plugin's element it made room for comes back without a key.
+    pub(crate) fn check_status_message_age(&mut self) -> bool {
+        let now = self.time_source.now();
+        match self.status_message_age.as_mut() {
+            Some(a) if !a.aged && now.duration_since(a.since) >= STATUS_MESSAGE_NEW_FOR => {
+                a.aged = true;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The main editor struct - manages multiple buffers, clipboard, and rendering
 pub struct Editor {
     /// Every connection this editor has open, and the only owner of any of
@@ -1066,6 +1117,14 @@ pub struct Editor {
     /// the paste deadline; the paste resolve clears it and triggers
     /// a single render with the final text.
     pub(super) paste_render_suppress_until: Option<std::time::Instant>,
+
+    /// The message the status bar last showed, and when it first showed it.
+    /// While it is new ([`STATUS_MESSAGE_NEW_FOR`]) a plugin's element on the
+    /// bar's left gives it room, so what the editor just said is read in full
+    /// (`StatusBar::new_message`); `check_status_message_age` repaints the bar
+    /// once it is old. Messages are set in many places and never expire, so
+    /// their age is told here, where they are drawn.
+    pub(super) status_message_age: Option<StatusMessageAge>,
 
     /// Test-only override for the system-clipboard reader used by the
     /// async paste path. `None` in production (the real

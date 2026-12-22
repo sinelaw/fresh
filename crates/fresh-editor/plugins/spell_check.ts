@@ -106,10 +106,11 @@ registerHandler("spellCheckToggle", () => {
   checkSpelling().catch((e) => editor.error(`spell check: ${e}`));
 });
 editor.registerCommand("%cmd.check_spelling", "%cmd.check_spelling_desc", "spellCheckToggle", null);
+// Set before the row that reads it: the key is the plugin's own once set.
+editor.setContext(CONTEXT, checking());
 editor.addMenuItem({
   menu: "Edit",
   label: editor.t("cmd.check_spelling"),
   action: "spellCheckToggle",
   checkbox: CONTEXT,
 });
-editor.setContext(CONTEXT, checking());

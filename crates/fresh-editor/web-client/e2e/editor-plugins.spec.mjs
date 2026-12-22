@@ -598,10 +598,10 @@ test("markdown_toc lists a Markdown file's headings in a sidebar section; toggle
   await expect(rows.filter({ hasText: "Third" })).toHaveCount(1);
   await expect(page.locator("#input")).toBeFocused();
   // Its command closes it, and opens it again.
-  await ed.command("Markdown: Toggle Table of Contents");
+  await ed.command("Markdown: Contents");
   await expect(contents).toHaveCount(0);
   await expect(ed.status).toHaveText("Markdown Contents: OFF");
-  await ed.command("Markdown: Toggle Table of Contents");
+  await ed.command("Markdown: Contents");
   await expect(rows.filter({ hasText: "Third" })).toHaveCount(1);
   // A click on a heading: the cursor goes to it, and the section keeps
   // the keyboard.
@@ -626,7 +626,7 @@ test("markdown_compose draws a Markdown file as a document: a sized heading, emp
   // The cursor off the heading, the emphasis and the table (a cursor's
   // line shows its markup).
   await ed.press("Control+End");
-  await ed.command("Markdown: Toggle Compose/Preview");
+  await ed.command("Markdown: Rendered View");
   // The plugin's document lines drawn as a web document (doc.js).
   const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
   await expect(doc.locator("h1")).toHaveText(/Title$/);
@@ -648,7 +648,7 @@ test("markdown_compose draws a Markdown file as a document: a sized heading, emp
   await expect(table).not.toContainText("|");
   await expect(doc).toContainText("The end.");
   await expect(page.locator(".pane.active .doc-carets .caret")).toHaveCount(1);
-  await ed.command("Markdown: Toggle Compose/Preview");
+  await ed.command("Markdown: Rendered View");
   await ed.expectLines(["# Title", "", "Some *text*.", "", "| Name | Qty |", "| :--- | ---: |", "| apple | 3 |", "", "The end."]);
   expect(ed.consoleErrors).toEqual([]);
 });
@@ -690,7 +690,7 @@ test("markdown_compose's Export dialog opens in the page: its font size a number
 test("markdown_compose lays out a document longer than one offer: its lines go to the plugin a screenful at a time, and all of them are drawn", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.open("long.md");
-  await ed.command("Markdown: Toggle Compose/Preview");
+  await ed.command("Markdown: Rendered View");
   const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
   await expect(doc).toContainText("Paragraph 1 of the long document.");
   // The end, reached once every line was offered and laid out.
@@ -705,7 +705,7 @@ test("markdown_compose's document: setext headings, list items where the source 
   const ed = new Editor(page, server());
   await ed.open("structure.md");
   await ed.press("Control+End");
-  await ed.command("Markdown: Toggle Compose/Preview");
+  await ed.command("Markdown: Rendered View");
   const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
   // An underlined paragraph is a heading of the underline's level, the
   // underline hidden.
@@ -745,14 +745,14 @@ test("markdown_compose's document: setext headings, list items where the source 
 test("markdown_compose's dual mode shows the source beside its document in the file's own tab: an edit shows in both, each follows the other's scrolling, and toggled off the tab shows the file", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.open("dual.md");
-  await ed.command("Markdown: Toggle Source/Compose Dual Mode");
-  await expect(ed.status).toHaveText("Markdown: Source/Compose Dual Mode");
+  await ed.command("Markdown: Source and Rendered Side by Side");
+  await expect(ed.status).toHaveText("Markdown: Source and Rendered Side by Side");
   // The file's own tab (its only one; the group has none of its own)
   // shows the two panels: the source on the left (it has the keys), the
   // document on the right.
   const group = page.locator(".group-host");
   await expect(page.locator(".tab", { hasText: /dual\.md×$/ })).toHaveCount(1);
-  await expect(page.locator(".tab", { hasText: "(Source/Compose)" })).toHaveCount(0);
+  await expect(page.locator(".tab", { hasText: "(Side by Side)" })).toHaveCount(0);
   await expect(group.locator(":scope > .tabs .tab.active")).toHaveText(/dual\.md×$/);
   const panels = group.locator(".pane.panel");
   await expect(panels).toHaveCount(2);
@@ -790,7 +790,7 @@ test("markdown_compose's dual mode shows the source beside its document in the f
   await expect(doc.locator("p").first()).toHaveText(/Intro words\.$/);
   await expect(rows.first()).toHaveText("Intro words.");
   // Toggled off: the tab shows the file alone, as source.
-  await ed.command("Markdown: Toggle Source/Compose Dual Mode");
+  await ed.command("Markdown: Source and Rendered Side by Side");
   await expect(group).toHaveCount(0);
   await expect(ed.activeTab).toHaveText(/dual\.md×$/);
   await expect(ed.rows.first()).toHaveText("Intro words.");
@@ -800,8 +800,8 @@ test("markdown_compose's dual mode shows the source beside its document in the f
 test("markdown_compose's dual mode lines the wrapped source and its document up by visual rows: what the middle of one shows, the middle of the other does, whichever is scrolled", async ({ page }) => {
   const ed = new Editor(page, server());
   await ed.open("rows.md");
-  await ed.command("Markdown: Toggle Source/Compose Dual Mode");
-  await expect(ed.status).toHaveText("Markdown: Source/Compose Dual Mode");
+  await ed.command("Markdown: Source and Rendered Side by Side");
+  await expect(ed.status).toHaveText("Markdown: Source and Rendered Side by Side");
   const panels = page.locator(".group-host .pane.panel");
   await expect(panels).toHaveCount(2);
   const [source, preview] = [panels.nth(0), panels.nth(1)];
