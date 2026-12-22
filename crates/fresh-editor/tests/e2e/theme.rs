@@ -949,3 +949,32 @@ fn test_theme_selector_strips_url_scheme_from_display() {
 
     drop(temp_dir);
 }
+
+/// A built-in theme's key is its name, so the picker's second column used to
+/// print every name twice. It now says where a theme comes from only when
+/// that differs from its name, and still marks the current one.
+#[test]
+fn the_theme_picker_names_each_built_in_theme_once() {
+    let mut harness = EditorTestHarness::new(100, 30).unwrap();
+    harness.run_palette_command("Select Theme").unwrap();
+    harness.wait_for_screen_contains("Select theme").unwrap();
+    let screen = harness.screen_to_string();
+    let row = |name: &str| {
+        screen
+            .lines()
+            .find(|l| {
+                l.split_whitespace().next() == Some(name) || l.contains(&format!("│  {name} "))
+            })
+            .unwrap_or_else(|| panic!("no row for {name}:\n{screen}"))
+            .to_string()
+    };
+    let nord = row("nord");
+    assert_eq!(
+        nord.matches("nord").count(),
+        1,
+        "nord twice: {nord:?}\n{screen}"
+    );
+    let current = row("high-contrast");
+    assert_eq!(current.matches("high-contrast").count(), 1, "{current:?}");
+    assert!(current.contains("(current)"), "{current:?}");
+}

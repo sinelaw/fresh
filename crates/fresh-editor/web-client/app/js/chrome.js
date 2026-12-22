@@ -83,6 +83,7 @@ export class Chrome {
  *   sectionsShown: () => Boolean,
  *   editorArea: (Builder) => Undefined,
  *   status: (Builder) => Undefined,
+ *   notices: (Builder) => Undefined,
  *   overlays: (Builder) => Undefined,
  *   input: DomNode,
  *   sizes: () => Dict<Number>,
@@ -198,6 +199,9 @@ export function pageView(b, p) {
   sized(b, p, DOCK);
   p.dock(b, "bottom");
   b.close();
+  // The plugins' notices, over the work area's bottom (so over the status
+  // bar, as tall as the skin draws it).
+  p.notices(b);
   b.close();
   b.close();
   b.open("footer", "status", "");

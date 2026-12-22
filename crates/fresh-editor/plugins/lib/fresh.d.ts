@@ -1221,6 +1221,13 @@ type BufferInfo = {
 	*/
 	use_tabs: boolean;
 	/**
+	* The direction the file is written in, as View ▸ Bidirectional Text
+	* ▸ Document Direction sets it: "auto" (each paragraph's own letters
+	* decide), "ltr" or "rtl". A plugin that lays the text out elsewhere
+	* (an export, a preview) should follow it.
+	*/
+	paragraph_direction: "auto" | "ltr" | "rtl";
+	/**
 	* Whether this tab was opened in "preview" (ephemeral) mode — true when
 	* opened via single-click in the file explorer and not yet committed
 	* (no edit, no double-click, no tab-click, no layout change). Plugins
@@ -1517,12 +1524,14 @@ type AddMenuItemOptions = {
 	action: string;
 	/**
 	* Menu-context key whose boolean value renders the row's checkmark
-	* (e.g. `"dock"`). Omit for a plain action row.
+	* (e.g. `"dock"`), or a context the plugin sets with `setContext`,
+	* checked while set. Omit for a plain action row.
 	*/
 	checkbox?: string;
 	/**
-	* Menu-context key gating whether the row is enabled. Omit for a row
-	* that is always available.
+	* Menu-context key gating whether the row is enabled, or a context the
+	* plugin sets with `setContext`, enabled while set. Omit for a row that
+	* is always available.
 	*/
 	when?: string;
 	/**
@@ -3597,8 +3606,9 @@ type WidgetSpec = {
 	* with a `▼` in the last cell inside its `]` (`▲` while its
 	* completion list is open), so the field says it has a list before
 	* it is focused. The list itself is still the plugin's
-	* `completions`: with the list closed, ↓ / Alt+↓ or a press on the
-	* arrow fires `completion_request`, which the plugin answers with
+	* `completions`: with the list closed, ↓ / Alt+↓, Enter in an empty
+	* field (as a dropdown opens on Enter) or a press on the arrow
+	* fires `completion_request`, which the plugin answers with
 	* `setCompletions`; a press on the arrow with the list open closes
 	* it (`completion_dismiss`). Opening on focus is left out on
 	* purpose — a list that opens as a form is walked covers the fields
@@ -6491,7 +6501,7 @@ interface SidebarConfig {
 interface StatusBarConfig {
 		/**
 		* Elements on the left side of the status bar.
-		* Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
+		* Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{word_count:words}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
 		*/
 		left?: StatusBarElement[];
 		/**
@@ -9773,8 +9783,13 @@ interface EditorAPI {
 	disableLspForLanguage(language: string): boolean;
 	/**
 	* Restart LSP server for a specific language
+	* 
+	* With `server`, only the language's server of that name: it starts
+	* anew from the language's settings, or stops if they no longer have
+	* it. A plugin that adds or removes one server with `saveSetting`
+	* applies the change to open files this way, leaving the others be.
 	*/
-	restartLspForLanguage(language: string): boolean;
+	restartLspForLanguage(language: string, server?: string): boolean;
 	/**
 	* Claim an LSP URI scheme (e.g. "slang-synth"). LSP navigations that
 	* resolve to a non-file URI with this scheme are routed to the
@@ -11111,6 +11126,12 @@ interface HookEventMap {
 		* document undecorated until an edit or a scroll produces another
 		* batch. */
 		is_composing_in_any_split: boolean;
+		/** The text width of the pane composing this buffer (the narrowest, when
+		* more than one does), or null when none does. Read from the same live
+		* state as the batch, so a layout measured from it fits the pane it is
+		* drawn in. `getViewport()` is the focused pane's, which with the source
+		* and its rendered view side by side is the source. */
+		composing_pane_width: number | null;
 	};
 	// ── commands ─────────────────────────────────────────────────────────────
 	pre_command: {
@@ -11458,7 +11479,10 @@ interface EditorAPI {
 	*
 	* `layout` is a JSON string. A leaf is `{type: "scrollable", id}` or
 	* `{type: "fixed", id, height}`; `{type: "split", direction: "h" | "v",
-	* ratio, first, second}` arranges two of them, `"h"` side by side.
+	* ratio, first, second}` arranges two of them, `"h"` side by side. A
+	* fixed leaf that shows a widget panel is as tall as its panel, wherever
+	* it is drawn: a row that wraps where the pane is narrow takes the lines it
+	* wraps onto. `height`, in the terminal's rows, is where it starts.
 	*
 	* A leaf gets a new read-only panel buffer, which the group owns and
 	* closes with itself. A leaf with `bufferId` shows that existing buffer

@@ -202,8 +202,8 @@ fn test_compose_mode_keeps_diagnostic_gutter() -> anyhow::Result<()> {
     // -- Toggle compose mode via the command palette ─────────────────────
     harness.send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)?;
     harness.wait_for_prompt()?;
-    harness.type_text("Toggle Compose")?;
-    harness.wait_for_screen_contains("Toggle Compose")?;
+    harness.type_text("Markdown: Rendered View")?;
+    harness.wait_for_screen_contains("Markdown: Rendered View")?;
     harness.send_key(KeyCode::Enter, KeyModifiers::NONE)?;
     harness.wait_for_prompt_closed()?;
 

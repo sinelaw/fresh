@@ -109,12 +109,14 @@ type AddMenuItemOptions = {
   action: string;
   /**
   * Menu-context key whose boolean value renders the row's checkmark
-  * (e.g. `"dock"`). Omit for a plain action row.
+  * (e.g. `"dock"`), or a context the plugin sets with `setContext`,
+  * checked while set. Omit for a plain action row.
   */
   checkbox?: string;
   /**
-  * Menu-context key gating whether the row is enabled. Omit for a row
-  * that is always available.
+  * Menu-context key gating whether the row is enabled, or a context the
+  * plugin sets with `setContext`, enabled while set. Omit for a row that
+  * is always available.
   */
   when?: string;
   /**
@@ -428,6 +430,13 @@ type BufferInfo = {
   * `tab_size` spaces, resolved the same way as `tab_size`.
   */
   use_tabs: boolean;
+  /**
+  * The direction the file is written in, as View ▸ Bidirectional Text
+  * ▸ Document Direction sets it: "auto" (each paragraph's own letters
+  * decide), "ltr" or "rtl". A plugin that lays the text out elsewhere
+  * (an export, a preview) should follow it.
+  */
+  paragraph_direction: "auto" | "ltr" | "rtl";
   /**
   * Whether this tab was opened in "preview" (ephemeral) mode — true when
   * opened via single-click in the file explorer and not yet committed
@@ -3527,7 +3536,7 @@ Example: `{"left": ["{filename}", "{cursor:compact}"], "right": ["{language}", "
 interface StatusBarConfig {
     /**
     * Elements on the left side of the status bar.
-    * Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
+    * Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{word_count:words}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
     */
     left?: StatusBarElement[];
     /**
@@ -7341,8 +7350,9 @@ type WidgetSpec = {
   * with a `▼` in the last cell inside its `]` (`▲` while its
   * completion list is open), so the field says it has a list before
   * it is focused. The list itself is still the plugin's
-  * `completions`: with the list closed, ↓ / Alt+↓ or a press on the
-  * arrow fires `completion_request`, which the plugin answers with
+  * `completions`: with the list closed, ↓ / Alt+↓, Enter in an empty
+  * field (as a dropdown opens on Enter) or a press on the arrow
+  * fires `completion_request`, which the plugin answers with
   * `setCompletions`; a press on the arrow with the list open closes
   * it (`completion_dismiss`). Opening on focus is left out on
   * purpose — a list that opens as a form is walked covers the fields

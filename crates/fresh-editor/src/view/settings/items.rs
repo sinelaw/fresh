@@ -84,6 +84,21 @@ fn build_dual_list(
     }
 
     let included = value_as_string_array(current_value, schema.default.as_ref());
+
+    // A plugin's token the setting already lists stays one of the options
+    // when no plugin offers it now (its plugin is off, or not loaded yet),
+    // named by itself: the list keeps only what its options have, and
+    // without this an unrelated edit in Settings dropped the entry for
+    // good, though the status bar would show it again with its plugin.
+    if schema.dynamically_extendable_status_bar_elements {
+        for token in &included {
+            if !all_options.iter().any(|(v, _)| v == token) {
+                let name = token.trim_start_matches('{').trim_end_matches('}');
+                all_options.push((token.clone(), name.to_string()));
+            }
+        }
+    }
+
     SettingControl::DualList {
         label: schema.name.clone(),
         options: all_options,

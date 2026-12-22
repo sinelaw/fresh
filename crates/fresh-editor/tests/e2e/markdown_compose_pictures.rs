@@ -88,7 +88,7 @@ fn composed(settings: serde_json::Value) -> (EditorTestHarness, tempfile::TempDi
     std::fs::write(&path, DOC).unwrap();
     h.open_file(&path).unwrap();
     h.wait_for_screen_contains("doc.md").unwrap();
-    run(&mut h, "Markdown: Toggle Compose");
+    run(&mut h, "Markdown: Rendered View");
     (h, temp_dir)
 }
 

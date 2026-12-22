@@ -249,6 +249,11 @@ pub fn editor_tick(
     if editor.check_dock_scrollbar_flash_expiry() {
         needs_render = true;
     }
+    // A plugin's element on the status bar comes back once the message it
+    // made room for is old.
+    if editor.check_status_message_age() {
+        needs_render = true;
+    }
     if editor.active_window().check_semantic_highlight_timer() {
         needs_render = true;
     }
@@ -633,7 +638,10 @@ pub fn default_system_opener() -> SystemOpener {
     std::sync::Arc::new(|path: &std::path::Path| {
         #[cfg(feature = "runtime")]
         {
-            open::that(path).map_err(|e| e.to_string())
+            open::that(path).map_err(|e| {
+                tracing::warn!("opening {} in the system's app failed: {e}", path.display());
+                open_failure_reason(&e)
+            })
         }
         #[cfg(not(feature = "runtime"))]
         {
@@ -641,6 +649,101 @@ pub fn default_system_opener() -> SystemOpener {
             Err("not available in this build".to_string())
         }
     })
+}
+
+/// Why the system's launcher did not open a file, in the words of someone
+/// who asked for it to be opened: the launcher's own message (its command
+/// line and exit status) goes to the log.
+#[cfg_attr(not(feature = "runtime"), allow(dead_code))]
+fn open_failure_reason(e: &std::io::Error) -> String {
+    match e.kind() {
+        // None of the system's launchers (xdg-open, gio…) is installed.
+        std::io::ErrorKind::NotFound => {
+            "this computer has no program for opening files".to_string()
+        }
+        std::io::ErrorKind::PermissionDenied => {
+            "the program for opening files may not be run".to_string()
+        }
+        // The launcher ran and gave up: nothing opens this kind of file.
+        _ => "no program on this computer is set to open this kind of file".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod open_failure_tests {
+    use super::open_failure_reason;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn a_launcher_that_gave_up_reads_as_no_program_for_the_file() {
+        let e = Error::other(
+            "Launcher \"gio\" \"open\" \"/x/paper.pdf\" failed with ExitStatus(unix_wait_status(512))",
+        );
+        let reason = open_failure_reason(&e);
+        assert_eq!(
+            reason,
+            "no program on this computer is set to open this kind of file"
+        );
+        assert!(!reason.contains("gio"), "{reason}");
+    }
+
+    #[test]
+    fn no_launcher_reads_as_no_program_for_opening_files() {
+        let e = Error::new(
+            ErrorKind::NotFound,
+            "No such file or directory (os error 2)",
+        );
+        assert_eq!(
+            open_failure_reason(&e),
+            "this computer has no program for opening files"
+        );
+    }
+}
+
+/// How long a status message counts as new: a plugin's element on the bar
+/// gives it room this long (`Editor::status_message_age`).
+pub(crate) const STATUS_MESSAGE_NEW_FOR: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// The status message on the bar, and since when (`Editor::status_message_age`).
+#[derive(Debug, Clone)]
+pub(crate) struct StatusMessageAge {
+    text: String,
+    since: std::time::Instant,
+    /// The bar has been drawn again since it went old.
+    aged: bool,
+}
+
+impl Editor {
+    /// Note the message the bar is about to show: whether it is new.
+    pub(crate) fn note_status_message(&mut self, text: &str) -> bool {
+        let now = self.time_source.now();
+        match &self.status_message_age {
+            Some(a) if a.text == text => {}
+            _ => {
+                self.status_message_age = (!text.is_empty()).then(|| StatusMessageAge {
+                    text: text.to_string(),
+                    since: now,
+                    aged: false,
+                })
+            }
+        }
+        self.status_message_age
+            .as_ref()
+            .is_some_and(|a| now.duration_since(a.since) < STATUS_MESSAGE_NEW_FOR)
+    }
+
+    /// On the tick: the bar is drawn again once the message on it goes old,
+    /// so a plugin's element it made room for comes back without a key.
+    pub(crate) fn check_status_message_age(&mut self) -> bool {
+        let now = self.time_source.now();
+        match self.status_message_age.as_mut() {
+            Some(a) if !a.aged && now.duration_since(a.since) >= STATUS_MESSAGE_NEW_FOR => {
+                a.aged = true;
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// The main editor struct - manages multiple buffers, clipboard, and rendering
@@ -1017,6 +1120,17 @@ pub struct Editor {
     /// the paste deadline; the paste resolve clears it and triggers
     /// a single render with the final text.
     pub(super) paste_render_suppress_until: Option<std::time::Instant>,
+
+    /// The message the status bar last showed, and when it first showed it.
+    /// While it is new ([`STATUS_MESSAGE_NEW_FOR`]) a plugin's element on the
+    /// bar's left gives it room, so what the editor just said is read in full
+    /// (`StatusBar::new_message`); `check_status_message_age` repaints the bar
+    /// once it is old. Messages are set in many places and never expire, so
+    /// their age is told here, where they are drawn.
+    pub(super) status_message_age: Option<StatusMessageAge>,
+    /// The status bar has said, this session, that Ctrl+H deletes a word
+    /// (`explain_ctrl_h`).
+    pub(super) ctrl_h_explained: bool,
 
     /// Test-only override for the system-clipboard reader used by the
     /// async paste path. `None` in production (the real

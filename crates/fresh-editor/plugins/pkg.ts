@@ -3249,14 +3249,15 @@ async function openPackageManager(): Promise<void> {
   pkgState.isLoading = !isRegistrySynced();
 
   // Create buffer group with layout:
-  // vertical: [header(fixed 4), horizontal: [list, detail], footer(fixed 1)]
+  // vertical: [header(fixed), horizontal: [list, detail], footer(fixed 1)]
   const layout = JSON.stringify({
     type: "split",
     direction: "v",
     ratio: 0.1,
-    // Title with Sync and Install from URL…, search, and the filters, with
-    // a row for them to wrap onto in a narrow terminal (blank otherwise).
-    first: { type: "fixed", id: "header", height: 4 },
+    // Title with Sync and Install from URL…, search, and the filters; the
+    // pane is as tall as the header, so it takes the row the filters wrap
+    // onto in a narrow terminal.
+    first: { type: "fixed", id: "header", height: 3 },
     second: {
       type: "split",
       direction: "v",

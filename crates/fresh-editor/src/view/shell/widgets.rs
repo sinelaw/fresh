@@ -927,6 +927,63 @@ fn tree_row_width(panel: u16, node: &fresh_core::api::TreeNode) -> u16 {
     }
 }
 
+/// How many rows a pane-mounted panel's `spec` draws laid out at `width`
+/// (its widgets' state as `states` holds it), at least one: what a pane as
+/// tall as its panel takes — a buffer group's fixed pane
+/// (`Editor::fit_fixed_panels`), whose row of controls may wrap onto a
+/// second line where the pane is narrow.
+pub fn panel_rows(
+    spec: &WidgetSpec,
+    width: u16,
+    states: &std::collections::HashMap<String, crate::widgets::WidgetInstanceState>,
+) -> u16 {
+    // Room enough below for any toolbar or footer to lay out in full.
+    const ROOM: u16 = 256;
+    let cx = Ctx {
+        slot: Slot::Floating,
+        states,
+        h_pan: no_pan(),
+        projections: no_projections(),
+        focus_key: String::new(),
+        keyboard: false,
+        hovered_key: None,
+        marker_gutter: false,
+        label_align: Default::default(),
+        hovered_item_key: String::new(),
+        hovered_popup_row: String::new(),
+        reveal: fresh_ui::behavior::anchor::Anchor::new(),
+        avail_height: None,
+        fill: false,
+        hugs: false,
+        scrollbar_reveal: None,
+        surface: pane_surface(),
+        markdown: None,
+    };
+    let mut ui: fresh_ui::Ui<UiMsg> = fresh_ui::Ui::new();
+    ui.frame(
+        node(spec, width.max(1), &cx),
+        fresh_ui::Size::new(width.max(1), ROOM),
+    );
+    // The bottom of what it draws: its text, rules and boxes, not the ground
+    // a row is laid on.
+    let bottom = ui
+        .spec()
+        .in_flow()
+        .iter()
+        .filter_map(|item| {
+            let r = item.rect;
+            let h = match &item.draw {
+                fresh_ui::Draw::Lines(lines) => lines.len().min(r.h as usize) as i32,
+                fresh_ui::Draw::Rule(_) | fresh_ui::Draw::Border(_) => r.h as i32,
+                _ => return None,
+            };
+            (h > 0).then_some(r.y + h)
+        })
+        .max()
+        .unwrap_or(1);
+    bottom.clamp(1, ROOM as i32) as u16
+}
+
 /// The description for a covered spec.
 ///
 /// `width` is the panel's inner content width, which some variants still
@@ -2277,6 +2334,27 @@ fn on_the_ring(spec: &WidgetSpec, cx: &Ctx<'_>, n: Node<UiMsg>) -> Node<UiMsg> {
     })
 }
 
+/// A row's children (`kids`, built from `children`), with a cell after a
+/// button that shows its key, where a control follows it straight on: a
+/// row of controls has no gap of its own here, and the key would read as
+/// the next button's. A spacer after it already parts them; at the row's
+/// end there is nothing to part it from.
+fn parted(children: &[WidgetSpec], kids: Vec<Node<UiMsg>>) -> Vec<Node<UiMsg>> {
+    let hinted =
+        |c: &WidgetSpec| matches!(c, WidgetSpec::Button { hint: Some(h), .. } if !h.is_empty());
+    let mut out = Vec::with_capacity(kids.len());
+    for (i, n) in kids.into_iter().enumerate() {
+        out.push(n);
+        let next = children.get(i + 1);
+        if children.get(i).is_some_and(hinted)
+            && next.is_some_and(|c| !matches!(c, WidgetSpec::Spacer { .. }))
+        {
+            out.push(text(" "));
+        }
+    }
+    out
+}
+
 fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<UiMsg> {
     let axis = site.axis;
     match spec {
@@ -2345,6 +2423,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                     }
                 })
                 .collect::<Vec<_>>();
+            let kids = parted(children, kids);
             // A row holding a block that fills down (a board of columns, each
             // an auto-sized tree) fills down too, or its columns get no rows.
             let fills = cx.fill && kids.iter().any(fills_down);
@@ -3032,7 +3111,8 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 &cx.surface,
             );
             // Its key, bold in the key-hint ink after the button, as the
-            // tabs say theirs; one control, so one hit over both.
+            // tabs say theirs; one control, so one hit over both (the row
+            // it is in sets it off from what follows: `parted`).
             let n = match hint.as_deref().filter(|h| !h.is_empty()) {
                 Some(h) => {
                     let ink = Ink::new(Paint::key("ui.help_key_fg"), cx.surface.bg.clone())
@@ -7750,6 +7830,82 @@ pub(crate) mod tests {
             "the last button must end in the panel's last column, not at the \
              width of the widest other row. Rows:\n{rows:#?}",
         );
+    }
+
+    /// **A button's key is parted from the next control, once.** A row of
+    /// hinted buttons keeps a cell after each key, so a key does not read as
+    /// the next button's; a spacer after one parts them already, and the
+    /// row's last ends at its key.
+    #[test]
+    fn a_hinted_buttons_key_is_parted_from_what_follows_it_once() {
+        let button = |label: &str, hint: &str| WidgetSpec::Button {
+            label: label.into(),
+            focused: false,
+            intent: Default::default(),
+            key: None,
+            disabled: false,
+            focusable: true,
+            bare: false,
+            full_width: false,
+            hover_style: None,
+            style: None,
+            hint: Some(hint.into()),
+        };
+        let row = |children: Vec<WidgetSpec>| WidgetSpec::Row {
+            children,
+            wrap: false,
+            justify_end: false,
+            key: None,
+        };
+        let spacer = WidgetSpec::Spacer {
+            cols: 1,
+            flex: false,
+            key: None,
+        };
+        let line = |spec: &WidgetSpec| rows_at(spec, 60)[0].trim_end().to_string();
+        assert_eq!(
+            line(&row(vec![button("Open", "Enter"), button("Quit", "Q")])),
+            "[ Open ] Enter [ Quit ] Q",
+        );
+        assert_eq!(
+            line(&row(vec![
+                button("Cancel", "Esc"),
+                spacer,
+                button("Go", "Enter")
+            ])),
+            "[ Cancel ] Esc [ Go ] Enter",
+        );
+    }
+
+    /// A fixed pane showing a panel is as tall as the panel draws: a row of
+    /// buttons that wraps where the pane is narrow takes the line it wraps
+    /// onto, and one that fits takes one.
+    #[test]
+    fn a_panels_rows_are_the_lines_its_wrapping_toolbar_takes() {
+        let button = |label: &str| WidgetSpec::Button {
+            label: label.into(),
+            focused: false,
+            intent: Default::default(),
+            key: None,
+            disabled: false,
+            focusable: true,
+            bare: false,
+            full_width: false,
+            hover_style: None,
+            style: None,
+            hint: Some("K".into()),
+        };
+        let toolbar = WidgetSpec::Row {
+            children: vec![button("Switch pane"), button("Open file"), button("Quit")],
+            wrap: true,
+            justify_end: false,
+            key: None,
+        };
+        let states = std::collections::HashMap::new();
+        // "[ Switch pane ] K [ Open file ] K [ Quit ] K" is 44 cells.
+        assert_eq!(panel_rows(&toolbar, 60, &states), 1);
+        assert_eq!(panel_rows(&toolbar, 30, &states), 2);
+        assert_eq!(panel_rows(&toolbar, 20, &states), 3);
     }
 
     /// A `Label` spec, for the wrap and elide tests below.

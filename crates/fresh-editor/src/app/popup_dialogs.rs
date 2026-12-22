@@ -209,7 +209,7 @@ impl Editor {
         // back to the synchronous host-side `which` probe — same path
         // `command_exists_via_authority` would take after the
         // long-running spawner bootstrap completes.
-        let missing_servers: Vec<String> = self
+        let probed: Vec<(String, bool)> = self
             .config
             .lsp
             .get(&language)
@@ -217,14 +217,19 @@ impl Editor {
                 cfg.as_slice()
                     .iter()
                     .filter(|c| c.enabled && !c.command.is_empty())
-                    .filter(|c| match self.lsp() {
-                        Some(mgr) => !mgr.command_exists_via_authority(&c.command),
-                        None => !crate::services::lsp::command_exists(&c.command),
-                    })
-                    .map(|c| c.command.clone())
+                    .map(|c| (c.command.clone(), self.probe_lsp_command(&c.command)))
                     .collect()
             })
             .unwrap_or_default();
+        // The status bar's answer is this one from now on.
+        self.active_window_mut()
+            .lsp_command_present
+            .extend(probed.iter().cloned());
+        let missing_servers: Vec<String> = probed
+            .into_iter()
+            .filter(|(_, present)| !present)
+            .map(|(command, _)| command)
+            .collect();
         let user_dismissed = self
             .active_window()
             .is_lsp_language_user_dismissed(&language);
@@ -360,10 +365,7 @@ impl Editor {
                     .iter()
                     .filter(|c| !c.command.is_empty())
                     .map(|c| {
-                        let missing = match self.lsp() {
-                            Some(mgr) => !mgr.command_exists_via_authority(&c.command),
-                            None => !crate::services::lsp::command_exists(&c.command),
-                        };
+                        let missing = !self.probe_lsp_command(&c.command);
                         (c.display_name(), missing)
                     })
                     .collect()
@@ -1624,6 +1626,68 @@ impl Editor {
             focused: true,
             focus_key_hint: None,
         });
+    }
+
+    /// Whether a server command resolves on the active authority, probed
+    /// now. The LSP popup asks this, on a click; the status bar reads the
+    /// answer it leaves in `Window::lsp_command_present`, and never waits
+    /// for one (see `lsp_commands_installed`).
+    pub(crate) fn probe_lsp_command(&self, command: &str) -> bool {
+        match self.lsp() {
+            Some(mgr) => mgr.command_exists_via_authority(command),
+            None => crate::services::lsp::command_exists(command),
+        }
+    }
+
+    /// Whether any enabled server configured for `language` is installed:
+    /// what the status bar's "LSP (off)" pill asks before offering itself as
+    /// something to start. Asked while drawing, so it reads only what is
+    /// known: a command not yet probed counts as absent while its probe runs
+    /// off the editor loop, once per command per window, and its answer
+    /// (`AsyncMessage::LspCommandProbed`) redraws the bar.
+    pub(crate) fn lsp_commands_installed(&mut self, language: &str) -> bool {
+        let commands: Vec<String> = self
+            .config
+            .lsp
+            .get(language)
+            .map(|cfg| {
+                cfg.as_slice()
+                    .iter()
+                    .filter(|c| c.enabled && !c.command.is_empty())
+                    .map(|c| c.command.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let window_id = self.active_window.clone();
+        let sender = self.async_bridge.as_ref().map(|bridge| bridge.sender());
+        let mut installed = false;
+        for command in commands {
+            if let Some(&present) = self.active_window().lsp_command_present.get(&command) {
+                installed |= present;
+                continue;
+            }
+            self.active_window_mut()
+                .lsp_command_present
+                .insert(command.clone(), false);
+            let Some(sender) = sender.clone() else {
+                continue;
+            };
+            let window_id = window_id.clone();
+            self.active_window()
+                .lsp
+                .probe_command_in_background(command.clone(), move |present| {
+                    // The editor gone, there is no bar to tell.
+                    #[allow(clippy::let_underscore_must_use)]
+                    let _ = sender.send(
+                        crate::services::async_bridge::AsyncMessage::LspCommandProbed {
+                            window_id,
+                            command,
+                            present,
+                        },
+                    );
+                });
+        }
+        installed
     }
 
     /// Keyboard handling for the workspace-trust modal. Returns `Some(Consumed)`

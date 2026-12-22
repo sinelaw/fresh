@@ -173,14 +173,48 @@ pub fn first_strong_rtl(text: &str) -> Option<bool> {
 /// not a strong character). Rendering and the arrow-key swap both use this,
 /// so they agree on every line.
 pub fn line_is_rtl(text: &str, mode: ParagraphMode) -> bool {
-    if !mode.detects() || !show_controls() || text.is_ascii() {
-        return paragraph_is_rtl(text, mode);
+    if !mode.detects() {
+        return mode.default_rtl();
     }
-    if !text.chars().any(|c| marker_name(c).is_some()) {
-        return paragraph_is_rtl(text, mode);
+    mode.resolve(line_first_strong(text))
+}
+
+/// The first strong direction of a buffer line as the editor shows it (bidi
+/// controls drawn as markers are not strong characters); `None` when it has
+/// none.
+pub fn line_first_strong(text: &str) -> Option<bool> {
+    if !show_controls() || text.is_ascii() || !text.chars().any(|c| marker_name(c).is_some()) {
+        return first_strong_rtl(text);
     }
     let shown: String = text.chars().filter(|&c| marker_name(c).is_none()).collect();
-    paragraph_is_rtl(&shown, mode)
+    first_strong_rtl(&shown)
+}
+
+/// How many lines above a line with no strong character [`line_is_rtl_in`]
+/// looks through for one.
+pub const NEUTRAL_LOOKBACK_LINES: usize = 64;
+
+/// The direction of a buffer line in its document: [`line_is_rtl`], except
+/// that under `Auto` a line with no strong character of its own (a list's
+/// freshly continued `- `, a number, a blank line) reads as the nearest line
+/// above that has one, up to [`NEUTRAL_LOOKBACK_LINES`] back. A Hebrew list's
+/// next bullet appeared on the left and jumped to the right at its first
+/// letter. `above` yields the lines above, nearest first; it is only read
+/// for a line with no strong character.
+pub fn line_is_rtl_in<S: AsRef<str>>(
+    text: &str,
+    mode: ParagraphMode,
+    above: impl IntoIterator<Item = S>,
+) -> bool {
+    if !mode.detects() {
+        return mode.default_rtl();
+    }
+    mode.resolve(line_first_strong(text).or_else(|| {
+        above
+            .into_iter()
+            .take(NEUTRAL_LOOKBACK_LINES)
+            .find_map(|line| line_first_strong(line.as_ref()))
+    }))
 }
 
 /// Whether a paragraph whose text is `text` is right-to-left under `mode`.
@@ -537,6 +571,31 @@ pub fn ui_line_rtl<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line with no strong letter of its own reads as the nearest line
+    /// above that has one, under `Auto` only.
+    #[test]
+    fn a_neutral_line_takes_the_direction_of_the_line_above() {
+        let he = "\u{05e9}\u{05dc}\u{05d5}\u{05dd}";
+        let above = ["", "- 3", "- \u{05e9}\u{05dc}\u{05d5}\u{05dd}", "hello"];
+        assert!(line_is_rtl_in("- ", ParagraphMode::Auto, above));
+        assert!(!line_is_rtl_in("- ", ParagraphMode::Auto, ["hello", he]));
+        assert!(!line_is_rtl_in(
+            "- ",
+            ParagraphMode::Auto,
+            Vec::<&str>::new()
+        ));
+        // Its own letter decides, whatever is above.
+        assert!(!line_is_rtl_in("- x", ParagraphMode::Auto, [he]));
+        // A fixed direction is the document's.
+        assert!(!line_is_rtl_in("- ", ParagraphMode::Ltr, [he]));
+        assert!(line_is_rtl_in("- ", ParagraphMode::Rtl, ["hello"]));
+        // It looks back only so far.
+        let far: Vec<&str> = std::iter::repeat_n("", NEUTRAL_LOOKBACK_LINES)
+            .chain([he])
+            .collect();
+        assert!(!line_is_rtl_in("- ", ParagraphMode::Auto, far));
+    }
 
     #[test]
     fn a_document_direction_decides_its_lines() {

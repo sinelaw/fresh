@@ -3393,6 +3393,7 @@ impl LspTask {
                             });
                             let _ = async_tx.send(AsyncMessage::LspError {
                                 language: language.clone(),
+                                server_name: server_name.clone(),
                                 error: format!("Read error: {}", e),
                                 stderr_log_path: Some(stderr_log_path.clone()),
                             });
@@ -5127,6 +5128,7 @@ impl LspHandle {
                     });
                     let _ = async_tx.send(AsyncMessage::LspError {
                         language: language_clone,
+                        server_name: server_name_clone,
                         error: e,
                         stderr_log_path: Some(stderr_log_path_clone),
                     });

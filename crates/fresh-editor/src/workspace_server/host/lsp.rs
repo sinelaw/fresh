@@ -293,10 +293,12 @@ fn copy_for_editor(m: &AsyncMessage) -> Option<AsyncMessage> {
         },
         AsyncMessage::LspError {
             language,
+            server_name,
             error,
             stderr_log_path,
         } => AsyncMessage::LspError {
             language: language.clone(),
+            server_name: server_name.clone(),
             error: error.clone(),
             stderr_log_path: stderr_log_path.clone(),
         },

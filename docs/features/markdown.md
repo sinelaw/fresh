@@ -34,21 +34,21 @@ If you had turned off the old `markdown_source` plugin (`"plugins": {"markdown_s
 
 ## Compose Mode
 
-"Markdown: Toggle Compose/Preview" from the command palette turns the current file into a distraction-free, preview-style page: markup is hidden and headings, lists, quotes, code blocks (highlighted in their own language) and tables are styled, in a centered column; adjust its width with "Markdown: Set Compose Width" (or **Page Width** in Settings, 80 columns by default). Headings are also marked on the scrollbar. "Markdown: Toggle Compose/Preview (All Files)" does the same for every open and future Markdown file.
+**View ▸ Markdown: Rendered View** (or the same command in the palette) turns the current file into a distraction-free, preview-style page: markup is hidden and headings, lists, quotes, code blocks (highlighted in their own language) and tables are styled (a table's columns aligned as its delimiter row sets them: `:--`, `--:`, `:-:`), in a centered column; adjust its width with "Markdown: Set Compose Width" (or **Page Width** in Settings, 80 columns by default). Headings are also marked on the scrollbar. "Markdown: Rendered View for Every File" does the same for every open and future Markdown file.
 
 Compose mode reads the document the way markdown defines it, so a paragraph, list item or quote written across several source lines is re-flowed into one block at the page width — a hard-wrapped file reads as prose rather than as its source layout. The things markdown treats as their own block still are: a blank line, a heading, a thematic break, a table row, a fenced code block, a new list marker, and a hard break (two trailing spaces or a trailing backslash).
 
-## Source, Compose and Dual Mode
+## Source, Rendered and Side by Side
 
-Three commands switch the pane in focus between views of a Markdown file:
+Three commands switch the pane in focus between views of a Markdown file. They are in the **View** menu, the view the file is in checked, and in the command palette:
 
 | Command | View |
 |---------|------|
-| Markdown: Source Mode | The raw Markdown |
-| Markdown: Rendered Mode | The composed document |
-| Markdown: Source/Compose Dual Mode | The source and the composed document side by side, in the file's tab; the two scroll together |
+| Markdown: Source View | The raw Markdown |
+| Markdown: Rendered View | The composed document |
+| Markdown: Source and Rendered Side by Side | The source and the composed document side by side (dual mode), in the file's tab; the two scroll together |
 
-"Markdown: Cycle View Mode" steps through Source, Rendered and dual mode, and "Markdown: Toggle Source/Compose Dual Mode" switches dual mode on and off. Dual mode shows in the file's own tab, so the file still has one tab, and you can edit it in either side. Leaving dual mode brings the tab back to the plain file; closing the tab closes the file, as usual. Other panes you have open on the file are left alone.
+Choosing the view the file is in again goes back to the source, and "Markdown: Next View" steps through the three. Dual mode shows in the file's own tab, so the file still has one tab, and you can edit it in either side. Leaving dual mode brings the tab back to the plain file; closing the tab closes the file, as usual. Other panes you have open on the file are left alone.
 
 ## Diagrams and Math
 
@@ -86,7 +86,7 @@ A block is drawn by the first program on its language's list that can draw it he
 
 ### Installing the programs
 
-When a language's blocks are shown as written because none of its programs is installed, a popup in the bottom right corner says so, wherever the document is scrolled to. It names the programs, such as `termaid, typst`, and the languages waiting for them: `Not installed, so these blocks are shown as written: mermaid, typst.` The status bar says the same once.
+When a language's blocks aren't drawn because none of its programs is installed, a popup in the bottom right corner says so, wherever the document is scrolled to. It names the programs, such as `termaid, typst`, and the languages waiting for them: `Not installed, so these blocks aren't drawn: mermaid, typst.` Until then a diagram shows as written, and a formula as text.
 - Fresh checks for the programs the built-in tools run as soon as a document uses them, so the notice names one before you scroll to its block. A program of your own tool is noticed missing the first time it runs on a block.
 - Click **Install help…** in the notice, or run **Markdown: Install Help for Renderers** from the command palette, to see the official site of each missing program, which says how to install it. Choosing **Copy URL** copies its link to the clipboard. A program of your own tool is to be put on your `PATH`, or given by its full path.
 - Under a program's site, a **Maybe:** row shows the command that probably installs it on this computer, such as `sudo pacman -S lilypond` on Arch Linux or `brew install lilypond` on macOS. It is a guess, from the operating system and, on Linux, the distribution in `/etc/os-release` (Debian, Ubuntu and their derivatives, Arch and its derivatives, Fedora, openSUSE, Alpine and NixOS have their own commands). Choosing it opens a terminal below the document with the command typed in, but not run: read it, then press Enter there to run it (or edit it, or close the terminal). A program with no single-command install on your system (such as `utftex` on Debian) has no such row, and neither does any program when Fresh can't tell what system it is on. The programs run on the computer Fresh runs on, even in a dev container or SSH window, so the command is for that computer, and so is the terminal: in such a window it opens on this computer, not in the container or on the remote host.
@@ -98,7 +98,7 @@ The `math` entry also draws math written in the delimiters MathJax, KaTeX, GitHu
 - inline: `$x^2$`, `\(x^2\)`, or GitLab's ``$`x^2`$``;
 - display: `$$ … $$`, or `\[ … \]` (on one line, or with `\[` and `\]` on lines of their own).
 
-Inline math is replaced only when the program draws it on one row, since a stacked fraction can't sit inside a sentence. A formula the program can't draw on one row, or that no program draws, is still written on one row when it is only letters, digits and signs with superscripts and subscripts that Unicode has characters for: `$V^4_3$` shows as V⁴₃, `$x^{n+1}$` as xⁿ⁺¹ and `$a_i$` as aᵢ. So in prose or in a table, type `^` and `_` between dollars to get them. Prices such as "$10 and $20" are not taken for math. This math is drawn as text only, by the first text program on the `math` list.
+Inline math is replaced only when the program draws it on one row, since a stacked fraction can't sit inside a sentence. A formula the program can't draw on one row, or that no program draws, is still written on one row when it is only letters, digits and signs with superscripts and subscripts that Unicode has characters for: `$V^4_3$` shows as V⁴₃, `$x^{n+1}$` as xⁿ⁺¹ and `$a_i$` as aᵢ. So in prose or in a table, type `^` and `_` between dollars to get them. Prices such as "$10 and $20" are not taken for math. This math is drawn as text only, by the first text program on the `math` list. With no program, a formula is still written as text: Greek letters, operators and symbols (`\alpha`, `\leq`, `\sum`), fractions on one line (`\frac{a}{b}` as a/b), roots and accents (`\sqrt{x}`, `\bar{x}`), and its scripts in Unicode's script characters where it has them. A formula with something else, such as an environment (`\begin{aligned}`), is shown as written.
 
 Put the cursor in a drawn block to edit its source: Down from the line above it or Up from the line below steps onto its fence, which shows the source, and on through it line by line. A block drawn as text is drawn again when the cursor leaves. A block drawn as a picture keeps its picture under the source while you edit, and the picture follows what you type. In Source/Compose dual mode, the source side shows the Markdown and the compose side the drawings.
 
@@ -108,7 +108,7 @@ Put the cursor in a drawn block to edit its source: Down from the line above it 
 
 A block's text belongs to the document, and a program run on it can do whatever that text asks: Lean's `#eval` runs programs, and TeX reads files. So no program runs on a document's blocks, images or math until you trust its project **yourself**:
 - Run **Workspace Trust…** from the command palette (or click the `{trust}` element in the status bar), choose **Trust**, and confirm. The blocks are drawn at once.
-- Until then a block shows as code (a Typst figure or formula, as its source), and a popup in the bottom right corner names the programs that would run: `Not run until you trust this folder.` Choose **Workspace Trust…** in it to decide, or **Dismiss** (or Esc) to put the notice away until you open the document again. Math stays as written, and image lines name the image.
+- Until then a block shows as code (a Typst figure or formula, as its source), and a popup in the bottom right corner names the programs that would run: `Not run until you trust this folder.` Choose **Workspace Trust…** in it to decide, or **Dismiss** (or Esc) to put the notice away until you open the document again. Image lines name the image, and math is written as text (below).
 
 See [Workspace Trust](./workspace-trust.md).
 
@@ -281,6 +281,14 @@ Any program that prints its drawing as text works, in colour too. The colours a 
 
 A picture's pixels are drawn one for one at your terminal's cell size, so a drawing made for a larger font looks larger. Size a tool's output (a TeX `-r` resolution, Typst `--ppi`, Graphviz `-Gdpi`) to the text around it.
 
+## Words and Spelling
+
+The status bar counts the words of a Markdown, plain text, LaTeX or Typst file as you write: `Words: 900`, or `Words: 120 of 900` while text is selected. The count leaves out the markup — front matter, link addresses, HTML tags — and counts each Chinese or Japanese character as a word. It is the `{word_count:words}` element of `editor.status_bar.left`; take it out of that list to hide it.
+
+**Edit → Check Spelling** (also in the command palette) underlines misspelled words and repeated words in Markdown, plain text and Typst files as you type. The checking is done by [Harper](https://writewithharper.com), a grammar checker that runs on your computer; if it is not installed, Fresh offers the commands to install it (`brew install harper` or `cargo install harper-ls --locked`). On an underlined word, **Alt+.** (Code Actions) offers the corrections and adds the word to your own, the folder's or the file's dictionary.
+
+Check Spelling adds Harper to the language servers of those languages in your settings, beside the ones a language already has, and starts it for the open files; turned off, it takes Harper out and stops it. The setting is kept, so spelling is checked in later sessions too. Harper's entry can be edited like any other server in `lsp.markdown` — its `initialization_options` take [Harper's settings](https://writewithharper.com/docs/integrations/language-server), such as the dialect.
+
 ## Exporting
 
 **Export…** (command palette, or **File → Export...**) writes the document as an HTML page or a PDF. The dialog has the options on the left and, on the right, a picture of the page as it will come out. The picture is drawn with kitty graphics, sixel or half blocks, whichever your terminal shows, and is drawn again as you change the options.
@@ -288,16 +296,26 @@ A picture's pixels are drawn one for one at your terminal's cell size, so a draw
 | Option | What it does |
 |---|---|
 | Format | **HTML** writes one page, its styles and pictures inside it. **PDF** writes the document typeset for printed pages (see below). |
-| Save to | The file to write. It starts as the document's own name with the format's extension. |
+| Save to | The file to write, in the document's folder unless the path leads elsewhere (the dialog then names the folder). It starts as the name the document was last exported under, else the document's own name, with the format's extension (a name typed without one gets it). When a file is there already the dialog says so and its button reads **Replace**; when the folder isn't there yet, the dialog says the export makes it. |
 | Style | Four typeset designs, or the terminal's layout (see [Export styles](#export-styles)). |
-| Text font, Code font (Font) | A font family installed on this computer or downloaded for the styles (suggested as you type), or the style's own when left empty. The Terminal style uses one font. |
-| Size (px) | The text's size. |
+| Text font, Code font (Font) | A font family installed on this computer or downloaded for the styles (suggested as you type; Enter or ↓ in an empty box lists them all), or the style's own when left empty. The Terminal style uses one font. |
+| Size (px) | The text's size. A size typed in takes effect as it is shown: Alt+Enter exports at it without leaving the box. |
 | Colors | **Light page**: dark ink on white. **Editor theme**: the theme's text and background colours, and its heading colours. |
-| Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too. |
+| Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too, except a formula, which is set as text: its letters in italic, its scripts raised and lowered (as in the compose view, below). |
 | Put images in the file | The document's images (`![…](…)`) are put in the page, so the one file is the whole export. Off: an HTML page links to them. A PDF always has its images in it. |
 | Open the file when done | Opens the export in the program your system opens it with. |
 
-Your choices are kept for the next export. Ctrl+Enter or Alt+Enter exports from any field (some terminals, tmux among them, send Ctrl+Enter as a plain Enter; Alt+Enter gets through).
+When the export is written, a notice names the file and its folder in full, and says what to know about it: how many pages a PDF has, that it replaced a file, that its folder was made, that a style's font isn't installed so the PDF is set in one this computer has, or that blocks are shown as written. Its **Open** and **Show folder** open the file or its folder; it doesn't take the keyboard, and Esc puts it away. A file that can't be opened says why there.
+
+The page has what a paper needs beyond the text:
+
+- **Footnotes.** A mark in the text, `[^label]`, and the note's text on a line of its own, `[^label]: …` (a second paragraph of it indented four spaces). The notes are numbered in the order the text cites them, the marks raised, and set after the text under a short rule; on an HTML page each mark links to its note and back. A note never cited is left out.
+- **Figures.** An image alone in its paragraph is a figure, captioned by its title, `![A cat](cat.png "Figure 1. The cat, asleep.")`, or else by its alt text.
+- **Raised and lowered text.** `<sup>…</sup>` and `<sub>…</sub>`, `s<sup>-1</sup>` or `H<sub>2</sub>O`, in the PDF as on the HTML page.
+
+The compose view shows marks and raised text in Unicode's script characters where there are some (`s⁻¹`, `H₂O`, `[^1]` as `¹`), and each note's text on a line of its own.
+
+Your choices are kept for the next export, whether you exported or cancelled. Alt+Enter exports from any field, in every terminal; so does Ctrl+Enter where the terminal sends it (tmux and many others send it as a plain Enter).
 
 Any other buffer is exported too, as a listing under its name, in the chosen style and with the same preview:
 
@@ -313,13 +331,13 @@ In every listing, indentation is kept and a line too long for the page wraps und
 
 | Style | The page |
 |---|---|
-| **Book** | An old-style serif (EB Garamond, else Palatino or a font like it), justified and hyphenated, with paragraphs indented rather than spaced. Headings are in small capitals, a drop capital follows each chapter heading, quotations are in italic, and the title is at the top of each printed page after the first. |
+| **Book** | An old-style serif (EB Garamond, else Palatino or a font like it), justified and hyphenated, with paragraphs indented rather than spaced. Headings are in small capitals, a drop capital opens the first paragraph after each chapter heading (not one shorter than the capital, such as a byline), quotations are in italic, and the title is at the top of each printed page after the first. |
 | **Article** | The look of a LaTeX article: Latin Modern (Computer Modern), justified, with bold headings and tables ruled at the top and bottom only. |
 | **Modern** | A sans serif (Inter, else the system's), ragged right, with bold, tight headings marked by an accent bar, and shaded code blocks labelled with their language. |
 | **Magazine** | Two justified columns under a thin rule, a heavy grotesque for the headline and for each top-level section's head across both columns, a lead paragraph opened by a drop capital, and quotations set as pull quotes. |
 | **Terminal** | The page as compose mode shows it: one monospace font at one size, at the compose width, with code blocks and tables framed in box-drawing lines. A page too wide for the printed page is printed smaller, to fit. |
 
-The typeset styles share one stylesheet for the page's structure: spacing, lists, tables, pictures, page breaks and page numbers. Each adds only its type. A style uses the first of its fonts that is installed. A text font you choose replaces the style's font, headings included.
+The typeset styles share one stylesheet for the page's structure: spacing, lists, tables, pictures, page breaks and page numbers. Each adds only its type. A style uses the first of its fonts that is installed. A text font you choose replaces the style's text font. Headings in a face of the style's own (Modern's and Magazine's sans) keep it, with the chosen font behind it for any letter it lacks; the others are in the chosen font.
 
 A document that starts with YAML front matter gets a title block from it:
 
@@ -334,11 +352,11 @@ dir: ltr                 # or rtl; usually left out
 ---
 ```
 
-`title` names the page; without it, the document's first top-level heading does, or else its file name. `lang` is the language words are hyphenated by, and it is the editor's language when not given.
+In the rendered view the front matter reads as that title block: the title in the first heading's style, the subtitle, author and date under it, their keys and quotes hidden. With the cursor in it, it is the YAML as written. `title` names the page; without it, the document's first top-level heading does, or else its file name. `lang` is the language words are hyphenated by, and whose quotation marks straight quotes become; it is the editor's language when not given.
 
-A document in Hebrew, Arabic or another language written right to left is exported as a right-to-left page. The page's direction comes from `dir` in the front matter, or else from `lang`, or else from the letters most of the text is written in; code, links' addresses and formulas are not counted. On a right-to-left page:
+A document in Hebrew, Arabic or another language written right to left is exported as a right-to-left page. The page's direction comes from `dir` in the front matter, or else from the direction the file is set to in the editor (View ▸ Bidirectional Text ▸ Document Direction) when that isn't Automatic, or else from `lang`, or else from the way most of its words read; code, links' addresses and formulas are not counted. On a right-to-left page:
 - **Layout:** the page is mirrored. Lists, quotations, drop capitals, columns and page numbers move to the other side.
-- **Mixed text:** a paragraph, heading, list item or table cell written the other way, such as an English paragraph on a Hebrew page, reads its own way. A list item stays beside its bullet or number, on the page's side.
+- **Mixed text:** a paragraph, heading, list item or table cell written the other way, such as an English paragraph on a Hebrew page, reads its own way: the way most of its words read, code and formulas aside. So a Hebrew greeting to an English name, `שלום רב לצוות של Northwind Readers,`, reads right to left. A list item stays beside its bullet or number, on the page's side.
 - **Code:** it still reads left to right.
 - **Arabic script:** drop capitals and letter spacing are left out, because they would break the joined letters apart.
 - **Language:** without a `lang`, the page is in Hebrew or Arabic, as its letters say. It is in the editor's language instead when that language uses the same script, such as Persian for an Arabic-script page.
@@ -355,9 +373,9 @@ A PDF keeps the style's own design.
 
 A block is drawn for the page by its language's first tool that writes a picture or prints text, whatever your terminal can show: a tool that requires `pixels` is used too. A formula is drawn by the `latex` language's picture tools (TeX, by default), and failing those by the `math` language's tools. Display math (`$$ … $$`, `\[ … \]`) must close on its first line, or on a later line before a blank line. An opener that never closes is text, such as `\[TODO\]` at the start of a line or `$$100 a month`. Pictures are drawn in ink on paper, or in the theme's colours with **Editor theme**.
 
-A PDF is typeset by the editor itself, with no other program: the same five styles, laid out for the printed page. Paragraphs are broken into lines the way TeX breaks them, justified and hyphenated in the styles that are, and a page never starts with a paragraph's last line or ends with its first. Headings stay with what follows them, Magazine's columns are balanced, and right-to-left pages are mirrored. Fonts come from the ones installed on this computer and those downloaded for the styles (below), with a fallback for any letter the font lacks. They are embedded in the PDF, which has the headings as bookmarks, its links, and the title and author from the front matter.
+A PDF is typeset by the editor itself, with no other program: the same five styles, laid out for the printed page. Paragraphs are broken into lines the way TeX breaks them, justified and hyphenated in the styles that are: a word is hyphenated only when the spacing would suffer without it, and not so that its tail is the paragraph's last line. A page never starts with a paragraph's last line or ends with its first. Headings stay with what follows them, and a picture with the line of text that introduces it; a picture that doesn't fit after a table, a code block or another picture goes over to the next page alone, leaving what is before it where it fits. Magazine's columns are balanced, and right-to-left pages are mirrored. Fonts come from the ones installed on this computer and those downloaded for the styles (below), with a fallback for any letter the font lacks. They are embedded in the PDF, which has the headings as bookmarks, its links, and the title and author from the front matter.
 
-The dialog's preview is drawn the same way, for either format: an HTML page is shown as its first printed page. The page is as wide as the preview's column; what doesn't fit below scrolls into view with the mouse wheel, or with the keyboard: Tab to the page (a bar beside it shows it has focus), then the arrow keys, Page Up/Down, Home and End.
+The dialog's preview is drawn the same way, for either format: an HTML page is shown as its first printed page. For a PDF, the preview's heading counts the pages (**Preview: page 1 of 3**), and counts them again as the choices change: make the size smaller, or try another style, until the document fits the pages you want. The page is as wide as the preview's column; what doesn't fit below scrolls into view with the mouse wheel, or with the keyboard: Tab to the page (a bar beside it shows it has focus), then the arrow keys, Page Up/Down, Home and End.
 
 In the web client (`fresh --web`) the dialog is the same, drawn as the page's own controls, and the preview is a picture of the page. The page and its preview are made on the computer the server runs on, in its fonts, and the export is written into the workspace (on its machine, for an SSH workspace) as in the terminal. **Open the file when done** hands the file to your browser: a PDF opens in a new tab, and an HTML page is downloaded (a page opened from the editor's own address could run as the editor). **Download fonts** installs them on the server's computer, where the typesetter finds them.
 
@@ -412,7 +430,7 @@ A block that doesn't compile alone, such as one using a package, is shown as wri
 
 ## Contents Panel
 
-The `markdown_toc` plugin adds a **Contents** section to the sidebar, under the file explorer, listing the headings of the active Markdown or Typst file as a tree — one row per heading, indented by level, with the `#` markers (Typst's `=`) stripped. Headings inside fenced code blocks are not listed, nor, in Typst, inside raw blocks, comments or formulas. The section belongs to the file it lists: it shows while that file is the active one in its window, waits out of sight while another file or workspace is active, and goes away when the file closes — another workspace's outline never appears in yours. "Markdown: Toggle Table of Contents" opens or closes it by hand, showing the sidebar if it was hidden; "Markdown: Focus Contents" shows it and moves the keyboard into it, and `Alt+Shift+N` / `Alt+Shift+P` cycle the keyboard through the sidebar's sections from anywhere.
+The `markdown_toc` plugin adds a **Contents** section to the sidebar (**View ▸ Markdown: Contents**, or the command of that name, shows or hides it), under the file explorer, listing the headings of the active Markdown or Typst file as a tree — one row per heading, indented by level, with the `#` markers (Typst's `=`) stripped. Headings inside fenced code blocks are not listed, nor, in Typst, inside raw blocks, comments or formulas. The section belongs to the file it lists: it shows while that file is the active one in its window, waits out of sight while another file or workspace is active, and goes away when the file closes — another workspace's outline never appears in yours. "Markdown: Toggle Table of Contents" opens or closes it by hand, showing the sidebar if it was hidden; "Markdown: Focus Contents" shows it and moves the keyboard into it, and `Alt+Shift+N` / `Alt+Shift+P` cycle the keyboard through the sidebar's sections from anywhere.
 
 - The highlighted row is the heading whose section contains the cursor. When the pane showing the file does not have the keyboard (you are in the file explorer or a sidebar section, or reading the file in another split), the row follows the top of the viewport instead. "Markdown: Contents — Follow Cursor/Scroll" pins one or the other for the session.
 - Click a row to put the cursor on that heading and centre it in the pane; focus stays in the sidebar. Press Enter on a row to jump and move focus to the pane. Up/Down browse the rows, Left/Right fold and unfold them.

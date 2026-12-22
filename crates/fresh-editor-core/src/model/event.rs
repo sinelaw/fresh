@@ -808,6 +808,9 @@ pub struct EventLog {
     /// Nesting depth of open undo groups. The group is closed (and a fresh id
     /// allocated for the next group) only when this returns to zero.
     group_depth: u32,
+    /// Whether the last thing to happen to the log was a typed character
+    /// (see [`Self::append_typed`]), which the next one may then join.
+    typing_run: bool,
 }
 
 impl EventLog {
@@ -824,6 +827,7 @@ impl EventLog {
             next_group_id: 0,
             current_group: None,
             group_depth: 0,
+            typing_run: false,
         }
     }
 
@@ -852,6 +856,7 @@ impl EventLog {
     /// Call this when the buffer is saved to disk
     pub fn mark_saved(&mut self) {
         self.saved_at_index = Some(self.current_index);
+        self.typing_run = false;
     }
 
     /// Invalidate the saved position so the buffer is always considered modified.
@@ -959,6 +964,7 @@ impl EventLog {
 
     /// Append an event to the log
     pub fn append(&mut self, event: Event) -> usize {
+        self.typing_run = false;
         // When redo history exists (after undo), only write actions are logged.
         // Non-write events (MoveCursor, Scroll, etc.) are still applied to the
         // editor state but not recorded in the log, preserving redo history.
@@ -1015,6 +1021,67 @@ impl EventLog {
         self.current_index - 1
     }
 
+    /// Append a character the user typed.
+    ///
+    /// A run of typing is undone a word at a time, as in a word processor,
+    /// not a character at a time: undoing a slip in a sentence took one
+    /// Ctrl+Z per letter. A typed insertion joins the previous entry's undo
+    /// group when that entry was typed too, by the same cursor, ending
+    /// exactly where this one starts, and nothing else happened to the log in
+    /// between: an entry of any other kind (a cursor move, a deletion), an
+    /// undo or redo that did something, or a save ends the run, so an undo
+    /// stops where the file was saved. The space after a word starts a new
+    /// step, so an undo leaves the text as it stood at the end of a word.
+    /// Inside an open [`Self::begin_undo_group`] the group already decides.
+    pub fn append_typed(&mut self, event: Event) -> usize {
+        let joins = self.typing_run
+            && self.current_group.is_none()
+            && self
+                .entries
+                .last()
+                .is_some_and(|prev| Self::continues_typing(&prev.event, &event));
+        let group = joins.then(|| {
+            let prev = self.entries.last_mut().expect("a run has an entry");
+            *prev.group_id.get_or_insert_with(|| {
+                let g = self.next_group_id;
+                self.next_group_id += 1;
+                g
+            })
+        });
+        let index = self.append(event);
+        if let (Some(g), Some(entry)) = (group, self.entries.get_mut(index)) {
+            entry.group_id = Some(g);
+        }
+        self.typing_run = true;
+        index
+    }
+
+    /// Whether `next` is typed straight after `prev` within one word.
+    fn continues_typing(prev: &Event, next: &Event) -> bool {
+        let (
+            Event::Insert {
+                position: p,
+                text: pt,
+                cursor_id: pc,
+            },
+            Event::Insert {
+                position: n,
+                text: nt,
+                cursor_id: nc,
+            },
+        ) = (prev, next)
+        else {
+            return false;
+        };
+        let prev_text = pt.as_str();
+        let next_text = nt.as_str();
+        // A space after a word starts the next step, so an undo leaves the
+        // text as it stood at the end of a word.
+        let ends_word =
+            !prev_text.ends_with(char::is_whitespace) && next_text.starts_with(char::is_whitespace);
+        pc == nc && *n == p + prev_text.len() && !ends_word
+    }
+
     /// Set displaced markers on the last appended entry.
     /// Call this right after `append()` to record markers that were inside
     /// the deleted range, so undo can restore them to exact positions.
@@ -1055,6 +1122,9 @@ impl EventLog {
     /// which should be restored after applying the inverse Insert.
     /// This processes readonly events (like scrolling) and stops at write events (like Insert/Delete)
     pub fn undo(&mut self) -> Vec<(Event, Vec<(u64, usize)>)> {
+        if self.can_undo() {
+            self.typing_run = false;
+        }
         let mut inverse_events = Vec::new();
         let mut found_write_action = false;
         // Group id of the write action that opened this undo unit, if any.
@@ -1098,6 +1168,9 @@ impl EventLog {
     /// Collects the first write action plus all readonly events after it (until next write action)
     /// This processes readonly events (like scrolling) with write events (like Insert/Delete)
     pub fn redo(&mut self) -> Vec<Event> {
+        if self.can_redo() {
+            self.typing_run = false;
+        }
         let mut events = Vec::new();
         let mut found_write_action = false;
         // Mirror of `undo`'s grouping: once a grouped write action is reached,
@@ -1424,6 +1497,92 @@ mod tests {
         assert_eq!(log.entries().len(), 1);
     }
 
+    /// Type `text` at `at`, one character at a time.
+    fn type_into(log: &mut EventLog, at: usize, text: &str) {
+        for (i, c) in text.char_indices() {
+            log.append_typed(Event::Insert {
+                position: at + i,
+                text: c.to_string().into(),
+                cursor_id: CursorId(0),
+            });
+        }
+    }
+
+    /// The text each undo takes away, in order, until nothing is left.
+    fn undo_steps(log: &mut EventLog) -> Vec<String> {
+        let mut steps = Vec::new();
+        while log.can_undo() {
+            let mut removed: Vec<String> = log
+                .undo()
+                .into_iter()
+                .filter_map(|(e, _)| match e {
+                    Event::Delete { deleted_text, .. } => Some(deleted_text.as_str().to_string()),
+                    _ => None,
+                })
+                .collect();
+            removed.reverse();
+            steps.push(removed.concat());
+        }
+        steps
+    }
+
+    #[test]
+    fn typing_is_undone_a_word_at_a_time() {
+        let mut log = EventLog::new();
+        type_into(&mut log, 0, "hello brave world");
+        assert_eq!(undo_steps(&mut log), [" world", " brave", "hello"]);
+    }
+
+    #[test]
+    fn a_cursor_move_ends_a_typing_run() {
+        let mut log = EventLog::new();
+        type_into(&mut log, 0, "ab");
+        log.append(Event::MoveCursor {
+            cursor_id: CursorId(0),
+            old_position: 2,
+            new_position: 0,
+            old_anchor: None,
+            new_anchor: None,
+            old_sticky_column: None,
+            new_sticky_column: None,
+        });
+        type_into(&mut log, 0, "xy");
+        assert_eq!(undo_steps(&mut log), ["xy", "ab"]);
+    }
+
+    #[test]
+    fn typing_elsewhere_or_after_a_save_is_a_new_step() {
+        let mut log = EventLog::new();
+        type_into(&mut log, 0, "ab");
+        type_into(&mut log, 0, "c"); // not where the run ended
+        log.mark_saved();
+        type_into(&mut log, 1, "de");
+        assert_eq!(undo_steps(&mut log), ["de", "c", "ab"]);
+    }
+
+    /// An undo or redo is an action of its own: typing after it starts a new
+    /// step, even straight after the text it put back.
+    #[test]
+    fn typing_after_a_redo_is_a_new_step() {
+        let mut log = EventLog::new();
+        type_into(&mut log, 0, "ab");
+        log.undo();
+        log.redo();
+        type_into(&mut log, 2, "c");
+        assert_eq!(undo_steps(&mut log), ["c", "ab"]);
+    }
+
+    #[test]
+    fn a_typing_run_redoes_as_one_step() {
+        let mut log = EventLog::new();
+        type_into(&mut log, 0, "word");
+        log.undo();
+        assert_eq!(log.current_index(), 0);
+        assert_eq!(log.redo().len(), 4);
+        assert_eq!(log.current_index(), 4);
+    }
+
+    #[test]
     #[test]
     fn test_undo_redo() {
         let mut log = EventLog::new();

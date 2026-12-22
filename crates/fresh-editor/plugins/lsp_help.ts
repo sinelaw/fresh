@@ -37,6 +37,13 @@ interface ServerHelp {
   name: string;
   /** Languages whose LSP events this entry answers. */
   languages: string[];
+  /**
+   * The server commands this entry speaks for. Absent, every server of its
+   * languages. Set where a plugin adds a server of its own beside the
+   * language's (Check Spelling's Harper, in Markdown and Typst files), which
+   * answers for itself: this entry's install help is not for it.
+   */
+  commands?: string[];
   /** Languages the "Disable" row turns off. Defaults to `languages`. */
   disables?: string[];
   /** Popup body. `{server}` expands to the command that failed. */
@@ -292,6 +299,7 @@ const SERVERS: ServerHelp[] = [
     id: "marksman",
     name: "Markdown",
     languages: ["markdown"],
+    commands: ["marksman"],
     message: `Install marksman for wiki-links and navigation. Visit https://github.com/artempyanykh/marksman#how-to-install`,
     copies: [
       {
@@ -525,6 +533,7 @@ const SERVERS: ServerHelp[] = [
     id: "typst",
     name: "Typst",
     languages: ["typst"],
+    commands: ["tinymist"],
     message: `"{server}" provides code completion, diagnostics, and preview support for Typst documents. Copy a command below to install it, or visit https://github.com/Myriad-Dreamin/tinymist for details and pre-built binaries. Also available as the "Tinymist Typst" VS Code extension.`,
     copies: [
       { id: "copy_cargo", value: "cargo install tinymist" },
@@ -592,7 +601,7 @@ for (const help of SERVERS) {
 
 editor.on("lsp_server_error", (data) => {
   const help = byLanguage.get(data.language);
-  if (!help) return;
+  if (!help || (help.commands && !help.commands.includes(data.server_command))) return;
 
   editor.debug(`lsp_help: ${help.id}: server error - ${data.error_type}: ${data.message}`);
   failures.set(help.id, { serverCommand: data.server_command, message: data.message });

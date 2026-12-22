@@ -103,6 +103,11 @@ pub enum PopupResolver {
     /// through `handle_update_menu_action`; "update" opens a local terminal that
     /// runs the update.
     Update,
+    /// One of the editor's own notices (`Editor::action_popup`), named by
+    /// `notice` so a repeat replaces it: confirm runs the selected row's
+    /// `data` as the editor action it names (`Action::from_str`); a row
+    /// with empty `data`, or Esc, closes it.
+    EditorAction { notice: &'static str },
     /// "Couldn't save settings" error popup. Acknowledging it (confirm or
     /// cancel) opens the offending config file for `layer` in a buffer so the
     /// user can fix the syntax error that blocked the save.
@@ -870,6 +875,22 @@ impl PopupManager {
     /// it is replaced in-place. Otherwise the new popup is pushed on top.
     pub fn show_or_replace(&mut self, popup: Popup) {
         if let Some(pos) = self.popups.iter().position(|p| p.kind == popup.kind) {
+            self.popups[pos] = popup;
+        } else {
+            self.popups.push(popup);
+        }
+    }
+
+    /// Show a popup, replacing in place one that answers the same way (the
+    /// same [`PopupResolver`]: a plugin's popup id, an editor notice), so a
+    /// repeat updates it rather than stacking a copy that a dismissal would
+    /// uncover. Otherwise the new popup is pushed on top.
+    pub fn show_or_replace_resolver(&mut self, popup: Popup) {
+        if let Some(pos) = self
+            .popups
+            .iter()
+            .position(|p| p.resolver == popup.resolver)
+        {
             self.popups[pos] = popup;
         } else {
             self.popups.push(popup);

@@ -351,11 +351,17 @@ impl Editor {
         // `getBufferInfo()` would be reading a mirror that is refreshed
         // on the editor thread's own schedule, and would silently drop
         // its only decoration pass whenever it read too early (#2968).
-        let composing_in_any_split = self.active_window().split_view_states().values().any(|vs| {
-            vs.buffer_state(buffer_id)
-                .map(|bs| matches!(bs.view_mode, crate::state::ViewMode::PageView))
-                .unwrap_or(false)
-        });
+        // And the width of the pane doing it, which is what a reflow has to
+        // fit: the narrowest, when more than one pane composes the buffer.
+        let composing_pane_width = self
+            .active_window()
+            .split_view_states()
+            .values()
+            .filter_map(|vs| vs.buffer_state(buffer_id))
+            .filter(|bs| matches!(bs.view_mode, crate::state::ViewMode::PageView))
+            .map(|bs| bs.viewport.width)
+            .min();
+        let composing_in_any_split = composing_pane_width.is_some();
 
         let __active_id = self.active_window.clone();
         let __win = self
@@ -657,6 +663,7 @@ impl Editor {
                             lines: new_lines,
                             epoch: state.buffer.version(),
                             is_composing_in_any_split: composing_in_any_split,
+                            composing_pane_width,
                         },
                     );
                     for range in fresh_ranges {
@@ -861,8 +868,16 @@ impl Editor {
         // how far it can scroll, how much a page-down moves, which card is at
         // the top — is read off the column that laid the cards out.
         self.refresh_settings_body_window();
-        let shell = self.shell_frame((dock_area, chrome_area));
+        let mut shell = self.shell_frame((dock_area, chrome_area));
         self.lay_out_shell(shell.clone(), fresh_ui::Size::new(size.width, size.height));
+        // A group's fixed panel pane takes the rows its panel drew at the
+        // width this layout gave it; when that moved, the frame is laid out
+        // once more at the new height (see `Editor::fit_fixed_panels`).
+        #[cfg(feature = "plugins")]
+        if self.fit_fixed_panels() {
+            shell = self.shell_frame((dock_area, chrome_area));
+            self.lay_out_shell(shell.clone(), fresh_ui::Size::new(size.width, size.height));
+        }
         let ui = self
             .shell_ui
             .as_ref()
@@ -6367,6 +6382,11 @@ impl Editor {
         let display_name = display_name_owned.as_str();
         let status_message = self.active_window().status_message.clone();
         let plugin_status_message = self.active_window().plugin_status_message.clone();
+        let new_message = self.note_status_message(&format!(
+            "{}\n{}",
+            status_message.as_deref().unwrap_or(""),
+            plugin_status_message.as_deref().unwrap_or("")
+        ));
         // Compute a simple buffer-aware LSP indicator.
         // Compose the LSP status-bar segment for the active buffer. This
         // runs every render — the editor has no precomputed LSP-status
@@ -6394,6 +6414,7 @@ impl Editor {
             .get(&self.active_buffer())
             .map(|s| s.language.clone())
             .unwrap_or_default();
+        let startable = self.config.lsp_enabled && self.lsp_commands_installed(&current_language);
         let buffer_lsp_disabled_reason = self
             .active_window()
             .buffer_metadata
@@ -6407,7 +6428,7 @@ impl Editor {
             &self.active_window().lsp_server_statuses,
             &self.config.lsp,
             &self.active_window().user_dismissed_lsp_languages,
-            self.config.lsp_enabled,
+            startable,
         );
         let chord_state_cloned = self.active_window().chord_state.clone(); // Clone the chord state
 
@@ -6644,6 +6665,7 @@ impl Editor {
                     base_theme: pair("ui.status_bar_fg", "ui.status_bar_bg"),
                     sep_theme: pair("ui.status_separator_fg", "ui.status_separator_bg"),
                     sections: section_glyphs.clone(),
+                    new_message,
                     grounds: Vec::new(),
                 };
                 bar.resolve_grounds(&self.theme.read().unwrap());

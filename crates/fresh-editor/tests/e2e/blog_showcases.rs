@@ -1417,7 +1417,7 @@ Released under the **Apache 2.0** license. See [LICENSE](https://github.com/sine
     h.send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     h.render().unwrap();
-    h.type_text("Toggle Compose").unwrap();
+    h.type_text("Markdown: Rendered View").unwrap();
     h.render().unwrap();
     h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
 
@@ -1426,7 +1426,7 @@ Released under the **Apache 2.0** license. See [LICENSE](https://github.com/sine
         h.render().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    snap(&mut h, &mut s, Some("Toggle Compose"), 300);
+    snap(&mut h, &mut s, Some("Markdown: Rendered View"), 300);
     hold(&mut h, &mut s, 5, 100);
 
     // Enable scroll sync

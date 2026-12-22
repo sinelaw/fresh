@@ -831,6 +831,14 @@ pub enum UiFact {
     /// without swallowing what it declines, and the applier completes the
     /// claim.
     PanelKey(super::widgets::Slot),
+    /// A plugin panel's dialog-wide shortcut (or the end of a chord its mode
+    /// began), taken on the interior's capture leg ahead of the focused
+    /// control. The control settles first (`WidgetImpl::settle`: a number's
+    /// draft committed), then the action runs, on the value it showed.
+    PanelShortcut {
+        slot: super::widgets::Slot,
+        action: Action,
+    },
     /// A press on one of the keybinding editor's dialogs.
     ///
     /// **The dialogs answer for themselves.** Five of the ten rectangles

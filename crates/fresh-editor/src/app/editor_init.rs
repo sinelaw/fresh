@@ -328,7 +328,27 @@ pub(crate) fn pointer_is_a_real_setting(
     let Ok(round) = serde_json::to_value(&partial) else {
         return false;
     };
-    round.pointer(pointer) == Some(value)
+    round
+        .pointer(pointer)
+        .is_some_and(|kept| survives(value, kept))
+}
+
+/// Whether everything `written` says is in `kept`, what reading it back
+/// made of it: each key with what it holds, each list item for item. `kept`
+/// may say more — the defaults a setting's type fills in for a field left
+/// out, as a language server's `env` is for one written without it — but
+/// a key it lost is a key serde dropped, which is what the check is for.
+fn survives(written: &serde_json::Value, kept: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (written, kept) {
+        (Value::Object(w), Value::Object(k)) => w
+            .iter()
+            .all(|(key, v)| k.get(key).is_some_and(|kv| survives(v, kv))),
+        (Value::Array(w), Value::Array(k)) => {
+            w.len() == k.len() && w.iter().zip(k).all(|(v, kv)| survives(v, kv))
+        }
+        _ => written == kept,
+    }
 }
 
 /// Discover startup plugin directories and load every plugin found in them.
@@ -846,6 +866,8 @@ impl Editor {
             paste_pending: std::collections::HashMap::new(),
             paste_slow_path_just_armed: false,
             paste_render_suppress_until: None,
+            status_message_age: None,
+            ctrl_h_explained: false,
             system_clipboard_reader: None,
             system_clipboard_probe: None,
             paste_inline_wait: None,
@@ -2343,6 +2365,7 @@ impl Editor {
                     .unwrap()
                     .reload_from_config(&self.config);
                 self.clipboard.apply_config(&self.config.clipboard);
+                self.apply_lsp_config();
                 {
                     let cfg = self.config.editor.clone();
                     let win = self.active_window_mut();
@@ -2695,11 +2718,11 @@ impl Editor {
 /// their UIs (overlay headers, status messages) can look up the
 /// user's *actual* binding rather than hardcoding a key string.
 ///
-/// This runs once at startup. If the user later edits their keymap
-/// without restarting fresh, the labels go stale. That's acceptable
-/// for v1 — keymap edits today already require a restart for full
-/// effect; a subsequent commit can wire snapshot refresh into the
-/// keymap-reload path.
+/// Each plugin mode's actions are labelled under the mode's name
+/// (`<action>\0<mode>`), from the keys that run them in it.
+///
+/// It runs at startup, when a plugin defines a mode, when a plugin opens a
+/// prompt, and when the config (so the keymap) is reloaded.
 #[cfg(feature = "plugins")]
 fn populate_builtin_keybinding_labels(
     snapshot: &mut crate::services::plugins::api::EditorStateSnapshot,
@@ -2708,23 +2731,20 @@ fn populate_builtin_keybinding_labels(
     let Ok(resolver) = keybindings.read() else {
         return;
     };
-    // Clear stale built-in entries first so a re-populate after
-    // the user un-binds an action drops the label rather than
-    // leaving the old key visible. Entries whose `\0<context>`
-    // suffix isn't in our list are left alone — those belong to
-    // plugin-defined buffer modes and have their own
-    // re-population path in `handle_register_mode`.
-    let known_suffixes: Vec<String> = crate::input::keybindings::LABEL_CONTEXTS
-        .iter()
-        .map(|c| format!("\0{}", c.to_when_clause()))
-        .collect();
-    snapshot
-        .keybinding_labels
-        .retain(|k, _| !known_suffixes.iter().any(|s| k.ends_with(s)));
+    // Rebuilt whole, so a re-populate after the user un-binds an action
+    // drops its label rather than leaving the old key visible.
+    snapshot.keybinding_labels.clear();
     for (action_name, context, label) in resolver.action_labels() {
         snapshot
             .keybinding_labels
             .insert(format!("{action_name}\0{context}"), label);
+    }
+    // A plugin mode's actions, under the mode's name: the key that runs
+    // each there, the user's own binding for the mode over the plugin's.
+    for (mode, action_name, label) in resolver.mode_action_labels() {
+        snapshot
+            .keybinding_labels
+            .insert(format!("{action_name}\0{mode}"), label);
     }
 }
 
@@ -2870,5 +2890,40 @@ mod discovered_plugin_tests {
             p.settings["tools"],
             json!({ "mine": { "command": "x" }, "built": { "command": "y" } })
         );
+    }
+}
+
+#[cfg(test)]
+mod save_setting_tests {
+    use super::{json_pointer_for_dot_path, pointer_is_a_real_setting};
+    use serde_json::json;
+
+    fn real(path: &str, value: serde_json::Value) -> bool {
+        pointer_is_a_real_setting(path, &json_pointer_for_dot_path(path), &value)
+    }
+
+    /// A language's servers written with only the fields that matter: the
+    /// rest are their defaults when read back, and the write is a setting
+    /// (a spell checker added beside a language's server is written so).
+    #[test]
+    fn a_setting_written_without_its_default_fields_is_one() {
+        assert!(real(
+            "lsp.markdown",
+            json!([{ "command": "harper-ls", "args": ["--stdio"], "name": "Harper",
+                     "only_features": ["diagnostics", "code_action"] }])
+        ));
+        assert!(real("editor.tab_size", json!(2)));
+    }
+
+    /// What serde would drop is still refused: an unknown setting, and an
+    /// unknown key inside a known one.
+    #[test]
+    fn what_reading_back_would_lose_is_not_a_setting() {
+        assert!(!real("editor.no_such_setting", json!(true)));
+        assert!(!real(
+            "lsp.markdown",
+            json!([{ "command": "x", "comand": "y" }])
+        ));
+        assert!(!real("editor.tab_size", json!("two")));
     }
 }

@@ -617,6 +617,13 @@ pub struct BufferInfo {
     /// `tab_size` spaces, resolved the same way as `tab_size`.
     #[serde(default)]
     pub use_tabs: bool,
+    /// The direction the file is written in, as View ▸ Bidirectional Text
+    /// ▸ Document Direction sets it: "auto" (each paragraph's own letters
+    /// decide), "ltr" or "rtl". A plugin that lays the text out elsewhere
+    /// (an export, a preview) should follow it.
+    #[serde(default = "default_paragraph_direction")]
+    #[ts(type = "\"auto\" | \"ltr\" | \"rtl\"")]
+    pub paragraph_direction: String,
     /// Whether this tab was opened in "preview" (ephemeral) mode — true when
     /// opened via single-click in the file explorer and not yet committed
     /// (no edit, no double-click, no tab-click, no layout change). Plugins
@@ -638,6 +645,10 @@ pub struct BufferInfo {
 
 fn default_buffer_tab_size() -> usize {
     4
+}
+
+fn default_paragraph_direction() -> String {
+    "auto".to_string()
 }
 
 fn serialize_path<S: serde::Serializer>(path: &Option<PathBuf>, s: S) -> Result<S::Ok, S::Error> {
@@ -3099,9 +3110,12 @@ pub enum WidgetSpec {
     /// the keyboard (Left/Down decrement, Right/Up increment) in
     /// `step` units, clamped to `[min, max]` when set; Enter, a click
     /// on the value cell, or typing a digit begins an in-place edit
-    /// that Enter commits (Tab commits before it advances) and Escape
-    /// abandons. The draft is the widget's own state; the plugin sees
-    /// the `change` a commit fires.
+    /// that Enter commits and Escape abandons; any other key the edit
+    /// does not take, and a dialog-wide shortcut (`defineMode`'s
+    /// `"shortcut"`), commits it before acting (Tab before it advances,
+    /// Alt+Enter before it submits). The draft is the widget's own
+    /// state; the plugin sees the `change` a commit fires, ahead of the
+    /// shortcut's action.
     ///
     /// Like `Text`/`List`, the *value* is host-owned instance state
     /// after first render: the spec's `value` is initial-only. Every
@@ -3919,8 +3933,9 @@ pub enum WidgetSpec {
         /// with a `▼` in the last cell inside its `]` (`▲` while its
         /// completion list is open), so the field says it has a list before
         /// it is focused. The list itself is still the plugin's
-        /// `completions`: with the list closed, ↓ / Alt+↓ or a press on the
-        /// arrow fires `completion_request`, which the plugin answers with
+        /// `completions`: with the list closed, ↓ / Alt+↓, Enter in an empty
+        /// field (as a dropdown opens on Enter) or a press on the arrow
+        /// fires `completion_request`, which the plugin answers with
         /// `setCompletions`; a press on the arrow with the list open closes
         /// it (`completion_dismiss`). Opening on focus is left out on
         /// purpose — a list that opens as a form is walked covers the fields
@@ -4650,6 +4665,14 @@ pub enum PluginCommand {
         /// rendering (markdown compose's frames, rendered blocks).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         compose_only: bool,
+        /// Buffer version `range` was computed against (from the
+        /// `lines_changed` epoch, auto-stamped). When set, the editor remaps
+        /// the range forward to the current buffer state before anchoring, as
+        /// it does a conceal's: otherwise a hook handler that runs after more
+        /// edits have landed styles the wrong bytes (markdown compose's bold
+        /// and italic a few characters off). `None` anchors verbatim.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
     },
 
     /// Remove an overlay by its opaque handle
@@ -5162,6 +5185,10 @@ pub enum PluginCommand {
         buffer_id: BufferId,
         start: usize,
         end: usize,
+        /// Hook epoch the range was computed against (auto-stamped); the
+        /// editor remaps it forward. See [`Self::AddOverlay::epoch`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
     },
 
     /// Remove overlays in a namespace that overlap with a byte range.
@@ -5173,6 +5200,10 @@ pub enum PluginCommand {
         namespace: OverlayNamespace,
         start: usize,
         end: usize,
+        /// Hook epoch the range was computed against (auto-stamped); the
+        /// editor remaps it forward. See [`Self::AddOverlay::epoch`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
     },
 
     /// Add virtual text (inline text that doesn't exist in the buffer)
@@ -6644,6 +6675,11 @@ pub enum PluginCommand {
     RestartLspForLanguage {
         /// The language to restart LSP for (e.g., "python", "rust")
         language: String,
+        /// Just this server of the language's, by its name: started anew
+        /// from the language's settings, or stopped if they no longer have
+        /// it. `None`: every server of the language's.
+        #[serde(default)]
+        server: Option<String>,
     },
 
     /// Claim an LSP URI scheme (e.g. `slang-synth`). When an LSP navigation
@@ -7936,12 +7972,14 @@ pub struct AddMenuItemOptions {
     /// handler registered with `registerHandler`.
     pub action: String,
     /// Menu-context key whose boolean value renders the row's checkmark
-    /// (e.g. `"dock"`). Omit for a plain action row.
+    /// (e.g. `"dock"`), or a context the plugin sets with `setContext`,
+    /// checked while set. Omit for a plain action row.
     #[serde(default)]
     #[ts(optional)]
     pub checkbox: Option<String>,
-    /// Menu-context key gating whether the row is enabled. Omit for a row
-    /// that is always available.
+    /// Menu-context key gating whether the row is enabled, or a context the
+    /// plugin sets with `setContext`, enabled while set. Omit for a row that
+    /// is always available.
     #[serde(default)]
     #[ts(optional)]
     pub when: Option<String>,
@@ -9565,6 +9603,7 @@ impl PluginApi {
             range,
             options,
             compose_only: false,
+            epoch: None,
         })
     }
 
@@ -9596,6 +9635,7 @@ impl PluginApi {
             buffer_id,
             start,
             end,
+            epoch: None,
         })
     }
 
@@ -9614,6 +9654,7 @@ impl PluginApi {
             namespace: OverlayNamespace::from_string(namespace),
             start,
             end,
+            epoch: None,
         })
     }
 
@@ -10235,6 +10276,7 @@ mod tests {
                 range,
                 options,
                 compose_only,
+                ..
             } => {
                 assert!(!compose_only);
                 assert_eq!(buffer_id.0, 1);
@@ -10321,6 +10363,7 @@ mod tests {
                 language: "text".to_string(),
                 tab_size: 4,
                 use_tabs: false,
+                paragraph_direction: "auto".to_string(),
                 is_preview: false,
                 splits: Vec::new(),
             };
@@ -10374,6 +10417,7 @@ mod tests {
                     language: "text".to_string(),
                     tab_size: 4,
                     use_tabs: false,
+                    paragraph_direction: "auto".to_string(),
                     is_preview: false,
                     splits: Vec::new(),
                 },
@@ -10397,6 +10441,7 @@ mod tests {
                     language: "text".to_string(),
                     tab_size: 4,
                     use_tabs: false,
+                    paragraph_direction: "auto".to_string(),
                     is_preview: false,
                     splits: Vec::new(),
                 },
@@ -10422,6 +10467,7 @@ mod tests {
                     language: "text".to_string(),
                     tab_size: 4,
                     use_tabs: false,
+                    paragraph_direction: "auto".to_string(),
                     is_preview: false,
                     splits: Vec::new(),
                 },
@@ -10875,7 +10921,7 @@ mod tests {
         // clear_overlays_in_range
         assert_dispatches!(
             |a: &PluginApi| a.clear_overlays_in_range(BufferId(4), 10, 20),
-            PluginCommand::ClearOverlaysInRange { buffer_id, start, end }
+            PluginCommand::ClearOverlaysInRange { buffer_id, start, end, .. }
                 if buffer_id == BufferId(4) && start == 10 && end == 20
         );
 
@@ -10887,7 +10933,7 @@ mod tests {
                 10,
                 20
             ),
-            PluginCommand::ClearOverlaysInRangeForNamespace { buffer_id, namespace, start, end }
+            PluginCommand::ClearOverlaysInRangeForNamespace { buffer_id, namespace, start, end, .. }
                 if buffer_id == BufferId(5)
                     && namespace.as_str() == "md-emphasis"
                     && start == 10

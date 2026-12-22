@@ -25,6 +25,9 @@ export type Look = {
   strike?: boolean;
   /** A link: a URL, or `#name` for a heading of the page. */
   href?: string;
+  /** Raised from the baseline (lowered when negative), points: a
+   * formula's script, a superscript. */
+  rise?: number;
 };
 
 /** A picture in a line of text: an image of the request's, `w` by `h`

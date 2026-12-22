@@ -748,6 +748,10 @@ pub struct EditorTestHarness {
     /// Shadow redo stack: (content_after, redo_cursor, undo_cursor)
     shadow_redo_stack: Vec<(String, usize, usize)>,
 
+    /// Where the run of typing the next typed character may join ends, as
+    /// the editor's `EventLog::append_typed` joins it (one undo step a word).
+    shadow_typing_end: Option<usize>,
+
     /// VT100 parser for testing real ANSI terminal output
     /// This simulates how a real terminal would interpret the escape sequences
     vt100_parser: vt100::Parser,
@@ -1146,6 +1150,7 @@ impl EditorTestHarness {
             enable_shadow_validation: false,
             shadow_undo_stack: Vec::new(),
             shadow_redo_stack: Vec::new(),
+            shadow_typing_end: None,
             vt100_parser: vt100::Parser::new(height, width, 0),
             term_width: width,
             term_height: height,
@@ -2598,9 +2603,47 @@ impl EditorTestHarness {
         Ok(restored)
     }
 
+    /// Update shadow string to mirror key operations, and whether a run of
+    /// typing goes on past the key: a typed character continues it, a cursor
+    /// key or any edit ends it, and a key the editor logs nothing for (a
+    /// delete at the end, a line that cannot move) leaves it as it was.
+    fn update_shadow_for_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+        let typed = matches!(code, KeyCode::Char(_))
+            && !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let run = self.shadow_typing_end;
+        let before = (
+            self.shadow_undo_stack.len(),
+            self.shadow_cursor,
+            self.shadow_string.len(),
+        );
+        self.update_shadow_text_for_key(code, modifiers);
+        if !typed {
+            let navigation = matches!(
+                code,
+                KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::PageUp
+                    | KeyCode::PageDown
+            ) && !modifiers.contains(KeyModifiers::ALT);
+            let changed = before
+                != (
+                    self.shadow_undo_stack.len(),
+                    self.shadow_cursor,
+                    self.shadow_string.len(),
+                );
+            // An undo or redo with nothing to take back is as quiet.
+            let quiet = !navigation && !changed;
+            self.shadow_typing_end = if quiet { run } else { None };
+        }
+    }
+
     /// Update shadow string to mirror key operations
     /// This helps catch discrepancies between piece tree and simple string operations
-    fn update_shadow_for_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+    fn update_shadow_text_for_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
         // Handle Ctrl combinations: undo, redo, and special navigation
         if modifiers.contains(KeyModifiers::CONTROL) {
             match code {
@@ -2783,11 +2826,26 @@ impl EditorTestHarness {
                 // Insert: undo_cursor = pre-action, redo_cursor = post-action
                 let undo_cursor = self.shadow_cursor;
                 let redo_cursor = self.shadow_cursor + ch.len_utf8();
-                self.shadow_undo_stack
-                    .push((self.shadow_string.clone(), undo_cursor, redo_cursor));
+                // Typed straight after the run of typing, and not the space
+                // after a word: the same undo step, which now ends here.
+                let ends_word = ch.is_whitespace()
+                    && self.shadow_string[..self.shadow_cursor]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| !c.is_whitespace());
+                let joins = self.shadow_typing_end == Some(self.shadow_cursor) && !ends_word;
+                match self.shadow_undo_stack.last_mut() {
+                    Some(step) if joins => step.2 = redo_cursor,
+                    _ => self.shadow_undo_stack.push((
+                        self.shadow_string.clone(),
+                        undo_cursor,
+                        redo_cursor,
+                    )),
+                }
                 self.shadow_redo_stack.clear();
                 self.shadow_string.insert(self.shadow_cursor, ch);
                 self.shadow_cursor = redo_cursor;
+                self.shadow_typing_end = Some(redo_cursor);
             }
             KeyCode::Backspace if self.shadow_cursor > 0 => {
                 // Smart backspace dedent: if cursor is preceded only by whitespace

@@ -86,6 +86,7 @@ function page() {
     sectionsShown: () => sections.shown().length > 0,
     editorArea: (b) => { b.place("editor-area", owned.area); },
     status: (b) => { b.leaf("span", "status-left", "", said.status); b.attr("id", "status-left"); },
+    notices: (_b) => {},
     overlays: (b) => { palette.view(b); kit.dialogs(b); layer.view(b); },
     input: owned.input,
     sizes: () => said.sizes,
@@ -183,15 +184,18 @@ test("a plugin's section is drawn in the sidebar after its panels, its body its 
   assert.equal(attr(mem.nodes()[sec[0].parent], "id"), "side-panels");
   assert.equal(attr(sec[0], "data-section-plugin"), "markdown_toc");
   assert.equal(attr(sec[0], "data-section-panel"), "1");
-  // As tall as the rows it asks for, its panel drawn in its own element,
+  // As tall as what it shows (the stylesheet's), not the rows it asks
+  // for in the terminal's lines; its panel drawn in its own element,
   // placed in it.
-  assert.equal(style(byClass(mem, "section-body")[0], "height"), "calc(10 * var(--lh))");
+  assert.equal(style(byClass(mem, "section-body")[0], "height"), undefined);
   assert.ok(mem.dump().includes("placed:surface"));
   assert.deepEqual(p.shown, [s.el]);
-  // The rows it asks for again (`sidebar_rows`).
+  // The rows it asks for again (`sidebar_rows`): still sized by what it
+  // shows.
   sections.setRows(s, 4);
   chrome.flush();
-  assert.equal(style(byClass(mem, "section-body")[0], "height"), "calc(4 * var(--lh))");
+  assert.ok(byClass(mem, "panel-section")[0].cls.includes("sized"));
+  assert.equal(style(byClass(mem, "section-body")[0], "height"), undefined);
   // A remount keeps its place and its element: a new panel drawn there,
   // under the new title; the old one goes.
   const again = sections.mount("markdown_toc", 1, { kind: "tree" }, "Contents (stale)", 4, true, { buffer: null, window: null });
@@ -407,6 +411,25 @@ test("a context menu is drawn hidden where it was asked for, then placed in the 
   assert.deepEqual(ran, ["copy"]);
   assert.equal(byClass(mem, "ctxmenu").length, 0);
   assert.ok(rows.length === 3);
+});
+
+test("a menu's arrows step onto a disabled row and over a separator", () => {
+  const { mem, chrome, kit } = page();
+  const ran = [];
+  kit.menu([action("One", null, () => {}), SEPARATOR, actionOf("Off", null, null, true, () => { ran.push("off"); }), action("Two", null, () => {})], { x: 10, y: 10 });
+  chrome.flush();
+  mem.fire("ctxmenu", "resize", { ...blankEvent(), targetLeft: 10, targetTop: 10, targetWidth: 100, targetHeight: 70 });
+  chrome.flush();
+  mem.fire("ctxmenu", "focusin", blankEvent());
+  const key = (k) => { mem.fire("ctxmenu", "keydown", { ...blankEvent(), key: k }); chrome.flush(); };
+  key("ArrowDown");
+  key("ArrowDown");
+  // The disabled row holds the highlight, and still reads as disabled.
+  assert.deepEqual(byClass(mem, "menu-item").map((n) => n.cls), ["menu-item", "menu-item disabled hi", "menu-item"]);
+  // Choosing it does nothing, and leaves the menu open.
+  key("Enter");
+  assert.deepEqual(ran, []);
+  assert.equal(byClass(mem, "ctxmenu").length, 1);
 });
 
 test("a menu's keys move its highlight, open a submenu and close it", () => {
