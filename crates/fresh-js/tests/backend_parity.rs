@@ -96,7 +96,7 @@ fn promises_and_jobs_tear_down() {
     with_ctx(|ctx| {
         ctx.eval::<(), _>("globalThis.r = 0; Promise.resolve(4).then(v => { r = v; });")
             .unwrap();
-        while ctx.execute_pending_job() {}
+        ctx.drain_jobs().unwrap();
         let r: i32 = ctx.eval("r").unwrap();
         assert_eq!(r, 4);
     });
@@ -441,9 +441,61 @@ fn rejection_tracker_sees_unhandled_rejections() {
     ctx.with(|ctx| {
         ctx.eval::<(), _>("Promise.reject(new Error('lost'))")
             .unwrap();
-        while ctx.execute_pending_job() {}
+        ctx.drain_jobs().unwrap();
     });
     assert_eq!(*seen.borrow(), ["lost"]);
+}
+
+// The rquickjs backend only: quickjs-ng lets an interrupt escape a promise job
+// as the job's failure, where Bellard's QuickJS rejects the job's promise with it.
+#[cfg(not(fresh_js_system))]
+#[test]
+fn drain_jobs_stops_at_a_failed_job_and_resumes() {
+    let rt = Runtime::new().unwrap();
+    let start = std::cell::Cell::new(None::<std::time::Instant>);
+    // Only an uncatchable exception (an interrupt) escapes a promise job.
+    rt.set_interrupt_handler(Some(Box::new(move || {
+        let begun = start.get().unwrap_or_else(std::time::Instant::now);
+        start.set(Some(begun));
+        begun.elapsed() > std::time::Duration::from_millis(50)
+    })));
+    let ctx = Context::full(&rt).unwrap();
+    ctx.with(|ctx| {
+        ctx.eval::<(), _>(
+            "globalThis.after = false; \
+             Promise.resolve().then(() => { for (;;) {} }); \
+             Promise.resolve().then(() => { after = true; });",
+        )
+        .unwrap();
+        let err = ctx.drain_jobs().unwrap_err();
+        let exc = err.into_value(&ctx).unwrap();
+        let msg = exc.as_exception().unwrap().message().unwrap();
+        assert!(msg.contains("interrupted"), "{msg}");
+        // Taken off the context: nothing is left pending for the next check.
+        assert!(ctx.catch().as_exception().is_none());
+        assert!(!ctx.eval::<bool, _>("after").unwrap());
+    });
+    rt.set_interrupt_handler(None);
+    ctx.with(|ctx| {
+        ctx.drain_jobs().unwrap();
+        assert!(ctx.eval::<bool, _>("after").unwrap());
+    });
+    assert!(!rt.is_job_pending());
+}
+
+#[test]
+fn to_value_tags_enum_variants_that_carry_data() {
+    #[derive(serde::Serialize)]
+    enum E {
+        Struct { a: i32 },
+        Tuple(i32, i32),
+    }
+    with_ctx(|ctx| {
+        let v = fresh_js::serde::to_value(ctx.clone(), vec![E::Struct { a: 1 }, E::Tuple(2, 3)]);
+        ctx.globals().set("v", v.unwrap()).unwrap();
+        let json: std::string::String = ctx.eval("JSON.stringify(v)").unwrap();
+        assert_eq!(json, r#"[{"Struct":{"a":1}},{"Tuple":[2,3]}]"#);
+    });
 }
 
 #[test]
