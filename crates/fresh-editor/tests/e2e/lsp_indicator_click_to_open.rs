@@ -314,3 +314,54 @@ fn test_actionable_palette_default_is_distinct_from_status_bar() {
          from status-bar bg"
     );
 }
+
+fn dormant_rust_lsp(command: &str) -> fresh::config::Config {
+    let mut config = make_config_with_dormant_rust_lsp();
+    if let Some(fresh::types::LspLanguageConfig::Multi(servers)) = config.lsp.get_mut("rust") {
+        servers[0].command = command.to_string();
+    }
+    config
+}
+
+/// The pill's background and the bar's own, on a status bar showing
+/// "LSP (off)".
+fn pill_and_bar_bg(
+    command: &str,
+) -> anyhow::Result<(Option<ratatui::style::Color>, Option<ratatui::style::Color>)> {
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("hello.rs");
+    std::fs::write(&file, "fn main() {}\n")?;
+    let mut harness = EditorTestHarness::create(
+        120,
+        30,
+        HarnessOptions::new()
+            .with_config(dormant_rust_lsp(command))
+            .with_working_dir(temp.path().to_path_buf()),
+    )?;
+    harness.open_file(&file)?;
+    harness.wait_until(|h| h.get_status_bar().contains("LSP (off)"))?;
+    let (px, py) = harness.find_text_on_screen("LSP (off)").unwrap();
+    let (bx, by) = harness.find_text_on_screen("Ln 1").unwrap();
+    Ok((
+        harness.get_cell_style(px, py).and_then(|s| s.bg),
+        harness.get_cell_style(bx, by).and_then(|s| s.bg),
+    ))
+}
+
+/// A configured server that is not installed is not something to start, so
+/// its "LSP (off)" is drawn in the bar's own colours: a writer's Markdown
+/// file showed it in warning yellow, for a Markdown server they had never
+/// heard of, and read it as an error. One that is installed keeps the
+/// highlight that invites the click.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)]
+fn the_off_pill_is_highlighted_only_for_a_server_that_is_installed() -> anyhow::Result<()> {
+    let (pill, bar) = pill_and_bar_bg("fresh-test-no-such-language-server")?;
+    assert_eq!(pill, bar, "a server that is not installed: no highlight");
+    let (pill, bar) = pill_and_bar_bg("sh")?;
+    assert_ne!(
+        pill, bar,
+        "an installed server, ready to start: highlighted"
+    );
+    Ok(())
+}

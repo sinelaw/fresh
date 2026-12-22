@@ -6430,6 +6430,7 @@ impl Editor {
             .get(&self.active_buffer())
             .map(|s| s.language.clone())
             .unwrap_or_default();
+        let startable = self.config.lsp_enabled && self.lsp_commands_installed(&current_language);
         let buffer_lsp_disabled_reason = self
             .active_window()
             .buffer_metadata
@@ -6443,7 +6444,7 @@ impl Editor {
             &self.active_window().lsp_server_statuses,
             &self.config.lsp,
             &self.active_window().user_dismissed_lsp_languages,
-            self.config.lsp_enabled,
+            startable,
         );
         let chord_state_cloned = self.active_window().chord_state.clone(); // Clone the chord state
 
