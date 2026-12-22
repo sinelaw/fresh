@@ -1701,7 +1701,11 @@ impl Editor {
             KeyCode::Char('t') | KeyCode::Char('T') => self.set_workspace_trust_selection(0),
             KeyCode::Char('k') | KeyCode::Char('K') => self.set_workspace_trust_selection(1),
             KeyCode::Char('b') | KeyCode::Char('B') => self.set_workspace_trust_selection(2),
-            KeyCode::Enter | KeyCode::Char('o') | KeyCode::Char('O') => {
+            // Enter only. `o` used to confirm too, shown nowhere: typing a
+            // word with an o in it at the prompt (the next command, thinking
+            // it had closed) trusted the folder and sent the rest of the word
+            // into the document.
+            KeyCode::Enter => {
                 self.confirm_workspace_trust(self.current_workspace_trust_selection());
             }
             // Escape cancels a voluntarily-opened prompt; on the mandatory gate

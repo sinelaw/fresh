@@ -3284,11 +3284,25 @@ impl Editor {
             }
         };
         let triggers = self.workspace_trust_markers.join(", ");
+        // A warning only when there is something to warn about: markers of
+        // tooling that would run. A folder of documents opened in the dialog
+        // to change its level got a "SECURITY WARNING: this project folder
+        // can execute arbitrary code" it had done nothing to earn.
+        let warning = !triggers.is_empty();
         Some(Trust {
             captures: self.popups_capture_keys(),
             selected: self.current_workspace_trust_selection(),
-            title: fresh_i18n::t!("trust.dialog.security_warning").into_owned(),
-            can_execute: fresh_i18n::t!("trust.dialog.can_execute").into_owned(),
+            title: if warning {
+                fresh_i18n::t!("trust.dialog.security_warning").into_owned()
+            } else {
+                fresh_i18n::t!("trust.dialog.title").into_owned()
+            },
+            warning,
+            can_execute: if warning {
+                fresh_i18n::t!("trust.dialog.can_execute").into_owned()
+            } else {
+                fresh_i18n::t!("trust.dialog.choose").into_owned()
+            },
             path_label: fresh_i18n::t!("trust.dialog.path_label").into_owned(),
             // Elided by the tree, at the width the dialog turned out to be —
             // the painter truncated it in the middle against a width it had to

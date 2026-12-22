@@ -23,7 +23,7 @@ When you open a folder containing executable markers (e.g. `.envrc`, `Cargo.toml
 You can change the level any time:
 
 - Click the `{trust}` element in the status bar.
-- Run **Workspace Trust…** from the command palette (`Ctrl+P`) to reopen the dialog.
+- Run **Workspace Trust…** from the command palette (`Ctrl+P`) to reopen the dialog. In a folder with no executable markers (a folder of documents) it is titled **Workspace Trust** rather than a security warning, since nothing was found that would run.
 
 The decision is remembered per folder across restarts. Changing the level resets only the active workspace, not the whole editor.
 
