@@ -605,11 +605,13 @@ export function menuItemOf(opts, pluginActions, context) {
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
 // A plugin's handle on a command started (`started`), as the editor gives
-// it (`runOnTarget`, `spawnHostProcess`): its result, in the shape `as`
-// makes of it, is never rejected — a command that could not be started
-// (refused: a restricted workspace, say) has code -1 and the reason in
-// `stderr`, as one killed before it exited has -1.
-function commandHandle(started, as) {
+// it (`runOnTarget`, `spawnHostProcess`), process `id` to the plugin: its
+// result, in the shape `as` makes of it, is never rejected — a command
+// that could not be started (refused: a restricted workspace, say) has
+// code -1 and the reason in `stderr`, as one killed before it exited has
+// -1. (Its output is not heard as it comes, so no event names the id; it
+// is the API's, unique among the plugin's processes.)
+function commandHandle(started, as, id) {
   const result = (async () => {
     try {
       const r = await (await started).result;
@@ -620,10 +622,10 @@ function commandHandle(started, as) {
   })();
   return {
     result,
-    // No id here: the handle is how a process is reached.
-    get processId() { throw new Error("processId: this client gives no process id (use the handle's kill)"); },
+    processId: id,
     kill: async () => (await started).kill(),
-    then: (ok) => result.then(ok),
+    // (`result` never rejects, so a rejection handler is never called.)
+    then: (ok, _failed) => result.then(ok),
   };
 }
 
@@ -730,8 +732,8 @@ function commandHandle(started, as) {
  *   distributeSplitsEvenly: () => Undefined,
  *   setModeKeys: (String, ModeKey[]) => Undefined,
  *   setReadOnly: (String, Boolean) => Undefined,
- *   startProcess: (WindowId, String, String[], {cwd: String}, String[]) => Promise<ProcessHandle>,
- *   startHostProcess: (WindowId, String, String[], String[]) => Promise<ProcessHandle>,
+ *   startProcess: (WindowId, String, String[], {cwd: String}, String[]) => Promise<HostProcess>,
+ *   startHostProcess: (WindowId, String, String[], String[]) => Promise<HostProcess>,
  *   startPipe: (WindowId, String, String[], String[], Boolean, (String, String) => Undefined) => Promise<PipeHandle>,
  *   watch: (WindowId, String, (String) => Undefined) => Promise<() => Undefined>,
  * } */
@@ -2890,7 +2892,9 @@ export class EditorPlugins {
         return { windowId: workspace.id, terminalId: terminal, bufferId: 0 };
       })()),
       createTerminal: (o) => tracked(this, (async () => {
-        const opts = o;
+        // (The options may be left out: none of their fields is needed.)
+        /** const opts: CreateTerminalOptions */
+        const opts = o ?? {};
         const target = opts.windowId ?? this.activeWindow();
         const w = windowsOf(ed, this.preparing).find((x) => x.id === target);
         if (w === undefined || this.preparing.has(target)) throw new Error(`createTerminal: no window ${target}`);
@@ -2948,7 +2952,7 @@ export class EditorPlugins {
       spawnHostProcess: (command, args, cwd) => {
         const win = windowOf(ed);
         const started = this.tail.then(() => ed.startHostProcess(win, command, args ?? [], cwd === undefined || cwd === null ? [] : [cwd]));
-        return commandHandle(started, (r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code }));
+        return commandHandle(started, (r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code }), this.nextProcess++);
       },
       // A program kept running beside the editor (a language server, a
       // LilyPond session), on the workspace's host, its standard streams
@@ -2977,7 +2981,6 @@ export class EditorPlugins {
           // (`result` never rejects: a process that could not start ends
           // with -1. So a rejection handler is taken and never called.)
           then: (ok, _failed) => result.then(ok),
-          catch: (failed) => result.catch(failed),
         };
       },
       writeProcessStdin: (pid, text) => {
@@ -4212,7 +4215,7 @@ export class EditorPlugins {
       // (`stdoutTo`: its output goes to that file, as it comes.)
       runOnTarget: (program, args, cwd, stdoutTo) => {
         const started = ed.startProcess(windowOf(ed), program, args ?? [], { cwd: cwd ?? ed.root() }, stdoutTo === undefined || stdoutTo === null ? [] : [stdoutTo]);
-        return commandHandle(started, (r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr }));
+        return commandHandle(started, (r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr }), this.nextProcess++);
       },
       watchPath: async (path, _recursive) => {
         const handle = this.nextWatch++;

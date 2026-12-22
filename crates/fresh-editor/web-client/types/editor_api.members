@@ -69,7 +69,7 @@ createDir: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<Bo
 createMarker
 createPreparingWindow exact
 createScrollSyncGroup
-createTerminal unchecked  // not checked yet: the API's options may be left out, which this client does not allow for (it reads `opts.windowId`); and inty does not take `{}` as a record whose fields are all optional, so the default can't be written yet
+createTerminal exact
 createVirtualBuffer unchecked  // not checked yet: Property 'hiddenFromTabs' not found in type Empty
 createVirtualBufferInExistingSplit unchecked  // not checked yet: Property 'splitId' not found in type Empty
 createVirtualBufferInSplit unchecked  // not checked yet: Type mismatch: expected 'VirtualBufferOptions', found 'PluginValue'
@@ -174,7 +174,7 @@ pathBasename
 pathDirname
 pathExtname
 pathIsAbsolute
-pathJoin: (String, String, String, String, String, String, String, String) => String  // up to eight parts, each a parameter inty holds required; the editor's takes any number (`...parts`), which inty cannot say (the header's override: six optional)
+pathJoin
 pathToFileUri
 pickFile
 placeProgramImage
@@ -290,10 +290,10 @@ writeFile: (path: String | LocalPath | WindowPath | AuthorityPath, content: Stri
 writeProcessStdin
 defineConfigEnum: (name: String, options: PluginValue) => PluginValue  // answers the setting's value as the server has it, untyped: the client does not check it against the option's type
 getConfig: () => PluginValue  // the editor's configuration as the plugin's own value: FreshConfig is left out of the header (a namespace)
-openMachine: <A, B>(spec: A) => Promise<B>  // refuses: this client opens no machine of its own; left out of the header (ProcessHandle)
-runOnTarget: <R>(program: String, args?: String[], cwd?: String, stdoutTo?: String) => R  // answers a thenable handle; ProcessHandle is left out of the header (inty has no thenable), so its result is unchecked
-spawnBackgroundProcess: <R>(command: String, args: String[], cwd?: String, stdin?: Boolean) => R  // answers a thenable handle; ProcessHandle is left out of the header (inty has no thenable), so its result is unchecked
-spawnHostProcess: <R>(command: String, args: String[], cwd?: String) => R  // answers a thenable handle; ProcessHandle is left out of the header (inty has no thenable), so its result is unchecked; takes no `stderrTo`
+openMachine
+runOnTarget
+spawnBackgroundProcess
+spawnHostProcess
 readFileAsync exact
 readFileBase64Async exact
 fileExistsAsync exact

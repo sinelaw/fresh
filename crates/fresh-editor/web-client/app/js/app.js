@@ -2237,7 +2237,7 @@ export class App {
   }
 
   // A process started on the workspace's host: its handle, to wait for its
-  // result or kill it (types/fresh.d.js ProcessHandle).
+  // result or kill it (types/fresh.d.js HostProcess).
   // With `stdoutTo` (a list of at most one path), its output goes to that
   // file instead, written as it comes.
   // (Window `w`'s: its exit comes to it, shown or not.)
@@ -2247,7 +2247,7 @@ export class App {
    *   args: String[],
    *   opts: {cwd: String},
    *   stdoutTo: String[],
-   * ) => Promise<ProcessHandle> */
+   * ) => Promise<HostProcess> */
   async startProcess(w, program, args, opts, stdoutTo) {
     const workspace = w.id;
     const { proc } = await rpcIn(workspace, "proc.run", { program, args, cwd: opts.cwd, stdout_to: stdoutTo.at(0) ?? null });
@@ -2261,7 +2261,7 @@ export class App {
    *   program: String,
    *   args: String[],
    *   cwd: String[],
-   * ) => Promise<ProcessHandle> */
+   * ) => Promise<HostProcess> */
   async startHostProcess(w, program, args, cwd) {
     const workspace = w.id;
     const { proc } = await rpcIn(workspace, "proc.run", { program, args, cwd: cwd.at(0) ?? null, host: true });

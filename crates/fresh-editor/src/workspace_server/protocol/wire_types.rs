@@ -210,6 +210,9 @@ pub(crate) enum Ty {
     /// A function: its parameters (name, optional, type) and its result.
     /// (None of the wire types is one; the plugin API's are.)
     Func(Vec<(String, bool, Ty)>, Box<Ty>),
+    /// A generic function type, `<R>(…) => …`: its type parameters, and
+    /// the function (a `PromiseLike`'s `then`, [`then_field`]).
+    Forall(Vec<String>, Box<Ty>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -273,6 +276,7 @@ impl Ty {
                     .collect(),
                 Box::new(r.optionals_as_undefined()),
             ),
+            Ty::Forall(ps, t) => Ty::Forall(ps, Box::new(t.optionals_as_undefined())),
             t @ (Ty::Prim(_) | Ty::Literal(_)) => t,
         }
     }
@@ -307,21 +311,26 @@ impl Ty {
     }
 
     /// `A & B`: objects merged (a flattened struct, an internally tagged
-    /// variant).
+    /// variant). A `Promise<T>` merges as the `then` it has
+    /// ([`then_field`]), so `Promise<T> & {cancel(): void}` is a row inty
+    /// awaits.
     fn parse_intersection(p: &mut Parser) -> Ty {
         let first = Ty::parse_postfix(p);
         if !p.peek_is("&") {
             return first;
         }
-        let mut fields = match first {
-            Ty::Object(fields) => fields,
-            other => panic!("an intersection with {other:?}: only objects merge"),
-        };
-        while p.eat("&") {
-            match Ty::parse_postfix(p) {
-                Ty::Object(more) => fields.extend(more),
+        fn fields_of(t: Ty) -> Vec<Field> {
+            match t {
+                Ty::Object(fields) => fields,
+                Ty::Named(n, mut a) if n == "Promise" && a.len() == 1 => {
+                    vec![then_field(a.remove(0))]
+                }
                 other => panic!("an intersection with {other:?}: only objects merge"),
             }
+        }
+        let mut fields = fields_of(first);
+        while p.eat("&") {
+            fields.extend(fields_of(Ty::parse_postfix(p)));
         }
         Ty::Object(fields)
     }
@@ -438,8 +447,23 @@ impl Ty {
             let tok = p.next();
             let name = tok.trim_matches('"').to_string();
             let optional = p.eat("?");
-            p.expect(":");
-            let ty = Ty::parse(p);
+            // A method, `name(a: T): R` (the API's `{ cancel(): void }`):
+            // a field holding a function.
+            let ty = if p.eat("(") {
+                let mut params = Vec::new();
+                while !p.eat(")") {
+                    let name = p.word();
+                    let optional = p.eat("?");
+                    p.expect(":");
+                    params.push((name, optional, Ty::parse(p)));
+                    p.eat(",");
+                }
+                p.expect(":");
+                Ty::Func(params, Box::new(Ty::parse(p)))
+            } else {
+                p.expect(":");
+                Ty::parse(p)
+            };
             fields.push(Field { name, ty, optional });
             if !p.eat(",") {
                 p.eat(";");
@@ -459,7 +483,7 @@ impl Ty {
                 args.iter().map(Ty::write).collect::<Vec<_>>().join(", ")
             ),
             Ty::Array(t) => match **t {
-                Ty::Union(_) | Ty::Func(..) => format!("({})[]", t.write()),
+                Ty::Union(_) | Ty::Func(..) | Ty::Forall(..) => format!("({})[]", t.write()),
                 _ => format!("{}[]", t.write()),
             },
             Ty::Tuple(items) => format!(
@@ -479,7 +503,7 @@ impl Ty {
             Ty::Union(ms) => ms
                 .iter()
                 .map(|m| match m {
-                    Ty::Func(..) => format!("({})", m.write()),
+                    Ty::Func(..) | Ty::Forall(..) => format!("({})", m.write()),
                     _ => m.write(),
                 })
                 .collect::<Vec<_>>()
@@ -493,7 +517,33 @@ impl Ty {
                     .join(", "),
                 result.write()
             ),
+            Ty::Forall(ps, t) => format!("<{}>{}", ps.join(", "), t.write()),
         }
+    }
+}
+
+/// `then`, as a `PromiseLike<T>` has it, for inty to await: the fulfilled
+/// value is a `T`, the rejection an `Error`, and what the handlers answer
+/// is the promise's: `<R>(ok: (value: T) => R, fail?: (error: Error) => R)
+/// => Promise<R>`, so it chains as a promise does. A row with it is
+/// awaitable.
+pub(crate) fn then_field(t: Ty) -> Field {
+    let r = || Ty::Named("R".into(), Vec::new());
+    let ok = Ty::Func(vec![("value".into(), false, t)], Box::new(r()));
+    let fail = Ty::Func(
+        vec![("error".into(), false, Ty::Prim("Error"))],
+        Box::new(r()),
+    );
+    Field {
+        name: "then".into(),
+        ty: Ty::Forall(
+            vec!["R".into()],
+            Box::new(Ty::Func(
+                vec![("ok".into(), false, ok), ("fail".into(), true, fail)],
+                Box::new(Ty::Named("Promise".into(), vec![r()])),
+            )),
+        ),
+        optional: false,
     }
 }
 

@@ -8,27 +8,16 @@
 //
 // Left out, or said another way, as inty cannot say them as written
 // (see inty_header.rs):
-//   ProcessHandle: TypeScript the translator does not read
 //   FreshConfig: member `theme`: TypeScript the translator does not read
 //   namespace FreshConfig: an ambient block inty has no form for
-//   editor.searchBuffer: an intersection with a non-object (a thenable)
 //   editor.getPluginApi: an overload, left out
 //   editor.defineConfigEnum: a constrained type parameter (`extends`)
 //   editor.getPluginConfig: an overload, left out
 //   HookEventMap: member `workspace_server_event`: TypeScript the translator does not read
-//   editor.t: said another way (OVERRIDES)
-//   editor.pathJoin: said another way (OVERRIDES)
 //   editor.on: said another way (OVERRIDES)
 //   editor.off: said another way (OVERRIDES)
-//   FreshMachine: refers to `ProcessHandle`, left out
 //   editor.getConfig: refers to `FreshConfig`, left out
 //   editor.getUserConfig: refers to `FreshConfig`, left out
-//   editor.httpFetch: refers to `ProcessHandle`, left out
-//   editor.openMachine: refers to `FreshMachine`, left out
-//   editor.runOnTarget: refers to `ProcessHandle`, left out
-//   editor.spawnBackgroundProcess: refers to `ProcessHandle`, left out
-//   editor.spawnHostProcess: refers to `ProcessHandle`, left out
-//   editor.spawnProcess: refers to `ProcessHandle`, left out
 
 /** type Json = Null | Boolean | Number | String | Json[] | Dict<Json> */
 
@@ -74,16 +63,18 @@
  *   | {
  *       kind: "docker-exec",
  *       container_id: String,
- *       user: String | Null | Undefined,
- *       workspace: String | Null | Undefined,
- *       env: [String, String][] | Undefined,
+ *       user?: String | Null,
+ *       workspace?: String | Null,
+ *       env?: [String, String][],
  *     }
  */
 
 /** type AuthorityTerminalWrapper =
  *   | {kind: "host-shell"}
- *   | {kind: "explicit", command: String, args: String[], manages_cwd: Boolean | Undefined}
+ *   | {kind: "explicit", command: String, args: String[], manages_cwd?: Boolean}
  */
+
+/** type BackgroundProcessResult = {process_id: Number, exit_code: Number} */
 
 /** type BoardCard = {key: String, lines: TextPropertyEntry[], draggable?: Boolean} */
 
@@ -125,6 +116,8 @@
 /** type BufferSavedDiff = {equal: Boolean, byte_ranges: [Number, Number][]} */
 
 /** type ButtonKind = "normal" | "primary" | "danger" */
+
+/** type CommandResult = {code: Number, stdout: String, stderr: String} */
 
 /** type CompareHunk = {left: CompareSide, right: CompareSide, eolOnly: Boolean} */
 
@@ -331,6 +324,23 @@
 
 /** type FormatterPackConfig = {command: String, args: String[]} */
 
+/** type FreshMachine = {
+ *   id: Number,
+ *   platform: String,
+ *   home: String,
+ *   label: String,
+ *   walkTree: (root: String, options?: WalkTreeOptions) => Promise<WalkTreeResult>,
+ *   readFilePrefixes: (requests: {path: String, maxBytes: Number}[]) => Promise<FilePrefix[]>,
+ *   run: (
+ *     program: String,
+ *     args?: String[],
+ *     cwd?: String,
+ *     stdoutTo?: String,
+ *   ) => ProcessHandle<CommandResult>,
+ *   env: (names: String[]) => Promise<Dict<String>>,
+ *   close: () => Promise<Boolean>,
+ * } */
+
 /** type GrammarInfoSnapshot = {
  *   name: String,
  *   source: String,
@@ -469,6 +479,13 @@
 
 /** type PreparingWindowResult = {windowId: WindowId, bufferId: Number} */
 
+/** type ProcessHandle<T> = {
+ *   result: Promise<T>,
+ *   processId: Number,
+ *   kill: () => Promise<Boolean>,
+ *   then: <R>(ok: (value: T) => R, fail?: (error: Error) => R) => Promise<R>,
+ * } */
+
 /** type ProcessLimitsPackConfig = {
  *   maxMemoryPercent: Number | Null,
  *   maxCpuPercent: Number | Null,
@@ -499,20 +516,20 @@
 /** type RemoteAgentTransport =
  *   | {
  *       kind: "kubectl-exec",
- *       context: String | Null | Undefined,
+ *       context?: String | Null,
  *       namespace: String,
  *       pod: String,
- *       container: String | Null | Undefined,
- *       workspace: String | Null | Undefined,
+ *       container?: String | Null,
+ *       workspace?: String | Null,
  *     }
  *   | {
  *       kind: "ssh",
- *       user: String | Null | Undefined,
+ *       user?: String | Null,
  *       host: String,
- *       port: Number | Null | Undefined,
- *       identity_file: String | Null | Undefined,
- *       remote_path: String | Null | Undefined,
- *       extra_args: String[] | Undefined,
+ *       port?: Number | Null,
+ *       identity_file?: String | Null,
+ *       remote_path?: String | Null,
+ *       extra_args?: String[],
  *     }
  */
 
@@ -520,10 +537,10 @@
 
 /** type RemoteIndicatorStatePayload =
  *   | {kind: "local"}
- *   | {kind: "connecting", label: String | Null | Undefined}
- *   | {kind: "connected", label: String | Null | Undefined}
- *   | {kind: "failed_attach", error: String | Null | Undefined}
- *   | {kind: "disconnected", label: String | Null | Undefined}
+ *   | {kind: "connecting", label?: String | Null}
+ *   | {kind: "connected", label?: String | Null}
+ *   | {kind: "failed_attach", error?: String | Null}
+ *   | {kind: "disconnected", label?: String | Null}
  */
 
 /** type RenderedCell = {
@@ -562,6 +579,11 @@
  *   endLine?: Number,
  *   color: OverlayColorSpec,
  *   priority?: Number,
+ * } */
+
+/** type SearchBufferHandle = {
+ *   then: <R>(ok: (value: GrepMatch[]) => R, fail?: (error: Error) => R) => Promise<R>,
+ *   cancel: () => Undefined,
  * } */
 
 /** type SearchHandle = {searchId: Number, take: () => SearchTakeResult, cancel: () => Undefined} */
@@ -806,7 +828,7 @@
  *       y: Number,
  *       color: String,
  *       text: String,
- *       end: Number | Undefined,
+ *       end?: Number,
  *       glyphs: [Number, Number, Number, Number, Number][],
  *     }
  *   | {t: "rect", x: Number, y: Number, w: Number, h: Number, color: String}
@@ -920,7 +942,7 @@
 /** type WalkTreeResult = {entries: WalkTreeEntry[], truncated: Boolean} */
 
 /** type WidgetMutation =
- *   | {kind: "setValue", widgetKey: String, value: String, cursorByte: Number | Null | Undefined}
+ *   | {kind: "setValue", widgetKey: String, value: String, cursorByte?: Number | Null}
  *   | {kind: "setCompletions", widgetKey: String, items: (String | CompletionItem)[]}
  *   | {kind: "setChecked", widgetKey: String, checked: Boolean}
  *   | {kind: "setSelectedIndex", widgetKey: String, index: Number}
@@ -955,174 +977,169 @@
  *   | {
  *       kind: "row",
  *       children: WidgetSpec[],
- *       key: String | Null | Undefined,
+ *       key?: String | Null,
  *       wrap: Boolean,
  *       justifyEnd: Boolean,
  *     }
- *   | {kind: "col", children: WidgetSpec[], key: String | Null | Undefined}
- *   | {kind: "scroll", children: WidgetSpec[], key: String | Null | Undefined}
- *   | {kind: "hintBar", entries: HintEntry[], key: String | Null | Undefined}
- *   | {kind: "tabs", tabs: TabEntry[], selectedIndex: Number, key: String | Null | Undefined}
+ *   | {kind: "col", children: WidgetSpec[], key?: String | Null}
+ *   | {kind: "scroll", children: WidgetSpec[], key?: String | Null}
+ *   | {kind: "hintBar", entries: HintEntry[], key?: String | Null}
+ *   | {kind: "tabs", tabs: TabEntry[], selectedIndex: Number, key?: String | Null}
  *   | {
  *       kind: "toggle",
- *       checked: Boolean | Undefined,
+ *       checked?: Boolean,
  *       label: String,
  *       focused: Boolean,
  *       indeterminate: Boolean,
  *       labelFirst: Boolean,
  *       labelWidth: Number,
- *       mnemonic: String | Null | Undefined,
- *       disabled: Boolean | Undefined,
- *       key: String | Null | Undefined,
+ *       mnemonic?: String | Null,
+ *       disabled?: Boolean,
+ *       key?: String | Null,
  *     }
  *   | {
  *       kind: "number",
  *       value: Number,
- *       min: Number | Null | Undefined,
- *       max: Number | Null | Undefined,
+ *       min?: Number | Null,
+ *       max?: Number | Null,
  *       step: Number,
  *       integer: Boolean,
  *       percent: Boolean,
- *       label: String | Undefined,
+ *       label?: String,
  *       focused: Boolean,
  *       labelWidth: Number,
- *       key: String | Null | Undefined,
+ *       key?: String | Null,
  *     }
  *   | {
  *       kind: "dropdown",
  *       options: String[],
  *       selectedIndex: Number,
- *       label: String | Undefined,
+ *       label?: String,
  *       focused: Boolean,
  *       labelWidth: Number,
  *       open: Boolean,
  *       scrollOffset: Number,
- *       placeholder: String | Undefined,
- *       key: String | Null | Undefined,
+ *       placeholder?: String,
+ *       key?: String | Null,
  *     }
  *   | {
  *       kind: "radio",
  *       options: String[],
  *       selectedIndex: Number,
- *       label: String | Undefined,
+ *       label?: String,
  *       focused: Boolean,
  *       labelWidth: Number,
- *       key: String | Null | Undefined,
+ *       key?: String | Null,
  *     }
  *   | {
  *       kind: "dualList",
  *       options: DualListOption[],
  *       included: String[],
  *       excluded: String[],
- *       label: String | Undefined,
+ *       label?: String,
  *       focused: Boolean,
  *       activeIncluded: Boolean,
  *       availableCursor: Number,
  *       includedCursor: Number,
- *       hint: String | Undefined,
+ *       hint?: String,
  *       visibleRows: Number,
- *       key: String | Null | Undefined,
+ *       key?: String | Null,
  *     }
  *   | {
  *       kind: "button",
  *       label: String,
  *       focused: Boolean,
  *       intent: ButtonKind,
- *       key: String | Null | Undefined,
+ *       key?: String | Null,
  *       disabled: Boolean,
  *       focusable: Boolean,
  *       bare: Boolean,
  *       fullWidth: Boolean,
- *       hoverStyle: {
- *         fg: OverlayColorSpec | Null | Undefined,
- *         bg: OverlayColorSpec | Null | Undefined,
- *         underline: Boolean | Undefined,
- *         bold: Boolean | Undefined,
- *         italic: Boolean | Undefined,
- *         strikethrough: Boolean | Undefined,
- *         extendToLineEnd: Boolean | Undefined,
- *         reversed: Boolean | Undefined,
- *         fgOnCollisionOnly: Boolean | Undefined,
- *         url: String | Null | Undefined,
- *       } | Undefined,
- *       style: {
- *         fg: OverlayColorSpec | Null | Undefined,
- *         bg: OverlayColorSpec | Null | Undefined,
- *         underline: Boolean | Undefined,
- *         bold: Boolean | Undefined,
- *         italic: Boolean | Undefined,
- *         strikethrough: Boolean | Undefined,
- *         extendToLineEnd: Boolean | Undefined,
- *         reversed: Boolean | Undefined,
- *         fgOnCollisionOnly: Boolean | Undefined,
- *         url: String | Null | Undefined,
- *       } | Undefined,
- *       hint: String | Undefined,
+ *       hoverStyle?: {
+ *         fg?: OverlayColorSpec | Null,
+ *         bg?: OverlayColorSpec | Null,
+ *         underline?: Boolean,
+ *         bold?: Boolean,
+ *         italic?: Boolean,
+ *         strikethrough?: Boolean,
+ *         extendToLineEnd?: Boolean,
+ *         reversed?: Boolean,
+ *         fgOnCollisionOnly?: Boolean,
+ *         url?: String | Null,
+ *       },
+ *       style?: {
+ *         fg?: OverlayColorSpec | Null,
+ *         bg?: OverlayColorSpec | Null,
+ *         underline?: Boolean,
+ *         bold?: Boolean,
+ *         italic?: Boolean,
+ *         strikethrough?: Boolean,
+ *         extendToLineEnd?: Boolean,
+ *         reversed?: Boolean,
+ *         fgOnCollisionOnly?: Boolean,
+ *         url?: String | Null,
+ *       },
+ *       hint?: String,
  *     }
- *   | {kind: "spacer", cols: Number, flex: Boolean, key: String | Null | Undefined}
+ *   | {kind: "spacer", cols: Number, flex: Boolean, key?: String | Null}
  *   | {
  *       kind: "divider",
  *       ch: String,
- *       title: String | Null | Undefined,
- *       style: {
- *         fg: OverlayColorSpec | Null | Undefined,
- *         bg: OverlayColorSpec | Null | Undefined,
- *         underline: Boolean | Undefined,
- *         bold: Boolean | Undefined,
- *         italic: Boolean | Undefined,
- *         strikethrough: Boolean | Undefined,
- *         extendToLineEnd: Boolean | Undefined,
- *         reversed: Boolean | Undefined,
- *         fgOnCollisionOnly: Boolean | Undefined,
- *         url: String | Null | Undefined,
- *       } | Undefined,
- *       key: String | Null | Undefined,
+ *       title?: String | Null,
+ *       style?: {
+ *         fg?: OverlayColorSpec | Null,
+ *         bg?: OverlayColorSpec | Null,
+ *         underline?: Boolean,
+ *         bold?: Boolean,
+ *         italic?: Boolean,
+ *         strikethrough?: Boolean,
+ *         extendToLineEnd?: Boolean,
+ *         reversed?: Boolean,
+ *         fgOnCollisionOnly?: Boolean,
+ *         url?: String | Null,
+ *       },
+ *       key?: String | Null,
  *     }
  *   | {
  *       kind: "list",
  *       items: TextPropertyEntry[],
- *       itemSpecs: WidgetSpec[] | Undefined,
- *       itemKeys: String[] | Undefined,
+ *       itemSpecs?: WidgetSpec[],
+ *       itemKeys?: String[],
  *       selectedIndex: Number,
- *       visibleRows: Number | Null | Undefined,
+ *       visibleRows?: Number | Null,
  *       focusable: Boolean,
  *       typeAhead: Boolean,
- *       key: String | Null | Undefined,
+ *       key?: String | Null,
  *     }
  *   | {
  *       kind: "tree",
  *       nodes: TreeNode[],
- *       itemKeys: String[] | Undefined,
+ *       itemKeys?: String[],
  *       selectedIndex: Number,
- *       visibleRows: Number | Null | Undefined,
+ *       visibleRows?: Number | Null,
  *       expandedKeys: String[],
  *       checkable: Boolean,
  *       itemHeight: Number,
  *       cardBorders: Boolean,
  *       indentCols: Number,
  *       toggleOnClick: Boolean,
- *       wheelStep: Number | Null | Undefined,
- *       columns: TableColumn[] | Undefined,
- *       key: String | Null | Undefined,
+ *       wheelStep?: Number | Null,
+ *       columns?: TableColumn[],
+ *       key?: String | Null,
  *     }
- *   | {
- *       kind: "board",
- *       columns: BoardColumn[],
- *       selected: String | Null | Undefined,
- *       key: String | Null | Undefined,
- *     }
+ *   | {kind: "board", columns: BoardColumn[], selected?: String | Null, key?: String | Null}
  *   | {
  *       kind: "text",
  *       value: String,
  *       cursorByte: Number,
  *       focused: Boolean,
- *       label: String | Undefined,
- *       placeholder: String | Null | Undefined,
+ *       label?: String,
+ *       placeholder?: String | Null,
  *       rows: Number,
  *       fieldWidth: Number,
  *       maxVisibleChars: Number,
  *       fullWidth: Boolean,
- *       completions: (String | CompletionItem)[] | Undefined,
+ *       completions?: (String | CompletionItem)[],
  *       completionsVisibleRows: Number,
  *       minRows: Number,
  *       maxRows: Number,
@@ -1134,66 +1151,60 @@
  *       markdown: Boolean,
  *       combo: Boolean,
  *       elide: Elide,
- *       key: String | Null | Undefined,
+ *       key?: String | Null,
  *     }
  *   | {
  *       kind: "labeledSection",
  *       label: String,
  *       child: WidgetSpec,
- *       widthPct: Number | Null | Undefined,
- *       widthCols: Number | Null | Undefined,
- *       key: String | Null | Undefined,
- *       hoverStyle: {
- *         fg: OverlayColorSpec | Null | Undefined,
- *         bg: OverlayColorSpec | Null | Undefined,
- *         underline: Boolean | Undefined,
- *         bold: Boolean | Undefined,
- *         italic: Boolean | Undefined,
- *         strikethrough: Boolean | Undefined,
- *         extendToLineEnd: Boolean | Undefined,
- *         reversed: Boolean | Undefined,
- *         fgOnCollisionOnly: Boolean | Undefined,
- *         url: String | Null | Undefined,
- *       } | Undefined,
+ *       widthPct?: Number | Null,
+ *       widthCols?: Number | Null,
+ *       key?: String | Null,
+ *       hoverStyle?: {
+ *         fg?: OverlayColorSpec | Null,
+ *         bg?: OverlayColorSpec | Null,
+ *         underline?: Boolean,
+ *         bold?: Boolean,
+ *         italic?: Boolean,
+ *         strikethrough?: Boolean,
+ *         extendToLineEnd?: Boolean,
+ *         reversed?: Boolean,
+ *         fgOnCollisionOnly?: Boolean,
+ *         url?: String | Null,
+ *       },
  *     }
- *   | {kind: "windowEmbed", windowId: WindowId, rows: Number, key: String | Null | Undefined}
- *   | {
- *       kind: "image",
- *       handle: Number,
- *       rows: Number,
- *       key: String | Null | Undefined,
- *       focusable: Boolean | Undefined,
- *     }
+ *   | {kind: "windowEmbed", windowId: WindowId, rows: Number, key?: String | Null}
+ *   | {kind: "image", handle: Number, rows: Number, key?: String | Null, focusable?: Boolean}
  *   | {
  *       kind: "label",
  *       text: String,
- *       style: {
- *         fg: OverlayColorSpec | Null | Undefined,
- *         bg: OverlayColorSpec | Null | Undefined,
- *         underline: Boolean | Undefined,
- *         bold: Boolean | Undefined,
- *         italic: Boolean | Undefined,
- *         strikethrough: Boolean | Undefined,
- *         extendToLineEnd: Boolean | Undefined,
- *         reversed: Boolean | Undefined,
- *         fgOnCollisionOnly: Boolean | Undefined,
- *         url: String | Null | Undefined,
- *       } | Undefined,
+ *       style?: {
+ *         fg?: OverlayColorSpec | Null,
+ *         bg?: OverlayColorSpec | Null,
+ *         underline?: Boolean,
+ *         bold?: Boolean,
+ *         italic?: Boolean,
+ *         strikethrough?: Boolean,
+ *         extendToLineEnd?: Boolean,
+ *         reversed?: Boolean,
+ *         fgOnCollisionOnly?: Boolean,
+ *         url?: String | Null,
+ *       },
  *       labelWidth: Number,
- *       caption: String | Null | Undefined,
- *       segments: StyledSegment[] | Undefined,
+ *       caption?: String | Null,
+ *       segments?: StyledSegment[],
  *       wrap: Boolean,
  *       elide: Elide,
  *       role: LabelRole,
  *     }
- *   | {kind: "raw", entries: TextPropertyEntry[], key: String | Null | Undefined}
- *   | {kind: "overlay", child: WidgetSpec, key: String | Null | Undefined}
- *   | {kind: "component", child: WidgetSpec, key: String | Null | Undefined}
+ *   | {kind: "raw", entries: TextPropertyEntry[], key?: String | Null}
+ *   | {kind: "overlay", child: WidgetSpec, key?: String | Null}
+ *   | {kind: "component", child: WidgetSpec, key?: String | Null}
  *   | {
  *       kind: "popup",
  *       child: WidgetSpec,
- *       key: String | Null | Undefined,
- *       anchor: [Number, Number] | Null | Undefined,
+ *       key?: String | Null,
+ *       anchor?: [Number, Number] | Null,
  *       screenSpace: Boolean,
  *     }
  */
@@ -1338,7 +1349,7 @@
  *   debug: (msg: String) => Undefined,
  *   defineConfigBoolean: (name: String, options: {default: Boolean, description?: String}) => Boolean,
  *   defineConfigInteger: (name: String, options: {default: Number, description?: String, minimum?: Number, maximum?: Number}) => Number,
- *   defineConfigMap: (name: String, options: {default: Dict<Dict<Json>>, value: Dict<"string" | "string[]" | "boolean" | "integer" | "number" | {type: "string" | "string[]" | "boolean" | "integer" | "number", description: String | Undefined}>, displayField?: String, description?: String}) => Dict<Dict<Json>>,
+ *   defineConfigMap: (name: String, options: {default: Dict<Dict<Json>>, value: Dict<"string" | "string[]" | "boolean" | "integer" | "number" | {type: "string" | "string[]" | "boolean" | "integer" | "number", description?: String}>, displayField?: String, description?: String}) => Dict<Dict<Json>>,
  *   defineConfigNumber: (name: String, options: {default: Number, description?: String, minimum?: Number, maximum?: Number}) => Number,
  *   defineConfigString: (name: String, options: {default: String, description?: String}) => String,
  *   defineConfigStringArray: (name: String, options: {default: String[], description?: String}) => String[],
@@ -1439,6 +1450,7 @@
  *   getWorkingDataDir: () => String,
  *   grepProject: (pattern: String, fixedString: Boolean | Null, caseSensitive: Boolean | Null, maxResults: Number | Null, wholeWords: Boolean | Null) => Promise<GrepMatch[]>,
  *   hasActiveSearch: () => Boolean,
+ *   httpFetch: (url: String, targetPath: String, headers?: Dict<String> | Null) => ProcessHandle<SpawnResult>,
  *   info: (msg: String) => Undefined,
  *   insertAtCursor: (text: String) => Boolean,
  *   insertText: (bufferId: Number, position: Number, text: String) => Boolean,
@@ -1474,6 +1486,7 @@
  *   openFileInSplit: (splitId: Number, path: String, line?: Number, column?: Number) => Boolean,
  *   openFileStreaming: (path: String) => Promise<Number | Null>,
  *   openInSystemApp: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<OpenInSystemAppResult>,
+ *   openMachine: (spec: {kind: "window", window?: WindowId} | RemoteAgentTransport | AuthorityPayload) => Promise<FreshMachine>,
  *   orchestratorMode: () => Boolean,
  *   overrideThemeColors: <A>(overrides: A) => Boolean,
  *   parseJsonc: <A>(text: String) => A,
@@ -1481,7 +1494,7 @@
  *   pathDirname: (path: String) => String,
  *   pathExtname: (path: String) => String,
  *   pathIsAbsolute: (path: String) => Boolean,
- *   pathJoin: (a?: String, b?: String, c?: String, d?: String, e?: String, f?: String) => String,
+ *   pathJoin: (...parts: String[]) => String,
  *   pathToFileUri: (path: String) => String,
  *   pickFile: (label: String, directory?: String | Null, showHidden?: Boolean | Null) => Promise<String | Null>,
  *   placeProgramImage: (bufferId: Number, position: Number, handle: Number, namespace: String, composeOnly: Boolean, overLine?: Boolean) => Boolean,
@@ -1504,7 +1517,7 @@
  *   refreshBufferFromDisk: (bufferId: Number) => Promise<Number | Null>,
  *   refreshDiffBaseline: (baselineId: Number) => Promise<Undefined>,
  *   refreshLines: (bufferId: Number) => Boolean,
- *   registerCommand: (name: String, description: String, handlerName: String, context?: String | Null, options?: {terminalBypass: Boolean | Undefined} | Null) => Boolean,
+ *   registerCommand: (name: String, description: String, handlerName: String, context?: String | Null, options?: {terminalBypass?: Boolean} | Null) => Boolean,
  *   registerDiffBaseline: (bufferId: Number, kind: String, gitRef: String | Null) => Promise<Number>,
  *   registerEditRules: (id: String, rules: EditRuleSet) => Boolean,
  *   registerGrammar: (language: String, grammarPath: String, extensions: String[]) => Boolean,
@@ -1533,6 +1546,7 @@
  *   replaceRange: (bufferId: Number, start: Number, end: Number, text: String, expectedVersion?: Number) => Promise<Boolean>,
  *   restartLspForLanguage: (language: String) => Boolean,
  *   runCommand: (name: String) => Promise<Boolean>,
+ *   runOnTarget: (program: String, args?: String[], cwd?: String, stdoutTo?: String) => ProcessHandle<CommandResult>,
  *   saveBufferToPath: (bufferId: Number, path: String) => Boolean,
  *   saveSetting: <A>(path: String, value: A) => Boolean,
  *   saveThemeFile: (name: String, content: String) => String,
@@ -1545,6 +1559,7 @@
  *   scrollBufferToLine: (bufferId: Number, line: Number) => Boolean,
  *   scrollToLineCenter: (splitId: Number, bufferId: Number, line: Number) => Boolean,
  *   scrollToWidget: (bufferId: Number, key: String, align?: ScrollAlign) => Boolean,
+ *   searchBuffer: (bufferId: Number, pattern: String, opts?: {fixedString?: Boolean, caseSensitive?: Boolean, wholeWords?: Boolean, maxResults?: Number}) => SearchBufferHandle,
  *   sendLspRequest: (language: String, method: String, params: Dict<Json> | Null) => Promise<Json>,
  *   sendTerminalInput: (terminalId: Number, data: String) => Boolean,
  *   setActiveWindow: (id: WindowId) => Boolean,
@@ -1614,6 +1629,9 @@
  *   showBuffer: (bufferId: Number) => Boolean,
  *   showConfirm: (opts: ConfirmOptions) => Boolean,
  *   signalWindow: (id: WindowId, signal: String) => Boolean,
+ *   spawnBackgroundProcess: (command: String, args: String[], cwd?: String, stdin?: Boolean) => ProcessHandle<BackgroundProcessResult>,
+ *   spawnHostProcess: (command: String, args: String[], cwd?: String, stderrTo?: String) => ProcessHandle<SpawnResult>,
+ *   spawnProcess: (command: String, args: String[], cwd?: String, stdoutTo?: String) => ProcessHandle<SpawnResult>,
  *   spawnProcessWait: (processId: Number) => Promise<SpawnResult>,
  *   splitWindow: (opts: SplitWindowOptions) => Promise<SplitCreated>,
  *   startPrompt: (label: String, promptType: String, floatingOverlay?: Boolean) => Boolean,
@@ -1624,7 +1642,7 @@
  *   stateSet: (namespace: String, key: String, value: String) => Boolean,
  *   stdinLaunch: () => Boolean,
  *   stringWidth: (text: String) => Number,
- *   t: (key: String, args?: Dict<String>) => String,
+ *   t: <A>(key: String, ...args: A[]) => String,
  *   terminalDrawsPixels: () => Boolean,
  *   themeFileExists: (name: String) => Boolean,
  *   toggleOverlayToolbarWidget: (key: String) => Boolean,

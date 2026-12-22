@@ -58,7 +58,7 @@
  *   createMarker: <A>(bufferId: Number, key: String, start: Number, end: Number, payload: A) => Boolean,
  *   createPreparingWindow: (opts: CreatePreparingWindowOptions) => Promise<PreparingWindowResult>,
  *   createScrollSyncGroup: (groupId: Number, leftSplit: Number, rightSplit: Number) => Boolean,
- *   createTerminal: <P0, R>(opts: P0) => R,
+ *   createTerminal: (opts?: CreateTerminalOptions) => Promise<TerminalResult>,
  *   createVirtualBuffer: <P0, R>(opts: P0) => R,
  *   createVirtualBufferInExistingSplit: <P0, R>(opts: P0) => R,
  *   createVirtualBufferInSplit: <P0, R>(opts: P0) => R,
@@ -163,7 +163,7 @@
  *   pathDirname: (path: String) => String,
  *   pathExtname: (path: String) => String,
  *   pathIsAbsolute: (path: String) => Boolean,
- *   pathJoin: (String, String, String, String, String, String, String, String) => String,
+ *   pathJoin: (...parts: String[]) => String,
  *   pathToFileUri: (path: String) => String,
  *   pickFile: (label: String, directory?: String | Null, showHidden?: Boolean | Null) => Promise<String | Null>,
  *   placeProgramImage: (bufferId: Number, position: Number, handle: Number, namespace: String, composeOnly: Boolean, overLine?: Boolean) => Boolean,
@@ -253,7 +253,7 @@
  *   stateSet: (namespace: String, key: String, value: String) => Boolean,
  *   stdinLaunch: () => Boolean,
  *   stringWidth: (text: String) => Number,
- *   t: (key: String, args?: Dict<String>) => String,
+ *   t: <A>(key: String, ...args: A[]) => String,
  *   terminalDrawsPixels: () => Boolean,
  *   toggleOverlayToolbarWidget: (key: String) => Boolean,
  *   typesetFonts: () => Promise<TypesetFontList>,
@@ -279,10 +279,10 @@
  *   writeProcessStdin: (processId: Number, data: String) => Boolean,
  *   defineConfigEnum: (name: String, options: PluginValue) => PluginValue,
  *   getConfig: () => PluginValue,
- *   openMachine: <A, B>(spec: A) => Promise<B>,
- *   runOnTarget: <R>(program: String, args?: String[], cwd?: String, stdoutTo?: String) => R,
- *   spawnBackgroundProcess: <R>(command: String, args: String[], cwd?: String, stdin?: Boolean) => R,
- *   spawnHostProcess: <R>(command: String, args: String[], cwd?: String) => R,
+ *   openMachine: (spec: PluginValue) => Promise<FreshMachine>,
+ *   runOnTarget: (program: String, args?: String[], cwd?: String, stdoutTo?: String) => ProcessHandle<CommandResult>,
+ *   spawnBackgroundProcess: (command: String, args: String[], cwd?: String, stdin?: Boolean) => ProcessHandle<BackgroundProcessResult>,
+ *   spawnHostProcess: (command: String, args: String[], cwd?: String, stderrTo?: String) => ProcessHandle<SpawnResult>,
  *   readFileAsync: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<String | Null>,
  *   readFileBase64Async: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<String | Null>,
  *   fileExistsAsync: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<Boolean>,
@@ -311,13 +311,12 @@
 //   authorityPath: (path: String) => AuthorityPath
 //   beginSearch: (pattern: String, opts?: {fixedString?: Boolean, caseSensitive?: Boolean, maxResults?: Number, wholeWords?: Boolean, sourceBufferId?: Number, fileGlob?: String, bufferId?: Number}) => SearchHandle
 //   createDir: (path: String | LocalPath | WindowPath | AuthorityPath) => Boolean
-//   createTerminal: (opts?: CreateTerminalOptions) => Promise<TerminalResult>
 //   createVirtualBuffer: (opts: CreateVirtualBufferOptions) => Promise<VirtualBufferResult>
 //   createVirtualBufferInExistingSplit: (opts: CreateVirtualBufferInExistingSplitOptions) => Promise<VirtualBufferResult>
 //   createVirtualBufferInSplit: (opts: CreateVirtualBufferInSplitOptions) => Promise<VirtualBufferResult>
 //   defineConfigBoolean: (name: String, options: {default: Boolean, description?: String}) => Boolean
 //   defineConfigInteger: (name: String, options: {default: Number, description?: String, minimum?: Number, maximum?: Number}) => Number
-//   defineConfigMap: (name: String, options: {default: Dict<Dict<Json>>, value: Dict<"string" | "string[]" | "boolean" | "integer" | "number" | {type: "string" | "string[]" | "boolean" | "integer" | "number", description: String | Undefined}>, displayField?: String, description?: String}) => Dict<Dict<Json>>
+//   defineConfigMap: (name: String, options: {default: Dict<Dict<Json>>, value: Dict<"string" | "string[]" | "boolean" | "integer" | "number" | {type: "string" | "string[]" | "boolean" | "integer" | "number", description?: String}>, displayField?: String, description?: String}) => Dict<Dict<Json>>
 //   defineConfigNumber: (name: String, options: {default: Number, description?: String, minimum?: Number, maximum?: Number}) => Number
 //   defineConfigString: (name: String, options: {default: String, description?: String}) => String
 //   defineConfigStringArray: (name: String, options: {default: String[], description?: String}) => String[]
@@ -326,7 +325,7 @@
 //   getAllDiagnostics: () => JsDiagnostic[]
 //   getEnv: (name: String) => String | Null
 //   getKeybindingLabel: (action: String, mode: String | Null) => String | Null
-//   httpFetch: (left out of the header)
+//   httpFetch: (url: String, targetPath: String, headers?: Dict<String> | Null) => ProcessHandle<SpawnResult>
 //   installScratch: (token: String, kind: String, name: String, subpath: String) => Boolean
 //   listSplits: () => SplitSnapshot[]
 //   localPath: (path: String) => LocalPath
@@ -335,11 +334,10 @@
 //   mountWidgetPanel: <A>(panelId: Number, bufferId: Number, specObj: A, optionsObj?: WidgetPanelOptions) => Boolean
 //   off: <A>(eventName: String, handler: A) => Undefined
 //   openInSystemApp: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<OpenInSystemAppResult>
-//   pathJoin: (a?: String, b?: String, c?: String, d?: String, e?: String, f?: String) => String
 //   readDir: (path: String | LocalPath | WindowPath | AuthorityPath) => DirEntry[]
 //   readFile: (path: String | LocalPath | WindowPath | AuthorityPath) => String | Null
 //   readFileBase64: (path: String | LocalPath | WindowPath | AuthorityPath) => String | Null
-//   registerCommand: (name: String, description: String, handlerName: String, context?: String | Null, options?: {terminalBypass: Boolean | Undefined} | Null) => Boolean
+//   registerCommand: (name: String, description: String, handlerName: String, context?: String | Null, options?: {terminalBypass?: Boolean} | Null) => Boolean
 //   replaceFile: (path: String | LocalPath | WindowPath | AuthorityPath, content: String) => Boolean
 //   replaceFileBase64: (path: String | LocalPath | WindowPath | AuthorityPath, base64: String) => Boolean
 //   scratchCreate: (label: String) => String | Null
@@ -359,7 +357,4 @@
 //   writeFile: (path: String | LocalPath | WindowPath | AuthorityPath, content: String) => Boolean
 //   defineConfigEnum: (left out of the header)
 //   getConfig: (left out of the header)
-//   openMachine: (left out of the header)
-//   runOnTarget: (left out of the header)
-//   spawnBackgroundProcess: (left out of the header)
-//   spawnHostProcess: (left out of the header)
+//   openMachine: (spec: {kind: "window", window?: WindowId} | RemoteAgentTransport | AuthorityPayload) => Promise<FreshMachine>
