@@ -5,8 +5,11 @@ itself, following the Unicode bidirectional algorithm, in the editor, prompts,
 menus, dialogs, the integrated terminal and the web client.
 
 - A paragraph whose first strong letter is right-to-left reads right to left
-  and is aligned right. Left and Right move the way the text reads. Each
-  document can change this (see [Document direction](#document-direction)).
+  and is aligned right. A line with no letter of its own (a list's next
+  `- `, a number, a blank line) reads the way the line above it does, so a
+  Hebrew list's next bullet starts on the right. Left and Right move the way
+  the text reads. Each document can change this (see
+  [Document direction](#document-direction)).
 - Hebrew points (niqqud) and cantillation marks stay on their letter. Arabic
   letters take their joined forms.
 - `--locale he` or `--locale ar` (or `FRESH_UI_DIRECTION=rtl`) mirrors the

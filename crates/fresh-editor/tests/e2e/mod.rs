@@ -7,6 +7,7 @@ pub mod auto_read_only;
 pub mod auto_revert;
 pub mod bash_profile_editing;
 pub mod basic;
+pub mod bidi_neutral_line_direction;
 pub mod binary_file;
 pub mod block_selection;
 pub mod blog_showcases;

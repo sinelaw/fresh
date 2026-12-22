@@ -638,12 +638,7 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
     // document's own paragraph direction.
     let para_mode = state.buffer_settings.paragraph_direction;
     let row_para_rtl = bidi_row::paragraph_directions(view_lines, para_mode, |byte| {
-        use crate::view::folding::indent_folding;
-        let start = indent_folding::line_start_byte_or_floor(&state.buffer, byte);
-        let end = indent_folding::line_end_byte_or_ceiling(&state.buffer, byte);
-        let end = end.min(start.saturating_add(4096));
-        let bytes = state.buffer.slice_bytes(start..end);
-        fresh_core::bidi::line_is_rtl(&String::from_utf8_lossy(&bytes), para_mode)
+        crate::view::line_direction::buffer_line_rtl(&state.buffer, byte, para_mode)
     });
     // A row the pipeline did not produce (the empty buffer's one line) has
     // no letters: it takes the document's default.

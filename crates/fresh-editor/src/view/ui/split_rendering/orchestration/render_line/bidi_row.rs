@@ -218,20 +218,25 @@ pub(crate) fn reorder_row(
 /// those rows: virtual text, inlay hints and control markers are skipped
 /// (a paragraph that is only virtual text reads by that text), so it matches what [`bidi::line_is_rtl`] says for the raw line (which
 /// the arrow-key swap uses). When the view starts part-way through a
-/// paragraph, `line_head_rtl` gives the direction of the whole buffer line
+/// paragraph, `line_rtl` gives the direction of the whole buffer line
 /// holding a byte, so scrolling cannot flip it. `mode` is the document's
-/// paragraph direction: a paragraph with no strong letter takes its default.
+/// paragraph direction. Under `Auto` a paragraph with no strong letter reads
+/// as the nearest one above that has one (`bidi::line_is_rtl_in`): the last
+/// such paragraph on screen, or `line_rtl`, which looks above the view.
 pub(super) fn paragraph_directions(
     view_lines: &[crate::view::ui::view_pipeline::ViewLine],
     mode: bidi::ParagraphMode,
-    line_head_rtl: impl FnOnce(usize) -> bool,
+    line_rtl: impl FnMut(usize) -> bool,
 ) -> Vec<bool> {
     use crate::view::ui::view_pipeline::LineStart;
     let mut out = vec![false; view_lines.len()];
     if !bidi::enabled() {
         return out;
     }
-    let mut line_head_rtl = Some(line_head_rtl);
+    let mut line_rtl = line_rtl;
+    // The direction of the last paragraph on screen with buffer text and a
+    // strong letter of its own.
+    let mut last_strong: Option<bool> = None;
     let mut i = 0;
     while i < view_lines.len() {
         let mut j = i + 1;
@@ -249,22 +254,36 @@ pub(super) fn paragraph_directions(
                             .find_map(|vl| vl.char_source_bytes.iter().flatten().next().copied())
                     })
                     .flatten();
-                match (head, line_head_rtl.take()) {
-                    (Some(byte), Some(f)) => f(byte),
+                let first_byte = || {
+                    view_lines[i..j]
+                        .iter()
+                        .find_map(|vl| vl.char_source_bytes.iter().flatten().next().copied())
+                };
+                match head {
+                    Some(byte) => {
+                        let rtl = line_rtl(byte);
+                        last_strong = Some(rtl);
+                        rtl
+                    }
                     // A paragraph of virtual text alone (a plugin's
                     // injected line, such as a table border steered by an
                     // RLM) has no buffer text: it reads by its own text.
-                    _ if view_lines[i..j]
-                        .iter()
-                        .all(|vl| vl.char_source_bytes.iter().all(Option::is_none)) =>
-                    {
-                        mode.resolve(
-                            view_lines[i..j]
-                                .iter()
-                                .find_map(|vl| bidi::first_strong_rtl(&vl.text)),
-                        )
-                    }
-                    _ => mode.resolve(view_lines[i..j].iter().find_map(source_first_strong)),
+                    None if first_byte().is_none() => mode.resolve(
+                        view_lines[i..j]
+                            .iter()
+                            .find_map(|vl| bidi::first_strong_rtl(&vl.text)),
+                    ),
+                    None => match view_lines[i..j].iter().find_map(source_first_strong) {
+                        Some(rtl) => {
+                            last_strong = Some(rtl);
+                            rtl
+                        }
+                        None => match (last_strong, first_byte()) {
+                            (Some(rtl), _) => rtl,
+                            (None, Some(byte)) => line_rtl(byte),
+                            (None, None) => mode.resolve(None),
+                        },
+                    },
                 }
             }
         };
