@@ -726,8 +726,8 @@ fn cancelling_the_save_as_of_save_and_quit_reports_a_cancelled_quit() {
 }
 
 /// **The count agrees with its noun in the user's language** (issue #3399).
-/// Russian has three integer forms — 1 буфер, 2 буфера, 5 буферов — and a
-/// single "many" string read "2 буферов", wrong the way "1 files" is wrong in
+/// Russian has three integer forms — 1 файл, 2 файла, 5 файлов — and a
+/// single "many" string read "2 файлов", wrong the way "1 files" is wrong in
 /// English.
 #[test]
 fn the_unsaved_count_takes_the_form_its_number_needs_in_russian() {
@@ -744,8 +744,8 @@ fn the_unsaved_count_takes_the_form_its_number_needs_in_russian() {
     harness.render().unwrap();
 
     quit(&mut harness);
-    harness.assert_screen_contains("2 буфера имеют несохранённые изменения");
-    harness.assert_screen_not_contains("2 буферов");
+    harness.assert_screen_contains("2 файла имеют несохранённые изменения");
+    harness.assert_screen_not_contains("2 файлов");
 }
 
 /// **The quit prompt names what holds the quit, and why** (issue #3400):

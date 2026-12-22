@@ -123,7 +123,8 @@ fn short_columns_keep_their_width_beside_a_long_cell() {
               | Fern  |    10 | Shade|\n\
               | Rosemary, the evergreen herb of remembrance and of the kitchen garden | 3 | Full |\n\
               \nAfter.\n";
-    let (h, _tmp) = rendered_until(md, 80, "Shade");
+    // `│ Fern` is the drawn table's: the source's pipes are `|`.
+    let (h, _tmp) = rendered_until(md, 80, "│ Fern");
     let screen = h.screen_to_string();
 
     let header = cells(&screen, "Plant");
