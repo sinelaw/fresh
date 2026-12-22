@@ -295,7 +295,7 @@ fn git_log_commit_list_scrolls_with_wheel() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("switch pane") && s.contains("wheelcommit_")
+            s.contains("Switch pane") && s.contains("wheelcommit_")
         })
         .unwrap();
     settle(&mut harness);

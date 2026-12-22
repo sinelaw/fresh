@@ -199,14 +199,16 @@ const GROUP_LAYOUT = JSON.stringify({
 // the host owns hit-testing, focus styling, and keystroke dispatch, and the
 // plugin only handles the resulting `widget_event` actions.
 //
-// Each button's `key` is a stable identifier (`toolbar.tab`, `toolbar.q`,
-// etc.) that `widget_event` carries back so the plugin can look up the
-// right handler without per-row column arithmetic. The previous custom
-// hit-region tracking (`state.toolbarButtons`, `on_git_log_toolbar_click`)
-// is gone.
+// Each button is one of the mode's actions: its label the action's name
+// (translated), its hint the key bound to that action in the `git-log`
+// mode as the editor names it (`getKeybindingLabel`), so a rebound key
+// shows as bound and each client draws the key its own way. The button's
+// `key` is the action, which `widget_event` carries back.
 
 interface ToolbarItem {
-  key: string;
+  /** The mode's action (`defineMode("git-log", …)`), also the button's key. */
+  action: string;
+  /** The label's i18n key. */
   label: string;
   onClick: () => void | Promise<void>;
 }
@@ -215,24 +217,26 @@ const TOOLBAR_KEY_PREFIX = "toolbar.";
 
 function toolbarItems(): ToolbarItem[] {
   return [
-    { key: "tab", label: "Tab switch pane", onClick: git_log_tab },
-    { key: "ret", label: "RET open file", onClick: git_log_enter },
-    { key: "y", label: "y copy hash", onClick: git_log_copy_hash },
-    { key: "r", label: "r refresh", onClick: git_log_refresh },
-    { key: "q", label: "q quit", onClick: git_log_q },
+    { action: "git_log_tab", label: "toolbar.switch_pane", onClick: git_log_tab },
+    { action: "git_log_enter", label: "toolbar.open_file", onClick: git_log_enter },
+    { action: "git_log_copy_hash", label: "toolbar.copy_hash", onClick: git_log_copy_hash },
+    { action: "git_log_refresh", label: "toolbar.refresh", onClick: git_log_refresh },
+    { action: "git_log_q", label: "toolbar.quit", onClick: git_log_q },
   ];
 }
 
 function toolbarSpec(): WidgetSpec {
-  const items = toolbarItems();
+  const buttons = toolbarItems().map((item) => {
+    const hint = editor.getKeybindingLabel(item.action, "git-log");
+    return button(editor.t(item.label), {
+      key: TOOLBAR_KEY_PREFIX + item.action,
+      ...(hint ? { hint } : {}),
+    });
+  });
   // `flexSpacer` at the end pushes the buttons to the left and lets the
-  // toolbar background extend across the row.
-  return row(
-    ...items.map((item) =>
-      button(item.label, { key: TOOLBAR_KEY_PREFIX + item.key }),
-    ),
-    flexSpacer(),
-  );
+  // toolbar background extend across the row; the room between them is
+  // each client's.
+  return row(...buttons, flexSpacer());
 }
 
 function renderToolbar(): void {
@@ -250,7 +254,7 @@ editor.on("widget_event", (data) => {
     if (data.event_type !== "activate") return;
     const items = toolbarItems();
     for (const item of items) {
-      if (data.widget_key === TOOLBAR_KEY_PREFIX + item.key) {
+      if (data.widget_key === TOOLBAR_KEY_PREFIX + item.action) {
         void item.onClick();
         return;
       }

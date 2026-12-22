@@ -272,7 +272,9 @@ test("git_log shows the commits beside the selected one's diff, as one tab; a fi
   await expect(group.locator(":scope > .tabs .tab.active")).toHaveText("*Git Log*×");
   const panels = group.locator(".pane.panel");
   await expect(panels).toHaveCount(3);
-  await expect(panels.nth(0).locator(".widget-panel")).toContainText("Tab switch pane");
+  // The toolbar: the mode's actions, each with the key bound to it.
+  const switchPane = panels.nth(0).locator(".wbutton", { hasText: "Switch pane" });
+  await expect(switchPane.locator("kbd")).toHaveText("Tab");
   // The log, drawn by the server's List, has the keys; the newest commit
   // is selected and its diff (git show, streamed into a file) beside it.
   const log = panels.nth(1);

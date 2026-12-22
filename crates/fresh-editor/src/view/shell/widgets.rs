@@ -3032,7 +3032,10 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 &cx.surface,
             );
             // Its key, bold in the key-hint ink after the button, as the
-            // tabs say theirs; one control, so one hit over both.
+            // tabs say theirs; one control, so one hit over both. A cell
+            // after the key sets the pair off from what follows it in a row
+            // (a row of controls has no gap of its own here), so a toolbar
+            // of hinted buttons does not read one's key as the next one's.
             let n = match hint.as_deref().filter(|h| !h.is_empty()) {
                 Some(h) => {
                     let ink = Ink::new(Paint::key("ui.help_key_fg"), cx.surface.bg.clone())
@@ -3041,7 +3044,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                     row()
                         .h(Sizing::Cells(1))
                         .gap(1)
-                        .children([n, text(h.to_string()).theme(ink)])
+                        .children([n, text(format!("{h} ")).theme(ink)])
                 }
                 None => n,
             };

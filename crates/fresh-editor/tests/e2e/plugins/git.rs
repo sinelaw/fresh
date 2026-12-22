@@ -1051,7 +1051,7 @@ fn trigger_git_log(harness: &mut EditorTestHarness) {
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
-    harness.wait_for_screen_contains("switch pane").unwrap();
+    harness.wait_for_screen_contains("Switch pane").unwrap();
 }
 
 /// Just the log pane: everything left of the vertical split divider.
@@ -1077,7 +1077,7 @@ fn log_pane_of(harness: &EditorTestHarness) -> String {
 /// still empty — measurably so: on a 200-commit log the list lands two to
 /// three ticks after the toolbar, and the gap only shrinks (it does not
 /// close) as the log gets shorter. `trigger_git_log` waits for the toolbar
-/// ("Tab switch pane"), which therefore says nothing about the rows, and
+/// ("Switch pane"), which therefore says nothing about the rows, and
 /// waiting for it a second time is satisfied the instant it is checked.
 /// Anything that reads a row — or sends a key meant to move among them —
 /// has to wait for a row.
@@ -1085,7 +1085,7 @@ fn wait_for_git_log_rows(harness: &mut EditorTestHarness, subject: &str) {
     let subject = subject.to_string();
     harness
         .wait_until(|h| {
-            h.screen_to_string().contains("switch pane") && log_pane_of(h).contains(&subject)
+            h.screen_to_string().contains("Switch pane") && log_pane_of(h).contains(&subject)
         })
         .unwrap();
 }
@@ -1159,7 +1159,7 @@ fn test_git_log_cursor_navigation() {
 
     // Wait for git log to load
     harness
-        .wait_until(|h| h.screen_to_string().contains("switch pane"))
+        .wait_until(|h| h.screen_to_string().contains("Switch pane"))
         .unwrap();
 
     // Navigate down using j key (should work via inherited normal mode)
@@ -1182,7 +1182,7 @@ fn test_git_log_cursor_navigation() {
     println!("After navigation:\n{screen}");
 
     // Git log should still be visible
-    assert!(screen.contains("switch pane"));
+    assert!(screen.contains("Switch pane"));
 }
 
 /// Test git log show commit detail with Enter
@@ -1264,12 +1264,12 @@ fn test_git_log_q_from_detail_closes_group() {
     harness.process_async_and_render().unwrap();
 
     // q from the detail panel should close the entire group: the toolbar
-    // (and its "switch pane" hint) disappears along with the *Git Log* tab.
+    // (and its "Switch pane" hint) disappears along with the *Git Log* tab.
     harness
         .send_key(KeyCode::Char('q'), KeyModifiers::NONE)
         .unwrap();
     harness
-        .wait_until(|h| !h.screen_to_string().contains("switch pane"))
+        .wait_until(|h| !h.screen_to_string().contains("Switch pane"))
         .unwrap();
 }
 
@@ -1296,11 +1296,11 @@ fn test_git_log_close() {
 
     // Wait for git log to load
     harness
-        .wait_until(|h| h.screen_to_string().contains("switch pane"))
+        .wait_until(|h| h.screen_to_string().contains("Switch pane"))
         .unwrap();
 
     let screen_before = harness.screen_to_string();
-    assert!(screen_before.contains("switch pane"));
+    assert!(screen_before.contains("Switch pane"));
 
     // Press q to close git log
     harness
@@ -1309,7 +1309,7 @@ fn test_git_log_close() {
 
     // Wait for git log to actually close (buffer group teardown is async)
     harness
-        .wait_until(|h| !h.screen_to_string().contains("switch pane"))
+        .wait_until(|h| !h.screen_to_string().contains("Switch pane"))
         .unwrap();
 
     let screen_after = harness.screen_to_string();
@@ -1317,7 +1317,7 @@ fn test_git_log_close() {
 
     // Should no longer show git log
     // Toolbar is gone once the plugin's buffer group is closed.
-    harness.assert_screen_not_contains("switch pane");
+    harness.assert_screen_not_contains("Switch pane");
 }
 
 /// Test diff coloring in commit detail
@@ -3327,7 +3327,7 @@ fn test_git_log_file_view_jk_navigation() {
     harness
         .wait_until(|h| {
             let screen = h.screen_to_string();
-            screen.contains("switch pane") && screen.contains("Add notes.txt")
+            screen.contains("Switch pane") && screen.contains("Add notes.txt")
         })
         .unwrap();
 
