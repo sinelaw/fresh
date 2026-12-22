@@ -172,7 +172,7 @@ fn test_venv_prompts_then_activates_on_trust() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("SECURITY WARNING") && s.contains("Wants to run: .venv")
+            s.contains("Trust this project?") && s.contains("Wants to run: .venv")
         })
         .unwrap();
     let s = harness.screen_to_string();
@@ -194,7 +194,7 @@ fn test_venv_prompts_then_activates_on_trust() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            !s.contains("SECURITY WARNING")
+            !s.contains("Trust this project?")
                 && s.contains(".venv")
                 && (s.contains("Activating") || s.contains("active"))
         })
@@ -260,7 +260,7 @@ fn test_orchestrator_session_prompts_then_activates_venv() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("SECURITY WARNING") && s.contains("Wants to run: .venv")
+            s.contains("Trust this project?") && s.contains("Wants to run: .venv")
         })
         .unwrap();
 
@@ -275,7 +275,7 @@ fn test_orchestrator_session_prompts_then_activates_venv() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            !s.contains("SECURITY WARNING")
+            !s.contains("Trust this project?")
                 && s.contains(".venv")
                 && (s.contains("Activating") || s.contains("active"))
         })
@@ -300,7 +300,7 @@ fn test_envrc_raises_core_trust_modal_and_activates_on_trust() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("SECURITY WARNING") && s.contains("Wants to run: direnv")
+            s.contains("Trust this project?") && s.contains("Wants to run: direnv")
         })
         .unwrap();
     // The old plugin-owned combined popup must NOT appear — that's the
@@ -325,7 +325,7 @@ fn test_envrc_raises_core_trust_modal_and_activates_on_trust() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            !s.contains("SECURITY WARNING") && s.contains("Activating direnv")
+            !s.contains("Trust this project?") && s.contains("Activating direnv")
         })
         .unwrap();
 }
@@ -346,7 +346,7 @@ fn test_cargo_toml_alone_asks_nothing_on_open() {
     }
     let s = harness.screen_to_string();
     assert!(
-        !s.contains("SECURITY WARNING") && !s.contains("Environment detected"),
+        !s.contains("Trust this project?") && !s.contains("Environment detected"),
         "nothing wanted to run.\nScreen:\n{s}"
     );
     assert_eq!(
@@ -382,12 +382,12 @@ fn test_cancel_records_no_decision() {
         harness
             .wait_until(|h| {
                 let s = h.screen_to_string();
-                s.contains("SECURITY WARNING") && s.contains("Wants to run: direnv")
+                s.contains("Trust this project?") && s.contains("Wants to run: direnv")
             })
             .unwrap();
         harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         harness
-            .wait_until(|h| !h.screen_to_string().contains("SECURITY WARNING"))
+            .wait_until(|h| !h.screen_to_string().contains("Trust this project?"))
             .unwrap();
         // Harness drops here; equivalent to a clean exit. Any decision
         // the editor recorded is now on disk under `dir_context`.
@@ -399,7 +399,7 @@ fn test_cancel_records_no_decision() {
     harness2
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("SECURITY WARNING") && s.contains("Wants to run: direnv")
+            s.contains("Trust this project?") && s.contains("Wants to run: direnv")
         })
         .unwrap();
 }
@@ -416,7 +416,7 @@ fn test_lowering_trust_deactivates_the_env() {
 
     let mut harness = boot_harness_like_main(120, 40, project);
     harness
-        .wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
     harness
         .send_key(KeyCode::Char('t'), KeyModifiers::NONE)

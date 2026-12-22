@@ -1,10 +1,10 @@
 //! The workspace-trust prompt's options.
 //!
-//! A bespoke security modal (radio group + descriptions + an OK button and a
-//! secondary button), rendered on a dimmed backdrop in the modal z-band. It is
+//! A bespoke security modal (radio group + descriptions, a checkbox for every
+//! folder, an OK button and a secondary button), rendered on a dimmed backdrop in the modal z-band. It is
 //! raised when something needs trust in a folder nobody has decided about,
 //! or opened from the status bar or the command palette; its secondary
-//! button is always "Cancel", which puts the question off and leaves the
+//! button is always "Not now", which puts the question off and leaves the
 //! level as it is.
 //!
 //! The dialog is a description now — `view::shell::trust` — so its painter,

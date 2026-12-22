@@ -82,6 +82,18 @@ function isTrusted(): boolean {
 }
 
 /**
+ * Whether `projectPath` belongs to the workspace, inside it or around it: the
+ * workspace's trust speaks for no other project (`fresh ../other/Main.cs`).
+ */
+function isWorkspaceProject(projectPath: string): boolean {
+  const within = (path: string, dir: string) =>
+    path === dir || path.startsWith(dir) && /[\\/]/.test(path[dir.length] + dir[dir.length - 1]);
+  const cwd = editor.getCwd();
+  const dir = /\.(csproj|sln)$/.test(projectPath) ? getDirectory(projectPath) : projectPath;
+  return within(cwd, dir) || within(dir, cwd);
+}
+
+/**
  * Check if dotnet CLI is available
  */
 async function isDotnetAvailable(): Promise<boolean> {
@@ -167,6 +179,11 @@ function findProjectRoot(startPath: string): string | null {
  * `trust_changed` hook re-drives it once the user trusts the folder.
  */
 async function restoreProject(projectPath: string): Promise<void> {
+  if (!isWorkspaceProject(projectPath)) {
+    editor.debug(`csharp_support: ${projectPath} is another project, not restored`);
+    return;
+  }
+
   if (!isTrusted()) {
     pendingRestores.add(projectPath);
     editor.debug(

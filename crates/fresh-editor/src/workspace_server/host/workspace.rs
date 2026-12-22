@@ -58,7 +58,9 @@ impl crate::services::lsp::manager::SharedServers for SessionServers {
         manual: bool,
     ) -> Vec<crate::services::lsp::manager::ServerHandle> {
         match self.0.upgrade() {
-            Some(s) if s.trusted() => s.lsp.handles_for(language, file_path, manual),
+            // Started by itself, it is up to the trust of the file's project
+            // (`Lsp::server_found`).
+            Some(s) if !manual || s.trusted() => s.lsp.handles_for(language, file_path, manual),
             _ => Vec::new(),
         }
     }
@@ -663,9 +665,10 @@ impl Workspace {
         }
         docs.open(client, &path, self.ws.fs())?;
         let d = docs.get(id)?;
-        if new && self.trusted() {
+        if new {
             self.lsp_open(d)?;
-        } else {
+        }
+        if !new || !self.trusted() {
             if new {
                 self.lsp_wanted(d);
             }
@@ -1911,17 +1914,12 @@ impl Workspace {
                 &self.meta().stable_id,
                 &mut |d, prims| self.edit_held(d, prims),
             );
-            if self.trusted() {
-                // Edited for the user, as a language server's edit of an
-                // unopened file is: its language server hears of it now.
-                for id in restored {
-                    if let Ok(d) = docs.get(id) {
-                        if let Err(e) = self.lsp_open(d) {
-                            tracing::warn!(
-                                "{}: not opened for its language server: {e}",
-                                d.display()
-                            );
-                        }
+            // Edited for the user, as a language server's edit of an
+            // unopened file is: its language server hears of it now.
+            for id in restored {
+                if let Ok(d) = docs.get(id) {
+                    if let Err(e) = self.lsp_open(d) {
+                        tracing::warn!("{}: not opened for its language server: {e}", d.display());
                     }
                 }
             }
@@ -2147,9 +2145,7 @@ impl Workspace {
             d.disk = now;
             d.disk_len = len;
             d.reported = None;
-            if self.trusted() {
-                self.lsp_open(d)?;
-            }
+            self.lsp_open(d)?;
             // Counted again when a client next views it (`doc.window`).
             d.indexing = false;
             self.send_to(
@@ -2246,9 +2242,7 @@ impl Workspace {
             if lang != d.language {
                 self.lsp_close(d);
                 d.language = lang;
-                if self.trusted() {
-                    self.lsp_open(d)?;
-                }
+                self.lsp_open(d)?;
             }
         }
         let info = d.info();
@@ -2285,9 +2279,7 @@ impl Workspace {
             d.copy_of = None;
             self.forget_recovery(d);
         }
-        if self.trusted() {
-            self.lsp_open(d)?;
-        }
+        self.lsp_open(d)?;
         let from = saved?;
         let info = d.info();
         self.send_to(d, &json!({"ev": "doc.renamed", "doc": id, "from": from.map(|p| p.to_string_lossy().into_owned()), "info": info}));
@@ -2342,7 +2334,6 @@ impl Workspace {
             fail!(Exists, "{} is open as an unsaved document", to.display());
         }
         self.ws.rename(from, to)?;
-        let trusted = self.trusted();
         let mut changes = vec![
             (from.to_path_buf(), lsp::FileChange::Deleted),
             (to.to_path_buf(), lsp::FileChange::Created),
@@ -2364,9 +2355,7 @@ impl Workspace {
                     json!({"textDocument": {"uri": uri}}),
                 );
             }
-            if trusted {
-                self.lsp_open(d)?;
-            }
+            self.lsp_open(d)?;
             let ev = json!({"ev": "doc.renamed", "doc": d.id, "from": moved.path.to_string_lossy(), "info": d.info()});
             for c in &d.clients {
                 self.room.send(*c, &ev);
@@ -2422,8 +2411,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Hand a newly opened text document of an ordinary size to its
-    /// language's server, starting the server if it is installed.
     /// A document opened while the workspace is not trusted: its language
     /// server is held back, and one that would start by itself asks for
     /// trust, as the editor's does (the language server manager's gate).
@@ -2439,6 +2426,9 @@ impl Workspace {
         }
     }
 
+    /// Hand a newly opened text document of an ordinary size to its
+    /// language's server, starting the server if it is installed and the
+    /// document's project is trusted.
     fn lsp_open(&self, d: &mut docs::Doc) -> Result<()> {
         if d.buffer.is_large_file() || d.buffer.is_binary() {
             return Ok(());
@@ -2510,7 +2500,9 @@ impl Workspace {
     /// The running language server of `d`'s language and the URI it knows
     /// `d` by.
     fn lsp_of(&self, d: &docs::Doc) -> Option<(Arc<lsp::Server>, String)> {
-        let server = d.language_id().and_then(|l| self.lsp.running(l))?;
+        let server = d
+            .language_id()
+            .and_then(|l| self.lsp.running_for(l, d.origin.path()))?;
         Some((server, d.uri()?))
     }
 

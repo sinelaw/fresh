@@ -750,9 +750,10 @@ pub enum UiFact {
     TrustSelect(usize),
     /// `[ OK ]`: commit the current selection.
     TrustConfirm,
-    /// The secondary button — Cancel when the prompt was opened voluntarily,
-    /// Quit for the mandatory gate at startup.
-    TrustSecondary,
+    /// The checkbox: the choice is for every folder.
+    TrustEverywhere,
+    /// "Not now": close the prompt and decide nothing.
+    TrustDismiss,
     /// A button on the confirmation modal was clicked.
     ///
     /// **A button IS the consent**, unlike the trust prompt's radios: these

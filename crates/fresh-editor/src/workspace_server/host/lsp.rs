@@ -1629,6 +1629,16 @@ impl Lsp {
         probe: bool,
     ) -> Option<Arc<Server>> {
         let known = self.shared.slots.lock().unwrap().get(language).cloned();
+        // By the trust of the file's own project, not the workspace's.
+        let trusted =
+            self.shared
+                .manager
+                .lock()
+                .unwrap()
+                .trusts(language, file_path, known.is_some());
+        if !trusted {
+            return None;
+        }
         match known {
             Some(slot) => slot.running(),
             None if !probe || self.available(language) => {
@@ -1667,7 +1677,23 @@ impl Lsp {
             return;
         }
         let mut manager = self.shared.manager.lock().unwrap();
-        let _held = manager.try_spawn(language, file_path);
+        // A file of another project can be trusted where the workspace isn't.
+        if !manager.trusts(language, file_path, false) {
+            let _held = manager.try_spawn(language, file_path);
+        }
+    }
+
+    /// `language`'s running server, unless the file at `file_path` is kept
+    /// from it (see `LspManager::refuses`).
+    pub fn running_for(&self, language: &str, file_path: Option<&Path>) -> Option<Arc<Server>> {
+        let server = self.running(language)?;
+        let refused = self
+            .shared
+            .manager
+            .lock()
+            .unwrap()
+            .refuses(language, file_path);
+        (!refused).then_some(server)
     }
 
     /// `language`'s servers started as the user asked (the editor's Start

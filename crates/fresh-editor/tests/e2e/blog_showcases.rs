@@ -4549,7 +4549,7 @@ fn blog_showcase_fresh_0_4_0_agent_sessions() {
 /// Workspace Trust — open an untrusted project that can run code (here a Rust
 /// crate with a `build.rs`) and Fresh raises a full-screen security prompt that
 /// names the markers it found, with Trust / Keep Restricted / Block choices.
-/// Choosing "Trust folder & Allow Tooling" flips the `{trust}` status element
+/// Choosing "Trust" flips the `{trust}` status element
 /// from Restricted to Trusted.
 #[test]
 #[ignore]
@@ -4614,7 +4614,7 @@ fn blog_showcase_fresh_0_4_0_workspace_trust() {
     // up: git, wanting to run in the repository.
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        s.contains("Restricted") && s.contains("SECURITY WARNING") && s.contains("Wants to run")
+        s.contains("Restricted") && s.contains("Trust this project?") && s.contains("Wants to run")
     })
     .unwrap();
 
@@ -4635,7 +4635,7 @@ fn blog_showcase_fresh_0_4_0_workspace_trust() {
     hold(&mut h, &mut s, 8, 150);
 
     // Move the selection from the safe default ("Keep Restricted") up to
-    // "Trust folder & Allow Tooling".
+    // "Trust".
     h.send_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
     h.render().unwrap();
     snap(&mut h, &mut s, Some("↑"), 240);
@@ -4645,7 +4645,7 @@ fn blog_showcase_fresh_0_4_0_workspace_trust() {
     h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        !s.contains("SECURITY WARNING") && s.contains("Trusted") && !s.contains("Restricted")
+        !s.contains("Trust this project?") && s.contains("Trusted") && !s.contains("Restricted")
     })
     .unwrap();
     snap(&mut h, &mut s, Some("Enter"), 320);

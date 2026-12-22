@@ -175,7 +175,7 @@ fn workspace_trust_keys_beat_open_prompt() {
     harness.editor_mut().show_workspace_trust_popup();
     harness.render().unwrap();
     harness
-        .wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .expect("trust prompt raised over the open palette");
 
     // A printable trust mnemonic: if the prompt outranked the trust

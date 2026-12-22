@@ -1979,6 +1979,12 @@ interface FreshConfig {
   * Default: `{"skin":null}`
   */
   web?: FreshConfig.WebConfig;
+  /**
+  * How folders without a trust decision of their own open.
+  *
+  * Default: `{"default_level":"ask"}`
+  */
+  workspace_trust?: FreshConfig.WorkspaceTrustConfig;
 }
 ```
 
@@ -2023,6 +2029,14 @@ Terminal cursor style
 
 ```typescript
 type CursorStyle = "default" | "blinking_block" | "steady_block" | "blinking_bar" | "steady_bar" | "blinking_underline" | "steady_underline";
+```
+
+### `FreshConfig.DefaultTrustLevel`
+
+The trust level a folder opens with when the user made no decision for it.
+
+```typescript
+type DefaultTrustLevel = "ask" | "trusted" | "restricted" | "blocked";
 ```
 
 ### `FreshConfig.EditorConfig`
@@ -3758,6 +3772,25 @@ interface WebConfig {
     * `classic` paints the plain look in this file's `theme`. Unset: `default`.
     */
     skin?: string | null;
+  }
+```
+
+### `FreshConfig.WorkspaceTrustConfig`
+
+How folders without a trust decision of their own open. Read only from your
+user config: a project's own config, or a plugin, can't set it.
+
+```typescript
+interface WorkspaceTrustConfig {
+    /**
+    * Trust level of folders you haven't decided on: `ask` (when a program waits
+    * to run there), `trusted`, `restricted` or `blocked`. A level you choose for a
+    * folder wins. Applies to folders opened from then on. With `trusted`, any
+    * folder you open can run its code without asking.
+    *
+    * Default: `"ask"`
+    */
+    default_level?: DefaultTrustLevel;
   }
 ```
 

@@ -46,9 +46,10 @@
 use fresh_editor_core::model::host_path::AsHostPath;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 
+use crate::config::DefaultTrustLevel;
 use crate::services::remote::SpawnError;
 
 /// Per-workspace trust level.
@@ -141,7 +142,7 @@ pub struct WorkspaceTrust {
     /// folder can ask it ([`Self::wanted`]), one that comes later too: trust
     /// is asked for when something needs it, not when a folder opens.
     requests: std::sync::Mutex<(Vec<String>, usize)>,
-    /// The user put the question off ("Cancel" on the prompt): the folder
+    /// The user put the question off ("Not now" on the prompt): the folder
     /// stays undecided and Restricted, and isn't asked about again in this
     /// session. The status bar's trust button still asks.
     not_now: AtomicBool,
@@ -180,21 +181,21 @@ impl WorkspaceTrust {
     }
 
     /// Build a **per-session** trust handle for `root`, backed by the on-disk
-    /// store at `trust_state_dir` (the *owning repo's* state dir — see
-    /// [`trust_owner_root`]), adopting whatever level the user previously
-    /// recorded for it (Restricted by default). Each session owns one of
+    /// `store` (the *owning repo's* — see [`trust_owner_root`]), adopting
+    /// whatever level the user previously recorded for it (else their default
+    /// level, else Restricted). Each session owns one of
     /// these, so trusting one project never raises the live trust level
     /// another open session's spawns are gated against — they read distinct
     /// handles. The shared "remember this folder" registry is the per-project
     /// store itself. See `docs/internal/PER_SESSION_BACKENDS_DESIGN.md`.
-    pub fn for_session(root: &Path, trust_state_dir: &Path) -> Arc<Self> {
+    pub fn for_session(root: &Path, store: TrustStore) -> Arc<Self> {
         let trust = Self::new(Some(root.to_path_buf()), TrustLevel::Restricted);
         // `set_store` adopts the project's persisted level, or leaves an
         // undecided project Restricted and undecided: what the folder holds
         // today says nothing about what it holds after the next `git pull`,
         // so nothing is trusted on a person's behalf. The question is asked
         // when something first needs it (see [`Self::take_requests`]).
-        trust.set_store(Some(TrustStore::for_project_dir(trust_state_dir)));
+        trust.set_store(Some(store));
         Arc::new(trust)
     }
 
@@ -415,6 +416,110 @@ impl WorkspaceTrust {
             *guard = store;
         }
         self.changed();
+    }
+
+    /// Make `level` the user's default for undecided folders in this handle
+    /// too, as their config now says: a level recorded for the folder stays.
+    pub fn set_default(&self, level: TrustLevel) {
+        {
+            let Ok(mut store) = self.store.write() else {
+                return;
+            };
+            let Some(store) = store.as_mut() else { return };
+            store.default = Some(level);
+            self.store_level(store.level());
+            self.chosen.store(true, Ordering::Relaxed);
+        }
+        DECISIONS.fetch_add(1, Ordering::Relaxed);
+        self.clear_requests();
+        self.changed();
+    }
+
+    /// The trust of the project that the files in `dir` belong to, which a
+    /// language server started for them would load. The workspace's own level
+    /// speaks for the workspace's project, and for what is inside it unless
+    /// that was decided separately. A file from another project (`fresh
+    /// ../other/main.rs`) goes by that project's decision.
+    ///
+    /// Never more than the user allowed the workspace: Blocked blocks
+    /// everything, and a folder they kept Restricted starts nothing for files
+    /// outside it either.
+    pub fn of_files_in(
+        &self,
+        fs: &dyn crate::model::filesystem::FileSystem,
+        dir: &Path,
+    ) -> FilesTrust {
+        let own = FilesTrust {
+            level: self.level(),
+            undecided: !self.is_chosen(),
+            other: None,
+        };
+        let store = self.store.read().ok().and_then(|s| s.clone());
+        let root = self.root.read().ok().and_then(|r| r.clone());
+        let (Some(store), Some(root)) = (store, root) else {
+            return own; // not tied to a folder on disk
+        };
+        let Some(dirs) = &store.dirs else { return own };
+        let kept_down = store
+            .recorded_level()
+            .is_some_and(|l| l != TrustLevel::Trusted);
+        if own.level == TrustLevel::Blocked || kept_down {
+            return own;
+        }
+
+        let within_root = |d: &Path| {
+            self.roots
+                .read()
+                .is_ok_and(|roots| roots.iter().any(|r| path_is_within(d, r)))
+        };
+        let is_root = |d: &Path| {
+            self.roots
+                .read()
+                .is_ok_and(|roots| roots.iter().any(|r| comparable(d) == comparable(r)))
+        };
+        let inside = within_root(dir);
+        let (folders, project) = if inside {
+            let folders = std::iter::successors(Some(dir.to_path_buf()), |d| parent_of(fs, d))
+                .take_while(|d| within_root(d) && !is_root(d))
+                .collect();
+            (folders, None)
+        } else {
+            let folders = project_folders(fs, dir);
+            let Some(project) = folders.last().cloned() else {
+                return own; // no project of its own
+            };
+            if project_folders(fs, &root).last() == Some(&project) {
+                return own; // another folder of the workspace's project
+            }
+            (folders, Some(project))
+        };
+        // The nearest folder decided on; else the project, undecided.
+        let decided = folders.into_iter().find_map(|folder| {
+            let theirs = store_for_workspace(dirs, fs, &folder);
+            theirs
+                .recorded_level()
+                .is_some()
+                .then_some((folder, theirs))
+        });
+        let (folder, theirs) = match (decided, project) {
+            (Some(found), _) => found,
+            (None, Some(project)) => {
+                let theirs = store_for_workspace(dirs, fs, &project);
+                (project, theirs)
+            }
+            (None, None) => return own,
+        };
+        if theirs.path == store.path {
+            return own; // a worktree of the workspace's repository
+        }
+        FilesTrust {
+            level: theirs.level(),
+            undecided: !theirs.is_chosen(),
+            other: Some(OtherProject {
+                folder,
+                store: theirs,
+            }),
+        }
     }
 
     /// Decide whether spawning `command` (with the child's `cwd`) may proceed.
@@ -699,6 +804,40 @@ struct StoredTrust {
 #[derive(Debug, Clone)]
 pub struct TrustStore {
     path: PathBuf,
+    /// The level the user's config gives folders they made no decision for
+    /// (`workspace_trust.default_level`); `None` asks. Never written to
+    /// `path`, so changing the setting changes every such folder.
+    default: Option<TrustLevel>,
+    /// Where every folder's decision is kept, to look up other projects'
+    /// than this one ([`WorkspaceTrust::of_files_in`]).
+    dirs: Option<crate::config_io::DirectoryContext>,
+}
+
+/// Counts the decisions made in this process, so that what was worked out
+/// from earlier ones is worked out again.
+static DECISIONS: AtomicU64 = AtomicU64::new(0);
+
+/// See [`DECISIONS`].
+pub fn decisions_made() -> u64 {
+    DECISIONS.load(Ordering::Relaxed)
+}
+
+/// The trust of the project some files are in, for what a program started on
+/// those files would load.
+#[derive(Debug, Clone)]
+pub struct FilesTrust {
+    pub level: TrustLevel,
+    /// Whether the user still has to be asked: `level` is only the stand-in.
+    pub undecided: bool,
+    /// The project, when it is decided separately from the workspace.
+    pub other: Option<OtherProject>,
+}
+
+/// A project other than the workspace's own.
+#[derive(Debug, Clone)]
+pub struct OtherProject {
+    pub folder: PathBuf,
+    pub store: TrustStore,
 }
 
 impl TrustStore {
@@ -707,15 +846,17 @@ impl TrustStore {
     pub fn for_project_dir(project_state_dir: &Path) -> Self {
         Self {
             path: project_state_dir.join("trust.json"),
+            default: None,
+            dirs: None,
         }
     }
 
     /// This project's trust level. Always concrete: a project that has never
-    /// been decided reads as the safe default (`Restricted`) — there is no
+    /// been decided reads as the user's default level, else `Restricted` — there is no
     /// "undecided" trust *value*. Whether a decision has actually been recorded
     /// (and thus whether to prompt) is a separate question, see [`Self::is_decided`].
     pub fn level(&self) -> TrustLevel {
-        self.recorded_level().unwrap_or_default()
+        self.recorded_level().or(self.default).unwrap_or_default()
     }
 
     /// Whether this project has a recorded trust decision on disk. Drives the
@@ -724,10 +865,11 @@ impl TrustStore {
         self.recorded_level().is_some()
     }
 
-    /// Whether the recorded decision is one a person made. Every decision
-    /// on record is (see [`Self::recorded`]).
+    /// Whether the level is one a person chose, for this project or as their
+    /// default: undecided projects are asked about, others are not. Every
+    /// decision on record is a person's (see [`Self::recorded`]).
     pub fn is_chosen(&self) -> bool {
-        self.is_decided()
+        self.is_decided() || self.default.is_some()
     }
 
     /// The raw recorded level, or `None` if no valid decision is on disk. A
@@ -770,6 +912,7 @@ impl TrustStore {
             .with_extension(format!("json.{}.tmp", std::process::id()));
         std::fs::write(&tmp, json.as_bytes())?;
         std::fs::rename(&tmp, &self.path)?;
+        DECISIONS.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -815,7 +958,15 @@ pub fn store_for_workspace(
     fs: &dyn crate::model::filesystem::FileSystem,
     root: &Path,
 ) -> TrustStore {
-    TrustStore::for_project_dir(&trust_state_dir(&dir_context.data_dir, fs, root))
+    let mut store = TrustStore::for_project_dir(&trust_state_dir(&dir_context.data_dir, fs, root));
+    store.default = match crate::config_io::ConfigResolver::default_trust_level(dir_context) {
+        DefaultTrustLevel::Ask => None,
+        DefaultTrustLevel::Trusted => Some(TrustLevel::Trusted),
+        DefaultTrustLevel::Restricted => Some(TrustLevel::Restricted),
+        DefaultTrustLevel::Blocked => Some(TrustLevel::Blocked),
+    };
+    store.dirs = Some(dir_context.clone());
+    store
 }
 
 /// Where the decision for the folder at `root`, read through `fs`, is kept
@@ -838,20 +989,67 @@ pub fn trust_state_dir(
 }
 
 /// Point `trust` at the folder at `root`, read through `fs`, and adopt the
-/// decision recorded for it in `data_dir` ([`trust_state_dir`]): for a
-/// trust made before its folder was known (a remote connection, which
-/// reaches the host first and finds the folder there).
+/// decision that governs it ([`store_for_workspace`]): for a trust made
+/// before its folder was known (a remote connection, which reaches the host
+/// first and finds the folder there).
 pub fn anchor(
     trust: &WorkspaceTrust,
-    data_dir: &Path,
+    dir_context: &crate::config_io::DirectoryContext,
     fs: &dyn crate::model::filesystem::FileSystem,
     root: &Path,
 ) {
+    anchor_to(trust, fs, root, store_for_workspace(dir_context, fs, root));
+}
+
+/// [`anchor`], with the decision kept in `store`.
+pub fn anchor_to(
+    trust: &WorkspaceTrust,
+    fs: &dyn crate::model::filesystem::FileSystem,
+    root: &Path,
+    store: TrustStore,
+) {
     trust.set_root(Some(root.to_path_buf()));
     trust.set_remote(fs.trust_place().is_some());
-    trust.set_store(Some(TrustStore::for_project_dir(&trust_state_dir(
-        data_dir, fs, root,
-    ))));
+    trust.set_store(Some(store));
+}
+
+fn parent_of(fs: &dyn crate::model::filesystem::FileSystem, dir: &Path) -> Option<PathBuf> {
+    fs.at(dir.as_host())
+        .parent()
+        .map(|p| p.as_path().to_path_buf())
+}
+
+/// The folders from `dir` up to that of the project it is in, the nearest
+/// first: the git repository around it, else the nearest folder with project
+/// files. Empty when it is in none. The home folder and those above it are
+/// nobody's project: a `~/package.json`, or dotfiles kept in `~/.git`, must
+/// not make one decision cover everything the user downloads.
+fn project_folders(fs: &dyn crate::model::filesystem::FileSystem, dir: &Path) -> Vec<PathBuf> {
+    let mut homes = Vec::new();
+    if let Ok(home) = fs.home_dir() {
+        homes.extend(fs.canonicalize(home.as_host_path()));
+        homes.push(home);
+    }
+    let mut folders: Vec<PathBuf> =
+        std::iter::successors(Some(dir.to_path_buf()), |d| parent_of(fs, d))
+            .take_while(|d| {
+                parent_of(fs, d).is_some() && !homes.iter().any(|h| h.as_path().starts_with(d))
+            })
+            .collect();
+    let has_git = |d: &PathBuf| {
+        fs.exists(
+            fs.at(d.as_host())
+                .join_name(std::ffi::OsStr::new(".git"))
+                .as_host_path(),
+        )
+    };
+    let top = folders.iter().position(has_git).or_else(|| {
+        folders
+            .iter()
+            .position(|d| !executable_content_markers(fs, d).is_empty())
+    });
+    folders.truncate(top.map_or(0, |t| t + 1));
+    folders
 }
 
 /// Resolve `root` to the main worktree of the repository it belongs to, or
@@ -948,6 +1146,23 @@ pub fn executable_content_markers(
 ) -> Vec<String> {
     let mut found = Vec::new();
 
+    // One listing per folder rather than one question per marker: every folder
+    // above a file can be looked at, and a remote answers each separately.
+    let listed = fs.read_dir(root.as_host()).ok();
+    let named = |name: &str| listed.iter().flatten().find(|e| e.name == name);
+    let exists = |m: &str| match &listed {
+        Some(_) => named(m).is_some(),
+        None => fs.exists(fs.at(root.as_host()).join_rel(m).as_host_path()),
+    };
+    let is_file = |m: &str| match &listed {
+        Some(_) => {
+            named(m).is_some_and(|e| e.entry_type != crate::model::filesystem::EntryType::Directory)
+        }
+        None => fs
+            .is_file(fs.at(root.as_host()).join_rel(m).as_host_path())
+            .unwrap_or(false),
+    };
+
     // Env-manager markers come from the single built-in detector list
     // (`config::default_env_detectors`), so the trust prompt and env
     // activation can never disagree about what an env file is. We check
@@ -957,7 +1172,7 @@ pub fn executable_content_markers(
     // activation path's concern (`detect_env`), not trust's.
     for d in crate::config::default_env_detectors() {
         for m in &d.markers {
-            if fs.exists(fs.at(root.as_host()).join_rel(m).as_host_path()) {
+            if exists(m) {
                 found.push(m.clone());
             }
         }
@@ -978,36 +1193,30 @@ pub fn executable_content_markers(
         "composer.json",         // php
     ];
     for m in FILE_MARKERS {
-        if fs
-            .is_file(fs.at(root.as_host()).join_rel(m).as_host_path())
-            .unwrap_or(false)
-        {
+        if is_file(m) {
             found.push((*m).to_string());
         }
     }
     // Dev container: reopening / building it runs code.
-    let is_file = |rel: &str| {
-        fs.is_file(fs.at(root.as_host()).join_rel(rel).as_host_path())
-            .unwrap_or(false)
-    };
-    if is_file(".devcontainer/devcontainer.json") || is_file(".devcontainer.json") {
+    if (exists(".devcontainer")
+        && fs
+            .is_file(
+                fs.at(root.as_host())
+                    .join_rel(".devcontainer/devcontainer.json")
+                    .as_host_path(),
+            )
+            .unwrap_or(false))
+        || is_file(".devcontainer.json")
+    {
         found.push("devcontainer.json".to_string());
     }
     // C# / .NET: loading a project runs restore/build and design-time
     // analyzers/source-generators, so a solution or project file at the root
     // is executable content. Report the actual file name(s).
-    // Through `fs`, like every other marker here: on the client this listing
-    // fails for a remote workspace, `found` comes back empty, and the caller
-    // reads that as "nothing executable" and persists Trusted without asking.
-    if let Ok(entries) = fs.read_dir(root.as_host()) {
-        for entry in entries {
-            let path = &entry.path;
-            if let Some(ext) = fs.at(path).extension().and_then(|s| s.to_str()) {
-                if matches!(ext, "sln" | "csproj" | "fsproj") {
-                    if let Some(name) = fs.at(path).file_name().and_then(|s| s.to_str()) {
-                        found.push(name.to_string());
-                    }
-                }
+    for entry in listed.iter().flatten() {
+        if let Some(ext) = fs.at(&entry.path).extension().and_then(|s| s.to_str()) {
+            if matches!(ext, "sln" | "csproj" | "fsproj") {
+                found.push(entry.name.clone());
             }
         }
     }
@@ -1551,7 +1760,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("notes.md"), "# notes").unwrap();
-        let trust = WorkspaceTrust::for_session(root.path(), state.path());
+        let trust =
+            WorkspaceTrust::for_session(root.path(), TrustStore::for_project_dir(state.path()));
         assert_eq!(trust.level(), TrustLevel::Restricted);
         assert!(!trust.is_chosen());
     }
@@ -1694,7 +1904,8 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
         std::fs::create_dir(repo.path().join(".git")).unwrap();
-        let trust = WorkspaceTrust::for_session(repo.path(), state.path());
+        let trust =
+            WorkspaceTrust::for_session(repo.path(), TrustStore::for_project_dir(state.path()));
         let venv_python = repo.path().join(".venv/bin/python");
         let venv_python = venv_python.to_str().unwrap();
 
@@ -1725,7 +1936,8 @@ mod tests {
     fn what_is_wanted_stays_until_answered_and_each_change_is_told() {
         let repo = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
-        let trust = WorkspaceTrust::for_session(repo.path(), state.path());
+        let trust =
+            WorkspaceTrust::for_session(repo.path(), TrustStore::for_project_dir(state.path()));
         let told = Arc::new(std::sync::Mutex::new(Vec::new()));
         {
             let told = told.clone();
@@ -1768,7 +1980,8 @@ mod tests {
     fn putting_the_question_off_is_told_and_stops_the_asking() {
         let repo = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
-        let trust = WorkspaceTrust::for_session(repo.path(), state.path());
+        let trust =
+            WorkspaceTrust::for_session(repo.path(), TrustStore::for_project_dir(state.path()));
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         {
             let calls = calls.clone();
@@ -1799,5 +2012,127 @@ mod tests {
         let trust = WorkspaceTrust::new(None, TrustLevel::Restricted);
         trust.set_store(Some(store));
         assert!(trust.is_chosen());
+    }
+
+    /// A folder of test files, and the store of a folder in it.
+    fn project(
+        files: &[&str],
+    ) -> (
+        tempfile::TempDir,
+        PathBuf,
+        crate::config_io::DirectoryContext,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("proj");
+        for file in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let dirs = crate::config_io::DirectoryContext::for_testing(tmp.path());
+        (tmp, root, dirs)
+    }
+
+    #[test]
+    fn files_go_by_the_trust_of_their_own_project() {
+        use TrustLevel::{Blocked, Restricted, Trusted};
+        let (_tmp, root, dirs) = project(&[
+            "ws/Cargo.toml",
+            "ws/src/a.rs",
+            "ws/dep/.git/HEAD",
+            "ws/dep/src/a.rs",
+            "other/Cargo.toml",
+            "other/src/a.rs",
+            "plain/a.txt",
+        ]);
+        let at = |dir: &str| store_for_workspace(&dirs, &StdFileSystem, &root.join(dir));
+        // (workspace, its recorded level, file's folder, a folder decided on
+        // and its level) -> (level, undecided, decided separately)
+        #[rustfmt::skip]
+        let cases = [
+            ("ws", None, "ws/src", None, (Restricted, true, false)),
+            ("ws", Some(Trusted), "ws/src", None, (Trusted, false, false)),
+            ("ws/src", Some(Trusted), "ws", None, (Trusted, false, false)),
+            // A repository inside: covered, unless decided otherwise.
+            ("ws", Some(Trusted), "ws/dep/src", None, (Trusted, false, false)),
+            ("ws", None, "ws/dep/src", None, (Restricted, true, false)),
+            ("ws", Some(Trusted), "ws/dep/src", Some(("ws/dep", Restricted)), (Restricted, false, true)),
+            ("ws", None, "ws/dep/src", Some(("ws/dep", Trusted)), (Trusted, false, true)),
+            // Outside: its own decision.
+            ("ws", Some(Trusted), "other/src", None, (Restricted, true, true)),
+            ("ws", None, "other/src", None, (Restricted, true, true)),
+            ("ws", None, "other/src", Some(("other", Trusted)), (Trusted, false, true)),
+            ("ws", Some(Trusted), "other/src", Some(("other/src", Blocked)), (Blocked, false, true)),
+            ("plain", None, "other/src", None, (Restricted, true, true)),
+            // What the user restricted here starts nothing for others either.
+            ("ws", Some(Restricted), "other/src", Some(("other", Trusted)), (Restricted, false, false)),
+            ("ws", Some(Blocked), "other/src", Some(("other", Trusted)), (Blocked, false, false)),
+            // In no project: the workspace's.
+            ("ws", Some(Trusted), "plain", None, (Trusted, false, false)),
+            ("ws", None, "plain", None, (Restricted, true, false)),
+        ];
+        for (ws, ws_level, dir, other, expected) in cases {
+            // The previous case's decisions.
+            drop(std::fs::remove_dir_all(&dirs.data_dir));
+            if let Some(level) = ws_level {
+                at(ws).record(level).unwrap();
+            }
+            if let Some((folder, level)) = other {
+                at(folder).record(level).unwrap();
+            }
+            let trust = WorkspaceTrust::for_session(&root.join(ws), at(ws));
+            let got = trust.of_files_in(&StdFileSystem, &root.join(dir));
+            assert_eq!(
+                (got.level, got.undecided, got.other.is_some()),
+                expected,
+                "{ws} {ws_level:?}, file in {dir}, {other:?}"
+            );
+        }
+    }
+
+    /// The home folder's contents are not one project.
+    #[test]
+    fn the_home_folder_is_nobodys_project() {
+        let Some(home) = ::dirs::home_dir() else {
+            return;
+        };
+        assert!(project_folders(&StdFileSystem, &home).is_empty());
+    }
+
+    #[test]
+    fn default_level_governs_only_folders_the_user_did_not_decide() {
+        let (_tmp, root, dirs) = project(&["a/Cargo.toml", "b/Cargo.toml"]);
+        let open = |dir: &str| {
+            let root = root.join(dir);
+            WorkspaceTrust::for_session(&root, store_for_workspace(&dirs, &StdFileSystem, &root))
+        };
+        open("b").set_level(TrustLevel::Blocked);
+        std::fs::create_dir_all(&dirs.config_dir).unwrap();
+        for (name, level) in [
+            ("trusted", TrustLevel::Trusted),
+            ("restricted", TrustLevel::Restricted),
+            ("blocked", TrustLevel::Blocked),
+        ] {
+            let config = format!(r#"{{"workspace_trust": {{"default_level": "{name}"}}}}"#);
+            std::fs::write(dirs.config_path(), config).unwrap();
+            let a = open("a");
+            assert_eq!((a.level(), a.is_chosen()), (level, true));
+            a.request("git");
+            assert!(a.wanted().is_empty(), "{name}: not asked about");
+            assert_eq!(open("b").level(), TrustLevel::Blocked);
+        }
+        // Never recorded: without the setting the folder is undecided again.
+        std::fs::write(dirs.config_path(), "{}").unwrap();
+        let a = open("a");
+        assert_eq!((a.level(), a.is_chosen()), (TrustLevel::Restricted, false));
+
+        // Set while the folders are open.
+        a.request("git");
+        a.set_default(TrustLevel::Trusted);
+        assert_eq!((a.level(), a.is_chosen()), (TrustLevel::Trusted, true));
+        assert!(a.wanted().is_empty());
+        let b = open("b");
+        b.set_default(TrustLevel::Trusted);
+        assert_eq!(b.level(), TrustLevel::Blocked);
     }
 }

@@ -13,7 +13,7 @@ use fresh_editor_core::model::host_path::{AsHostPath, PathStyle};
 use lsp_types::{SemanticTokensLegend, Uri};
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Consume and discard a `Result` from a fire-and-forget operation.
@@ -93,6 +93,20 @@ pub enum LspSpawnResult {
     Disabled,
     /// Server spawn failed (missing runtime, cooldown, or spawn error).
     Failed,
+}
+
+/// A server not started because the user hasn't decided whether to trust the
+/// project it would load, one other than the workspace's own (that one is asked
+/// about through its trust, `WorkspaceTrust::request`).
+#[derive(Debug, Clone)]
+pub struct HeldServer {
+    /// The language of the file it was to start for.
+    pub language: String,
+    /// The server's name, to tell the user what wants to run.
+    pub server: String,
+    /// Its program: one that isn't installed is not worth asking about.
+    pub command: String,
+    pub project: crate::services::workspace_trust::OtherProject,
 }
 
 /// Constants for restart behavior
@@ -587,6 +601,18 @@ pub struct LspManager {
     /// servers. `None` (tests / not yet wired) means "allow".
     workspace_trust: Option<std::sync::Arc<crate::services::workspace_trust::WorkspaceTrust>>,
 
+    /// The trust of the projects files were opened from, by folder, as of
+    /// [`decisions_made`](crate::services::workspace_trust::decisions_made):
+    /// asked at every edit, and worked out by reading folders.
+    files_trust: (
+        u64,
+        HashMap<PathBuf, crate::services::workspace_trust::FilesTrust>,
+    ),
+
+    /// The servers that would have started had the user decided to trust
+    /// their project, until [`Self::take_held`].
+    held: Vec<HeldServer>,
+
     /// Active authority's host↔remote workspace mapping. When set
     /// (devcontainer attach), [`Self::resolve_root_uri`] applies it to
     /// the marker-walked workspace root so an in-container LSP sees
@@ -645,6 +671,8 @@ impl LspManager {
             long_running_spawner: None,
             filesystem: None,
             workspace_trust: None,
+            files_trust: Default::default(),
+            held: Vec::new(),
             path_translation: None,
             restart_attempts: HashMap::new(),
             restart_cooldown: HashSet::new(),
@@ -697,15 +725,134 @@ impl LspManager {
         self.workspace_trust = Some(trust);
     }
 
-    /// Whether LSP servers may auto-start: only in a Trusted workspace (or
-    /// when trust isn't wired, e.g. tests). Untrusted workspaces don't
-    /// auto-start servers because starting one runs project-controlled code.
-    fn lsp_autostart_allowed(&self) -> bool {
+    /// The trust that decides whether `language`'s server may start by itself
+    /// for `file_path`: that of the project it would load, which is the file's
+    /// and not always the workspace's. A server loads and runs project code as
+    /// it starts, so only a Trusted project's does. `None`: not gated (tests).
+    fn trust_for(
+        &mut self,
+        language: &str,
+        file_path: Option<&Path>,
+    ) -> Option<crate::services::workspace_trust::FilesTrust> {
+        use crate::services::workspace_trust::{decisions_made, FilesTrust, TrustLevel};
+        let trust = self.workspace_trust.clone()?;
+        let fs = self.filesystem();
+        // A root a plugin set is loaded whichever file is opened.
+        let plugin_root = self.per_language_root_uris.get(language).and_then(|uri| {
+            crate::app::types::LspUri::from_wire(uri.clone())
+                .to_host_path(self.path_translation.as_ref())
+        });
+        let file_dir = file_path.and_then(|p| {
+            let dir = fs.at(p.as_host()).parent()?;
+            Some(dir.as_path().to_path_buf())
+        });
+        let made = decisions_made();
+        if self.files_trust.0 != made {
+            self.files_trust = (made, HashMap::new());
+        }
+        let mut found = FilesTrust {
+            level: trust.level(),
+            undecided: !trust.is_chosen(),
+            other: None,
+        };
+        for dir in [file_dir, plugin_root].into_iter().flatten() {
+            let of_dir = match self.files_trust.1.get(&dir) {
+                // The workspace's own level is read live.
+                Some(known) if known.other.is_some() => known.clone(),
+                Some(_) => FilesTrust {
+                    level: trust.level(),
+                    undecided: !trust.is_chosen(),
+                    other: None,
+                },
+                None => {
+                    let of_dir = trust.of_files_in(&*fs, &dir);
+                    self.files_trust.1.insert(dir, of_dir.clone());
+                    of_dir
+                }
+            };
+            found = of_dir;
+            if found.level != TrustLevel::Trusted {
+                break;
+            }
+        }
+        Some(found)
+    }
+
+    /// Whether `file_path` is kept from `language`'s servers, one running for
+    /// another project included: the user said not to trust its project. In a
+    /// project they weren't asked about it is not: following a definition into
+    /// a dependency must go on working.
+    pub fn refuses(&mut self, language: &str, file_path: Option<&Path>) -> bool {
         use crate::services::workspace_trust::TrustLevel;
-        self.workspace_trust
-            .as_ref()
-            .map(|t| t.level() == TrustLevel::Trusted)
-            .unwrap_or(true)
+        !self.allowed_languages.contains(language)
+            && self.trust_for(language, file_path).is_some_and(|t| {
+                t.other.is_some() && !t.undecided && t.level != TrustLevel::Trusted
+            })
+    }
+
+    /// Whether trust lets `language`'s server have the file at `file_path`:
+    /// one already `running`, or one to start for it.
+    pub fn trusts(&mut self, language: &str, file_path: Option<&Path>, running: bool) -> bool {
+        use crate::services::workspace_trust::TrustLevel;
+        self.allowed_languages.contains(language)
+            || self.trust_for(language, file_path).is_none_or(|t| {
+                t.level == TrustLevel::Trusted || (running && t.undecided && t.other.is_some())
+            })
+    }
+
+    /// Whether trust lets `language`'s servers start by themselves for
+    /// `file_path`. One set to that is noted when only the user's decision is
+    /// missing, for them to be asked.
+    fn may_start(&mut self, language: &str, file_path: Option<&Path>) -> bool {
+        use crate::services::workspace_trust::TrustLevel;
+        if self.allowed_languages.contains(language) {
+            return true;
+        }
+        let Some(trust) = self.trust_for(language, file_path) else {
+            return true;
+        };
+        if trust.level == TrustLevel::Trusted {
+            return true;
+        }
+        tracing::info!(
+            "LSP for '{language}' not auto-started: its project is not trusted \
+             (trust it to enable language servers)"
+        );
+        let server = self
+            .config
+            .get(language)
+            .and_then(|cs| cs.iter().find(|c| c.enabled && c.auto_start));
+        let Some(server) = server.filter(|_| trust.undecided) else {
+            return false;
+        };
+        match (trust.other, self.workspace_trust.as_ref()) {
+            (None, Some(own)) => own.request(&server.display_name()),
+            (Some(project), _) => {
+                let held = HeldServer {
+                    language: language.to_string(),
+                    server: server.display_name(),
+                    command: server.command.clone(),
+                    project,
+                };
+                if !self
+                    .held
+                    .iter()
+                    .any(|h| h.language == held.language && h.project.folder == held.project.folder)
+                {
+                    self.held.push(held);
+                }
+            }
+            (None, None) => {}
+        }
+        false
+    }
+
+    /// The servers held back until the user decides on their projects, less
+    /// those whose language has a server since; none are held after.
+    pub fn take_held(&mut self) -> Vec<HeldServer> {
+        let mut held = std::mem::take(&mut self.held);
+        held.retain(|h| self.get_handle(&h.language).is_none());
+        held
     }
 
     /// Install the active authority's host↔remote path mapping. The
@@ -919,7 +1066,12 @@ impl LspManager {
             .iter()
             .any(|sh| sh.handle.scope().accepts(language))
         {
-            self.ensure_universal_servers_running(file_path);
+            if self.refuses(language, file_path) {
+                return LspSpawnResult::NotAutoStart;
+            }
+            if self.trusts(language, file_path, false) {
+                self.ensure_universal_servers_running(file_path);
+            }
             return LspSpawnResult::Spawned;
         }
 
@@ -942,26 +1094,10 @@ impl LspManager {
 
         // Workspace Trust gate: starting an LSP server loads/executes
         // project-controlled code (C# analyzers, Rust build scripts/proc-macros,
-        // clangd's compile_commands, …). In an untrusted workspace, don't
+        // clangd's compile_commands, …). In an untrusted project, don't
         // auto-start — unless the user has explicitly enabled this language
-        // (manual start is an explicit, informed action). The trust prompt on
-        // open lets the user enable everything by trusting the folder.
-        if !self.lsp_autostart_allowed() && !self.allowed_languages.contains(language) {
-            tracing::info!(
-                "LSP for '{}' not auto-started: workspace is not trusted \
-                 (trust the folder to enable language servers)",
-                language
-            );
-            // A server set to start by itself wanted to: if nobody has
-            // decided about this folder yet, that is the moment to ask.
-            if let (Some(trust), Some(server)) = (
-                self.workspace_trust.as_ref(),
-                self.config
-                    .get(language)
-                    .and_then(|cs| cs.iter().find(|c| c.enabled && c.auto_start)),
-            ) {
-                trust.request(&server.display_name());
-            }
+        // (manual start is an explicit, informed action).
+        if !self.may_start(language, file_path) {
             return LspSpawnResult::NotAutoStart;
         }
 

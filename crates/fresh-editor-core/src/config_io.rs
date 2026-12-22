@@ -4,7 +4,7 @@
 //! that require runtime dependencies (dirs, tracing).
 //! These are separated from config.rs to allow schema-only builds.
 
-use crate::config::{Config, ConfigError};
+use crate::config::{Config, ConfigError, DefaultTrustLevel};
 use crate::model::filesystem::Canonical;
 use crate::partial_config::{Merge, PartialConfig};
 use serde_json::Value;
@@ -758,7 +758,7 @@ impl ConfigResolver {
         if self.explicit_config_file() {
             return Ok(None);
         }
-        self.load_layer_from_path(&self.project_config_path())
+        self.load_repo_layer(&self.project_config_path())
     }
 
     /// Load the session layer from disk.
@@ -766,7 +766,40 @@ impl ConfigResolver {
         if self.explicit_config_file() {
             return Ok(None);
         }
-        self.load_layer_from_path(&self.session_config_path())
+        self.load_repo_layer(&self.session_config_path())
+    }
+
+    /// Load a layer whose file sits in the project, which may be a stranger's
+    /// repository: without its `workspace_trust`, since a repository must not
+    /// be able to vouch for itself.
+    fn load_repo_layer(&self, path: &Path) -> Result<Option<PartialConfig>, ConfigError> {
+        let mut layer = self.load_layer_from_path(path)?;
+        if let Some(partial) = &mut layer {
+            if partial.workspace_trust.take().is_some() {
+                tracing::warn!(
+                    "{}: ignoring \"workspace_trust\": it is read only from the user config",
+                    path.display()
+                );
+            }
+        }
+        Ok(layer)
+    }
+
+    /// The trust level folders without a decision of their own open with,
+    /// from the user's own files alone (`--config`'s, when given). Not read
+    /// from a resolved [`Config`], which plugins can change at runtime.
+    pub fn default_trust_level(dir_context: &DirectoryContext) -> DefaultTrustLevel {
+        let resolver = Self::new(dir_context.clone(), PathBuf::new());
+        let mut merged =
+            skip_unloadable_layer("user platform", resolver.load_user_platform_layer())
+                .unwrap_or_default();
+        if let Some(user) = skip_unloadable_layer("user", resolver.load_user_layer()) {
+            merged.merge_from(&user);
+        }
+        merged
+            .workspace_trust
+            .and_then(|t| t.default_level)
+            .unwrap_or_default()
     }
 
     /// Load a layer from a specific path, applying migrations if needed.
@@ -2117,6 +2150,41 @@ mod tests {
         assert_eq!(reloaded.editor.tab_size, 3);
         assert!(!reloaded.auto_attach);
         assert_eq!(resolver.resolve().unwrap().editor.tab_size, 3);
+    }
+
+    /// Only the user's own files set the default trust level: both files a
+    /// repository can ship are ignored, by the reader and the merged config.
+    #[test]
+    fn default_trust_level_is_read_only_from_user_files() {
+        let (_temp, resolver) = create_test_resolver();
+        let trusted = r#"{"workspace_trust": {"default_level": "trusted"}, "theme": "light"}"#;
+        write_user_and_project(&resolver, "{}", trusted);
+        std::fs::write(resolver.session_config_path(), trusted).unwrap();
+        let level = || ConfigResolver::default_trust_level(&resolver.dir_context);
+        let config = resolver.resolve().unwrap();
+        assert_eq!(config.theme.0, "light", "the rest of the layer is kept");
+        assert_eq!(config.workspace_trust.default_level, DefaultTrustLevel::Ask);
+        assert_eq!(level(), DefaultTrustLevel::Ask);
+
+        std::fs::write(resolver.user_config_path(), trusted).unwrap();
+        assert_eq!(level(), DefaultTrustLevel::Trusted);
+        assert_eq!(
+            resolver.resolve().unwrap().workspace_trust.default_level,
+            DefaultTrustLevel::Trusted
+        );
+
+        // `--config` replaces the user's file.
+        let file = resolver.working_dir.join("dotfiles.json");
+        std::fs::write(
+            &file,
+            r#"{"workspace_trust": {"default_level": "blocked"}}"#,
+        )
+        .unwrap();
+        let ctx = resolver.dir_context.clone().with_config_file(&file);
+        assert_eq!(
+            ConfigResolver::default_trust_level(&ctx),
+            DefaultTrustLevel::Blocked
+        );
     }
 
     /// The startup loader is what ties a `--config` file to where saves go:

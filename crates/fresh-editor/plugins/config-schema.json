@@ -417,6 +417,13 @@
       "default": {
         "skin": null
       }
+    },
+    "workspace_trust": {
+      "description": "How folders without a trust decision of their own open.",
+      "$ref": "#/$defs/WorkspaceTrustConfig",
+      "default": {
+        "default_level": "ask"
+      }
     }
   },
   "$defs": {
@@ -2506,6 +2513,27 @@
           "x-enum-from": "$skins"
         }
       }
+    },
+    "WorkspaceTrustConfig": {
+      "description": "How folders without a trust decision of their own open. Read only from your\nuser config: a project's own config, or a plugin, can't set it.",
+      "type": "object",
+      "properties": {
+        "default_level": {
+          "description": "Trust level of folders you haven't decided on: `ask` (when a program waits\nto run there), `trusted`, `restricted` or `blocked`. A level you choose for a\nfolder wins. Applies to folders opened from then on. With `trusted`, any\nfolder you open can run its code without asking.",
+          "$ref": "#/$defs/DefaultTrustLevel",
+          "default": "ask"
+        }
+      }
+    },
+    "DefaultTrustLevel": {
+      "description": "The trust level a folder opens with when the user made no decision for it.",
+      "type": "string",
+      "enum": [
+        "ask",
+        "trusted",
+        "restricted",
+        "blocked"
+      ]
     }
   }
 }

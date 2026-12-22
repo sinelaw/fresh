@@ -12,15 +12,24 @@ A workspace is always in one of three levels, shown by the `{trust}` element at 
 | **Trusted** | Everything: language servers, build scripts, tasks, environment activation, and the programs Markdown runs on code blocks. |
 | **Blocked** | Nothing — no system tools, language servers, scripts, or tasks. |
 
-Every folder opens **Restricted** until you decide, whatever it contains: what a folder holds when you open it says nothing about what it holds after the next `git pull`. Fresh never trusts a folder on your behalf.
+Every folder opens **Restricted** until you decide, whatever it contains: what a folder holds when you open it says nothing about what it holds after the next `git pull`. Fresh never trusts a folder on your behalf, unless you make that your [default](#default-for-new-folders).
 
 The programs [Markdown](./markdown.md#trusted-folders-only) runs on a document's code blocks (diagrams, math, Lean) wait for the same decision: a document's text can ask them to run code.
 
 ## Granting Trust
 
-Opening a folder asks nothing. The first time something needs trust in a folder you haven't decided about — git in a repository, a language server set to start by itself, activating the project's environment, `dotnet restore` — Fresh asks, naming what wants to run (for example *Wants to run: git*). There are three choices: **Trust folder & Allow Tooling** (`T`), **Keep Restricted (Default)** (`K`), **Block All Execution** (`B`). Select one with the arrow keys or its letter, then press `Enter` to confirm. A folder where nothing ever needs trust is never asked about.
+Opening a folder asks nothing. The first time something needs trust in a folder you haven't decided about — git in a repository, a language server set to start by itself, activating the project's environment, `dotnet restore` — Fresh asks, naming what wants to run (for example *Wants to run: git*). A folder where nothing ever needs trust is never asked about.
 
-**Cancel** (`Esc`) puts the question off: the folder stays Restricted and undecided, and Fresh doesn't ask again until you restart it or open the dialog yourself. **Keep Restricted** is an answer: it is remembered, and Fresh stops asking.
+| Choice | Effect |
+|--------|--------|
+| **Trust** (`T`) | Everything can run. What was waiting starts at once. |
+| **Keep restricted** (`K`, preselected) | Programs that could run the project's code stay off. |
+| **Block** (`B`) | No programs run at all. |
+| **Not now** (`Esc`) | Puts the question off (below). |
+
+Select one with the arrow keys or its letter, then press `Enter`; `Tab` moves through the dialog. Tick **Do this for every folder and don't ask again** (`A`) to make the choice your [default for new folders](#default-for-new-folders).
+
+**Not now** puts the question off: the folder stays Restricted and undecided, and Fresh doesn't ask again until you restart it or open the dialog yourself. **Keep restricted** is an answer: it is remembered, and Fresh stops asking.
 
 Once you trust a folder, what waited starts: language servers for the files already open, git's status in the status bar, file explorer and gutter, the project's environment. Lowering a folder's trust, in the terminal or in a browser on the same folder, stops its language servers and deactivates the project's environment in both; trusting it again starts them again.
 
@@ -42,6 +51,55 @@ Plugins can *ask* for trust (`editor.requestWorkspaceTrust`) but can never grant
 :::
 
 Folders that an earlier version of Fresh trusted automatically (they had no project files when first opened) count as undecided, and are asked about the first time something needs trust.
+
+## Files from Other Projects
+
+A language server loads the project the *file* is in, so that project's trust decides whether one starts by itself, not the open folder's:
+
+| The file is in | What decides |
+|----------------|--------------|
+| The open folder, or its project | The open folder's level |
+| A folder inside the open one that you decided on separately | That folder's decision |
+| A project elsewhere (`fresh ../other/main.rs`) | That project's own decision, else your default level; else Fresh asks about it |
+| A folder elsewhere that is in no project | The open folder's level |
+
+A project is a git repository, or without git the nearest folder with project files (`Cargo.toml`, `package.json`, `.envrc`, …). Your home folder never counts as one.
+
+- If you kept the open folder **Restricted** or **Blocked**, no language server starts by itself for any file in it, wherever the file is from.
+- A server already running for a trusted project also gets files from projects you haven't decided on, so going to a definition in a dependency keeps working. It doesn't get files from projects you restricted or blocked.
+- Starting a server yourself is your own decision and isn't gated this way.
+- Everything else (git, terminals, environments, Markdown code-block programs) goes by the open folder's level.
+- The browser doesn't ask about other projects: open their folder to decide, or start the server yourself.
+
+## Default for New Folders
+
+To stop being asked, tick the checkbox in the dialog, or set **Settings → Workspace Trust → Default Level** (in the `[ User ]` layer). It decides how every folder you have made no decision for opens:
+
+| Value | Folders without a decision |
+|-------|----------------------------|
+| `ask` (default) | Open **Restricted**; you are asked when something needs trust |
+| `trusted` | Open **Trusted**, no prompt |
+| `restricted` | Open **Restricted**, no prompt |
+| `blocked` | Open **Blocked**, no prompt |
+
+::: details Show JSON
+```json
+{
+  "workspace_trust": {
+    "default_level": "trusted"
+  }
+}
+```
+:::
+
+- A level you choose for a folder (status bar or **Workspace Trust…**) always wins over the default, and stays when you change the default.
+- The default is not recorded per folder: change it, and every folder you haven't decided on follows it the next time it opens. With the checkbox, open folders follow at once.
+- With `trusted`, Markdown code-block programs run without waiting too.
+- It is read only from your user config (or the `--config` file). It is ignored in a project's `.fresh/config.json`, so a repository can't trust itself, and plugins can't set it.
+
+::: warning
+With `trusted`, any repository you open, including one you just downloaded, can run its code right away.
+:::
 
 ## Environments
 

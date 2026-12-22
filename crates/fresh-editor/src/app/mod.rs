@@ -83,7 +83,7 @@ mod plugin_offloop;
 #[cfg(feature = "plugins")]
 pub(crate) mod plugin_timers;
 mod popup_actions;
-mod popup_dialogs;
+pub(crate) mod popup_dialogs;
 mod popup_overlay_actions;
 mod program_resume;
 mod prompt_actions;
@@ -290,8 +290,8 @@ pub fn editor_tick(
 }
 
 pub(crate) use editor_init::{
-    declared_defaults, json_pointer_for_dot_path, lay_session_settings, pointer_is_a_real_setting,
-    with_setting, RuntimeSettings,
+    declared_defaults, grants_trust, json_pointer_for_dot_path, lay_session_settings,
+    pointer_is_a_real_setting, with_setting, RuntimeSettings,
 };
 pub(crate) use file_explorer::admit_explorer_paths;
 
@@ -883,6 +883,12 @@ pub struct Editor {
     /// The project files in the folder (`.envrc`, `Cargo.toml`, `App.sln`),
     /// shown on a prompt opened by hand, where nothing asked to run.
     workspace_trust_markers: Vec<String>,
+
+    /// The rest of what the workspace-trust prompt on screen shows.
+    workspace_trust_question: popup_dialogs::TrustQuestion,
+    /// The projects other than a workspace's own that the user was asked
+    /// about since the editor started: not asked about again by itself.
+    workspace_trust_asked: std::collections::HashSet<std::path::PathBuf>,
 
     /// Scroll offset (in rows) for the workspace-trust dialog when it's too
     /// tall for the terminal. Driven by the mouse wheel; clamped in render.

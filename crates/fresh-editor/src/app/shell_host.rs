@@ -3684,7 +3684,7 @@ impl Editor {
             //
             // **Selecting is not consenting.** A click moves the selection and
             // leaves the prompt up; `[ OK ]` commits. Accepting on click made
-            // "Trust folder & Allow Tooling" a one-click grant of execution
+            // "Trust" a one-click grant of execution
             // rights on a security prompt, with no chance to read the option
             // before committing to it.
             UiFact::TrustSelect(i) => self.set_workspace_trust_selection(i),
@@ -3692,7 +3692,8 @@ impl Editor {
                 let idx = self.current_workspace_trust_selection();
                 self.confirm_workspace_trust(idx);
             }
-            UiFact::TrustSecondary => self.decline_workspace_trust(),
+            UiFact::TrustEverywhere => self.toggle_workspace_trust_everywhere(),
+            UiFact::TrustDismiss => self.decline_workspace_trust(),
             // A button on the confirmation modal. One press is the answer —
             // see `UiFact::ConfirmChoose`.
             UiFact::ConfirmChoose(i) => self.confirm_dialog_choose(i),

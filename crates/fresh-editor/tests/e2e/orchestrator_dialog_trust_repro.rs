@@ -16,7 +16,7 @@
 //!
 //! 3. Clicking a radio row in the trust modal recorded the decision and
 //!    dismissed the dialog, rather than moving the selection and waiting for
-//!    [ OK ] — so "Trust folder & Allow Tooling" was a one-click grant of full
+//!    [ OK ] — so "Trust (T)" was a one-click grant of full
 //!    execution rights. The web UI forwards its radio clicks to the same
 //!    hit-test, so both frontends are covered by the same fix.
 
@@ -302,7 +302,7 @@ fn worktree_inherits_base_repo_trust_decision() {
 
     let screen = h.screen_to_string();
     assert!(
-        !screen.contains("SECURITY WARNING"),
+        !screen.contains("Trust this project?"),
         "a worktree of an already-trusted repo must not re-prompt for \
          trust.\nScreen:\n{screen}"
     );
@@ -356,12 +356,12 @@ fn trust_dialog_radio_click_selects_without_accepting() {
 
     h.editor_mut().show_workspace_trust_popup();
     h.render().unwrap();
-    h.wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
+    h.wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
 
     // The prompt opens on the safe default, so the "(*)" assertion below is a
     // real state change rather than a value that was already there.
-    let trust_row = row_of(&h, "Trust folder & Allow Tooling");
+    let trust_row = row_of(&h, "Trust (T)");
     let before = h
         .screen_to_string()
         .lines()
@@ -373,14 +373,14 @@ fn trust_dialog_radio_click_selects_without_accepting() {
         "the Trust option should start unselected.\nRow: {before}"
     );
 
-    // Click "Trust folder & Allow Tooling (T)".
-    let (col, row) = pos_of(&h, "Trust folder & Allow Tooling");
+    // Click "Trust (T)".
+    let (col, row) = pos_of(&h, "Trust (T)");
     h.mouse_click(col + 2, row).unwrap();
     h.render().unwrap();
 
     let screen = h.screen_to_string();
     assert!(
-        screen.contains("SECURITY WARNING"),
+        screen.contains("Trust this project?"),
         "clicking a trust option must only move the radio — the dialog stays up \
          until [ OK ].\nScreen:\n{screen}"
     );
@@ -407,7 +407,7 @@ fn trust_dialog_radio_click_selects_without_accepting() {
     // stray "OK" elsewhere on screen.
     let (ok_col, ok_row) = pos_of(&h, "[ OK ]");
     h.mouse_click(ok_col + 2, ok_row).unwrap();
-    h.wait_until(|h| !h.screen_to_string().contains("SECURITY WARNING"))
+    h.wait_until(|h| !h.screen_to_string().contains("Trust this project?"))
         .unwrap();
     let status = status_bar(&h);
     assert!(

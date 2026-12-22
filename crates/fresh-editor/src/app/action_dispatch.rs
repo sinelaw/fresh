@@ -85,6 +85,20 @@ impl Editor {
         }
     }
 
+    /// Start the language servers of the open files that waited for trust.
+    pub(crate) fn start_waiting_servers(&mut self) {
+        let mut languages: Vec<String> = self
+            .buffers()
+            .iter()
+            .map(|(_, state)| state.language.clone())
+            .collect();
+        languages.sort();
+        languages.dedup();
+        for language in languages {
+            self.reopen_buffers_for_language(&language);
+        }
+    }
+
     /// What a change of the active window's trust from `was` to `level`
     /// does, whoever made it: the project's environment and language
     /// servers follow it, the status bar says so, and the plugins hear it.
@@ -120,16 +134,7 @@ impl Editor {
         // the folder was untrusted (and asked for this): start them for the
         // files already open.
         if level == TrustLevel::Trusted {
-            let mut languages: Vec<String> = self
-                .buffers()
-                .iter()
-                .map(|(_, state)| state.language.clone())
-                .collect();
-            languages.sort();
-            languages.dedup();
-            for language in languages {
-                self.reopen_buffers_for_language(&language);
-            }
+            self.start_waiting_servers();
         }
         let msg = match level {
             TrustLevel::Trusted => t!("trust.now_trusted"),

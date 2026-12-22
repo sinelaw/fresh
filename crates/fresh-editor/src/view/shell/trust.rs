@@ -16,7 +16,7 @@
 //!
 //! **A radio click selects and does not consent.** That is the painter's
 //! ruling, kept: `[ OK ]` commits, and the two-step is the same one the
-//! keyboard already had. Losing it would make "Trust folder & Allow Tooling" a
+//! keyboard already had. Losing it would make "Trust" a
 //! one-click grant of execution rights on a security prompt.
 
 use std::rc::Rc;
@@ -29,6 +29,7 @@ use fresh_ui::{
 use crate::app::shell_host::shell_theme::{attrs, pair};
 
 use super::msg::{UiFact, UiMsg};
+use crate::app::popup_dialogs::TrustFocus;
 
 /// The prompt's widest form. Narrower frames take what is left, less the two
 /// columns the painter kept clear on either side.
@@ -47,17 +48,21 @@ pub struct Trust {
     /// 0 = Trust, 1 = Restricted, 2 = Block.
     pub selected: usize,
     pub title: String,
-    /// The "this folder can execute code" line.
-    pub can_execute: String,
+    /// What waits for the answer, and what the project could do.
+    pub why: String,
     pub path_label: String,
     pub path: String,
     /// Why the prompt fired, when markers were detected.
     pub detected: Option<String>,
-    pub how_proceed: String,
     pub options: Vec<Opt>,
+    /// The checkbox that makes the choice every folder's.
+    pub everywhere_label: String,
+    pub everywhere: bool,
+    /// The part that has the keyboard.
+    pub focus: TrustFocus,
     pub ok_label: String,
-    /// Cancel when the prompt was opened voluntarily; Quit at startup.
-    pub secondary_label: String,
+    /// "Not now".
+    pub dismiss_label: String,
     /// The dialog's width, already resolved against the frame.
     pub width: u16,
     /// The tallest the dialog may be, likewise.
@@ -85,8 +90,12 @@ pub fn ok_key() -> Key {
     Key::Str("trust_ok".into())
 }
 
-pub fn secondary_key() -> Key {
-    Key::Str("trust_secondary".into())
+pub fn everywhere_key() -> Key {
+    Key::Str("trust_everywhere".into())
+}
+
+pub fn dismiss_key() -> Key {
+    Key::Str("trust_dismiss".into())
 }
 
 /// The prompt as a layer: centred, dimming, and exclusive.
@@ -128,11 +137,10 @@ fn rows(t: &Trust) -> Vec<Node<UiMsg>> {
         // The title takes the dialog's own border accent rather than the
         // status bar's warning colour, so the frame reads as one palette.
         line(
-            format!(" ⚠  {}", t.title),
+            format!(" {}", t.title),
             attrs("ui.popup_border_fg", "ui.popup_bg", &["bold"]),
         ),
         rule(ring.clone()),
-        line(format!(" {}", t.can_execute), ink.clone()),
         row().h(Sizing::Cells(1)).children([
             text(format!(" {} ", t.path_label)).theme(ink.clone()),
             text(t.path.clone())
@@ -149,21 +157,26 @@ fn rows(t: &Trust) -> Vec<Node<UiMsg>> {
                 .h(Sizing::Auto),
         );
     }
-    out.push(blank());
-    out.push(line(format!(" {}", t.how_proceed), ink.clone()));
+    out.push(
+        text(format!(" {}", t.why))
+            .wrap_hanging()
+            .theme(ink)
+            .h(Sizing::Auto),
+    );
     out.push(blank());
     for (i, opt) in t.options.iter().enumerate() {
         out.push(radio(i, opt, i == t.selected));
-        // Six spaces of indent, which `Wrap::Hanging` carries to every
+        // Five spaces of indent, which `Wrap::Hanging` carries to every
         // continuation row — the painter prefixed each wrapped line by hand.
         out.push(
-            text(format!("      {}", opt.description))
+            text(format!("     {}", opt.description))
                 .wrap_hanging()
                 .theme(dim.clone())
                 .h(Sizing::Auto),
         );
-        out.push(blank());
     }
+    out.push(blank());
+    out.push(everywhere(t));
     out.push(rule(ring));
     out.push(buttons(t));
     out
@@ -220,6 +233,32 @@ fn radio(i: usize, opt: &Opt, selected: bool) -> Node<UiMsg> {
     )
 }
 
+/// The checkbox, its label wrapped under itself in a narrow dialog.
+fn everywhere(t: &Trust) -> Node<UiMsg> {
+    let theme = match t.focus == TrustFocus::Everywhere {
+        true => attrs("ui.popup_selection_fg", "ui.popup_selection_bg", &["bold"]),
+        false => pair("ui.popup_text_fg", "ui.popup_bg"),
+    };
+    let marker = if t.everywhere { "[x]" } else { "[ ]" };
+    gesture(
+        text(format!(" {marker} {}", t.everywhere_label))
+            .wrap_hanging()
+            .theme(theme)
+            .h(Sizing::Auto),
+    )
+    .key(everywhere_key())
+    .on(
+        GestureKind::Press,
+        Rc::new(|e: &Event| {
+            if e.button != MouseButton::Left {
+                return None;
+            }
+            e.stop();
+            Some(UiMsg::Ui(UiFact::TrustEverywhere))
+        }),
+    )
+}
+
 /// `[ OK ]` centred in the left half, the secondary button in the right.
 ///
 /// The painter put each at a quarter of the row and subtracted half its own
@@ -227,7 +266,11 @@ fn radio(i: usize, opt: &Opt, selected: bool) -> Node<UiMsg> {
 /// the arithmetic, and stay right when a label is localized.
 fn buttons(t: &Trust) -> Node<UiMsg> {
     let ink = attrs("ui.popup_text_fg", "ui.popup_bg", &["bold"]);
-    let half = |label: String, k: Key, fact: UiFact| {
+    let half = |label: String, k: Key, focus: TrustFocus, fact: UiFact| {
+        let ink = match t.focus == focus {
+            true => attrs("ui.popup_selection_fg", "ui.popup_selection_bg", &["bold"]),
+            false => ink.clone(),
+        };
         row()
             .flex(1)
             .pointer_mode(PointerMode::Transparent)
@@ -249,11 +292,17 @@ fn buttons(t: &Trust) -> Node<UiMsg> {
             ])
     };
     row().h(Sizing::Cells(1)).children([
-        half(t.ok_label.clone(), ok_key(), UiFact::TrustConfirm),
         half(
-            t.secondary_label.clone(),
-            secondary_key(),
-            UiFact::TrustSecondary,
+            t.ok_label.clone(),
+            ok_key(),
+            TrustFocus::Ok,
+            UiFact::TrustConfirm,
+        ),
+        half(
+            t.dismiss_label.clone(),
+            dismiss_key(),
+            TrustFocus::Dismiss,
+            UiFact::TrustDismiss,
         ),
     ])
 }
@@ -271,11 +320,10 @@ mod tests {
             captures: true,
             selected,
             title: "Security Warning".into(),
-            can_execute: "This folder can execute code.".into(),
+            why: "rust-analyzer is waiting to start.".into(),
             path_label: "Path:".into(),
             path: "/home/u/projects/fresh".into(),
             detected: Some("Detected: .git, package.json".into()),
-            how_proceed: "How would you like to proceed?".into(),
             options: vec![
                 Opt {
                     label: "Trust folder (T)".into(),
@@ -291,7 +339,10 @@ mod tests {
                 },
             ],
             ok_label: "OK".into(),
-            secondary_label: "Quit (Ctrl+Q)".into(),
+            everywhere_label: "Do this for every folder (A)".into(),
+            everywhere: false,
+            focus: TrustFocus::Choices,
+            dismiss_label: "Not now (Esc)".into(),
             width: 68,
             max_height: 22,
         }
@@ -357,7 +408,7 @@ mod tests {
     fn the_buttons_answer_their_own_presses() {
         let mut ui = laid_out(prompt(1), 100, 40);
         let ok = ui.rect_of(ui.find_by_key(&ok_key()).expect("ok"));
-        let sec = ui.rect_of(ui.find_by_key(&secondary_key()).expect("secondary"));
+        let sec = ui.rect_of(ui.find_by_key(&dismiss_key()).expect("not now"));
         assert_eq!(ok.y, sec.y, "one row");
         assert!(ok.x < sec.x, "OK on the left");
         assert_eq!(
@@ -374,7 +425,16 @@ mod tests {
                 MouseButton::Left,
                 Mods::NONE
             ))),
-            vec![UiFact::TrustSecondary],
+            vec![UiFact::TrustDismiss],
+        );
+        let every = ui.rect_of(ui.find_by_key(&everywhere_key()).expect("the checkbox"));
+        assert_eq!(
+            facts(ui.dispatch(Input::press(
+                Point::new(every.x + 1, every.y),
+                MouseButton::Left,
+                Mods::NONE
+            ))),
+            vec![UiFact::TrustEverywhere],
         );
     }
 

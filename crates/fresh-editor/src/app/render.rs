@@ -3262,17 +3262,15 @@ impl Editor {
         // The dialog's extent is app logic keyed on the frame — the same shape
         // as the dock's bail-out, resolved before the description is built.
         let width = DIALOG_WIDTH.min(size.width.saturating_sub(4));
-        let secondary_label = fresh_i18n::t!("trust.dialog.btn_cancel").into_owned();
+        let question = &self.workspace_trust_question;
         // Why the prompt is up: what wanted to run, or, opened by hand, the
         // project files in the folder.
-        let detected = if !self.workspace_trust_wanted.is_empty() {
-            Some(
-                fresh_i18n::t!(
-                    "trust.dialog.wants_to_run",
-                    programs = self.workspace_trust_wanted.join(", ")
-                )
-                .into_owned(),
-            )
+        let wanted = match &question.other {
+            Some((program, _)) => program.clone(),
+            None => self.workspace_trust_wanted.join(", "),
+        };
+        let detected = if !wanted.is_empty() {
+            Some(fresh_i18n::t!("trust.dialog.wants_to_run", programs = wanted).into_owned())
         } else {
             let triggers = self.workspace_trust_markers.join(", ");
             (!triggers.is_empty())
@@ -3281,15 +3279,20 @@ impl Editor {
         Some(Trust {
             captures: self.popups_capture_keys(),
             selected: self.current_workspace_trust_selection(),
-            title: fresh_i18n::t!("trust.dialog.security_warning").into_owned(),
-            can_execute: fresh_i18n::t!("trust.dialog.can_execute").into_owned(),
+            title: fresh_i18n::t!("trust.dialog.title").into_owned(),
+            why: fresh_i18n::t!("trust.dialog.can_execute").into_owned(),
             path_label: fresh_i18n::t!("trust.dialog.path_label").into_owned(),
             // Elided by the tree, at the width the dialog turned out to be —
             // the painter truncated it in the middle against a width it had to
             // compute first.
-            path: self.working_dir().display().to_string(),
+            path: match &question.other {
+                Some((_, project)) => project.folder.display().to_string(),
+                None => self.working_dir().display().to_string(),
+            },
             detected,
-            how_proceed: fresh_i18n::t!("trust.dialog.how_proceed").into_owned(),
+            everywhere: question.everywhere,
+            focus: question.focus,
+            everywhere_label: fresh_i18n::t!("trust.dialog.always").into_owned(),
             options: crate::view::workspace_trust_dialog::options()
                 .into_iter()
                 .map(|o| Opt {
@@ -3298,7 +3301,7 @@ impl Editor {
                 })
                 .collect(),
             ok_label: fresh_i18n::t!("trust.dialog.btn_ok").into_owned(),
-            secondary_label,
+            dismiss_label: fresh_i18n::t!("trust.dialog.btn_not_now").into_owned(),
             width,
             max_height: size.height.saturating_sub(2),
         })
