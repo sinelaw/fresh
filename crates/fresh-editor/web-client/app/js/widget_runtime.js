@@ -133,6 +133,15 @@ function samePlace(a, b) { return a.column === b.column && a.index === b.index; 
 /** function boxed(n: WNode, checked: Boolean) => WNode */
 function boxed(n, checked) { return { ...n, checked }; }
 
+// A short hash of `text` (0 to 65535), so a property naming it changes
+// with it.
+/** function hashOf(text: String) => Number */
+function hashOf(text) {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) % 65536;
+  return h;
+}
+
 // The keys that scroll a page (a pane's panel) when nothing in it takes
 // them: the browser's own, as on any page.
 /** const PAGE_SCROLL_KEYS: String[] */
@@ -1323,12 +1332,17 @@ export class PluginPanel {
     b.prop("value", f.value);
     // Elided at its head (a path): while it isn't being edited, what shows
     // of a value too long for the field is its end, as the editor's field
-    // shows it. Scrolled there again whenever the field is laid out at
-    // another width, as the browser scrolls a field no further than its
-    // width then allows (the property's value changes, so it is set again).
-    if (s.elide === "head" && !multi && this.focus !== s.key) {
-      b.prop("scrollLeft", String(2 ** 30 + (this.widths % 2)));
-      b.on("resize", (_e) => { this.widths++; this.redraw(); });
+    // shows it. The browser undoes that scroll whenever the field's value
+    // is set, when it loses the focus, and stops it short when the field
+    // is not yet laid out at its width: so the scroll is set again after
+    // each (its property's value names the value (a hash of it) and how many
+    // times the field was resized or left, so it changes with them, and
+    // the browser clamps it to the end).
+    if (s.elide === "head" && !multi) {
+      if (this.focus !== s.key) b.prop("scrollLeft", String(2 ** 30 + this.widths * 65536 + hashOf(f.value)));
+      const again = () => { this.widths++; this.redraw(); };
+      b.on("resize", (_e) => { again(); });
+      b.on("blur", (_e) => { again(); });
     }
     if (s.key !== "") this.focusable(b, c, s.key);
     // Every edit and caret move is the plugin's to hear.

@@ -82,6 +82,16 @@ test("a field elided at its head shows its value's end until it is focused, and 
   const before = prop(path, "scrollLeft");
   assert.ok(mem.fire("wfield", "resize", blankEvent()));
   assert.notEqual(prop(path, "scrollLeft"), before);
+  // A new value (the plugin's) is scrolled to its end too: setting it undid
+  // the scroll.
+  const was = prop(path, "scrollLeft");
+  r.runtime.mutate(p, { kind: "setValue", widgetKey: "path", value: "/a/long/way/down/to/the/file.pdf" });
+  assert.notEqual(prop(live(mem, "wfield")[0], "scrollLeft"), was);
+  // Left (the browser scrolls a field back to its start then): to its end
+  // again.
+  const left = prop(live(mem, "wfield")[0], "scrollLeft");
+  assert.ok(mem.fire("wfield", "blur", blankEvent()));
+  assert.notEqual(prop(live(mem, "wfield")[0], "scrollLeft"), left);
   // Focused, it is the user's to scroll: a new width moves it no more.
   p.focusOn("path", true);
   const focused = prop(live(mem, "wfield")[0], "scrollLeft");
