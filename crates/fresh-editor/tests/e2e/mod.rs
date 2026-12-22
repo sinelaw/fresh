@@ -292,6 +292,7 @@ pub mod markdown_compose_code_frame;
 pub mod markdown_compose_diagnostics;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_first_scroll_relayout;
+pub mod markdown_compose_goto_centres;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_mermaid_latex;
 pub mod markdown_compose_page_view_toggle;

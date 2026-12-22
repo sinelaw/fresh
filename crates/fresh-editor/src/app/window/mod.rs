@@ -5782,9 +5782,13 @@ impl Window {
                     // `center_on_position` counts real visual rows, so a
                     // recenter in a wrapped document doesn't under-scroll
                     // and leave the cursor below the viewport (each logical
-                    // line above the cursor can span many rows).
+                    // line above the cursor can span many rows). It knows
+                    // nothing of decorations (a picture's rows, compose's
+                    // joins), so it is an estimate: the frame's row pass,
+                    // which counts what is drawn, keeps the cursor's row
+                    // centred while the cursor stays there.
                     view_state.viewport.center_on_position(buffer, cursor_pos);
-                    view_state.viewport.set_skip_ensure_visible();
+                    view_state.viewport.center_while_head_at(cursor_pos);
                 });
         }
     }
