@@ -215,6 +215,7 @@ pub mod suspend_process;
 pub mod close_buffer_shared_split_cursor;
 #[cfg(feature = "plugins")]
 pub mod export_dialog_over_pictures;
+pub mod export_dialog_remembers;
 pub mod export_tells_what_it_did;
 pub mod finder_preview;
 #[cfg(feature = "plugins")]

@@ -1662,6 +1662,10 @@ export class EditorPlugins {
     const views = ed.viewsOf(b);
     // The active split's view of it, else the first.
     const own = [...listOf(ed.view()).filter((v) => v.buf === b), ...views].slice(0, 1);
+    // This client has no Document Direction setting: each paragraph's own
+    // letters decide.
+    /** const direction: "auto" | "ltr" | "rtl" */
+    const direction = "auto";
     const info = {
       id: b.id, window_id: windowOf(this.editor), path: filePath(b.origin).at(0) ?? "", name: b.name, modified: b.modified,
       length: b.len, line_count: b.totalLines, is_virtual: b.isVirtual, is_terminal: terminalOf(b.source).length > 0,
@@ -1669,6 +1673,7 @@ export class EditorPlugins {
       is_composing_in_any_split: views.some((v) => v.mode === "compose"),
       compose_width: own.map((v) => v.opts.composeWidth).at(0) ?? null,
       language: b.language ?? "text", is_preview: views.some((v) => v.preview),
+      paragraph_direction: direction,
       splits: [...new Set(views.map((v) => v.pane.id))],
       ...indentationOf(ed, b),
     };

@@ -2239,7 +2239,8 @@ export class PluginPanel {
 
   // A key to field `s`: its completions' while they show (↑/↓ move in
   // them, Enter or Tab take the one moved to or dismiss them, Esc
-  // dismisses them); a combo's ↓ asks for them; the keys a field edits
+  // dismisses them); a combo's ↓ or Alt+↓ asks for them, and an empty
+  // combo's Enter (as a dropdown opens on it); the keys a field edits
   // with are the browser's field's; the rest pass.
   /** method fieldKey(k: String, ch: String, s: WSpec) => String */
   fieldKey(k, ch, s) {
@@ -2271,7 +2272,7 @@ export class PluginPanel {
     }
     if (s.markdown) return PROSE_KEYS.has(k) ? "native" : "pass";
     const multi = s.rows > 1 || s.maxRows > 1;
-    if (s.combo && !multi && (k === "Down" || k === "M-Down")) { this.emit(key, "completion_request", {}); return "took"; }
+    if (s.combo && !multi && (k === "Down" || k === "M-Down" || (k === "Enter" && (this.fields.get(key)?.value ?? s.value) === ""))) { this.emit(key, "completion_request", {}); return "took"; }
     if (multi && AREA_KEYS.has(k)) return "native";
     if (FIELD_KEYS.has(k) || ch !== "") return "native";
     return "pass";

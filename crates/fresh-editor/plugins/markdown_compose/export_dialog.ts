@@ -84,6 +84,40 @@ function kept(): Kept {
   };
 }
 
+/** Where each document was last exported, by its default stem: the next
+ * export starts there, in that export's name. */
+const PATHS_STATE = "exportPaths";
+
+function savedPath(stem: string): string | null {
+  const v = editor.getGlobalState(PATHS_STATE) as Record<string, unknown> | null;
+  const p = v && typeof v === "object" ? v[stem] : null;
+  return typeof p === "string" && p !== "" ? p : null;
+}
+
+function savePath(stem: string, path: string): void {
+  const v = editor.getGlobalState(PATHS_STATE) as Record<string, unknown> | null;
+  editor.setGlobalState(PATHS_STATE, { ...(v && typeof v === "object" ? v : {}), [stem]: path });
+}
+
+/** `path` as Save to shows it: relative to the document's folder `dir`
+ * when it is in it (`paper.pdf`, `out/paper.pdf`), else in full. A short
+ * value fits the field, so what is edited is what is seen. */
+export function shownPath(path: string, dir: string): string {
+  if (dir === "") return path;
+  const sep = dir.includes("\\") ? "\\" : "/";
+  const base = dir.endsWith(sep) ? dir : dir + sep;
+  return path.startsWith(base) && path.length > base.length ? path.slice(base.length) : path;
+}
+
+/** Whether Save to's `typed` value is outside the document's folder: a
+ * full path, or one that climbs out with `..`. */
+export function leavesFolder(typed: string, dir: string): boolean {
+  const t = typed.trim();
+  if (t === "") return false;
+  if (editor.pathIsAbsolute(t)) return shownPath(t, dir) === t;
+  return t.split(/[\\/]/).includes("..");
+}
+
 /** `path` with the format's extension in place of an export's own. */
 export function withFormatExtension(path: string, format: ExportFormat): string {
   return /\.(?:html?|pdf)$/i.test(path) ? path.replace(/\.(?:html?|pdf)$/i, `.${format}`) : path;
@@ -317,7 +351,11 @@ function pdfBlocked(s: State): string | null {
 }
 
 function options(s: State): ExportOptions {
-  const path = s.path.trim();
+  const typed = s.path.trim();
+  // A name with no extension gets the format's: a page or a PDF without
+  // one is not opened as either.
+  const named = typed !== "" && !/[\\/]$/.test(typed);
+  const path = named && editor.pathExtname(typed) === "" ? `${typed}.${s.format}` : typed;
   return {
     format: s.format,
     path: path === "" || editor.pathIsAbsolute(path) ? path : editor.pathJoin(s.ctx.dir, path),
@@ -415,6 +453,7 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   if (blocked) note(t(blocked));
   if (s.target.replaces) note(t("export.replaces", { name: editor.pathBasename(options(s).path) }));
   if (s.target.newFolder) note(t("export.new_folder", { dir: s.target.newFolder }));
+  else if (leavesFolder(s.path, s.ctx.dir)) note(t("export.outside_folder", { dir: editor.pathDirname(options(s).path) }));
   gap();
   heading("export.section_page");
   choice(STYLES.map((st) => t(`export.style_${st}`)), STYLES.indexOf(s.style), t("export.style"), "export-style");
@@ -491,8 +530,10 @@ function footerSpec(s: State, f: Frame): WidgetSpec[] {
     flexSpacer(),
     button(t("export.cancel"), { key: "export-cancel", hint: "Esc" }),
     spacer(3),
+    // Alt+Enter, the shortcut every terminal sends (Ctrl+Enter reaches
+    // only those with the kitty keyboard protocol; tmux sends it as Enter).
     button(t(s.target.replaces ? "export.replace" : "export.run"), {
-      intent: "primary", key: "export-run", hint: "Ctrl+Enter", disabled: pdfBlocked(s) !== null,
+      intent: "primary", key: "export-run", hint: "Alt+Enter", disabled: pdfBlocked(s) !== null,
     }),
     spacer(PAD),
   );
@@ -527,12 +568,22 @@ function changed(): void {
   if (state && state.room.cols > 0) state.ctx.preview(options(state), state.room);
 }
 
+/** Keeps the dialog's choices for the next export, cancelled or not. */
+function keep(s: State): void {
+  // The folder's trust is not a choice: Draw is kept as the user left it.
+  const o = options(s);
+  const k: Kept = { ...o, draw: s.draw };
+  delete (k as Partial<ExportOptions>).path;
+  editor.setGlobalState(KEPT_STATE, k);
+}
+
 function close(): void {
   const s = state;
   panel?.unmount();
   panel = null;
   state = null;
   if (!s) return;
+  keep(s);
   releasePreview(s.preview);
   s.ctx.closed();
 }
@@ -547,10 +598,7 @@ function submit(): void {
   }
   if (pdfBlocked(s) !== null) return;
   const o = options(s);
-  // The folder's trust is not a choice: Draw is kept as the user left it.
-  const keep: Kept = { ...o, draw: s.draw };
-  delete (keep as Partial<ExportOptions>).path;
-  editor.setGlobalState(KEPT_STATE, keep);
+  savePath(s.ctx.stem, o.path);
   const run = s.ctx.run;
   close();
   run(o);
@@ -572,7 +620,7 @@ async function suggestFonts(key: string, typed: string): Promise<void> {
 export function openExportDialog(ctx: ExportDialogContext): void {
   close();
   const k = kept();
-  const path = `${ctx.stem}.${k.format}`;
+  const path = shownPath(withFormatExtension(savedPath(ctx.stem) ?? `${ctx.stem}.${k.format}`, k.format), ctx.dir);
   state = {
     ...k, path, error: "", ctx, room: frame().room, preview: { message: t("export.preview_wait") },
     fonts: { offer: null, busy: "", error: "", done: "" }, target: { replaces: false, newFolder: "" }, focus: "export-run",
@@ -601,14 +649,16 @@ function handle(e: WidgetEvt): void {
   switch (e.event_type) {
     case "change":
       switch (e.widget_key) {
-        case "export-path":
+        case "export-path": {
+          const outside = leavesFolder(s.path, s.ctx.dir);
           if (typeof payload.value === "string") s.path = payload.value;
-          if (s.error) {
+          if (s.error || leavesFolder(s.path, s.ctx.dir) !== outside) {
             s.error = "";
             render();
           }
           void checkTarget();
           return;
+        }
         case "export-text-font":
         case "export-code-font":
           if (typeof payload.value !== "string") return;

@@ -120,7 +120,8 @@
     "export_done.open_failed": "تعذّر فتحه: %{reason}",
     "export_done.open": "فتح",
     "export_done.show_folder": "إظهار المجلد",
-    "export_done.close": "إغلاق"
+    "export_done.close": "إغلاق",
+    "export.outside_folder": "خارج مجلد المستند: في %{dir}."
   },
   "bg": {
     "cmd.toggle_compose_all": "Markdown: Форматиран изглед за всички файлове",
@@ -243,7 +244,8 @@
     "export_done.open_failed": "Не можа да се отвори: %{reason}",
     "export_done.open": "Отваряне",
     "export_done.show_folder": "Показване на папката",
-    "export_done.close": "Затваряне"
+    "export_done.close": "Затваряне",
+    "export.outside_folder": "Извън папката на документа: в %{dir}."
   },
   "cs": {
     "cmd.toggle_compose_all": "Markdown: Vykreslené zobrazení pro všechny soubory",
@@ -366,7 +368,8 @@
     "export_done.open_failed": "Nepodařilo se jej otevřít: %{reason}",
     "export_done.open": "Otevřít",
     "export_done.show_folder": "Zobrazit složku",
-    "export_done.close": "Zavřít"
+    "export_done.close": "Zavřít",
+    "export.outside_folder": "Mimo složku dokumentu: ve složce %{dir}."
   },
   "de": {
     "cmd.toggle_compose_all": "Markdown: Formatierte Ansicht für alle Dateien",
@@ -489,7 +492,8 @@
     "export_done.open_failed": "Konnte nicht geöffnet werden: %{reason}",
     "export_done.open": "Öffnen",
     "export_done.show_folder": "Ordner zeigen",
-    "export_done.close": "Schließen"
+    "export_done.close": "Schließen",
+    "export.outside_folder": "Außerhalb des Ordners des Dokuments: in %{dir}."
   },
   "en": {
     "cmd.toggle_compose_all": "Markdown: Rendered View for Every File",
@@ -612,7 +616,8 @@
     "export_done.open_failed": "It could not be opened: %{reason}",
     "export_done.open": "Open",
     "export_done.show_folder": "Show folder",
-    "export_done.close": "Close"
+    "export_done.close": "Close",
+    "export.outside_folder": "Outside the document's folder: in %{dir}."
   },
   "es": {
     "cmd.toggle_compose_all": "Markdown: Vista formateada para todos los archivos",
@@ -735,7 +740,8 @@
     "export_done.open_failed": "No se pudo abrir: %{reason}",
     "export_done.open": "Abrir",
     "export_done.show_folder": "Mostrar carpeta",
-    "export_done.close": "Cerrar"
+    "export_done.close": "Cerrar",
+    "export.outside_folder": "Fuera de la carpeta del documento: en %{dir}."
   },
   "fr": {
     "cmd.toggle_compose_all": "Markdown : Vue mise en forme pour tous les fichiers",
@@ -858,7 +864,8 @@
     "export_done.open_failed": "Impossible de l'ouvrir : %{reason}",
     "export_done.open": "Ouvrir",
     "export_done.show_folder": "Afficher le dossier",
-    "export_done.close": "Fermer"
+    "export_done.close": "Fermer",
+    "export.outside_folder": "Hors du dossier du document : dans %{dir}."
   },
   "he": {
     "cmd.toggle_compose_all": "Markdown: תצוגה מעוצבת לכל הקבצים",
@@ -981,7 +988,8 @@
     "export_done.open_failed": "לא ניתן היה לפתוח אותו: %{reason}",
     "export_done.open": "פתיחה",
     "export_done.show_folder": "הצגת התיקייה",
-    "export_done.close": "סגירה"
+    "export_done.close": "סגירה",
+    "export.outside_folder": "מחוץ לתיקיית המסמך: ב־%{dir}."
   },
   "it": {
     "cmd.toggle_compose_all": "Markdown: Vista formattata per tutti i file",
@@ -1104,7 +1112,8 @@
     "export_done.open_failed": "Impossibile aprirlo: %{reason}",
     "export_done.open": "Apri",
     "export_done.show_folder": "Mostra cartella",
-    "export_done.close": "Chiudi"
+    "export_done.close": "Chiudi",
+    "export.outside_folder": "Fuori dalla cartella del documento: in %{dir}."
   },
   "ja": {
     "cmd.toggle_compose_all": "Markdown: すべてのファイルを整形表示",
@@ -1227,7 +1236,8 @@
     "export_done.open_failed": "開けませんでした: %{reason}",
     "export_done.open": "開く",
     "export_done.show_folder": "フォルダーを表示",
-    "export_done.close": "閉じる"
+    "export_done.close": "閉じる",
+    "export.outside_folder": "文書のフォルダーの外です: %{dir}"
   },
   "ko": {
     "cmd.toggle_compose_all": "Markdown: 모든 파일 서식 보기",
@@ -1350,7 +1360,8 @@
     "export_done.open_failed": "열 수 없습니다: %{reason}",
     "export_done.open": "열기",
     "export_done.show_folder": "폴더 보기",
-    "export_done.close": "닫기"
+    "export_done.close": "닫기",
+    "export.outside_folder": "문서 폴더 밖입니다: %{dir}"
   },
   "pt-BR": {
     "cmd.toggle_compose_all": "Markdown: Visualização formatada para todos os arquivos",
@@ -1473,7 +1484,8 @@
     "export_done.open_failed": "Não foi possível abri-lo: %{reason}",
     "export_done.open": "Abrir",
     "export_done.show_folder": "Mostrar pasta",
-    "export_done.close": "Fechar"
+    "export_done.close": "Fechar",
+    "export.outside_folder": "Fora da pasta do documento: em %{dir}."
   },
   "ru": {
     "cmd.toggle_compose_all": "Markdown: Форматированный вид для всех файлов",
@@ -1596,7 +1608,8 @@
     "export_done.open_failed": "Не удалось открыть: %{reason}",
     "export_done.open": "Открыть",
     "export_done.show_folder": "Показать папку",
-    "export_done.close": "Закрыть"
+    "export_done.close": "Закрыть",
+    "export.outside_folder": "Вне папки документа: в %{dir}."
   },
   "th": {
     "cmd.toggle_compose_all": "Markdown: มุมมองจัดรูปแบบสำหรับทุกไฟล์",
@@ -1719,7 +1732,8 @@
     "export_done.open_failed": "เปิดไม่ได้: %{reason}",
     "export_done.open": "เปิด",
     "export_done.show_folder": "แสดงโฟลเดอร์",
-    "export_done.close": "ปิด"
+    "export_done.close": "ปิด",
+    "export.outside_folder": "อยู่นอกโฟลเดอร์ของเอกสาร: ใน %{dir}"
   },
   "uk": {
     "cmd.toggle_compose_all": "Markdown: Форматований вигляд для всіх файлів",
@@ -1842,7 +1856,8 @@
     "export_done.open_failed": "Не вдалося відкрити: %{reason}",
     "export_done.open": "Відкрити",
     "export_done.show_folder": "Показати теку",
-    "export_done.close": "Закрити"
+    "export_done.close": "Закрити",
+    "export.outside_folder": "Поза текою документа: у %{dir}."
   },
   "vi": {
     "cmd.toggle_compose_all": "Markdown: Xem đã định dạng cho mọi tệp",
@@ -1965,7 +1980,8 @@
     "export_done.open_failed": "Không thể mở: %{reason}",
     "export_done.open": "Mở",
     "export_done.show_folder": "Hiện thư mục",
-    "export_done.close": "Đóng"
+    "export_done.close": "Đóng",
+    "export.outside_folder": "Nằm ngoài thư mục của tài liệu: trong %{dir}."
   },
   "zh-CN": {
     "cmd.toggle_compose_all": "Markdown: 所有文件使用渲染视图",
@@ -2088,6 +2104,7 @@
     "export_done.open_failed": "无法打开：%{reason}",
     "export_done.open": "打开",
     "export_done.show_folder": "显示文件夹",
-    "export_done.close": "关闭"
+    "export_done.close": "关闭",
+    "export.outside_folder": "在文档所在文件夹之外：%{dir}。"
   }
 }

@@ -297,9 +297,9 @@ Check Spelling adds Harper to the language servers of those languages in your se
 | Option | What it does |
 |---|---|
 | Format | **HTML** writes one page, its styles and pictures inside it. **PDF** writes the document typeset for printed pages (see below). |
-| Save to | The file to write. It starts as the document's own name with the format's extension. When a file is there already the dialog says so and its button reads **Replace**; when the folder isn't there yet, the dialog says the export makes it. |
+| Save to | The file to write, in the document's folder unless the path leads elsewhere (the dialog then names the folder). It starts as the name the document was last exported under, else the document's own name, with the format's extension (a name typed without one gets it). When a file is there already the dialog says so and its button reads **Replace**; when the folder isn't there yet, the dialog says the export makes it. |
 | Style | Four typeset designs, or the terminal's layout (see [Export styles](#export-styles)). |
-| Text font, Code font (Font) | A font family installed on this computer or downloaded for the styles (suggested as you type), or the style's own when left empty. The Terminal style uses one font. |
+| Text font, Code font (Font) | A font family installed on this computer or downloaded for the styles (suggested as you type; Enter or ↓ in an empty box lists them all), or the style's own when left empty. The Terminal style uses one font. |
 | Size (px) | The text's size. |
 | Colors | **Light page**: dark ink on white. **Editor theme**: the theme's text and background colours, and its heading colours. |
 | Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too, except a formula, which is set as text: its letters in italic, its scripts raised and lowered (as in the compose view, below). |
@@ -316,7 +316,7 @@ The page has what a paper needs beyond the text:
 
 The compose view shows marks and raised text in Unicode's script characters where there are some (`s⁻¹`, `H₂O`, `[^1]` as `¹`), and each note's text on a line of its own.
 
-Your choices are kept for the next export. Ctrl+Enter or Alt+Enter exports from any field (some terminals, tmux among them, send Ctrl+Enter as a plain Enter; Alt+Enter gets through).
+Your choices are kept for the next export, whether you exported or cancelled. Alt+Enter exports from any field, in every terminal; so does Ctrl+Enter where the terminal sends it (tmux and many others send it as a plain Enter).
 
 Any other buffer is exported too, as a listing under its name, in the chosen style and with the same preview:
 
