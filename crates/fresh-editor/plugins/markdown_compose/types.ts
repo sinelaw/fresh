@@ -91,7 +91,7 @@ export type RegionLine = "open" | "body" | "close";
 export type QuoteRun = { runStart: number; runEnd: number; rendered: string };
 
 export interface InlineSpan {
-  type: 'code' | 'bold-italic' | 'bold' | 'italic' | 'strikethrough' | 'link' | 'entity' | 'math';
+  type: 'code' | 'bold-italic' | 'bold' | 'italic' | 'strikethrough' | 'link' | 'entity' | 'math' | 'script' | 'note';
   matchStart: number;    // char offset of full match start
   matchEnd: number;      // char offset of full match end
   contentStart: number;  // char offset of visible content start
@@ -166,6 +166,9 @@ export interface Dialect {
   imageLine(trimmed: string): [string, string] | null;
   /** A table row. */
   isTableRow(text: string): boolean;
+  /** A line of prose that opens a block of its own (a Markdown footnote's
+   * text, `[^1]: …`): it never flows into the line above. */
+  opensBlock(text: string): boolean;
   /** Whether a line ends in a hard line break, which a reflow keeps. */
   endsWithHardBreak(text: string): boolean;
   /** Each line of a batch: verbatim (`true`), prose (`false`), or unknown

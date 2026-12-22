@@ -1,7 +1,8 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
   displayWidth, drawKey, drawRequests, formulaLanguages, frontMatter, frontMatterLines, leftAsWritten, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
-  ansiListing, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, terminalExportName, textDirection, type Drawing,
+  ansiListing, plainText, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, terminalExportName, textDirection,
+  type Block, type Drawing, type Inline,
 } from "../markdown_compose/export.ts";
 
 let failures = 0;
@@ -114,7 +115,53 @@ has(page, `<div class="math display"><img class="math" src="data:image/png;base6
 has(page, `<figure class="drawing" data-lang="lilypond"><img class="drawing" src="data:image/png;base64,CC"`, "music as a picture");
 has(page, `<pre class="drawing" data-lang="mermaid">┌─┐\n└─┘</pre>`, "a text drawing");
 has(page, `<code class="language-rust">fn x() {}</code>`, "code no program draws stays code");
-has(page, `<p class="figure"><img src="data:image/png;base64,DD" alt="cat"></p>`, "an image put in the page");
+has(page, `<figure class="figure"><img src="data:image/png;base64,DD" alt="cat">\n<figcaption>cat</figcaption></figure>`, "an image put in the page, its alt text its caption");
+
+// A figure's caption: the image's title, or else its alt text; none for
+// an image in a line of text, or one with neither.
+has(body(`![A cat](cat.png "Figure 1. The cat, asleep.")`), `<figcaption>Figure 1. The cat, asleep.</figcaption>`, "a figure's title is its caption");
+eq(body(`![](cat.png)`), `<figure class="figure"><img src="cat.png" alt=""></figure>`, "an image with neither has no caption");
+eq(body(`A cat ![cat](cat.png) here.`).includes("figcaption"), false, "an image in a line of text is no figure");
+
+// Raised and lowered text: HTML's <sup> and <sub>, kept as such.
+eq(parseInline("E = mc<sup>2</sup> and H<sub>2</sub>O"), [
+  { t: "text", v: "E = mc" }, { t: "sup", c: [{ t: "text", v: "2" }] }, { t: "text", v: " and H" },
+  { t: "sub", c: [{ t: "text", v: "2" }] }, { t: "text", v: "O" },
+], "sup and sub are raised and lowered text");
+eq(parseInline("*the 1<sup>st</sup>*"), [{ t: "em", c: [{ t: "text", v: "the 1" }, { t: "sup", c: [{ t: "text", v: "st" }] }] }], "in emphasis too");
+eq(parseInline("a <sup>b"), [{ t: "text", v: "a " }, { t: "html", v: "<sup>" }, { t: "text", v: "b" }], "a tag without its pair stays HTML");
+has(body("x<sup>2</sup>"), "x<sup>2</sup>", "the page has them");
+
+// Footnotes: numbered as the text cites them, after the text.
+{
+  const md = [
+    "Water boils[^heat] and freezes.[^cold] Boiling again.[^heat] Not a note: [^none].",
+    "",
+    "[^cold]: At 0 °C.",
+    "[^heat]: At 100 °C, at sea level.",
+    "    Less on a mountain.",
+    "",
+    "    A second paragraph, indented.",
+    "[^unused]: Never cited.",
+    "[^ibid]: Ibid.",
+  ].join("\n");
+  const blocks = parseMarkdown(md);
+  eq(blocks.length, 2, "the text, then its notes");
+  eq((blocks[0] as { c: unknown[] }).c.filter((n) => (n as { t: string }).t === "note"),
+    [{ t: "note", n: 1 }, { t: "note", n: 2 }, { t: "note", n: 1 }], "a note's number is the order it is first cited in");
+  eq(JSON.stringify(blocks[0]).includes("Not a note: [^none]."), true, "a mark of no note is text");
+  const notes = blocks[1] as Extract<Block, { t: "notes" }>;
+  eq(notes.items.map((n) => n.n), [1, 2], "the notes cited, in order; one never cited left out");
+  eq(notes.items[0].c.map((b) => b.t), ["para", "para"], "a note's lines and its indented paragraphs are its own");
+  eq(plainText((notes.items[0].c[0] as { c: Inline[] }).c), "At 100 °C, at sea level. Less on a mountain.", "its first paragraph");
+  eq(parseMarkdown("See[^i].\n\n[^i]: Ibid.").length, 2, "a one-word note is a note, not a link's reference");
+  const html = body(md);
+  has(html, `boils<sup class="note-ref" id="fnref-1"><a href="#fn-1">1</a></sup>`, "the mark links to its note");
+  has(html, `again.<sup class="note-ref"><a href="#fn-1">1</a></sup>`, "a second mark of one note, without the first's anchor");
+  has(html, `<section class="notes" role="doc-endnotes">\n<ol>\n<li id="fn-1">`, "the notes after the text");
+  has(html, `<li id="fn-2">At 0 °C. <a class="note-back" href="#fnref-2">\u21A9\uFE0E</a></li>`, "a note links back to its mark");
+  eq(drawRequests(parseMarkdown("A[^m].\n\n[^m]: $x^2$"), () => true).map((r) => r.source), ["x^2"], "a formula in a note is drawn");
+}
 has(body("```tikz\n\\draw (0,0);\n```"), `<code class="language-tikz">\\draw (0,0);</code>`, "a block not drawn stays code");
 has(body("$$x^2$$"), `<div class="math display"><i>x</i><sup>2</sup></div>`, "a formula no program draws is set as text");
 has(body("Energy: $E = mc^2$."), `<span class="math"><i>E</i> = <i>mc</i><sup>2</sup></span>`, "an inline one too");

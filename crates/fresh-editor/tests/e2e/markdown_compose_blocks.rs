@@ -191,6 +191,40 @@ lang: en
 Body with **emphasis**.
 ";
 
+const NOTES_MD: &str = "# Notes\n\nBoils at sea level,[^sea] in s<sup>-1</sup>, as H<sub>2</sub>O.[^2]\n\n[^sea]: Lower at altitude.\n[^2]: Distilled twice.\n";
+
+/// Footnotes and raised text read as they will print: a mark raised, the
+/// tags of `<sup>` and `<sub>` hidden and their text raised and lowered,
+/// and each note's text on a line of its own rather than run into the one
+/// above.
+#[test]
+fn footnotes_and_scripts_read_raised() {
+    let (mut harness, _tmp) = composed(NOTES_MD, 100, 30);
+    harness
+        .send_key(KeyCode::End, KeyModifiers::CONTROL)
+        .unwrap();
+    harness
+        .wait_until_stable(|h| !h.screen_to_string().contains("<sup>"))
+        .unwrap();
+    let screen = harness.screen_to_string();
+    for shown in ["level,ˢᵉᵃ in s⁻¹, as H₂O.²"] {
+        assert!(
+            screen.contains(shown),
+            "'{shown}' is shown.\nScreen:\n{screen}"
+        );
+    }
+    let first = line_with(&harness, "Lower at altitude.");
+    assert!(
+        first.trim_start().starts_with("ˢᵉᵃ Lower") && !first.contains("Distilled"),
+        "a note on its own line, its label raised: {first:?}"
+    );
+    let second = line_with(&harness, "Distilled twice.");
+    assert!(
+        second.trim_start().starts_with("² Distilled"),
+        "the next note on its own line: {second:?}"
+    );
+}
+
 /// The front matter reads as the title block an export puts above the
 /// text: the title in the first heading's style, the author and date under
 /// it, and the keys, quotes and fences hidden. While the cursor is in it, it

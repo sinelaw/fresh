@@ -85,7 +85,8 @@ export function prepareDrawing(pic: { image: number; w?: number; h?: number }, d
     const at = spec.terminal ? 0 : (inner - w) / 2;
     const x = env.left(box) + (env.dir === "rtl" ? inner - at - w : at);
     const line: FlowLine = { h, before: 0, canBreak: true, items: [{ t: "image", x, y: 0, w, h, image: pic.image }] };
-    return { lines: [line], before: 0, after: spec.gap || spec.body, glued: true };
+    // Space about it, in a design whose paragraphs have none between them.
+    return { lines: [line], before: 0.5 * spec.body, after: spec.gap || spec.body, glued: true };
   };
 }
 

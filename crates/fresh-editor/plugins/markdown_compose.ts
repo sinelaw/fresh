@@ -22,7 +22,7 @@ import {
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
-import { formulaUnicode } from "./markdown_compose/math_text.ts";
+import { formulaUnicode, scriptUnicode } from "./markdown_compose/math_text.ts";
 import { fontFamilies, hasTypesetter, installedFamilies, typesetPdf, typesetPreview } from "./markdown_compose/typeset_export.ts";
 import { fontLinks } from "./markdown_compose/font_links.ts";
 import { canDownloadFonts, downloadFont, fontOnFontsource } from "./markdown_compose/font_download.ts";
@@ -282,6 +282,9 @@ function isComposingInAnySplit(bufferId: number): boolean {
 
 const MARKDOWN_FENCE = /^\s*(?:`{3,}|~{3,})/;
 
+/** A footnote's text: `[^label]: …`. */
+const MARKDOWN_NOTE_DEF = /^ {0,3}\[\^[^\]\s]+\]:/;
+
 const MARKDOWN: Dialect = {
   name: "markdown",
   matches: (path) => path.endsWith(".md") || path.endsWith(".markdown"),
@@ -300,6 +303,7 @@ const MARKDOWN: Dialect = {
     return m ? [m[1], m[2]] : null;
   },
   isTableRow: (text) => markdownIsTableRow(text),
+  opensBlock: (text) => MARKDOWN_NOTE_DEF.test(text),
   // Two trailing spaces or a trailing backslash: markdown's one line ending
   // that is not read as a space.
   endsWithHardBreak: (text) => /(?:  |\\)$/.test(text),
@@ -4838,7 +4842,45 @@ function markdownInlineSpans(text: string, bufferId: number | null = null): Inli
     });
   }
 
-  // 4. HTML entities
+  // 4. Raised and lowered text, `<sup>…</sup>` and `<sub>…</sub>`: in
+  //    Unicode's script characters where each has one (`s⁻¹`, `H₂O`), as
+  //    the formulas are; else its text, the tags hidden.
+  const scriptRe = /<(sup|sub)>([^<>\n]*)<\/\1>/gi;
+  while ((m = scriptRe.exec(text)) !== null) {
+    if (inCodeSpan(m.index) || inMathSpan(m.index)) continue;
+    const ms = m.index;
+    const me = ms + m[0].length;
+    const open = m[1].length + 2;
+    const script = scriptUnicode(m[2], m[1].toLowerCase() === "sup");
+    spans.push({
+      type: 'script',
+      matchStart: ms, matchEnd: me,
+      contentStart: ms + open, contentEnd: me - open - 1,
+      concealRanges: script !== null && m[2] !== ""
+        ? [{ start: ms, end: me, replacement: script }]
+        : [{ start: ms, end: ms + open, replacement: null }, { start: me - open - 1, end: me, replacement: null }],
+    });
+  }
+
+  // 5. Footnotes: a mark (`[^label]`), and the label opening a note's text
+  //    (`[^label]: …`), raised where its characters can be (`[^1]` is `¹`).
+  const noteRe = /\[\^([^\]\s]+)\](:?)/g;
+  while ((m = noteRe.exec(text)) !== null) {
+    if (inCodeSpan(m.index) || inMathSpan(m.index)) continue;
+    const raised = scriptUnicode(m[1], true);
+    if (raised === null) continue;
+    const ms = m.index;
+    const definition = m[2] === ":" && MARKDOWN_NOTE_DEF.test(text.slice(0, ms + m[0].length));
+    const me = ms + m[0].length - (definition ? 0 : m[2].length);
+    spans.push({
+      type: 'note',
+      matchStart: ms, matchEnd: me,
+      contentStart: ms + 2, contentEnd: ms + 2 + m[1].length,
+      concealRanges: [{ start: ms, end: me, replacement: raised }],
+    });
+  }
+
+  // 6. HTML entities
   const namedEntityRe = /&(nbsp|amp|lt|gt|mdash|ndash|hellip|rsquo|lsquo|rdquo|ldquo|bull|middot|copy|reg|trade|times|divide|plusmn|deg|frac12|frac14|rarr|larr|harr|uarr|darr|euro|pound|yen|cent|sect|para|laquo|raquo|ensp|emsp|thinsp);/g;
   while ((m = namedEntityRe.exec(text)) !== null) {
     if (inCodeSpan(m.index)) continue;
@@ -6076,7 +6118,7 @@ function continuesFlow(
   const text = lineText(line);
   if (text.trim() === "") return false;
   if (looksLikeFence(text) || isRuleLine(text) || isImageLine(text)) return false;
-  if (atxHeading(text) || isTableRowContent(text)) return false;
+  if (atxHeading(text) || isTableRowContent(text) || syntax.opensBlock(text)) return false;
 
   const run = quoteMarkerRun(text);
   if (kind === "quote") {
@@ -6742,7 +6784,9 @@ function markdownDeclareLine(bufferId: number, line: LineInfoLike, verbatim: boo
   }
 
   const lead = t.length - t.trimStart().length;
-  declare({ kind: "paragraph", continues: true, ...under, markup: [...span(0, lead), ...inline(), ...hardBreak()] });
+  // A footnote's text is a paragraph of its own, not the one above's.
+  const own = MARKDOWN_NOTE_DEF.test(t);
+  declare({ kind: "paragraph", continues: !own, ...under, markup: [...span(0, lead), ...inline(), ...hardBreak()] });
 }
 
 editor.on("lines_changed", (data) => {

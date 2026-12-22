@@ -35,6 +35,11 @@ export type Inline =
   | { t: "br" }
   | { t: "soft" }
   | { t: "em" | "strong" | "del"; c: Inline[] }
+  /** `<sup>`…`</sup>`, `<sub>`…`</sub>`: text raised or lowered. */
+  | { t: "sup" | "sub"; c: Inline[] }
+  /** A footnote's mark (`[^label]`): `n` is its number, by the order the
+   * text cites the notes in. */
+  | { t: "note"; n: number }
   | { t: "link"; href: string; title: string; c: Inline[] }
   | { t: "img"; src: string; alt: string; title: string }
   | { t: "math"; v: string; display: boolean };
@@ -52,7 +57,12 @@ export type Block =
   | { t: "list"; ordered: boolean; start: number; tight: boolean; items: ListItem[] }
   | { t: "table"; align: Align[]; head: Inline[][]; rows: Inline[][][] }
   | { t: "html"; v: string }
+  /** The footnotes, numbered as cited, after the text. */
+  | { t: "notes"; items: Note[] }
   | Listing;
+
+/** A footnote: its number and what it says. */
+export type Note = { n: number; c: Block[] };
 
 /** A file that isn't Markdown, its text as written: a program's source in
  * its syntax's colors under line numbers, or plain text, or a terminal's
@@ -111,6 +121,7 @@ const FENCE = /^(`{3,}|~{3,})(.*)$/;
 const ATX = /^(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const HR = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const LIST = /^( {0,3})([-*+]|(\d{1,9})([.)]))(?:([ \t]+)(.*)|$)/;
+const NOTE_DEF = /^ {0,3}\[\^([^\]\s]+)\]:[ \t]*(.*)$/;
 const LINK_DEF = /^ {0,3}\[([^\]]+)\]:[ \t]*<?([^\s>]*)>?(?:[ \t]+(?:"([^"]*)"|'([^']*)'|\(([^)]*)\)))?[ \t]*$/;
 const TABLE_DELIM = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 const HTML_BLOCK_TAGS = new Set([
@@ -214,7 +225,11 @@ function splitCells(row: string): string[] {
   return cells;
 }
 
-function parseRawBlocks(input: string[], refs: Map<string, LinkRef>): RawBlock[] {
+/** The footnotes a document defines, by label; what each says kept as
+ * written until every link reference definition is known. */
+type NoteDefs = Map<string, RawBlock[]>;
+
+function parseRawBlocks(input: string[], refs: Map<string, LinkRef>, notes: NoteDefs): RawBlock[] {
   const lines = input.map(expandTabs);
   const out: RawBlock[] = [];
   let i = 0;
@@ -323,7 +338,7 @@ function parseRawBlocks(input: string[], refs: Map<string, LinkRef>): RawBlock[]
           break;
         }
       }
-      out.push({ t: "quote", c: parseRawBlocks(inner, refs) });
+      out.push({ t: "quote", c: parseRawBlocks(inner, refs, notes) });
       continue;
     }
 
@@ -366,7 +381,7 @@ function parseRawBlocks(input: string[], refs: Map<string, LinkRef>): RawBlock[]
           task = box[1] !== " ";
           body[0] = body[0].slice(box[0].length);
         }
-        const c = parseRawBlocks(body, refs);
+        const c = parseRawBlocks(body, refs, notes);
         if (c.length > 1 && body.some((l, k) => k > 0 && isBlank(l) && !insideFence(body, k))) tight = false;
         items.push({ task, c });
       }
@@ -399,6 +414,30 @@ function parseRawBlocks(input: string[], refs: Map<string, LinkRef>): RawBlock[]
       const body: string[] = [];
       while (i < n && !isBlank(lines[i])) body.push(lines[i++]);
       out.push({ t: "html", v: body.join("\n") });
+      continue;
+    }
+
+    // A footnote (`[^label]: …`): its paragraph, and what is indented under
+    // it, kept for where the text cites it.
+    const note = NOTE_DEF.exec(line);
+    if (note) {
+      const body = [note[2]];
+      i++;
+      while (i < n && !isBlank(lines[i]) && indentOf(lines[i]) < 4 && !interrupts(lines, i) && !NOTE_DEF.test(lines[i])) {
+        body.push(lines[i++].trimStart());
+      }
+      while (i < n) {
+        if (!isBlank(lines[i]) && indentOf(lines[i]) >= 4) {
+          body.push(dedent(lines[i++], 4));
+          continue;
+        }
+        let j = i;
+        while (j < n && isBlank(lines[j])) j++;
+        if (j === i || j >= n || indentOf(lines[j]) < 4) break;
+        for (; i < j; i++) body.push("");
+      }
+      const label = normalizeLabel(note[1]);
+      if (!notes.has(label)) notes.set(label, parseRawBlocks(body, refs, notes));
       continue;
     }
 
@@ -459,7 +498,12 @@ function normalizeLabel(label: string): string {
   return label.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-/** The document's blocks, front matter (`---` … `---` at the top) left out. */
+/** A document's footnotes, for its text to cite: the labels it defines
+ * and the order they are cited in, a note's number its place there. */
+export type NoteCites = { defined: ReadonlySet<string>; cited: string[] };
+
+/** The document's blocks, front matter (`---` … `---` at the top) left
+ * out; its footnotes, those the text cites, last, as a `notes` block. */
 export function parseMarkdown(text: string): Block[] {
   let lines = text.replace(/\r\n?/g, "\n").split("\n");
   if (lines[0] === "---") {
@@ -467,22 +511,30 @@ export function parseMarkdown(text: string): Block[] {
     if (end > 0) lines = lines.slice(end + 1);
   }
   const refs = new Map<string, LinkRef>();
-  const raw = parseRawBlocks(lines, refs);
+  const defs: NoteDefs = new Map();
+  const raw = parseRawBlocks(lines, refs, defs);
+  const notes: NoteCites = { defined: new Set(defs.keys()), cited: [] };
+  const inline = (src: string) => parseInline(src, refs, notes);
   const cook = (b: RawBlock): Block => {
     switch (b.t) {
-      case "heading": return { t: "heading", level: b.level, c: parseInline(b.raw, refs) };
-      case "para": return { t: "para", c: parseInline(b.raw, refs) };
+      case "heading": return { t: "heading", level: b.level, c: inline(b.raw) };
+      case "para": return { t: "para", c: inline(b.raw) };
       case "quote": return { t: "quote", c: b.c.map(cook) };
       case "list": return { ...b, items: b.items.map((it) => ({ task: it.task, c: it.c.map(cook) })) };
       case "table": return {
         t: "table", align: b.align,
-        head: b.head.map((c) => parseInline(c, refs)),
-        rows: b.rows.map((r) => b.head.map((_, k) => parseInline(r[k] ?? "", refs))),
+        head: b.head.map(inline),
+        rows: b.rows.map((r) => b.head.map((_, k) => inline(r[k] ?? ""))),
       };
       default: return b;
     }
   };
-  return raw.map(cook);
+  const blocks = raw.map(cook);
+  // A note can cite another, which then comes after it.
+  const items: Note[] = [];
+  for (let k = 0; k < notes.cited.length; k++) items.push({ n: k + 1, c: defs.get(notes.cited[k])!.map(cook) });
+  if (items.length > 0) blocks.push({ t: "notes", items });
+  return blocks;
 }
 
 // =============================================================================
@@ -567,8 +619,9 @@ function linkTail(s: string, at: number): { href: string; title: string; end: nu
   return { href, title, end: i + 1 };
 }
 
-/** The inline markup of `src`. */
-export function parseInline(src: string, refs: Map<string, LinkRef> = new Map()): Inline[] {
+/** The inline markup of `src`; `notes`, the document's footnotes, for
+ * the marks that cite them (a `[^label]` of no note is text). */
+export function parseInline(src: string, refs: Map<string, LinkRef> = new Map(), notes: NoteCites | null = null): Inline[] {
   const items: Item[] = [];
   let text = "";
   const flush = () => {
@@ -666,11 +719,21 @@ export function parseInline(src: string, refs: Map<string, LinkRef> = new Map())
       }
       continue;
     }
+    if (ch === "[" && src[i + 1] === "^" && notes) {
+      const close = src.indexOf("]", i + 2);
+      const label = close > i + 2 ? normalizeLabel(src.slice(i + 2, close)) : "";
+      if (label !== "" && !/\s/.test(label) && notes.defined.has(label)) {
+        if (!notes.cited.includes(label)) notes.cited.push(label);
+        push({ t: "note", n: notes.cited.indexOf(label) + 1 });
+        i = close + 1;
+        continue;
+      }
+    }
     if (ch === "[") {
       const close = closingBracket(src, i);
       const link = close > 0 ? resolveLink(src, close, src.slice(i + 1, close), refs) : null;
       if (link) {
-        push({ t: "link", href: link.href, title: link.title, c: parseInline(src.slice(i + 1, close), refs) });
+        push({ t: "link", href: link.href, title: link.title, c: parseInline(src.slice(i + 1, close), refs, notes) });
         i = link.end;
       } else {
         text += "[";
@@ -751,7 +814,30 @@ export function parseInline(src: string, refs: Map<string, LinkRef> = new Map())
     i++;
   }
   flush();
-  return emphasis(items);
+  return scripts(emphasis(items));
+}
+
+/** `<sup>`…`</sup>` and `<sub>`…`</sub>`, a pair of tags at one level of
+ * the markup, as the text they raise or lower; a tag without its pair
+ * stays HTML. */
+function scripts(nodes: Inline[]): Inline[] {
+  const out: Inline[] = [];
+  for (let k = 0; k < nodes.length; k++) {
+    let n = nodes[k];
+    const open = n.t === "html" ? /^<(sup|sub)>$/i.exec(n.v) : null;
+    if (open) {
+      const tag = open[1].toLowerCase() as "sup" | "sub";
+      const close = nodes.findIndex((m, j) => j > k && m.t === "html" && m.v.toLowerCase() === `</${tag}>`);
+      if (close > k) {
+        out.push({ t: tag, c: scripts(nodes.slice(k + 1, close)) });
+        k = close;
+        continue;
+      }
+    }
+    if (inlineChildren(n).length > 0) n = { ...n, c: scripts(inlineChildren(n)) } as Inline;
+    out.push(n);
+  }
+  return out;
 }
 
 /** A link's target from what follows its text's `]` at `close`: inline
@@ -826,6 +912,12 @@ function literal(items: Item[]): Inline[] {
   return out;
 }
 
+/** The markup inside `n`: an emphasis's, a link's, a raised text's; none
+ * for the rest. */
+export function inlineChildren(n: Inline): Inline[] {
+  return "c" in n ? n.c : [];
+}
+
 /** Which way inline markup reads: its prose's way, code and formulas left
  * out, since `get_user_by_id(user_id)` or `a^2 + b^2` would outweigh the
  * words around them; failing that (all code, say), the way all of it does. */
@@ -837,7 +929,7 @@ export function inlineDirection(nodes: Inline[]): TextDirection | null {
 function proseText(nodes: Inline[]): string {
   return nodes.map((n) => {
     switch (n.t) {
-      case "code": case "math": return " ";
+      case "code": case "math": case "note": return " ";
       case "text": case "soft": case "br": case "html": case "img": return plainText([n]);
       default: return proseText(n.c);
     }
@@ -853,7 +945,7 @@ export function plainText(nodes: Inline[]): string {
       case "math": return n.v;
       case "soft": return " ";
       case "br": return " ";
-      case "html": return "";
+      case "html": case "note": return "";
       case "img": return n.alt;
       default: return plainText(n.c);
     }
@@ -880,7 +972,7 @@ export function drawRequests(blocks: Block[], drawn: (lang: string) => boolean):
   const inlines = (nodes: Inline[]) => {
     for (const n of nodes) {
       if (n.t === "math") ask("math", n.v, !n.display);
-      else if (n.t === "em" || n.t === "strong" || n.t === "del" || n.t === "link") inlines(n.c);
+      else inlines(inlineChildren(n));
     }
   };
   const walk = (bs: Block[]) => {
@@ -892,6 +984,7 @@ export function drawRequests(blocks: Block[], drawn: (lang: string) => boolean):
         case "quote": walk(b.c); break;
         case "list": for (const it of b.items) walk(it.c); break;
         case "table": for (const row of [b.head, ...b.rows]) for (const cell of row) inlines(cell); break;
+        case "notes": for (const note of b.items) walk(note.c); break;
       }
     }
   };
@@ -933,7 +1026,7 @@ export function imageSources(blocks: Block[]): string[] {
   const inlines = (nodes: Inline[]) => {
     for (const n of nodes) {
       if (n.t === "img") out.add(n.src);
-      else if (n.t === "em" || n.t === "strong" || n.t === "del" || n.t === "link") inlines(n.c);
+      else inlines(inlineChildren(n));
     }
   };
   const walk = (bs: Block[]) => {
@@ -942,6 +1035,7 @@ export function imageSources(blocks: Block[]): string[] {
       else if (b.t === "quote") walk(b.c);
       else if (b.t === "list") for (const it of b.items) walk(it.c);
       else if (b.t === "table") for (const row of [b.head, ...b.rows]) for (const cell of row) inlines(cell);
+      else if (b.t === "notes") for (const note of b.items) walk(note.c);
     }
   };
   walk(blocks);
@@ -1397,6 +1491,14 @@ function pictureTag(d: Extract<Drawing, { kind: "picture" }>, alt: string, cls: 
 
 /** The page: a whole HTML document, its styles in it and its pictures
  * inside it, so the one file is the whole export. */
+/** An image alone in its paragraph, which is a figure, and its caption:
+ * its title, or else its alt text. */
+export function figureOf(c: Inline[]): { img: Extract<Inline, { t: "img" }>; caption: string } | null {
+  const only = c.length === 1 ? c[0] : null;
+  if (only?.t !== "img") return null;
+  return { img: only, caption: (only.title || only.alt).trim() };
+}
+
 export function renderHtml(blocks: Block[], opts: PageOptions): string {
   const used = new Map<string, number>();
   const term = opts.style === "terminal";
@@ -1412,6 +1514,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
     return d && d !== pageDir ? ` dir="${d}"` : "";
   };
 
+  const marked = new Set<number>();
   const inl = (nodes: Inline[]): string => nodes.map((n) => {
     switch (n.t) {
       case "text": return escapeHtml(n.v);
@@ -1422,6 +1525,13 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
       case "em": return `<em>${inl(n.c)}</em>`;
       case "strong": return `<strong>${inl(n.c)}</strong>`;
       case "del": return `<del>${inl(n.c)}</del>`;
+      case "sup": case "sub": return `<${n.t}>${inl(n.c)}</${n.t}>`;
+      case "note": {
+        // The first mark of a note is the one its note links back to.
+        const id = marked.has(n.n) ? "" : ` id="fnref-${n.n}"`;
+        marked.add(n.n);
+        return `<sup class="note-ref"${id}><a href="#fn-${n.n}">${n.n}</a></sup>`;
+      }
       case "link": {
         const title = n.title ? ` title="${escapeHtml(n.title)}"` : "";
         return `<a href="${escapeHtml(safeHref(n.href))}"${title}>${inl(n.c)}</a>`;
@@ -1473,8 +1583,12 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
         return `<h${b.level} id="${escapeHtml(id)}"${dirOf(b.c)}>${inl(b.c)}</h${b.level}>`;
       }
       case "para": {
-        // An image on its own: a figure.
-        if (b.c.length === 1 && b.c[0].t === "img") return `<p class="figure">${inl(b.c)}</p>`;
+        // An image on its own: a figure, captioned by its title or alt text.
+        const fig = figureOf(b.c);
+        if (fig) {
+          const caption = fig.caption ? `\n<figcaption${dirOf(fig.caption)}>${escapeHtml(fig.caption)}</figcaption>` : "";
+          return `<figure class="figure">${inl(b.c)}${caption}</figure>`;
+        }
         // Opening a section, too short for its drop capital (a byline under
         // the title): the styles that set one leave it out (`p.short`).
         const short = !tight && after?.t === "heading" && after.level === 1 && plainText(b.c).trim().length < UNCAPPED_CHARS
@@ -1521,7 +1635,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
           // An item's text reads its own way, but sits beside its marker,
           // on the page's side: isolated, not turned the other way.
           const body = it.c.map((x) => {
-            const d = x.t === "para" && !(x.c.length === 1 && x.c[0].t === "img") ? dirOf(x.c) : "";
+            const d = x.t === "para" && !figureOf(x.c) ? dirOf(x.c) : "";
             if (d === "" || x.t !== "para") return block(x, b.tight, cols - indent);
             const text = `<bdi${d}>${inl(x.c)}</bdi>`;
             return b.tight ? text : `<p>${text}</p>`;
@@ -1540,6 +1654,18 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
       }
       case "html": return b.v;
       case "listing": return listingHtml(b);
+      case "notes": {
+        // Each note's way back to its mark, at the end of its last paragraph.
+        const back = (n: number): Inline => ({ t: "html", v: `<a class="note-back" href="#fnref-${n}">\u21A9\uFE0E</a>` });
+        const items = b.items.map((note) => {
+          const c = [...note.c];
+          const last = c[c.length - 1];
+          if (last?.t === "para") c[c.length - 1] = { t: "para", c: [...last.c, { t: "text", v: " " }, back(note.n)] };
+          const body = c.map((x) => block(x, c.length === 1, cols - 4)).join("\n");
+          return `<li id="fn-${note.n}">${body}${last?.t === "para" ? "" : inl([back(note.n)])}</li>`;
+        });
+        return `<section class="notes" role="doc-endnotes">\n<ol>\n${items.join("\n")}\n</ol>\n</section>`;
+      }
     }
   };
 
@@ -1855,6 +1981,13 @@ body { margin: 0; background: var(--bg); color: var(--fg); font-size: var(--size
 a { color: var(--link); text-decoration: none; } a:hover { text-decoration: underline; }
 img { max-width: 100%; height: auto; }
 img.math { vertical-align: middle; }
+figure { margin-left: 0; margin-right: 0; }
+figcaption { margin-top: 0.45em; font-size: 0.88em; font-style: italic; color: var(--muted); }
+sup.note-ref { font-size: 0.7em; line-height: 0; }
+sup.note-ref a, a.note-back { border-bottom: 0; text-decoration: none; }
+section.notes { font-size: 0.85em; margin-top: 2.5em; }
+section.notes::before { content: ""; display: block; width: 30%; margin-bottom: 1em; border-top: 0.55pt solid var(--line); }
+section.notes li > p { margin: 0 0 0.4em; text-indent: 0; }
 /* Code reads left to right on any page, kept apart from the text around it. */
 code, pre, kbd, samp { direction: ltr; unicode-bidi: isolate; }
 @page { margin: 18mm 16mm; }
@@ -1876,7 +2009,7 @@ const JOINED_CSS = `*::first-letter { float: none !important; font: inherit !imp
  * a blank row between blocks, and the compose width. */
 const TERMINAL_CSS = `body { font-family: var(--code); line-height: 1.3; }
 main { width: var(--columns); max-width: 100%; margin: 0 auto; padding: 1.3em 2ch 2.6em; }
-h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, table, figure, .math.display, .rule, p.figure { font-size: 1em; margin: 0 0 1.3em; }
+h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, table, figure, .math.display, .rule { font-size: 1em; margin: 0 0 1.3em; }
 h1, h2, h3, h4, h5, h6 { font-weight: bold; }
 h1 { color: var(--h1); } h2 { color: var(--h2); } h3 { color: var(--h3); } h4 { color: var(--h4); font-style: italic; }
 h5 { color: var(--h5); font-style: italic; } h6 { color: var(--h6); font-style: italic; font-weight: normal; }

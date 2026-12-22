@@ -306,6 +306,14 @@ Check Spelling adds Harper to the language servers of those languages in your se
 | Put images in the file | The document's images (`![…](…)`) are put in the page, so the one file is the whole export. Off: an HTML page links to them. A PDF always has its images in it. |
 | Open the file when done | Opens the export in the program your system opens it with. |
 
+The page has what a paper needs beyond the text:
+
+- **Footnotes.** A mark in the text, `[^label]`, and the note's text on a line of its own, `[^label]: …` (a second paragraph of it indented four spaces). The notes are numbered in the order the text cites them, the marks raised, and set after the text under a short rule; on an HTML page each mark links to its note and back. A note never cited is left out.
+- **Figures.** An image alone in its paragraph is a figure, captioned by its title, `![A cat](cat.png "Figure 1. The cat, asleep.")`, or else by its alt text.
+- **Raised and lowered text.** `<sup>…</sup>` and `<sub>…</sub>`, `s<sup>-1</sup>` or `H<sub>2</sub>O`, in the PDF as on the HTML page.
+
+The compose view shows marks and raised text in Unicode's script characters where there are some (`s⁻¹`, `H₂O`, `[^1]` as `¹`), and each note's text on a line of its own.
+
 Your choices are kept for the next export. Ctrl+Enter or Alt+Enter exports from any field (some terminals, tmux among them, send Ctrl+Enter as a plain Enter; Alt+Enter gets through).
 
 Any other buffer is exported too, as a listing under its name, in the chosen style and with the same preview:

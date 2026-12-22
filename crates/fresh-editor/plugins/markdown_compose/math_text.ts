@@ -345,12 +345,22 @@ export function formulaUnicode(formula: string): string | null {
       continue;
     }
     if (Math.abs(p.script) > 1) return null;
-    const map = p.script > 0 ? SUPERSCRIPTS : SUBSCRIPTS;
-    for (const ch of p.text) {
-      const mapped = map[ch];
-      if (mapped === undefined) return null;
-      out += mapped;
-    }
+    const script = scriptUnicode(p.text, p.script > 0);
+    if (script === null) return null;
+    out += script;
+  }
+  return out;
+}
+
+/** `text` raised (`up`) or lowered in Unicode's script characters: `-1` is
+ * `⁻¹`, `2` is `₂`. Null when a character has no such form. */
+export function scriptUnicode(text: string, up: boolean): string | null {
+  const map = up ? SUPERSCRIPTS : SUBSCRIPTS;
+  let out = "";
+  for (const ch of text) {
+    const mapped = map[ch];
+    if (mapped === undefined) return null;
+    out += mapped;
   }
   return out;
 }

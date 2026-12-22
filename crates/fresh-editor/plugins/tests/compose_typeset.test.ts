@@ -317,6 +317,42 @@ const run = async () => {
     ok(pics[1].w < 400 && Math.abs(pics[1].w / pics[1].h - 10) < 0.01, "a wide drawing made to fit the column, its shape kept");
   }
 
+  // Footnotes: the mark raised and smaller in the line, the notes after
+  // the text under their numbers; raised and lowered text likewise.
+  {
+    const md = "Water boils[^1] at sea level, as H<sub>2</sub>O does.\n\n[^1]: At 100 degrees.";
+    const req = await typesetDocument(parseMarkdown(md), opts({ style: "article" }), fakeMeasure);
+    const gs = glyphTexts(req.pages[0]);
+    const text = (t: string) => gs.find((g) => g.glyphs.map((x) => String.fromCodePoint(x[0])).join("") === t)!;
+    const boils = text("boils");
+    const mark = gs.find((g) => g.y < boils.y + 0.01 && g.x > boils.x && g.glyphs.length === 1 && String.fromCodePoint(g.glyphs[0][0]) === "1")!;
+    ok(mark !== undefined && mark.size < boils.size && mark.y < boils.y, "a footnote's mark is smaller and raised");
+    const two = gs.find((g) => g.glyphs.length === 1 && String.fromCodePoint(g.glyphs[0][0]) === "2")!;
+    ok(two.size < boils.size && two.y > boils.y, "subscript text is smaller and lowered");
+    const rows = linesOf(req.pages[0]).filter((r) => r !== "");
+    const note = rows.indexOf("1. At 100 degrees.");
+    ok(note > rows.findIndex((r) => r.includes("boils")), "the note after the text, under its number");
+    ok(text("degrees.").size < boils.size, "in smaller type");
+    ok(req.pages[0].items.some((i) => i.t === "rect"), "under a rule");
+  }
+
+  // A figure's caption under it, from its title or else its alt text.
+  {
+    const images = new Map([["pic.png", "data:image/png;base64,BB"]]);
+    const req = await typesetDocument(parseMarkdown(`![A cat asleep](pic.png)\n\nAfter.`), opts({ style: "article", images }), fakeMeasure);
+    const pic = req.pages[0].items.find((i): i is Extract<TypesetItem, { t: "image" }> => i.t === "image")!;
+    const caption = glyphTexts(req.pages[0]).find((g) => g.glyphs.map((x) => String.fromCodePoint(x[0])).join("") === "asleep")!;
+    ok(caption !== undefined && caption.y > pic.y + pic.h, "the alt text is the caption, under the picture");
+    const after = glyphTexts(req.pages[0]).find((g) => g.glyphs.map((x) => String.fromCodePoint(x[0])).join("") === "After.")!;
+    ok(caption.size < after.size && caption.y < after.y, "smaller than the text, and before what follows");
+    // A book runs a paragraph on from the one before it, indented; not
+    // from a figure.
+    const book = await typesetDocument(parseMarkdown(`Before.\n\n![cap](pic.png)\n\nAfter.\n\nThen.`), opts({ style: "book", images }), fakeMeasure);
+    const at = (t: string) => glyphTexts(book.pages[0]).find((g) => g.glyphs.map((x) => String.fromCodePoint(x[0])).join("") === t)!;
+    eq(at("After.").x, at("Before.").x, "the paragraph after a figure starts a new run, not indented");
+    ok(at("Then.").x > at("After.").x, "the one after that runs on, indented");
+  }
+
   // A listing: lines numbered in a gutter.
   {
     const req = await typesetDocument([{ t: "listing", source: "a\nb\n", spans: [], numbered: true }], opts({ style: "book" }), fakeMeasure);

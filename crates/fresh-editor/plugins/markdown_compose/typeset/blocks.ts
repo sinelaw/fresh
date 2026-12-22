@@ -8,7 +8,7 @@
  * `code.ts`, lists and quotes in `nested.ts`, tables in `tables.ts`.
  */
 
-import { plainText, slug, type Block, type FrontMatter, type Inline } from "../export.ts";
+import { figureOf, plainText, slug, type Block, type FrontMatter, type Inline } from "../export.ts";
 import type { HeadStyle } from "./design.ts";
 import { drawLine, textLines, type FlowLine } from "./draw.ts";
 import { type Ctx, type Doc, paraDir } from "./context.ts";
@@ -17,14 +17,15 @@ import { inlineSpans, inlineText } from "./inline.ts";
 import { oneLine, setParagraph, type Line } from "./paragraph.ts";
 import type { Look, Span } from "./text.ts";
 import { prepareCode, prepareDrawing, prepareListing, prepareMath } from "./code.ts";
-import { prepareList, prepareQuote } from "./nested.ts";
+import { prepareList, prepareNotes, prepareQuote } from "./nested.ts";
 import { prepareTable } from "./tables.ts";
 
 /** `blocks` in sequence. */
 export function prepareBlocks(blocks: Block[], doc: Doc, ctx: Ctx): Prep {
   const preps = blocks.map((b, k) => ({
     prep: prepareBlock(b, doc, { ...ctx, prev: k > 0 ? blocks[k - 1] : ctx.prev, first: ctx.first === true && k === 0 }),
-    para: b.t === "para",
+    // A figure is no paragraph of the text's: no run-on after it.
+    para: isTextParagraph(b),
   }));
   const indented = doc.spec.indent > 0;
   return (env, box) => sequence(preps.map((p, k) => ({
@@ -32,6 +33,11 @@ export function prepareBlocks(blocks: Block[], doc: Doc, ctx: Ctx): Prep {
     // A paragraph after a paragraph: no space, its first line indented.
     flush: indented && !ctx.plain && !ctx.tight && p.para && k > 0 && preps[k - 1].para,
   })));
+}
+
+/** A paragraph of text, which the next runs on from: not a figure. */
+function isTextParagraph(b: Block): boolean {
+  return b.t === "para" && figureOf(b.c) === null;
 }
 
 function prepareBlock(b: Block, doc: Doc, ctx: Ctx): Prep {
@@ -45,6 +51,7 @@ function prepareBlock(b: Block, doc: Doc, ctx: Ctx): Prep {
     case "list": return prepareList(b, doc, ctx);
     case "table": return prepareTable(b, doc, ctx);
     case "listing": return prepareListing(b, doc, ctx);
+    case "notes": return prepareNotes(b.items, doc, ctx);
     case "html": {
       // Raw HTML: its text, without the tags and comments.
       const text = b.v.replace(/<!--[\s\S]*?-->/g, "").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(?:p|div|li|h\d)>/gi, "\n")
@@ -57,13 +64,14 @@ function prepareBlock(b: Block, doc: Doc, ctx: Ctx): Prep {
 /** A paragraph: justified or ragged as the design sets it, its first line
  * indented after another paragraph, opened by a drop capital after a
  * section's heading when it has as many lines as the capital; an image
- * alone in it is a figure. */
+ * alone in it is a figure, under it its caption. */
 function prepareParagraph(c: Inline[], doc: Doc, ctx: Ctx): Prep {
   const spec = doc.spec;
-  const only = c.length === 1 ? c[0] : null;
-  if (only?.t === "img") {
-    const src = doc.images.get(only.src);
-    if (src) return prepareDrawing({ image: doc.c.image(src) }, doc, ctx);
+  const fig = figureOf(c);
+  const src = fig ? doc.images.get(fig.img.src) : undefined;
+  if (fig && src) {
+    const pic = prepareDrawing({ image: doc.c.image(src) }, doc, ctx);
+    return fig.caption === "" ? pic : prepareCaption(pic, fig.caption, doc, ctx);
   }
   const afterSection = ctx.prev?.t === "heading" && ctx.prev.level === 1;
   const cap = spec.dropCap && afterSection && ctx.top ? spec.dropCap : null;
@@ -83,7 +91,7 @@ function prepareParagraph(c: Inline[], doc: Doc, ctx: Ctx): Prep {
   // title, is set without it.
   const uncapped = capId >= 0 ? prepareParagraph(c, doc, { ...ctx, top: false }) : null;
   const leading = cap ? cap.leading : spec.leading;
-  const firstIndent = spec.indent > 0 && !ctx.plain && !ctx.tight && ctx.prev?.t === "para";
+  const firstIndent = spec.indent > 0 && !ctx.plain && !ctx.tight && ctx.prev !== null && isTextParagraph(ctx.prev);
   return (env, box) => {
     const inner = env.inner(box, env.col);
     const lineH = look.size * leading;
@@ -121,6 +129,24 @@ function prepareParagraph(c: Inline[], doc: Doc, ctx: Ctx): Prep {
     // capital's lines together.
     fl.forEach((l, i) => (l.canBreak = i === 0 || (i >= 2 && fl.length - i >= 2 && i >= capLines)));
     return { lines: fl, before: 0, after: ctx.tight ? 0 : spec.gap };
+  };
+}
+
+/** A figure's caption: under it, smaller, in italic and the muted ink,
+ * kept on its page. */
+function prepareCaption(pic: Prep, caption: string, doc: Doc, ctx: Ctx): Prep {
+  const spec = doc.spec;
+  const look: Look = { ...ctx.look, size: ctx.look.size * 0.88, italic: !ctx.look.italic, color: spec.ink.muted };
+  const id = doc.c.para([{ text: caption, attrs: look }], { lang: doc.lang, dir: paraDir(caption, doc) });
+  return (env, box) => {
+    const laid = pic(env, box);
+    const set = setParagraph(env.m, id, { width: () => env.inner(box, env.col), justify: false, align: spec.terminal ? "start" : "center" });
+    const fl = textLines(set, { size: look.size, leading: spec.leading, x: () => env.left(box), primary: env.primary(id) });
+    fl.forEach((l, i) => {
+      l.canBreak = false;
+      if (i === 0) l.before = 0.45 * spec.body;
+    });
+    return { ...laid, lines: [...laid.lines, ...fl] };
   };
 }
 

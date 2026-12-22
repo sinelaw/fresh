@@ -50,13 +50,13 @@ export const BASE_CSS = `body { font-family: var(--text); line-height: var(--lea
 main { max-width: var(--measure); margin: 0 auto; padding: 3.5em 1.5em 5em; }
 main > :first-child { margin-top: 0; }
 h1, h2, h3, h4, h5, h6 { font-family: var(--heading); line-height: 1.2; margin: 1.8em 0 0.6em; }
-p, ul, ol, blockquote, pre, table, figure, .math.display, p.figure { margin: 0 0 var(--gap); }
+p, ul, ol, blockquote, pre, table, figure, .math.display { margin: 0 0 var(--gap); }
 code, pre { font-family: var(--code); }
 code { font-size: 0.85em; }
 pre { font-size: 0.82em; line-height: 1.5; overflow-x: auto; position: relative; text-align: start; hyphens: none; }
 pre code { font-size: 1em; }
 pre.drawing { background: none; border: 0; padding: 0; line-height: 1.2; }
-figure.drawing, p.figure { text-align: center; }
+figure.drawing, figure.figure { text-align: center; }
 .math.display { text-align: center; overflow-x: auto; margin: 1.1em 0; }
 span.math { white-space: nowrap; } span.math.display { display: block; white-space: normal; }
 sup, sub { line-height: 0; }
@@ -222,7 +222,7 @@ main { column-count: 2; column-gap: 2.4em; column-rule: 0.6px solid var(--line);
 header.title-block, h1 { column-span: all; -webkit-column-span: all; }
 /* A column breaks where a page would: not after a heading, not inside a picture or a table. */
 h1, h2, h3, h4, h5, h6 { break-after: avoid; break-inside: avoid; }
-pre, figure, table, img, .math.display, blockquote, p.figure { break-inside: avoid; }
+pre, figure, table, img, .math.display, blockquote { break-inside: avoid; }
 h1, h2, h3, h4 { font-weight: 800; letter-spacing: -0.015em; text-align: start; hyphens: none; }
 h1 { font-size: 2.3em; line-height: 1.05; letter-spacing: -0.03em; margin: 1.4em 0 0.8em; padding-top: 0.35em;
   border-top: 3px solid var(--fg); }

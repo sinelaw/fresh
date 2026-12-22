@@ -64,6 +64,9 @@ export function inlineSpans(nodes: Inline[], look: Look, ctx: InlineContext): Sp
         case "em": walk(n.c, { ...l, italic: !l.italic }); break;
         case "strong": walk(n.c, { ...l, weight: Math.max(700, (l.weight ?? 400) + 300) }); break;
         case "del": walk(n.c, { ...l, strike: true }); break;
+        case "sup": case "sub": walk(n.c, scriptLook(l, n.t === "sup")); break;
+        // A footnote's number, raised (the note itself is after the text).
+        case "note": text(String(n.n), scriptLook(l, true)); break;
         case "link": {
           const href = linkTarget(n.href);
           walk(n.c, href ? { ...l, href, color: s.link.color, underline: s.link.underline ?? undefined } : l);
@@ -107,13 +110,17 @@ export function formulaSpans(formula: string, look: Look): Span[] | null {
   const pieces = formulaPieces(formula);
   if (pieces === null) return null;
   return pieces.map((p) => {
-    const k = Math.abs(p.script);
-    const size = look.size * 0.7 ** k;
     // Each level raised (or lowered) from the one it is on.
-    let rise = 0;
-    for (let j = 0; j < k; j++) rise += look.size * 0.7 ** j * (p.script > 0 ? 0.36 : -0.18);
-    return { text: p.text, attrs: { ...look, face: "text", italic: p.italic, size, rise: rise || undefined } };
+    let l = look;
+    for (let j = 0; j < Math.abs(p.script); j++) l = scriptLook(l, p.script > 0);
+    return { text: p.text, attrs: { ...l, face: "text", italic: p.italic, rise: l.rise || undefined } };
   });
+}
+
+/** The look of a script on text in `look`: smaller, and raised (`up`) or
+ * lowered from that text's baseline. */
+export function scriptLook(look: Look, up: boolean): Look {
+  return { ...look, size: look.size * 0.7, rise: (look.rise ?? 0) + look.size * (up ? 0.36 : -0.18) };
 }
 
 /** `nodes` as one plain string (a heading's outline entry). */
