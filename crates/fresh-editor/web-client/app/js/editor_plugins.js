@@ -185,20 +185,9 @@ function pathJoin(parts) {
   }
   return out;
 }
-// `pathJoin` as plugins call it, with the parts as arguments. The editor
-// takes any number; the checker takes no variadic function, so this takes
-// up to eight (the editor's plugins pass at most five).
-/** function joinArgs(
- *   a: String,
- *   b?: String,
- *   c?: String,
- *   d?: String,
- *   e?: String,
- *   f?: String,
- *   g?: String,
- *   h?: String,
- * ) => String */
-function joinArgs(a, b, c, d, e, f, g, h) { return pathJoin([a, ...[b, c, d, e, f, g, h].flatMap((p) => found(p))]); }
+// `pathJoin` as plugins call it, with any number of parts as arguments.
+/** function joinArgs(...parts: String[]) => String */
+function joinArgs(...parts) { return pathJoin(parts); }
 /** function pathDirname(p: String) => String */
 function pathDirname(p) {
   const trimmed = p.length > 1 ? p.replace(/\/+$/, "") : p;
@@ -609,15 +598,18 @@ function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${f
 // result, in the shape `as` makes of it, is never rejected — a command
 // that could not be started (refused: a restricted workspace, say) has
 // code -1 and the reason in `stderr`, as one killed before it exited has
-// -1. (Its output is not heard as it comes, so no event names the id; it
-// is the API's, unique among the plugin's processes.)
-function commandHandle(started, as, id) {
+// -1. Its `id` is the plugin's for it (`isProcessRunning`, `killProcess`),
+// and `done` is called when it has ended. (Its output is not heard as it
+// comes, so no event names the id.)
+function commandHandle(started, as, id, done) {
   const result = (async () => {
     try {
       const r = await (await started).result;
       return as({ code: r.code ?? -1, stdout: r.stdout, stderr: r.stderr });
     } catch (e) {
       return as({ code: -1, stdout: "", stderr: failure(e) });
+    } finally {
+      done();
     }
   })();
   return {
@@ -869,7 +861,10 @@ export class EditorPlugins {
     // server answers): the window it was started in (it is stopped with
     // that window), its pipe once started, and the writes to its input, in
     // order.
-    /** this.processes: Map<Number, {window: WindowId, started: Promise<PipeHandle>, writes: Promise<Undefined>}> */
+    // A plugin's processes still running, by the id it has for them: their
+    // window, how each is killed, how text is written to its standard input
+    // (none: a command, whose input is not piped), and the writes queued.
+    /** this.processes: Map<Number, {window: WindowId, kill: () => Promise<Boolean>, write: ((String) => Promise<Undefined>)[], writes: Promise<Undefined>}> */
     this.processes = new Map();
     this.nextProcess = 1;
     // The buffers whose cursor's line carries a plugin's overlay
@@ -1007,6 +1002,19 @@ export class EditorPlugins {
     this.fire({ hook: "window_interaction", args: { window_id: windowOf(this.editor) } });
   }
 
+  // A command a plugin started in window `win` (`started`) kept among its
+  // processes until it ends (`done`): `isProcessRunning` and `killProcess`
+  // know it by its id, as the editor's do (its handle: `commandHandle`).
+  /** method command(
+   *   win: WindowId,
+   *   started: Promise<HostProcess>,
+   * ) => {id: Number, done: () => Undefined} */
+  command(win, started) {
+    const id = this.nextProcess++;
+    this.processes.set(id, { window: win, kill: async () => (await started).kill(), write: [], writes: Promise.resolve(undefined) });
+    return { id, done: () => { this.processes.delete(id); } };
+  }
+
   // Background process `pid` (`spawnBackgroundProcess`) stopped: whether
   // it was still running.
   /** method killProcess(pid: Number) => Promise<Boolean> */
@@ -1014,7 +1022,7 @@ export class EditorPlugins {
     const p = this.processes.get(pid);
     if (p === undefined) return false;
     this.processes.delete(pid);
-    try { return await (await p.started).kill(); } catch { return false; }
+    try { return await p.kill(); } catch { return false; }
   }
 
   // The shown window's trust changed: the plugins hear its level
@@ -2457,7 +2465,12 @@ export class EditorPlugins {
     /** const api: WebEditorAPI */
     const api = {
       // ---------------------------------------------------------- strings and logs
-      t,
+      // (`t(key, ...args)`: a plugin passes one map of the `%{name}`
+      // values, or nothing.)
+      t: (key, ...args) => {
+        const values = args.at(0);
+        return t(key, values === undefined ? noArgs() : values);
+      },
       debug: (msg) => { console.debug(`[${plugin}] ${msg}`); },
       info: (msg) => { console.info(`[${plugin}] ${msg}`); },
       warn: (msg) => { console.warn(`[${plugin}] ${msg}`); },
@@ -2949,10 +2962,12 @@ export class EditorPlugins {
       // workspace is on, as the editor runs it (`proc.run` with `host`),
       // started after the plugin's commands still being applied (a file it
       // wrote for it). Its result as the editor gives it: -1 when not run.
-      spawnHostProcess: (command, args, cwd) => {
+      spawnHostProcess: (command, args, cwd, stderrTo) => {
+        if (stderrTo !== undefined && stderrTo !== null) throw new Error(`spawnHostProcess("${command}"): this client sends no process's errors to a file`);
         const win = windowOf(ed);
         const started = this.tail.then(() => ed.startHostProcess(win, command, args ?? [], cwd === undefined || cwd === null ? [] : [cwd]));
-        return commandHandle(started, (r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code }), this.nextProcess++);
+        const { id, done } = this.command(win, started);
+        return commandHandle(started, (r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code }), id, done);
       },
       // A program kept running beside the editor (a language server, a
       // LilyPond session), on the workspace's host, its standard streams
@@ -2967,7 +2982,10 @@ export class EditorPlugins {
           else this.fire({ hook: "onProcessStdout", args: { process_id: pid, data: text } });
         };
         const started = this.tail.then(() => ed.startPipe(windowOf(ed), command, args ?? [], cwd ? [cwd] : [], stdin === true, hear));
-        this.processes.set(pid, { window: windowOf(ed), started, writes: Promise.resolve(undefined) });
+        this.processes.set(pid, {
+          window: windowOf(ed), kill: async () => (await started).kill(),
+          write: [async (text) => { await (await started).write(text); }], writes: Promise.resolve(undefined),
+        });
         const result = (async () => {
           let code = -1;
           try { code = (await (await started).result).code ?? -1; } catch (e) { logged(plugin, `spawnBackgroundProcess("${command}")`, e); }
@@ -2986,8 +3004,12 @@ export class EditorPlugins {
       writeProcessStdin: (pid, text) => {
         const p = this.processes.get(pid);
         if (p === undefined) return false;
-        p.writes = p.writes.then(async () => { await (await p.started).write(text); }).catch((e) => { logged(plugin, "writeProcessStdin", e); });
-        return true;
+        // (A command's input is not piped: nothing to write it to.)
+        for (const write of p.write) {
+          p.writes = p.writes.then(() => write(text)).catch((e) => { logged(plugin, "writeProcessStdin", e); });
+          return true;
+        }
+        return false;
       },
       isProcessRunning: (pid) => this.processes.has(pid),
       // (Whether the kill was sent: the process is not running from then on,
@@ -4214,8 +4236,10 @@ export class EditorPlugins {
       // ---------------------------------------------------------- processes and watches
       // (`stdoutTo`: its output goes to that file, as it comes.)
       runOnTarget: (program, args, cwd, stdoutTo) => {
-        const started = ed.startProcess(windowOf(ed), program, args ?? [], { cwd: cwd ?? ed.root() }, stdoutTo === undefined || stdoutTo === null ? [] : [stdoutTo]);
-        return commandHandle(started, (r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr }), this.nextProcess++);
+        const win = windowOf(ed);
+        const started = ed.startProcess(win, program, args ?? [], { cwd: cwd ?? ed.root() }, stdoutTo === undefined || stdoutTo === null ? [] : [stdoutTo]);
+        const { id, done } = this.command(win, started);
+        return commandHandle(started, (r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr }), id, done);
       },
       watchPath: async (path, _recursive) => {
         const handle = this.nextWatch++;

@@ -1038,7 +1038,10 @@ CI now pins it.
   generator's rewrite of them to `x: T | Undefined` is deleted: a caller
   may leave such a field out again.
 - **Rest parameters.** `t(key, ...args)` and `pathJoin(...parts)` are
-  written as the API has them; their bounded overrides are gone.
+  written as the API has them; their bounded overrides are gone. (`t`'s
+  arguments are a type parameter, as the API's `unknown[]`: a map is
+  passed, but inty no longer insists.) A rest parameter stays an array in
+  a host's view, unchecked members included.
 - **Memory.** An inty regression between the two revisions (over 13 GB
   checking the web client) is fixed at `d139d75`, which checks it in
   about 5 s.
@@ -1055,9 +1058,15 @@ What the stricter inty found on the web, all fixed:
 - A rejection handed on as an `Error` without being one (`getHighlights`).
 - With `ProcessHandle` declared, the web's process handles are checked:
   `runOnTarget` and `spawnHostProcess` threw on `processId`, which the API
-  promises; each handle now has an id. The background handle's extra
-  `catch` (not in the API) is gone. The web's own server-process type,
-  which shared the name, is `HostProcess`.
+  promises. Each handle now has an id, and the command is kept among the
+  plugin's processes until it ends, so `isProcessRunning` and
+  `killProcess` know it (each process says how it is killed and, when its
+  input is piped, written to). The background handle's extra `catch` (not
+  in the API) is gone. `spawnHostProcess` refuses a `stderrTo` it cannot
+  honour rather than drop it. The web's own server-process type, which
+  shared the name, is `HostProcess`.
+- `pathJoin` and `t` are rest-parameter functions on the web too: before,
+  `pathJoin` took at most eight parts and dropped the rest.
 - Five members typed by hand for want of these forms are checked against
   the API: `pathJoin`, `openMachine`, `runOnTarget`,
   `spawnBackgroundProcess`, `spawnHostProcess`. `httpFetch` stays by

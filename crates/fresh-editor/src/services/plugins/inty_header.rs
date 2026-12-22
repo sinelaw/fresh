@@ -171,7 +171,14 @@ pub fn host_subset(dts: &str, name: &str, members: &str) -> Result<String, Strin
                     let ps: Vec<String> = params
                         .iter()
                         .zip(&names)
-                        .map(|((n, _, _), t)| format!("{n}: {t}"))
+                        // (A rest parameter's type is an array of it.)
+                        .map(|((n, _, _), t)| {
+                            if n.starts_with("...") {
+                                format!("{n}: {t}[]")
+                            } else {
+                                format!("{n}: {t}")
+                            }
+                        })
                         .collect();
                     {
                         let mut gens = names.clone();
@@ -241,10 +248,17 @@ fn host_view(ty: &Ty, types: &BTreeMap<String, (Vec<String>, Ty)>) -> Ty {
             params
                 .iter()
                 .map(|(n, opt, t)| {
-                    let t = if is_structured(t, types, 0) {
-                        Ty::Named("PluginValue".into(), Vec::new())
-                    } else {
-                        t.clone()
+                    let opaque = || Ty::Named("PluginValue".into(), Vec::new());
+                    let t = match t {
+                        // A rest parameter stays an array: of opaque values
+                        // when its items are more than primitives.
+                        Ty::Array(item)
+                            if n.starts_with("...") && is_structured(item, types, 0) =>
+                        {
+                            Ty::Array(Box::new(opaque()))
+                        }
+                        t if is_structured(t, types, 0) => opaque(),
+                        t => t.clone(),
                     };
                     (n.clone(), *opt, t)
                 })
@@ -314,6 +328,10 @@ fn name_generic_results(api: &mut Api) {
             Some(c) => format!("{}{}Handle", c.to_uppercase(), chars.as_str()),
             None => continue,
         };
+        assert!(
+            !api.types.contains_key(&named),
+            "`{named}` is a type already: name {name}'s result another way"
+        );
         let record = std::mem::replace(&mut **r, Ty::Named(named.clone(), Vec::new()));
         api.types.insert(named, (Vec::new(), record));
     }
@@ -1139,6 +1157,16 @@ interface EditorAPI {
             .filter(|(_, why)| brief(why).starts_with("translator error"))
             .collect();
         assert!(bugs.is_empty(), "{bugs:?}");
+    }
+
+    /// A rest parameter stays an array in the host's view, unchecked too.
+    #[test]
+    fn a_rest_parameter_is_an_array_in_the_hosts_view() {
+        let out = host_subset(DTS, "Host", "t unchecked  // not yet\n").unwrap();
+        assert!(
+            out.contains(" *   t: <P0, P1, R>(key: P0, ...args: P1[]) => R,"),
+            "{out}"
+        );
     }
 
     #[test]
