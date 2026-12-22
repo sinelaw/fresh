@@ -14,9 +14,9 @@
 //! column's height *is* the count, and the viewport owns the window and emits
 //! its scrollbar exactly when the rows overflow it.
 //!
-//! The keyboard answers in two steps, a mnemonic to go to an answer and Enter
-//! to give it, so that no single key typed as the prompt comes up grants
-//! execution rights; a click is on a button that says what it does.
+//! The keyboard goes to an answer with Tab or an arrow and gives it with
+//! Enter. No letter is a shortcut, so that text typed as the prompt comes up
+//! can't grant execution rights; a click is on a button that says what it does.
 
 use std::rc::Rc;
 
@@ -301,8 +301,8 @@ mod tests {
             everywhere_label: "Do this for every folder (A)".into(),
             everywhere: false,
             focus: TrustFocus::Restrict,
-            trust_label: "Trust (T)".into(),
-            restrict_label: "Keep restricted (K)".into(),
+            trust_label: "Trust".into(),
+            restrict_label: "Keep restricted".into(),
             dismiss_label: "Not now (Esc)".into(),
             width: 68,
             max_height: 22,

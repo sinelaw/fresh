@@ -124,9 +124,9 @@ ORCHESTRATOR_FILES = ["README.md", "Cargo.toml", "main.rs"]
 def orchestrator_workload(workspaces=3):
     steps = [
         # The security dialog owns the first keystrokes in a folder the editor
-        # has not seen before. `t` selects "Trust folder & Allow Tooling",
+        # has not seen before. Left goes to "Trust",
         # Enter confirms -- without it the whole run profiles a modal dialog.
-        step("trust the folder", b"t"),
+        step("trust the folder", b"\x1b[D"),
         step("confirm trust", ENTER, settle=2.0),
         step("open the orchestrator doc", palette_file("orchestrator-sessions"), settle=1.5),
         step("open the file explorer", CTRL_B, settle=1.5),

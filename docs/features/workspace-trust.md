@@ -24,11 +24,11 @@ Opening a folder asks nothing. The first time something needs trust in a folder 
 
 | Choice | Effect |
 |--------|--------|
-| **Trust** (`T`) | Everything can run. What was waiting starts at once. |
-| **Keep restricted** (`K`, preselected) | Programs that could run the project's code stay off. |
+| **Trust** | Everything can run. What was waiting starts at once. |
+| **Keep restricted** (preselected) | Programs that could run the project's code stay off. |
 | **Not now** (`Esc`) | Puts the question off (below). |
 
-Click one, or go to it with the arrow keys, `Tab` or its letter and press `Enter`. Tick **Do this for every folder and don't ask again** (`Space` when it has the focus, or a click) to make the choice your [default for new folders](#default-for-new-folders).
+Click one, or go to it with the arrow keys or `Tab` and press `Enter`. Tick **Do this for every folder and don't ask again** (`Space` when it has the focus, or a click) to make the choice your [default for new folders](#default-for-new-folders).
 
 **Not now** puts the question off: the folder stays Restricted and undecided, and Fresh doesn't ask again until you restart it or open the dialog yourself. **Keep restricted** is an answer: it is remembered, and Fresh stops asking.
 

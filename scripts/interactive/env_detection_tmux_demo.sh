@@ -121,7 +121,7 @@ check_shell_env() { # label abs_path marker
     else
       pass "$label: no separate env-manager popup"
     fi
-    S t; sleep 0.4; S Enter                     # Trust folder & Allow Tooling
+    S Left; sleep 0.4; S Enter                  # Trust
     if wait_for "^ Trusted " 20; then
       pass "$label: trusting flips status to Trusted (env activates)"
     else

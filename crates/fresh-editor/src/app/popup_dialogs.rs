@@ -1628,11 +1628,10 @@ impl Editor {
 
     /// Keyboard handling for the workspace-trust modal. Returns `Some(Consumed)`
     /// for every key (the modal swallows everything). Tab and the arrows move
-    /// between the checkbox and the answers; the mnemonics `T` and `K` go to
-    /// an answer (two-step — they don't confirm), Space ticks the checkbox
-    /// when it has the focus (no mnemonic: typing that lands here as the
-    /// prompt comes up must not answer for every folder), `Enter` confirms,
-    /// and `Esc` puts the question off.
+    /// between the checkbox and the answers, Space ticks the checkbox when it
+    /// has the focus, `Enter` confirms, and `Esc` puts the question off. No
+    /// letter does anything: text typed as the prompt comes up must not
+    /// answer it.
     pub(crate) fn handle_workspace_trust_key(
         &mut self,
         event: &crossterm::event::KeyEvent,
@@ -1651,8 +1650,6 @@ impl Editor {
             KeyCode::Tab | KeyCode::Right | KeyCode::Down => {
                 question.focus = question.focus.next(1);
             }
-            KeyCode::Char('t') | KeyCode::Char('T') => question.focus = TrustFocus::Trust,
-            KeyCode::Char('k') | KeyCode::Char('K') => question.focus = TrustFocus::Restrict,
             KeyCode::Char(' ') if question.focus == TrustFocus::Everywhere => {
                 self.toggle_workspace_trust_everywhere();
             }

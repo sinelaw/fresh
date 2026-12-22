@@ -118,6 +118,31 @@ fn cancel_puts_the_question_off_for_the_session() {
     );
 }
 
+/// Text typed as the prompt comes up can't trust the folder: letters do
+/// nothing, and Enter gives the safe answer.
+#[test]
+fn typing_into_the_prompt_never_trusts() {
+    let mut harness = undecided_repository();
+    assert!(!run_git(&harness));
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
+        .unwrap();
+    for c in "start a task".chars() {
+        harness
+            .send_key(KeyCode::Char(c), KeyModifiers::NONE)
+            .unwrap();
+    }
+    harness.render().unwrap();
+    harness.assert_screen_contains("Trust this project?");
+    harness.assert_screen_not_contains("[x]");
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    let trust = &harness.editor().authority().workspace_trust;
+    assert_eq!(trust.level(), TrustLevel::Restricted);
+    assert!(trust.is_chosen(), "Enter keeps it restricted");
+}
+
 #[test]
 fn trusting_the_folder_from_the_prompt_lets_git_run() {
     let mut harness = undecided_repository();
@@ -126,9 +151,7 @@ fn trusting_the_folder_from_the_prompt_lets_git_run() {
         .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
 
-    harness
-        .send_key(KeyCode::Char('t'), KeyModifiers::NONE)
-        .unwrap();
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -387,7 +410,7 @@ fn checkbox_answers_for_every_folder() {
     }
     harness.render().unwrap();
     harness.assert_screen_not_contains("[x]");
-    for key in [KeyCode::Tab, KeyCode::Char(' '), KeyCode::Char('t')] {
+    for key in [KeyCode::Tab, KeyCode::Char(' '), KeyCode::Tab] {
         harness.send_key(key, KeyModifiers::NONE).unwrap();
     }
     harness.render().unwrap();
@@ -523,7 +546,7 @@ fn git_in_the_repository_of_an_outside_file_goes_by_that_repository() {
         .wait_until(|h| h.screen_to_string().contains("Wants to run: git"))
         .unwrap();
     harness.assert_screen_contains("other-repo");
-    for key in [KeyCode::Char('t'), KeyCode::Enter] {
+    for key in [KeyCode::Left, KeyCode::Enter] {
         harness.send_key(key, KeyModifiers::NONE).unwrap();
     }
     harness.render().unwrap();

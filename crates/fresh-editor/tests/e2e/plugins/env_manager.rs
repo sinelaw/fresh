@@ -181,10 +181,8 @@ fn test_venv_prompts_then_activates_on_trust() {
         "venv must not surface the env-manager popup"
     );
 
-    // Trust the folder: mnemonic 't' selects "Trust", Enter confirms.
-    harness
-        .send_key(KeyCode::Char('t'), KeyModifiers::NONE)
-        .unwrap();
+    // Trust the folder: Left goes to "Trust", Enter confirms.
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -264,11 +262,9 @@ fn test_orchestrator_session_prompts_then_activates_venv() {
         })
         .unwrap();
 
-    // Trust it (mnemonic 't' + Enter); the path-only env then activates in the
+    // Trust it (Left + Enter); the path-only env then activates in the
     // new window via `trust_changed`.
-    harness
-        .send_key(KeyCode::Char('t'), KeyModifiers::NONE)
-        .unwrap();
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -311,10 +307,8 @@ fn test_envrc_raises_core_trust_modal_and_activates_on_trust() {
         ".envrc must not surface the env-manager trust popup (duplicate removed)"
     );
 
-    // Select "Trust this folder" (mnemonic `t`), then confirm with Enter.
-    harness
-        .send_key(KeyCode::Char('t'), KeyModifiers::NONE)
-        .unwrap();
+    // Go to "Trust" with Left, then confirm with Enter.
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -418,9 +412,7 @@ fn test_lowering_trust_deactivates_the_env() {
     harness
         .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
-    harness
-        .send_key(KeyCode::Char('t'), KeyModifiers::NONE)
-        .unwrap();
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();

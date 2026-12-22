@@ -146,7 +146,7 @@ class Kitty:
         """Trust the project if Fresh asks, so shots show a normal workspace."""
         self.settle()
         if "Trust this project" in self.plain():
-            self.key("t")
+            self.key("Left")
             self.settle()
             if "Trust this project" in self.plain():
                 self.key("Return")

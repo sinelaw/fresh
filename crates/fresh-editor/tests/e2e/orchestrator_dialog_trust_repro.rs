@@ -372,7 +372,7 @@ fn trust_dialog_buttons_answer_clicks() {
     h.render().unwrap();
     h.assert_screen_contains("[ ]");
 
-    let (col, row) = pos_of(&h, "[ Trust (T) ]");
+    let (col, row) = pos_of(&h, "[ Trust ]");
     h.mouse_click(col + 2, row).unwrap();
     h.wait_until(|h| !h.screen_to_string().contains("Trust this project?"))
         .unwrap();
