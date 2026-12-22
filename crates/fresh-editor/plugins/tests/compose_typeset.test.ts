@@ -232,6 +232,16 @@ const run = async () => {
     ok(cg.find((x) => x.text === "קראו")!.x > cg.find((x) => x.text === "עם")!.x, "a Hebrew sentence with code in it reads right to left");
   }
 
+  // A file set to read right to left in the editor reads so throughout,
+  // a mostly English paragraph included, as the editor shows it.
+  {
+    const md = "שלום means hello in Hebrew";
+    const fixed = await typesetDocument(parseMarkdown(md), opts({ style: "article", dir: "rtl", fixedDir: true }), fakeMeasure);
+    // The Hebrew word first, at the right; the English words after it, in
+    // their order.
+    ok(linesOf(fixed.pages[0]).includes("means hello in Hebrew םולש"), "the file set right to left: every paragraph reads so");
+  }
+
   // A drop capital opens a section's first paragraph, but not one shorter
   // than the capital, such as a byline under the title.
   {

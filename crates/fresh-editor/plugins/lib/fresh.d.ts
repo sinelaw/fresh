@@ -1221,6 +1221,13 @@ type BufferInfo = {
 	*/
 	use_tabs: boolean;
 	/**
+	* The direction the file is written in, as View ▸ Bidirectional Text
+	* ▸ Document Direction sets it: "auto" (each paragraph's own letters
+	* decide), "ltr" or "rtl". A plugin that lays the text out elsewhere
+	* (an export, a preview) should follow it.
+	*/
+	paragraph_direction: "auto" | "ltr" | "rtl";
+	/**
 	* Whether this tab was opened in "preview" (ephemeral) mode — true when
 	* opened via single-click in the file explorer and not yet committed
 	* (no edit, no double-click, no tab-click, no layout change). Plugins

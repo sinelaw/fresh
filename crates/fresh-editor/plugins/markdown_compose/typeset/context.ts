@@ -14,6 +14,8 @@ export type Doc = InlineContext & {
   lang?: string;
   /** The page's direction. */
   dir: "ltr" | "rtl";
+  /** Every paragraph reads the page's way (`PageOptions.fixedDir`). */
+  fixedDir?: boolean;
   anchors: Map<string, number>;
   prepare: (blocks: Block[], ctx: Ctx) => Prep;
 };
@@ -22,6 +24,7 @@ export type Doc = InlineContext & {
  * the way most of its words read, code and formulas aside (as an HTML
  * page has it), or the page's without letters. */
 export function paraDir(text: Inline[] | string, doc: Doc): "ltr" | "rtl" {
+  if (doc.fixedDir) return doc.dir;
   return (typeof text === "string" ? textDirection(text) : inlineDirection(text)) ?? doc.dir;
 }
 

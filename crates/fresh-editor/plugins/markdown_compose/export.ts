@@ -1077,6 +1077,9 @@ export type PageOptions = {
    * block written the other way (an English paragraph in a Hebrew page)
    * reads its own way. Omitted: left to right. */
   dir?: TextDirection;
+  /** Every block reads the page's way, whatever its words: the file is set
+   * to that direction in the editor, which shows it so. */
+  fixedDir?: boolean;
   /** The page is in a script whose letters join (Arabic): no drop capital
    * and no letter spacing, which would break the letters apart. */
   joined?: boolean;
@@ -1252,13 +1255,15 @@ function withoutFences(text: string): string {
 }
 
 /** Which way a document reads, whether its letters join, and its language.
- * The front matter's `dir`, or its `lang`, says; otherwise the prose does,
+ * The front matter's `dir` says; else `fileDir`, the direction the file is
+ * set to in the editor (Document Direction), when it is not automatic; else
+ * the front matter's `lang`; otherwise the prose does,
  * as a paragraph's direction is found (`textDirection`; not its code,
  * links' addresses or formulas). A page
  * in Hebrew or Arabic is in that language unless `locale` (the editor's)
  * is another written in the same script; a left-to-right page is not in a
  * right-to-left `locale`. */
-export function readingOrder(text: string, meta: FrontMatter, locale: string): {
+export function readingOrder(text: string, meta: FrontMatter, locale: string, fileDir = "auto"): {
   dir: TextDirection; joined: boolean; lang: string | undefined;
 } {
   const primary = (tag: string | undefined) => (tag ?? "").toLowerCase().split(/[-_]/)[0];
@@ -1271,6 +1276,7 @@ export function readingOrder(text: string, meta: FrontMatter, locale: string): {
   const asked = (meta.dir ?? "").toLowerCase();
   const said = primary(meta.lang);
   const dir: TextDirection = asked === "rtl" || asked === "ltr" ? asked
+    : fileDir === "rtl" || fileDir === "ltr" ? fileDir
     : said !== "" ? (RTL_LANGS.has(said) ? "rtl" : "ltr")
     : textDirection(prose) === "rtl" ? "rtl" : "ltr";
   const joined = dir === "rtl" && (said !== "" ? JOINED_LANGS.has(said) : n.joined > n.hebrew);
@@ -1401,6 +1407,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
   const pageDir: TextDirection = opts.dir ?? "ltr";
   /** ` dir="…"` for a block that reads the other way from the page. */
   const dirOf = (text: Inline[] | string): string => {
+    if (opts.fixedDir) return "";
     const d = typeof text === "string" ? textDirection(text) : inlineDirection(text);
     return d && d !== pageDir ? ` dir="${d}"` : "";
   };

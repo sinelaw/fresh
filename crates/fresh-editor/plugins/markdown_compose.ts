@@ -7996,16 +7996,20 @@ async function buildPage(
   const headings = ["keyword", "function", "type", "type", "constant", "constant"]
     .map((k) => themeColorHex("syntax", k, ink.fg));
   const meta: FrontMatter = listing ? { title: listing.title, subtitle: listing.subtitle } : frontMatter(text);
-  // Which way the page reads (a Hebrew or Arabic document right to left),
-  // and the language a justified page hyphenates by: the document's, or
+  // Which way the page reads (a Hebrew or Arabic document right to left, or
+  // the way the file is set to in the editor), and the language a justified page hyphenates by: the document's, or
   // else the editor's when it is written in the document's script. A
   // listing is code: left to right.
+  const fileDir = editor.getBufferInfo(bufferId)?.paragraph_direction ?? "auto";
   const order = listing
     ? { dir: "ltr" as const, joined: false, lang: undefined }
-    : readingOrder(text, meta, editor.getCurrentLocale());
+    : readingOrder(text, meta, editor.getCurrentLocale(), fileDir);
   const page: PageOptions = {
     title: meta.title ?? title, drawings, images, meta,
     lang: order.lang, dir: order.dir, joined: order.joined,
+    // Set to one way, the file reads that way throughout, as the editor
+    // shows it: not each paragraph by its own words.
+    fixedDir: !listing && fileDir === order.dir,
     extraCss: await exportCss(bufferId),
     colors: theme ? { fg: ink.fg, bg: ink.bg, link: ink.mark, headings } : undefined,
     style: options.style,

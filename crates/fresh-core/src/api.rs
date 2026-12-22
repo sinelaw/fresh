@@ -617,6 +617,13 @@ pub struct BufferInfo {
     /// `tab_size` spaces, resolved the same way as `tab_size`.
     #[serde(default)]
     pub use_tabs: bool,
+    /// The direction the file is written in, as View ▸ Bidirectional Text
+    /// ▸ Document Direction sets it: "auto" (each paragraph's own letters
+    /// decide), "ltr" or "rtl". A plugin that lays the text out elsewhere
+    /// (an export, a preview) should follow it.
+    #[serde(default = "default_paragraph_direction")]
+    #[ts(type = "\"auto\" | \"ltr\" | \"rtl\"")]
+    pub paragraph_direction: String,
     /// Whether this tab was opened in "preview" (ephemeral) mode — true when
     /// opened via single-click in the file explorer and not yet committed
     /// (no edit, no double-click, no tab-click, no layout change). Plugins
@@ -638,6 +645,10 @@ pub struct BufferInfo {
 
 fn default_buffer_tab_size() -> usize {
     4
+}
+
+fn default_paragraph_direction() -> String {
+    "auto".to_string()
 }
 
 fn serialize_path<S: serde::Serializer>(path: &Option<PathBuf>, s: S) -> Result<S::Ok, S::Error> {
@@ -10321,6 +10332,7 @@ mod tests {
                 language: "text".to_string(),
                 tab_size: 4,
                 use_tabs: false,
+                paragraph_direction: "auto".to_string(),
                 is_preview: false,
                 splits: Vec::new(),
             };
@@ -10374,6 +10386,7 @@ mod tests {
                     language: "text".to_string(),
                     tab_size: 4,
                     use_tabs: false,
+                    paragraph_direction: "auto".to_string(),
                     is_preview: false,
                     splits: Vec::new(),
                 },
@@ -10397,6 +10410,7 @@ mod tests {
                     language: "text".to_string(),
                     tab_size: 4,
                     use_tabs: false,
+                    paragraph_direction: "auto".to_string(),
                     is_preview: false,
                     splits: Vec::new(),
                 },
@@ -10422,6 +10436,7 @@ mod tests {
                     language: "text".to_string(),
                     tab_size: 4,
                     use_tabs: false,
+                    paragraph_direction: "auto".to_string(),
                     is_preview: false,
                     splits: Vec::new(),
                 },

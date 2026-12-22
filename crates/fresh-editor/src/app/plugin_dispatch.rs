@@ -7198,6 +7198,11 @@ impl Window {
                     language: state.language.clone(),
                     tab_size: state.buffer_settings.tab_size,
                     use_tabs: state.buffer_settings.use_tabs,
+                    paragraph_direction: state
+                        .buffer_settings
+                        .paragraph_direction
+                        .name()
+                        .to_string(),
                     is_preview: self.is_buffer_preview(*buffer_id),
                     splits: Vec::new(),
                 }
@@ -7357,6 +7362,7 @@ impl Window {
                 language: state.language.clone(),
                 tab_size: state.buffer_settings.tab_size,
                 use_tabs: state.buffer_settings.use_tabs,
+                paragraph_direction: state.buffer_settings.paragraph_direction.name().to_string(),
                 is_preview,
                 splits,
             };

@@ -259,6 +259,20 @@ eq(readingOrder("این یک متن فارسی است.", {}, "fa-IR"), { dir: "r
 eq(readingOrder("Plain English text.", {}, "he"), { dir: "ltr", joined: false, lang: undefined },
   "an English document is not in the editor's Hebrew");
 eq(readingOrder("Plain English text.", { dir: "rtl" }, "en").dir, "rtl", "the front matter's dir");
+// The file's direction as the editor is set to show it, where the front
+// matter says none: a Hebrew letter typed in English prose, a page of
+// numbers, are still the way the writer set the file to read.
+eq(readingOrder("Plain English text.", {}, "en", "rtl").dir, "rtl", "the file is set right to left");
+{
+  const md = "## כותרת\n\nAn English paragraph.\n";
+  const page = (fixedDir: boolean) => renderHtml(parseMarkdown(md), { title: "t", drawings: new Map(), images: new Map(), dir: "rtl", fixedDir });
+  has(page(false), `<p dir="ltr">An English paragraph.</p>`, "a page that lets each paragraph read its own way");
+  has(page(true), `<p>An English paragraph.</p>`, "the file set right to left: every paragraph reads the page's way");
+}
+eq(readingOrder("שלום עולם", {}, "en", "ltr").dir, "ltr", "the file is set left to right");
+eq(readingOrder("שלום עולם", {}, "en", "auto").dir, "rtl", "automatic: the prose decides");
+eq(readingOrder("Plain English text.", { dir: "ltr" }, "en", "rtl").dir, "ltr", "the front matter's dir before the file's");
+eq(readingOrder("Plain text.", { lang: "en" }, "en", "rtl").dir, "rtl", "the file's direction before the front matter's lang");
 eq(readingOrder("Plain English text.", { lang: "yi" }, "en"), { dir: "rtl", joined: false, lang: "yi" },
   "the front matter's language says the direction");
 eq(mirrorCss("ul { padding-left: 1.5em; } p { float: left; text-align: start; margin: 0 0.5em 0 calc(-1 * 2em); }"),

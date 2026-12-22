@@ -118,6 +118,7 @@
  *   language: String,
  *   tab_size: Number,
  *   use_tabs: Boolean,
+ *   paragraph_direction: "auto" | "ltr" | "rtl",
  *   is_preview: Boolean,
  *   splits: Number[],
  * } */
