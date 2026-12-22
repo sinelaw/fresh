@@ -11,5 +11,5 @@ description = "Baseline for the Debian QuickJS spike: runs the same plugin harne
 # Its own binary, so rquickjs's bundled quickjs-ng never links into the same
 # executable as the system QuickJS (both define the JS_* symbols).
 [dependencies]
-rquickjs = { version = "=0.11.0", features = ["futures", "macro"] }
+rquickjs = { version = "=0.15.0", features = ["futures", "macro"] }
 serde_json.workspace = true
