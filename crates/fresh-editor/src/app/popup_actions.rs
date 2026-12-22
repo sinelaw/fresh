@@ -106,7 +106,7 @@ impl Editor {
                 PopupConfirmResult::EarlyReturn
             }
 
-            Some(PopupResolver::EditorAction) => {
+            Some(PopupResolver::EditorAction { .. }) => {
                 let name = self
                     .global_popups
                     .top()
@@ -453,7 +453,7 @@ impl Editor {
                 self.hide_popup();
             }
 
-            Some(PopupResolver::ReadOnly) | Some(PopupResolver::EditorAction) => {
+            Some(PopupResolver::ReadOnly) | Some(PopupResolver::EditorAction { .. }) => {
                 self.hide_popup();
             }
 
@@ -488,6 +488,44 @@ impl Editor {
     pub(crate) fn completion_accept_key_hint(&self) -> Option<String> {
         // Tab is hardcoded in the completion input handler, so default to "Tab"
         Some("Tab".to_string())
+    }
+
+    /// One of the editor's own notices, by name: a title, a message, and
+    /// rows of `(action, label)`, where `action` is the editor action a
+    /// row runs (empty: the row only closes it). It doesn't take the
+    /// keyboard, and a repeat of the same notice replaces it.
+    pub(crate) fn show_notice(
+        &mut self,
+        notice: &'static str,
+        title: String,
+        message: String,
+        rows: &[(&str, String)],
+    ) {
+        let rows = rows
+            .iter()
+            .map(|(action, label)| {
+                let label = match self.get_keybinding_for_action(action) {
+                    Some(key) if !action.is_empty() => format!("{label} ({key})"),
+                    _ => label.clone(),
+                };
+                (action.to_string(), label)
+            })
+            .collect();
+        let popup = self.action_popup(
+            title,
+            message,
+            rows,
+            crate::view::popup::PopupResolver::EditorAction { notice },
+            false,
+            None,
+        );
+        let same = self.global_popups.all().iter().position(
+            |p| matches!(p.resolver, crate::view::popup::PopupResolver::EditorAction { notice: n } if n == notice),
+        );
+        match same.and_then(|i| self.global_popups.get_mut(i)) {
+            Some(slot) => *slot = popup,
+            None => self.global_popups.show(popup),
+        }
     }
 
     /// A notice in the bottom right: a title, a message, and a row per

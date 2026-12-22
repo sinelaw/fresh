@@ -2429,7 +2429,7 @@
   "dialog.title.quit_daemon": "Sair ou desanexar",
   "dialog.btn.detach": "Desanexar",
   "dialog.btn.quit_daemon": "Sair e parar tudo",
-  "prompt.quit_daemon": "O Fresh está rodando em segundo plano.\n\nDesanexar: deixá-lo rodando. Volte quando quiser.\nSair: parar o Fresh, seus terminais e seus agentes.",
+  "prompt.quit_daemon": "O Fresh continua em execução depois de desconectar, com seus arquivos e terminais como você os deixou: execute o fresh de novo para voltar.\n\n%{detach}: fecha o Fresh só neste terminal.\n%{quit}: fecha o Fresh em todo lugar, com seus terminais e o que roda neles.",
   "dialog.title.delete": "Excluir",
   "dialog.title.move": "Mover",
   "dialog.btn.move": "Mover",
@@ -2493,5 +2493,14 @@
   "menu.view.bidi_markers": "Mostrar caracteres de controle",
   "notice.ctrl_h.title": "Ctrl+H apagou uma palavra",
   "notice.ctrl_h.message": "Os terminais enviam Ctrl+H para Ctrl+Backspace, então ele apaga a palavra antes do cursor. Para localizar e substituir texto, use Substituir.",
+  "notice.terminals.title.one": "Aberto em %{count} terminal",
+  "notice.terminals.title.other": "Aberto em %{count} terminais",
+  "notice.terminals.message": "Executar o fresh em outro terminal abriu este mesmo editor lá: os dois mostram os mesmos arquivos, e o que se digita em qualquer um vai para ele. “%{detach}” o fecha em um terminal e o deixa aberto nos outros.",
+  "status.restored.one": "%{count} arquivo reaberto",
+  "status.restored.other": "%{count} arquivos reabertos",
+  "status.restored_session.one": "%{count} arquivo de “%{name}” reaberto",
+  "status.restored_session.other": "%{count} arquivos de “%{name}” reabertos",
+  "status.terminals_left.one": "Agora aberto em %{count} terminal",
+  "status.terminals_left.other": "Agora aberto em %{count} terminais",
   "status.bidi_reordering": "Texto bidirecional: %{mode}"
 }

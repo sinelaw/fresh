@@ -227,35 +227,15 @@ impl Editor {
         if std::mem::replace(&mut self.ctrl_h_explained, true) {
             return;
         }
-        let with_key = |label: String, key: Option<String>| match key {
-            Some(k) => format!("{label} ({k})"),
-            None => label,
-        };
-        let rows = vec![
-            (
-                "undo".to_string(),
-                with_key(
-                    t!("menu.edit.undo").to_string(),
-                    self.get_keybinding_for_action("undo"),
-                ),
-            ),
-            (
-                "replace".to_string(),
-                with_key(
-                    t!("menu.edit.replace").to_string(),
-                    self.get_keybinding_for_action("replace"),
-                ),
-            ),
-            (String::new(), t!("warning.dismiss").to_string()),
-        ];
-        let popup = self.action_popup(
+        self.show_notice(
+            "ctrl_h",
             t!("notice.ctrl_h.title").to_string(),
             t!("notice.ctrl_h.message").to_string(),
-            rows,
-            crate::view::popup::PopupResolver::EditorAction,
-            false,
-            None,
+            &[
+                ("undo", t!("menu.edit.undo").to_string()),
+                ("replace", t!("menu.edit.replace").to_string()),
+                ("", t!("warning.dismiss").to_string()),
+            ],
         );
-        self.global_popups.show(popup);
     }
 }

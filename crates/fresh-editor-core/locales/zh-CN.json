@@ -2420,7 +2420,7 @@
   "dialog.title.quit_daemon": "退出或分离",
   "dialog.btn.detach": "分离",
   "dialog.btn.quit_daemon": "退出并全部停止",
-  "prompt.quit_daemon": "Fresh 正在后台运行。\n\n分离：让它继续运行，随时可以回来。\n退出：停止 Fresh 及其终端和代理。",
+  "prompt.quit_daemon": "断开后 Fresh 会继续运行，文件和终端保持你离开时的样子：再次运行 fresh 即可回来。\n\n%{detach}：只在这个终端中关闭 Fresh。\n%{quit}：在所有地方关闭 Fresh，连同它的终端和其中运行的程序。",
   "dialog.title.delete": "删除",
   "dialog.title.move": "移动",
   "dialog.btn.move": "移动",
@@ -2484,5 +2484,10 @@
   "menu.view.bidi_markers": "显示控制字符",
   "notice.ctrl_h.title": "Ctrl+H 删除了一个单词",
   "notice.ctrl_h.message": "终端把 Ctrl+Backspace 发送为 Ctrl+H，所以它会删除光标前的单词。要查找并替换文本，请使用“替换”。",
+  "notice.terminals.title.other": "已在 %{count} 个终端中打开",
+  "notice.terminals.message": "在另一个终端运行 fresh 时，在那里打开了同一个编辑器：两边显示相同的文件，在任何一边输入的内容都会进入它。“%{detach}”会在一个终端中关闭它，其他终端中仍保持打开。",
+  "status.restored.other": "已重新打开 %{count} 个文件",
+  "status.restored_session.other": "已重新打开“%{name}”中的 %{count} 个文件",
+  "status.terminals_left.other": "现在在 %{count} 个终端中打开",
   "status.bidi_reordering": "双向文本：%{mode}"
 }

@@ -1915,7 +1915,7 @@
   "dialog.title.quit_daemon": "Quit or Detach",
   "dialog.btn.detach": "Detach",
   "dialog.btn.quit_daemon": "Quit and Stop All",
-  "prompt.quit_daemon": "Fresh is running in the background.\n\nDetach: leave it running. Come back any time.\nQuit: stop Fresh, its terminals, and its agents.",
+  "prompt.quit_daemon": "Fresh keeps running after you detach, with your files and terminals as you left them: run fresh again to come back.\n\n%{detach}: close Fresh in this terminal only.\n%{quit}: close Fresh everywhere, with its terminals and what runs in them.",
   "dialog.title.delete": "Delete",
   "dialog.title.move": "Move",
   "dialog.btn.move": "Move",
@@ -1968,5 +1968,14 @@
   "menu.view.bidi_markers": "Show Control Characters",
   "notice.ctrl_h.title": "Ctrl+H deleted a word",
   "notice.ctrl_h.message": "Terminals send Ctrl+H for Ctrl+Backspace, so it deletes the word before the cursor. To find and replace text, use Replace.",
+  "notice.terminals.title.one": "Open in %{count} terminal",
+  "notice.terminals.title.other": "Open in %{count} terminals",
+  "notice.terminals.message": "Running fresh in another terminal opened this same editor there: both show the same files, and what is typed in either one goes to it. %{detach} closes it in one terminal and leaves it open in the others.",
+  "status.restored.one": "Reopened %{count} file",
+  "status.restored.other": "Reopened %{count} files",
+  "status.restored_session.one": "Reopened %{count} file from '%{name}'",
+  "status.restored_session.other": "Reopened %{count} files from '%{name}'",
+  "status.terminals_left.one": "Now open in %{count} terminal",
+  "status.terminals_left.other": "Now open in %{count} terminals",
   "status.bidi_reordering": "Bidirectional text: %{mode}"
 }

@@ -2429,7 +2429,7 @@
   "dialog.title.quit_daemon": "Изход или откачване",
   "dialog.btn.detach": "Откачване",
   "dialog.btn.quit_daemon": "Изход и спиране на всичко",
-  "prompt.quit_daemon": "Fresh работи във фона.\n\nОткачване: оставете го да работи. Върнете се по всяко време.\nИзход: спира Fresh, терминалите и агентите му.",
+  "prompt.quit_daemon": "Fresh продължава да работи, след като се откачите, с файловете и терминалите, както сте ги оставили: стартирайте fresh отново, за да се върнете.\n\n%{detach}: затваря Fresh само в този терминал.\n%{quit}: затваря Fresh навсякъде, заедно с терминалите му и това, което работи в тях.",
   "dialog.title.delete": "Изтриване",
   "dialog.title.move": "Преместване",
   "dialog.btn.move": "Премести",
@@ -2493,5 +2493,14 @@
   "menu.view.bidi_markers": "Показване на управляващите знаци",
   "notice.ctrl_h.title": "Ctrl+H изтри дума",
   "notice.ctrl_h.message": "Терминалите изпращат Ctrl+H за Ctrl+Backspace, затова той изтрива думата преди курсора. За търсене и замяна на текст използвайте Замяна.",
+  "notice.terminals.title.one": "Отворен в %{count} терминал",
+  "notice.terminals.title.other": "Отворен в %{count} терминала",
+  "notice.terminals.message": "Стартирането на fresh в друг терминал отвори там същия редактор: двата показват едни и същи файлове и написаното във всеки от тях отива в него. „%{detach}“ го затваря в един терминал и го оставя отворен в останалите.",
+  "status.restored.one": "Отворен отново %{count} файл",
+  "status.restored.other": "Отворени отново %{count} файла",
+  "status.restored_session.one": "Отворен отново %{count} файл от „%{name}“",
+  "status.restored_session.other": "Отворени отново %{count} файла от „%{name}“",
+  "status.terminals_left.one": "Вече е отворен в %{count} терминал",
+  "status.terminals_left.other": "Вече е отворен в %{count} терминала",
   "status.bidi_reordering": "Двупосочен текст: %{mode}"
 }

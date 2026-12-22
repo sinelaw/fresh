@@ -2429,7 +2429,7 @@
   "dialog.title.quit_daemon": "Esci o scollega",
   "dialog.btn.detach": "Scollega",
   "dialog.btn.quit_daemon": "Esci e arresta tutto",
-  "prompt.quit_daemon": "Fresh è in esecuzione in background.\n\nScollega: lascialo in esecuzione. Torna quando vuoi.\nEsci: arresta Fresh, i suoi terminali e i suoi agenti.",
+  "prompt.quit_daemon": "Fresh resta in esecuzione dopo lo scollegamento, con file e terminali come li hai lasciati: avvia di nuovo fresh per tornare.\n\n%{detach}: chiude Fresh solo in questo terminale.\n%{quit}: chiude Fresh ovunque, con i suoi terminali e ciò che vi gira.",
   "dialog.title.delete": "Elimina",
   "dialog.title.move": "Sposta",
   "dialog.btn.move": "Sposta",
@@ -2493,5 +2493,14 @@
   "menu.view.bidi_markers": "Mostra caratteri di controllo",
   "notice.ctrl_h.title": "Ctrl+H ha cancellato una parola",
   "notice.ctrl_h.message": "I terminali inviano Ctrl+H per Ctrl+Backspace, quindi cancella la parola prima del cursore. Per cercare e sostituire testo, usa Sostituisci.",
+  "notice.terminals.title.one": "Aperto in %{count} terminale",
+  "notice.terminals.title.other": "Aperto in %{count} terminali",
+  "notice.terminals.message": "Avviare fresh in un altro terminale ha aperto lì questo stesso editor: entrambi mostrano gli stessi file, e ciò che si digita in uno dei due va a lui. «%{detach}» lo chiude in un terminale e lo lascia aperto negli altri.",
+  "status.restored.one": "Riaperto %{count} file",
+  "status.restored.other": "Riaperti %{count} file",
+  "status.restored_session.one": "Riaperto %{count} file da «%{name}»",
+  "status.restored_session.other": "Riaperti %{count} file da «%{name}»",
+  "status.terminals_left.one": "Ora aperto in %{count} terminale",
+  "status.terminals_left.other": "Ora aperto in %{count} terminali",
   "status.bidi_reordering": "Testo bidirezionale: %{mode}"
 }
