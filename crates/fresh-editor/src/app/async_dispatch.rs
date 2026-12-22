@@ -1939,7 +1939,7 @@ impl Editor {
         if for_folder {
             crate::services::workspace_trust::anchor(
                 &authority.workspace_trust,
-                &self.dir_context.data_dir,
+                &self.dir_context,
                 authority.filesystem.as_ref(),
                 &root,
             );

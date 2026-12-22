@@ -5092,6 +5092,12 @@ interface FreshConfig {
 	* Default: `{"skin":null}`
 	*/
 	web?: FreshConfig.WebConfig;
+	/**
+	* How folders without a trust decision of their own open.
+	*
+	* Default: `{"default_level":"ask"}`
+	*/
+	workspace_trust?: FreshConfig.WorkspaceTrustConfig;
 }
 declare namespace FreshConfig {
 	/**
@@ -5125,6 +5131,10 @@ interface ClipboardConfig {
 	* Terminal cursor style
 	*/
 type CursorStyle = "default" | "blinking_block" | "steady_block" | "blinking_bar" | "steady_bar" | "blinking_underline" | "steady_underline";
+	/**
+	* The trust level a folder opens with when the user made no decision for it.
+	*/
+type DefaultTrustLevel = "ask" | "trusted" | "restricted" | "blocked";
 	/**
 	* One rule: when its key is pressed and the cursor's line matches, the
 	* line is rewritten from templates instead of the key's normal edit.
@@ -6696,6 +6706,21 @@ interface WebConfig {
 		*/
 		skin?: string | null;
 	}
+	/**
+	* How folders without a trust decision of their own open. Read only from your
+	* user config: a project's own config, or a plugin, can't set it.
+	*/
+interface WorkspaceTrustConfig {
+		/**
+		* Trust level of folders you haven't decided on: `ask` (when a program waits
+		* to run there), `trusted`, `restricted` or `blocked`. A level you choose for a
+		* folder wins. Applies to folders opened from then on. With `trusted`, any
+		* folder you open can run its code without asking.
+		*
+		* Default: `"ask"`
+		*/
+		default_level?: DefaultTrustLevel;
+	}
 }
 /**
 * Main editor API interface
@@ -7381,8 +7406,11 @@ interface EditorAPI {
 	* `"trusted"`, or `"blocked"` (empty when unavailable). Plugins that run
 	* repo-controlled work
 	* should treat anything other than `"trusted"` as "do not execute".
+	* 
+	* @param path - A file to ask about: the level of its own project, when
+	* it was opened from another than the workspace's
 	*/
-	workspaceTrustLevel(): string;
+	workspaceTrustLevel(path?: string): string;
 	/**
 	* Say that this plugin wants to run `program` in the workspace, which
 	* needs it trusted. If nobody has decided about the folder yet (and the
@@ -7399,8 +7427,10 @@ interface EditorAPI {
 	* folder nobody has decided about yet. A plugin that runs a document's
 	* own code (not the project's tooling) should wait for a chosen
 	* `"trusted"`.
+	* 
+	* @param path - A file to ask about, as for `workspaceTrustLevel`
 	*/
-	workspaceTrustChosen(): boolean;
+	workspaceTrustChosen(path?: string): boolean;
 	/**
 	* Whether an environment is currently active (set via `editor.setEnv`).
 	* Lets the env-manager plugin

@@ -649,8 +649,8 @@ function commandHandle(started, as) {
  *   chooseWindow: () => Promise<WindowId>,
  *   announceActive: () => Undefined,
  *   authorityLabel: () => String,
- *   trustLevel: () => String,
- *   trustChosen: () => Boolean,
+ *   trustLevel: (String | Null) => String,
+ *   trustChosen: (String | Null) => Boolean,
  *   workspaces: () => WorkspaceEntry[],
  *   workspaceOpened: (WorkspaceEntry) => Undefined,
  *   runInTerminal: (String | Null, String | Null, String | Null) => Promise<Number>,
@@ -2139,7 +2139,7 @@ export class EditorPlugins {
     for (const pane of ed.paneById(splitId)) {
       const previewing = this.previewing;
       if (previewing === null || previewing.pane !== pane) this.previewing = { pane, before: pane.shown.slice(0, 1) };
-      ed.openFileIn([pane], path, { line, column, place: "tab", preview: true, focus: false }).then(() => undefined).catch((e) => { console.error(`preview ${path}: ${failure(e)}`); });
+      ed.openFileIn([pane], path, { line, column, place: "tab", preview: true, focus: false, followed: false }).then(() => undefined).catch((e) => { console.error(`preview ${path}: ${failure(e)}`); });
       return true;
     }
     return false;
@@ -2742,8 +2742,8 @@ export class EditorPlugins {
       // The host the workspace is on, as the editor's window names it.
       getAuthorityLabel: () => ed.authorityLabel(),
       // The window's Workspace Trust, as the editor's snapshot gives it.
-      workspaceTrustLevel: () => ed.trustLevel(),
-      workspaceTrustChosen: () => ed.trustChosen(),
+      workspaceTrustLevel: (path) => ed.trustLevel(path ?? null),
+      workspaceTrustChosen: (path) => ed.trustChosen(path ?? null),
       // The plugins' namespaced state, in the editor's data folder: read
       // as the plugins load, answered at once, written through (a value
       // the server refuses is dropped once it says so).
@@ -4169,7 +4169,7 @@ export class EditorPlugins {
         this.previewing = null;
         const win = windowOf(ed);
         this.apply(plugin, "openFile", async () => {
-          if (windowOf(ed) === win) await ed.openFile(path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true });
+          if (windowOf(ed) === win) await ed.openFile(path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true, followed: false });
         });
         return true;
       },
@@ -4178,7 +4178,7 @@ export class EditorPlugins {
           this.previewing = null;
           const win = windowOf(ed);
           this.apply(plugin, "openFileInSplit", async () => {
-            if (windowOf(ed) === win) await ed.openFileIn([p], path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true });
+            if (windowOf(ed) === win) await ed.openFileIn([p], path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true, followed: false });
           });
           return true;
         }

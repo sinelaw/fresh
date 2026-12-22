@@ -106,8 +106,8 @@ Put the cursor in a drawn block to edit its source: Down from the line above it 
 
 ### Trusted folders only
 
-A block's text belongs to the document, and a program run on it can do whatever that text asks: Lean's `#eval` runs programs, and TeX reads files. So no program runs on a document's blocks, images or math until you trust its folder **yourself**:
-- Run **Workspace Trust…** from the command palette (or click the `{trust}` element in the status bar), choose **Trust folder & Allow Tooling**, and confirm. The blocks are drawn at once.
+A block's text belongs to the document, and a program run on it can do whatever that text asks: Lean's `#eval` runs programs, and TeX reads files. So no program runs on a document's blocks, images or math until you trust its project **yourself**:
+- Run **Workspace Trust…** from the command palette (or click the `{trust}` element in the status bar), choose **Trust**, and confirm. The blocks are drawn at once.
 - Until then a block shows as code (a Typst figure or formula, as its source), and a popup in the bottom right corner names the programs that would run: `Not run until you trust this folder.` Choose **Workspace Trust…** in it to decide, or **Dismiss** (or Esc) to put the notice away until you open the document again. Image lines name the image, and math is written as text (below).
 
 See [Workspace Trust](./workspace-trust.md).

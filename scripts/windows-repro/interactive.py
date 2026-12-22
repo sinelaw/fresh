@@ -132,9 +132,9 @@ def trust_if_asked(term):
     state = {"done": False}
 
     def each(text):
-        if not state["done"] and "SECURITY WARNING" in text:
+        if not state["done"] and "Trust this project?" in text:
             state["done"] = True
-            term.send("T")
+            term.send("Up")
             term.send("Enter")
 
     return each

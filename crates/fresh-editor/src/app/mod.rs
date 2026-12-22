@@ -83,7 +83,7 @@ mod plugin_offloop;
 #[cfg(feature = "plugins")]
 pub(crate) mod plugin_timers;
 mod popup_actions;
-mod popup_dialogs;
+pub(crate) mod popup_dialogs;
 mod popup_overlay_actions;
 mod program_resume;
 mod prompt_actions;
@@ -295,8 +295,8 @@ pub fn editor_tick(
 }
 
 pub(crate) use editor_init::{
-    declared_defaults, json_pointer_for_dot_path, lay_session_settings, pointer_is_a_real_setting,
-    with_setting, RuntimeSettings,
+    declared_defaults, grants_trust, json_pointer_for_dot_path, lay_session_settings,
+    pointer_is_a_real_setting, with_setting, RuntimeSettings,
 };
 pub(crate) use file_explorer::admit_explorer_paths;
 
@@ -968,27 +968,22 @@ pub struct Editor {
     /// Should the editor quit?
     should_quit: bool,
 
-    /// What wanted to run and was refused for want of a trust decision
-    /// ("git", a language server): why the workspace-trust prompt is up.
-    /// Empty when the prompt was opened from the status bar or the palette.
-    workspace_trust_wanted: Vec<String>,
-
     /// Each window's trust level as this editor last reacted to it, with
-    /// the trust's count of level changes then
+    /// the trust's count of level changes then, and of other projects',
     /// ([`Self::follow_workspace_trust`]): a level or a count that differs
     /// was changed elsewhere (a browser on the folder's workspace server, a
     /// recorded decision), and gets the reaction a change made here gets.
     workspace_trust_seen: std::collections::HashMap<
         fresh_core::WindowId,
-        (crate::services::workspace_trust::TrustLevel, u64),
+        (
+            crate::services::workspace_trust::TrustLevel,
+            u64,
+            (u64, u64),
+        ),
     >,
 
-    /// The project files in the folder (`.envrc`, `Cargo.toml`, `App.sln`),
-    /// shown on a prompt opened by hand, where nothing asked to run.
-    workspace_trust_markers: Vec<String>,
-
-    /// Scroll offset (in rows) for the workspace-trust dialog when it's too
-    /// tall for the terminal. Driven by the mouse wheel; clamped in render.
+    /// What the workspace-trust prompt on screen asks.
+    workspace_trust_question: popup_dialogs::TrustQuestion,
 
     /// Should the client detach (keep server running)?
     should_detach: bool,

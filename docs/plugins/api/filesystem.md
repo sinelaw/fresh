@@ -485,8 +485,12 @@ repo-controlled work
 should treat anything other than `"trusted"` as "do not execute".
 
 ```typescript
-workspaceTrustLevel(): string;
+workspaceTrustLevel(path?: string): string;
 ```
+
+| Parameter | Description |
+|-----------|-------------|
+| `path` | A file to ask about: the level of its own project, when it was opened from another than the workspace's |
 
 ### `requestWorkspaceTrust`
 
@@ -513,8 +517,12 @@ own code (not the project's tooling) should wait for a chosen
 `"trusted"`.
 
 ```typescript
-workspaceTrustChosen(): boolean;
+workspaceTrustChosen(path?: string): boolean;
 ```
+
+| Parameter | Description |
+|-----------|-------------|
+| `path` | A file to ask about, as for `workspaceTrustLevel` |
 
 ### `envActive`
 

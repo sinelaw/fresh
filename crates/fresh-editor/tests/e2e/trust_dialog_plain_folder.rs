@@ -20,7 +20,7 @@ fn the_trust_dialog_on_a_folder_of_documents_is_no_warning_and_letters_do_not_le
     h.render().unwrap();
 
     h.run_palette_command("Workspace Trust").unwrap();
-    h.wait_until(|h| h.screen_to_string().contains("Choose what Fresh may run"))
+    h.wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
     let screen = h.screen_to_string();
     assert!(
@@ -32,12 +32,12 @@ fn the_trust_dialog_on_a_folder_of_documents_is_no_warning_and_letters_do_not_le
     // nothing reached the document.
     h.type_text("export").unwrap();
     h.render().unwrap();
-    assert!(h.screen_to_string().contains("Choose what Fresh may run"));
+    assert!(h.screen_to_string().contains("Trust this project?"));
     assert_eq!(h.get_buffer_content().unwrap(), "# Title\n\nText.\n");
 
     // Enter confirms, and closes it.
     h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-    h.wait_until(|h| !h.screen_to_string().contains("Choose what Fresh may run"))
+    h.wait_until(|h| !h.screen_to_string().contains("Trust this project?"))
         .unwrap();
     assert_eq!(h.get_buffer_content().unwrap(), "# Title\n\nText.\n");
 }

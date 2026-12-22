@@ -332,7 +332,7 @@ export function activate(app) {
       if (tree === t) render();
     } else showFile(r, how === "click");
   };
-  const showFile = (r, preview) => fresh.open(app, t.window, r.path, { line: null, column: 1, place: "tab", preview, focus: !preview });
+  const showFile = (r, preview) => fresh.open(app, t.window, r.path, { line: null, column: 1, place: "tab", preview, focus: !preview, followed: false });
   const parentOf = fresh.parentOf;
   /** const rel: (ExplorerTree, String) => String */
   const rel = (tree, p) => (p === tree.root ? "the workspace's root" : fresh.shownFrom(tree.root, p));
@@ -365,7 +365,7 @@ export function activate(app) {
       await expand(tree, dir);
       tree.sel = selectOnly(p);
       await refresh(tree);
-      if (tree === t) fresh.open(app, tree.window, p, { line: null, column: 1, place: "tab", preview: null, focus: true });
+      if (tree === t) fresh.open(app, tree.window, p, { line: null, column: 1, place: "tab", preview: null, focus: true, followed: false });
     },
     newFolder: async (dir) => {
       const tree = t;

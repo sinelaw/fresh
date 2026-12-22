@@ -3270,65 +3270,40 @@ impl Editor {
         &self,
         size: ratatui::layout::Rect,
     ) -> Option<crate::view::shell::trust::Trust> {
-        use crate::view::shell::trust::{Opt, Trust, DIALOG_WIDTH};
+        use crate::view::shell::trust::{Trust, DIALOG_WIDTH};
         if !self.workspace_trust_on_top() {
             return None;
         }
         // The dialog's extent is app logic keyed on the frame — the same shape
         // as the dock's bail-out, resolved before the description is built.
         let width = DIALOG_WIDTH.min(size.width.saturating_sub(4));
-        let secondary_label = fresh_i18n::t!("trust.dialog.btn_cancel").into_owned();
+        let question = &self.workspace_trust_question;
         // Why the prompt is up: what wanted to run, or, opened by hand, the
         // project files in the folder.
-        let detected = if !self.workspace_trust_wanted.is_empty() {
-            Some(
-                fresh_i18n::t!(
-                    "trust.dialog.wants_to_run",
-                    programs = self.workspace_trust_wanted.join(", ")
-                )
-                .into_owned(),
-            )
+        let wanted = question.programs.join(", ");
+        let detected = if !wanted.is_empty() {
+            Some(fresh_i18n::t!("trust.dialog.wants_to_run", programs = wanted).into_owned())
         } else {
-            let triggers = self.workspace_trust_markers.join(", ");
+            let triggers = question.markers.join(", ");
             (!triggers.is_empty())
                 .then(|| fresh_i18n::t!("trust.dialog.detected", triggers = triggers).into_owned())
         };
-        // A warning only when there is something to warn about: a program
-        // that wanted to run, or project files whose tooling would. A folder
-        // of documents opened in the dialog to change its level got a
-        // "SECURITY WARNING: this project folder can execute arbitrary code"
-        // it had done nothing to earn.
-        let warning = detected.is_some();
         Some(Trust {
             captures: self.popups_capture_keys(),
-            selected: self.current_workspace_trust_selection(),
-            title: if warning {
-                fresh_i18n::t!("trust.dialog.security_warning").into_owned()
-            } else {
-                fresh_i18n::t!("trust.dialog.title").into_owned()
-            },
-            warning,
-            can_execute: if warning {
-                fresh_i18n::t!("trust.dialog.can_execute").into_owned()
-            } else {
-                fresh_i18n::t!("trust.dialog.choose").into_owned()
-            },
+            title: fresh_i18n::t!("trust.dialog.title").into_owned(),
+            why: fresh_i18n::t!("trust.dialog.can_execute").into_owned(),
             path_label: fresh_i18n::t!("trust.dialog.path_label").into_owned(),
             // Elided by the tree, at the width the dialog turned out to be —
             // the painter truncated it in the middle against a width it had to
             // compute first.
-            path: self.working_dir().display().to_string(),
+            path: question.folder.display().to_string(),
             detected,
-            how_proceed: fresh_i18n::t!("trust.dialog.how_proceed").into_owned(),
-            options: crate::view::workspace_trust_dialog::options()
-                .into_iter()
-                .map(|o| Opt {
-                    label: o.label,
-                    description: o.description,
-                })
-                .collect(),
-            ok_label: fresh_i18n::t!("trust.dialog.btn_ok").into_owned(),
-            secondary_label,
+            everywhere: question.everywhere,
+            focus: question.focus,
+            everywhere_label: fresh_i18n::t!("trust.dialog.always").into_owned(),
+            trust_label: fresh_i18n::t!("trust.dialog.opt_trust_label").into_owned(),
+            restrict_label: fresh_i18n::t!("trust.dialog.opt_restrict_label").into_owned(),
+            dismiss_label: fresh_i18n::t!("trust.dialog.btn_not_now").into_owned(),
             width,
             max_height: size.height.saturating_sub(2),
         })
@@ -6511,9 +6486,9 @@ impl Editor {
         // Compute plugin-provided status-bar values before taking the
         // mutable window borrow below.
         let dynamic_status_bar_elements = self.get_status_bar_element_values(active_buf);
-        // Active session's trust level for the always-present `{trust}`
+        // The active file's project's trust level for the always-present `{trust}`
         // indicator — read here (Copy) before the mutable window borrow.
-        let workspace_trust_level = self.authority().workspace_trust.level();
+        let workspace_trust_level = self.active_trust_level();
         // Restart affordance for a terminal buffer whose process quit.
         // `exited_terminal` is `Some` only in exactly that state, so the
         // indicator can't offer to restart a live agent.

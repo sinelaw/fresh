@@ -210,6 +210,28 @@ impl Editor {
         }
     }
 
+    /// Why `command` may not work on the file at `file_path`, if the trust of
+    /// its project says so.
+    fn trust_refuses(&self, command: &str, file_path: &Path) -> Option<ActionResult> {
+        use crate::services::workspace_trust::SpawnDecision;
+        let dir = file_path.parent()?.to_string_lossy();
+        // A path is relative to where it is run from, not to the file.
+        let command = match std::env::current_dir() {
+            Ok(cwd) if command.contains(['/', '\\']) => {
+                cwd.join(command).to_string_lossy().into_owned()
+            }
+            _ => command.to_string(),
+        };
+        match self
+            .authority()
+            .workspace_trust
+            .decide(&command, Some(&dir))
+        {
+            SpawnDecision::Allow => None,
+            SpawnDecision::Deny(reason) => Some(ActionResult::Error(reason)),
+        }
+    }
+
     /// Run a formatter on `buffer_id`'s content.
     fn run_formatter(
         &mut self,
@@ -218,6 +240,10 @@ impl Editor {
         buffer_id: BufferId,
     ) -> ActionResult {
         let file_path_str = file_path.display().to_string();
+
+        if let Some(refused) = self.trust_refuses(&formatter.command, file_path) {
+            return refused;
+        }
 
         // Check if command exists
         if !command_exists(&formatter.command) {
@@ -392,6 +418,10 @@ impl Editor {
         buffer_id: BufferId,
     ) -> ActionResult {
         let file_path_str = file_path.display().to_string();
+
+        if let Some(refused) = self.trust_refuses(&action.command, file_path) {
+            return refused;
+        }
 
         // Check if command exists
         if !command_exists(&action.command) {

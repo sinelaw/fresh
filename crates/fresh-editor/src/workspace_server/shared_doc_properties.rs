@@ -224,6 +224,7 @@ impl World {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                followed: false,
             }))
             .unwrap()
             .doc;

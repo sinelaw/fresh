@@ -157,18 +157,7 @@ impl Editor {
             }
 
             Some(PopupResolver::WorkspaceTrust) => {
-                // The trust prompt lives on the global stack; read its
-                // selection there (global-first, matching the resolver lookup).
-                let action_key = self
-                    .global_popups
-                    .top()
-                    .or_else(|| self.active_state().popups.top())
-                    .and_then(|p| p.selected_item())
-                    .and_then(|item| item.data.clone());
-                self.hide_popup();
-                if let Some(key) = action_key {
-                    self.handle_workspace_trust_action(&key);
-                }
+                self.confirm_workspace_trust();
                 PopupConfirmResult::EarlyReturn
             }
 
@@ -462,9 +451,7 @@ impl Editor {
             }
 
             Some(PopupResolver::WorkspaceTrust) => {
-                // The trust prompt is a forced choice: there is no "undecided"
-                // outcome, so Escape does nothing. The user must pick Trust /
-                // Restricted / Blocked (each records a concrete decision).
+                self.decline_workspace_trust();
             }
 
             Some(PopupResolver::SettingsSaveError { layer }) => {

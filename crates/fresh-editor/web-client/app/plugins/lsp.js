@@ -61,7 +61,7 @@ export function activate(app) {
   /** const goto: (WindowId, String, LspRange, Boolean | Null) => Promise<Undefined> */
   const goto = async (win, path, range, preview) => {
     if (fresh.windowId(app) !== win) return;
-    await fresh.open(app, win, path, { line: range.start.line + 1, column: range.start.character + 1, place: "tab", preview, focus: preview !== true });
+    await fresh.open(app, win, path, { line: range.start.line + 1, column: range.start.character + 1, place: "tab", preview, focus: preview !== true, followed: true });
   };
 
   // ---------------------------------------------------------------- navigation

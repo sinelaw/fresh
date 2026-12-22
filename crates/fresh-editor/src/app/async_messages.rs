@@ -1850,6 +1850,9 @@ impl Editor {
                     if let Some(__win) = self.windows.get_mut(&__active_id) {
                         {
                             let lsp = &mut __win.lsp;
+                            if lsp.refuses(&lang_id, Some(&path)) {
+                                continue;
+                            }
                             // Send didOpen to ALL handles for this language,
                             // not just the first. Each server needs its own
                             // didOpen notification.

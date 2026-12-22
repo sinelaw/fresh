@@ -216,9 +216,20 @@ pub(crate) fn with_setting(
     path: &str,
     value: serde_json::Value,
 ) -> Result<crate::config::Config, serde_json::Error> {
+    if grants_trust(path) {
+        return Err(serde::de::Error::custom(
+            "only the user can set workspace trust",
+        ));
+    }
     let mut json = serde_json::to_value(config).unwrap_or_default();
     set_dot_path(&mut json, path, value);
     serde_json::from_value::<crate::config::Config>(json)
+}
+
+/// Whether dot path `path` is in `workspace_trust`, which plugins may not
+/// set: they can ask for trust, never grant it.
+pub(crate) fn grants_trust(path: &str) -> bool {
+    path.split('.').find(|s| !s.is_empty()) == Some("workspace_trust")
 }
 
 /// Set `plugins.<plugin>.settings.<field>` to `default` unless the config
@@ -735,15 +746,11 @@ pub(super) fn build_persisted_window_shells(
         // `shell_resources.fs_manager` is the local host filesystem these
         // shells read through, so it's also what resolves a linked worktree
         // to the repo whose trust decision governs it.
-        let trust_owner = crate::services::workspace_trust::trust_owner_root(
-            shell_resources.fs_manager.filesystem().as_ref(),
-            &ps.root,
-        );
         let shell_authority = crate::services::authority::Authority::local_scoped(
-            crate::services::authority::SessionScope::for_root(
+            crate::services::authority::SessionScope::for_workspace(
+                shell_resources.fs_manager.filesystem().as_ref(),
+                dir_context,
                 &ps.root,
-                &dir_context.project_state_dir(&ps.root),
-                &dir_context.project_state_dir(&trust_owner),
             ),
         );
         let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
@@ -905,9 +912,8 @@ impl Editor {
             last_interaction_hook: None,
             clipboard: crate::services::clipboard::Clipboard::new(),
             should_quit: false,
-            workspace_trust_wanted: Vec::new(),
             workspace_trust_seen: Default::default(),
-            workspace_trust_markers: Vec::new(),
+            workspace_trust_question: Default::default(),
             should_detach: false,
             adopting_recovery: false,
             last_lock_sync: None,
@@ -2396,6 +2402,12 @@ impl Editor {
     /// the plugin drew a control, the user clicked it, and "nothing happened"
     /// is the one outcome that teaches nothing.
     pub fn handle_save_setting(&mut self, path: String, value: serde_json::Value) {
+        if grants_trust(&path) {
+            self.set_status_message(format!(
+                "saveSetting({path}): only the user can set workspace trust"
+            ));
+            return;
+        }
         let pointer = json_pointer_for_dot_path(&path);
         if !pointer_is_a_real_setting(&path, &pointer, &value) {
             self.set_status_message(format!("saveSetting({path}): not a config setting"));

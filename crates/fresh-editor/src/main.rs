@@ -2161,43 +2161,6 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
     };
 
-    // Re-anchor trust to this project now that the working dir is known.
-    // `store_for_workspace` keys a linked git worktree on the repo that owns
-    // it, so every checkout of one repository shares a single decision. A
-    // remote session's project is the folder on the host (`user@host:path`),
-    // kept for that host — not the local directory `fresh` was run from,
-    // which only the config is read from.
-    // A remote file's project is the folder holding it there, which the
-    // editor works in too, so the trust it records later
-    // (`anchor_workspace_trust`) is this one.
-    let trust_root = match &remote_info {
-        Some(remote) => {
-            let dir = remote_working_dir(authority.filesystem.as_ref(), &remote.path);
-            working_dir = Some(dir.clone());
-            dir
-        }
-        None => effective_working_dir.clone(),
-    };
-    fresh::services::workspace_trust::anchor(
-        &workspace_trust,
-        &dir_context.data_dir,
-        authority.filesystem.as_ref(),
-        &trust_root,
-    );
-    // Attach the project's env recipe store and, when trusted, re-enter the
-    // env the user previously activated — so the editor boots already in it
-    // and the env-manager plugin's auto-activation finds nothing to do
-    // (no setEnv → restart flicker on a re-open, issue #2280).
-    env_provider.set_store(
-        Some(fresh::services::env_provider::EnvStore::for_project_dir(
-            &fresh::config_io::DirectoryContext::project_state_dir_at(
-                &dir_context.data_dir,
-                authority.filesystem.trust_place(),
-                &trust_root,
-            ),
-        )),
-        workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
-    );
     // An explicit `--config` file overrides the layered system, and is then
     // where saves go (#3851): the returned context records it.
     let (mut config, config_dir_context) = match config::Config::load_for_startup(
@@ -2219,6 +2182,45 @@ fn initialize_app(args: &Args) -> AnyhowResult<SetupState> {
     };
 
     tracing::info!("Config loaded");
+
+    // Re-anchor trust to this project now that the working dir is known, and
+    // the user's config file with its default trust level (`--config`).
+    // `store_for_workspace` keys a linked git worktree on the repo that owns
+    // it, so every checkout of one repository shares a single decision. A
+    // remote session's project is the folder on the host (`user@host:path`),
+    // kept for that host — not the local directory `fresh` was run from,
+    // which only the config is read from.
+    // A remote file's project is the folder holding it there, which the
+    // editor works in too, so the trust it records later
+    // (`anchor_workspace_trust`) is this one.
+    let trust_root = match &remote_info {
+        Some(remote) => {
+            let dir = remote_working_dir(authority.filesystem.as_ref(), &remote.path);
+            working_dir = Some(dir.clone());
+            dir
+        }
+        None => effective_working_dir.clone(),
+    };
+    fresh::services::workspace_trust::anchor(
+        &workspace_trust,
+        &config_dir_context,
+        authority.filesystem.as_ref(),
+        &trust_root,
+    );
+    // Attach the project's env recipe store and, when trusted, re-enter the
+    // env the user previously activated — so the editor boots already in it
+    // and the env-manager plugin's auto-activation finds nothing to do
+    // (no setEnv → restart flicker on a re-open, issue #2280).
+    env_provider.set_store(
+        Some(fresh::services::env_provider::EnvStore::for_project_dir(
+            &fresh::config_io::DirectoryContext::project_state_dir_at(
+                &config_dir_context.data_dir,
+                authority.filesystem.trust_place(),
+                &trust_root,
+            ),
+        )),
+        workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
+    );
     config.apply_runtime_flags();
 
     // CLI flag overrides config
@@ -3722,6 +3724,14 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // always keyed off the local cwd (the remote host doesn't have
     // our config layout), matching the standalone path.
     let dir_context = fresh::config_io::DirectoryContext::from_system()?;
+    let config_dir = std::env::current_dir()?;
+    // Load editor config
+    boot!("[server] Loading editor config...");
+    // With `--config`, saves must go back to that file (#3851).
+    let (mut editor_config, dir_context) =
+        config::Config::load_for_startup(dir_context, args.config.as_deref(), &config_dir)?;
+    boot!("[server] Editor config loaded");
+
     // The daemon on the workspace server: a server in this process holds the
     // folder's documents, the editor's among them, and `--web` serves it,
     // with the web client, to browsers. The daemon shuts it down at exit.
@@ -3744,16 +3754,16 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         }
         None => std::env::current_dir()?,
     };
-    let config_dir = std::env::current_dir()?;
     boot!("[server] Working directory: {:?}", working_dir);
 
     // Re-anchor trust to this project: its persisted level (if any) is
-    // adopted, else the safe Restricted default. `store_for_workspace` keys a
+    // adopted, else the user's default level (`--config`'s, recorded by
+    // the load above), else Restricted. `store_for_workspace` keys a
     // linked git worktree on the repo that owns it, so every checkout shares
     // one decision.
     fresh::services::workspace_trust::anchor(
         &workspace_trust,
-        &dir_context.data_dir,
+        &dir_context,
         authority.filesystem.as_ref(),
         &working_dir,
     );
@@ -3771,13 +3781,6 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
         )),
         workspace_trust.level() == fresh::services::workspace_trust::TrustLevel::Trusted,
     );
-
-    // Load editor config
-    boot!("[server] Loading editor config...");
-    // With `--config`, saves must go back to that file (#3851).
-    let (mut editor_config, dir_context) =
-        config::Config::load_for_startup(dir_context, args.config.as_deref(), &config_dir)?;
-    boot!("[server] Editor config loaded");
 
     // Re-init i18n now that the config is known. The only init that has run
     // so far is the pre-clap one, which consults argv and the environment
@@ -7473,16 +7476,12 @@ fn real_main() -> AnyhowResult<()> {
             // The placeholder is local by construction, so its own filesystem
             // is what resolves a linked worktree to the repo that owns its
             // trust decision.
-            let trust_owner = fresh::services::workspace_trust::trust_owner_root(
-                current_authority.authority.filesystem.as_ref(),
-                &placeholder_root,
-            );
             let placeholder = std::sync::Arc::new(fresh::services::authority::Connection::plain(
                 fresh::services::authority::Authority::local_scoped(
-                    fresh::services::authority::SessionScope::for_root(
+                    fresh::services::authority::SessionScope::for_workspace(
+                        current_authority.authority.filesystem.as_ref(),
+                        &dir_context,
                         &placeholder_root,
-                        &dir_context.project_state_dir(&placeholder_root),
-                        &dir_context.project_state_dir(&trust_owner),
                     ),
                 ),
             ));

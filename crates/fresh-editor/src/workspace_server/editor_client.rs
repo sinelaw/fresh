@@ -773,6 +773,7 @@ impl SharedDocs {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load,
+                followed: false,
             })
             .map_err(|e| full_load_question(e, path))?;
         self.opened(info)
@@ -786,6 +787,7 @@ impl SharedDocs {
             path: None,
             untitled: Some(n),
             full_load: false,
+            followed: false,
         })?;
         self.opened(info)
     }
@@ -1702,6 +1704,7 @@ mod tests {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                followed: false,
             }))
             .unwrap()
             .doc;
@@ -1780,6 +1783,7 @@ mod tests {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                followed: false,
             }))
             .unwrap()
             .doc;
@@ -1984,6 +1988,7 @@ mod tests {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                followed: false,
             }))
             .unwrap();
         assert!(info.large, "read as it is viewed");
@@ -2115,6 +2120,7 @@ mod tests {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                followed: false,
             }))
             .unwrap();
         assert!(info.large, "read as it is viewed");

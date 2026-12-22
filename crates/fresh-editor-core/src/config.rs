@@ -580,6 +580,40 @@ pub struct Config {
     /// The web client's settings (`fresh --web` and the Desktop app).
     #[serde(default)]
     pub web: WebConfig,
+
+    /// How folders without a trust decision of their own open.
+    #[serde(default)]
+    pub workspace_trust: WorkspaceTrustConfig,
+}
+
+/// How folders without a trust decision of their own open. Read only from your
+/// user config: a project's own config, or a plugin, can't set it.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+pub struct WorkspaceTrustConfig {
+    /// Trust level of folders you haven't decided on: `ask` (when a program waits
+    /// to run there), `trusted`, `restricted` or `blocked`. A level you choose for a
+    /// folder wins. Applies to folders opened from then on. With `trusted`, any
+    /// folder you open can run its code without asking.
+    #[serde(default)]
+    pub default_level: DefaultTrustLevel,
+}
+
+/// The trust level a folder opens with when the user made no decision for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultTrustLevel {
+    // Plain comments: documented variants give a schema the Settings UI
+    // can't show as a dropdown.
+    //
+    // Ask when a language server or an environment of a project waits to run.
+    #[default]
+    Ask,
+    // Run everything, without asking.
+    Trusted,
+    // Run system tools but nothing from the folder, without asking.
+    Restricted,
+    // Run nothing, without asking.
+    Blocked,
 }
 
 /// The web client's settings (`fresh --web` and the Desktop app). The
@@ -3386,6 +3420,7 @@ impl Default for Config {
             packages: PackagesConfig::default(),
             env: EnvConfig::default(),
             web: WebConfig::default(),
+            workspace_trust: WorkspaceTrustConfig::default(),
         }
     }
 }

@@ -766,7 +766,7 @@ printf 'RESULT 42\n'"#,
         assert!(at(&h, notice).1 > at(&h, "See x².").1, "{screen}");
 
         click_text(&mut h, "Workspace Trust…");
-        h.wait_until(|h| screen_has(h, "Trust folder & Allow Tooling"))
+        h.wait_until(|h| screen_has(h, "Trust this project?"))
             .unwrap();
         h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         h.wait_until(|h| !screen_has(h, notice) && screen_has(h, "A --> B"))

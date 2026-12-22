@@ -755,6 +755,13 @@ impl Orchestrator {
             }
             msg::ConfigSave::OP => {
                 let r: msg::ConfigSave = args(op, m)?;
+                if crate::app::grants_trust(&r.path) {
+                    fail!(
+                        BadRequest,
+                        "saveSetting({}): only the user can set workspace trust",
+                        r.path
+                    );
+                }
                 let pointer = crate::app::json_pointer_for_dot_path(&r.path);
                 if !crate::app::pointer_is_a_real_setting(&r.path, &pointer, &r.value) {
                     fail!(BadRequest, "saveSetting({}): not a config setting", r.path);
@@ -1037,14 +1044,14 @@ impl Orchestrator {
         if fs.trust_place().is_none() {
             return;
         }
-        let data_dir = match (&self.host_env.dirs, &self.store) {
-            (Some(dirs), _) => Some(dirs.data_dir.clone()),
-            (None, Some(registry)) => Some(registry.data_dir.clone()),
-            (None, None) => None,
-        };
-        match data_dir {
-            Some(d) => crate::services::workspace_trust::anchor(trust, &d, fs, root),
-            None => trust.set_root(Some(root.to_path_buf())),
+        use crate::services::workspace_trust as wt;
+        match (&self.host_env.dirs, &self.store) {
+            (Some(dirs), _) => wt::anchor(trust, dirs, fs, root),
+            (None, Some(registry)) => {
+                let dir = wt::trust_state_dir(&registry.data_dir, fs, root);
+                wt::anchor_to(trust, fs, root, wt::TrustStore::for_project_dir(&dir));
+            }
+            (None, None) => trust.set_root(Some(root.to_path_buf())),
         }
         if self.host_env.trust.level() == crate::services::workspace_trust::TrustLevel::Blocked {
             trust.set_level_transient(crate::services::workspace_trust::TrustLevel::Blocked);
@@ -3690,6 +3697,8 @@ pub(crate) mod tests {
         for bad in [
             json!({"path": "editor.no_such_setting", "value": true}),
             json!({"path": "editor.nerd_font_icons", "value": "yes"}),
+            // Plugins can't grant trust.
+            json!({"path": "workspace_trust.default_level", "value": "trusted"}),
         ] {
             let refused = orch.ask(&a, "config.save", &bad).unwrap_err();
             assert_eq!(code_of(&refused), Code::BadRequest);

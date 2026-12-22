@@ -161,6 +161,7 @@ fn two_clients_edit_one_document_concurrently_and_converge() {
             path: Some(path),
             untitled: None,
             full_load: false,
+            followed: false,
         };
         let da = a.call(&open).await.unwrap();
         let db = b.call(&open).await.unwrap();
@@ -493,6 +494,7 @@ fn the_editor_and_another_client_share_a_document() {
             path: Some(path.to_string_lossy().into_owned()),
             untitled: None,
             full_load: false,
+            followed: false,
         }))
         .unwrap()
         .doc;

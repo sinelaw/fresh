@@ -122,6 +122,41 @@ struct LspStatusServers {
     any_enabled: bool,
 }
 
+/// The part of the workspace-trust prompt that has the keyboard: the safe
+/// answer, to begin with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TrustFocus {
+    Everywhere,
+    Trust,
+    #[default]
+    Restrict,
+}
+
+impl TrustFocus {
+    fn next(self, step: i32) -> Self {
+        const ORDER: [TrustFocus; 3] = [
+            TrustFocus::Everywhere,
+            TrustFocus::Trust,
+            TrustFocus::Restrict,
+        ];
+        ORDER[(self as i32 + step).rem_euclid(3) as usize]
+    }
+}
+
+/// What the workspace-trust prompt on screen asks.
+#[derive(Debug, Default)]
+pub(crate) struct TrustQuestion {
+    /// The project asked about.
+    pub folder: std::path::PathBuf,
+    /// What wants to run; empty when the prompt was opened by hand.
+    pub programs: Vec<String>,
+    /// The project files in it, shown when nothing asked to run.
+    pub markers: Vec<String>,
+    /// Whether the answer is for every folder.
+    pub everywhere: bool,
+    pub focus: TrustFocus,
+}
+
 impl Editor {
     /// Show warnings by opening the warning log file directly
     ///
@@ -1467,129 +1502,122 @@ impl Editor {
     pub fn anchor_workspace_trust(&mut self) {
         crate::services::workspace_trust::anchor(
             &self.authority().workspace_trust,
-            &self.dir_context.data_dir,
+            &self.dir_context,
             self.authority().filesystem.as_ref(),
             self.working_dir(),
         );
     }
 
-    /// Ask the trust question when something was refused for want of one
-    /// (git in a repository, a language server, a program inside the
-    /// project), naming what wanted to run. Once per session at most: "Cancel"
-    /// puts it off until the status bar's trust button is used. Waits while a
-    /// prompt or another dialog has the keyboard, so it never lands on top of
-    /// what the user is typing into. Returns whether the screen changed.
+    /// Ask the trust question when something was refused for want of a
+    /// decision (git in a repository, a language server, a program inside
+    /// the project), naming what wanted to run: about one project at a time.
+    /// Once per session at most: "Not now" puts it off until the status bar's
+    /// trust button is used. Waits while a prompt or another dialog has the
+    /// keyboard, so it never lands on top of what the user is typing into.
+    /// Returns whether the screen changed.
     pub fn ask_for_workspace_trust_if_needed(&mut self) -> bool {
-        let trust = &self.authority().workspace_trust;
-        if !self.workspace_trust_wanted.is_empty() && (trust.is_chosen() || trust.is_put_off()) {
-            // Answered, or put off, in another client of the folder (a
-            // browser on its workspace server): the question here goes too.
-            self.workspace_trust_wanted.clear();
-            if self.workspace_trust_on_top() {
-                self.hide_popup();
-            }
-            return true;
-        }
-        let wanted = self.authority().workspace_trust.take_requests();
-        let mut changed = false;
-        for w in wanted {
-            if !self.workspace_trust_wanted.contains(&w) {
-                self.workspace_trust_wanted.push(w);
-                changed = true;
-            }
-        }
-        if self.workspace_trust_wanted.is_empty() {
-            return false;
-        }
+        let questions = self.authority().workspace_trust.questions();
         if self.workspace_trust_on_top() {
-            return changed; // the list it shows grew
+            let shown = &mut self.workspace_trust_question;
+            return match questions.into_iter().find(|q| q.folder == shown.folder) {
+                Some(q) if q.programs != shown.programs => {
+                    shown.programs = q.programs;
+                    true
+                }
+                // Answered, or put off, in another client of the folder (a
+                // browser on its workspace server), or another window's: the
+                // question here goes too.
+                None if !shown.programs.is_empty() => {
+                    self.hide_popup();
+                    true
+                }
+                _ => false,
+            };
         }
+        let Some(question) = questions.into_iter().next() else {
+            return false;
+        };
         if self.is_prompting() || self.global_popups.top().is_some() {
             return false; // asked once that is closed
         }
-        self.show_workspace_trust_popup();
+        self.show_trust_popup(question.folder, question.programs);
         true
     }
 
-    /// Show the workspace-trust prompt: a centered list asking how this
-    /// project's tooling should be treated. Surfaced when something needs
-    /// trust in an undecided folder, or from the status bar and the palette.
-    /// The default-focused choice is the safe "Restricted" — dismissing with
-    /// Escape leaves the project undecided, while selecting any row records
-    /// the decision so the prompt stops appearing.
-    pub fn show_workspace_trust_popup(&mut self) {
-        use crate::view::popup::{Popup, PopupContent, PopupKind, PopupResolver};
-        use ratatui::style::Style;
+    /// The project other than the workspace's that the active file belongs
+    /// to: what the trust button, prompt and commands are about then.
+    fn active_other_project(&self) -> Option<std::path::PathBuf> {
+        let state = self.active_window().buffers.get(&self.active_buffer())?;
+        let dir = state.buffer.file_path()?.parent()?;
+        self.authority().workspace_trust.of_known(dir).other
+    }
 
-        self.workspace_trust_markers = crate::services::workspace_trust::executable_content_markers(
-            &*self.authority().filesystem,
-            self.working_dir(),
-        );
+    /// The folder of the active file's project, else the workspace's.
+    pub(crate) fn workspace_trust_target(&self) -> std::path::PathBuf {
+        self.active_other_project()
+            .or_else(|| self.authority().workspace_trust.folder())
+            .unwrap_or_else(|| self.working_dir().to_path_buf())
+    }
+
+    /// The trust level of the active file's project.
+    pub(crate) fn active_trust_level(&self) -> crate::services::workspace_trust::TrustLevel {
+        let trust = &self.authority().workspace_trust;
+        match self.active_other_project() {
+            Some(folder) => trust.of_known(&folder).level,
+            None => trust.level(),
+        }
+    }
+
+    /// Show the workspace-trust prompt about the active file's project, from
+    /// the status bar or the palette.
+    pub fn show_workspace_trust_popup(&mut self) {
+        let folder = self.workspace_trust_target();
+        let waiting = self.authority().workspace_trust.questions();
+        let programs = waiting
+            .into_iter()
+            .find(|q| q.folder == folder)
+            .map(|q| q.programs)
+            .unwrap_or_default();
+        self.show_trust_popup(folder, programs);
+    }
+
+    /// The workspace-trust prompt: whether to trust the project at `folder`,
+    /// which `programs` wait for. The focused answer is the safe one; Escape
+    /// leaves the project undecided, an answer is recorded and the prompt
+    /// stops appearing.
+    fn show_trust_popup(&mut self, folder: std::path::PathBuf, programs: Vec<String>) {
+        use crate::view::popup::{Popup, PopupContent, PopupKind, PopupResolver};
 
         // Don't stack a second copy if one is already up. The prompt lives on
         // the editor-level (global) stack so it renders regardless of which
         // buffer is active — opening a directory makes the file-explorer /
         // dashboard the active buffer, which would orphan a buffer-scoped
         // popup and leave it unrendered.
-        if self
-            .global_popups
-            .top()
-            .is_some_and(|p| matches!(p.resolver, PopupResolver::WorkspaceTrust))
-        {
+        if self.workspace_trust_on_top() {
             return;
         }
-
-        // Seed the radio selection from the project's current level so a
-        // command-palette invocation shows the active choice; at startup
-        // (undecided) this is the safe Restricted default.
-        let selected = match self.authority().workspace_trust.level() {
-            crate::services::workspace_trust::TrustLevel::Trusted => 0,
-            crate::services::workspace_trust::TrustLevel::Restricted => 1,
-            crate::services::workspace_trust::TrustLevel::Blocked => 2,
+        self.workspace_trust_question = TrustQuestion {
+            markers: crate::services::workspace_trust::executable_content_markers(
+                &*self.authority().filesystem,
+                &folder,
+            ),
+            folder,
+            programs,
+            ..Default::default()
         };
-
-        let items = vec![
-            crate::view::popup::PopupListItem::new("trusted", "Trust this folder".to_string())
-                .with_detail("Allow project tooling (LSP, env managers, tasks) to run".to_string())
-                .with_data("trusted".to_string()),
-            crate::view::popup::PopupListItem::new(
-                "restricted",
-                "Keep restricted (default)".to_string(),
-            )
-            .with_detail("Don't run repo-controlled code; system tools still run".to_string())
-            .with_data("restricted".to_string()),
-            crate::view::popup::PopupListItem::new("blocked", "Block all execution".to_string())
-                .with_detail("No processes run at all in this workspace".to_string())
-                .with_data("blocked".to_string()),
-        ];
-
-        let popup_width = (items
-            .iter()
-            .map(|i| {
-                let detail_w = i
-                    .detail
-                    .as_deref()
-                    .map(unicode_width::UnicodeWidthStr::width)
-                    .unwrap_or(0);
-                unicode_width::UnicodeWidthStr::width(i.text.as_str()).max(detail_w)
-            })
-            .max()
-            .unwrap_or(40)
-            + 4) as u16;
-
-        let popup = Popup {
-            kind: PopupKind::List,
-            title: Some("This project can run code on your machine. Trust it?".to_string()),
+        self.global_popups.show(Popup {
+            kind: PopupKind::Text,
+            title: None,
             description: None,
             transient: false,
-            content: PopupContent::List { items, selected },
+            // `view::shell::trust` draws it, from the question.
+            content: PopupContent::Text(Vec::new()),
             position: crate::view::popup::PopupPosition::Centered,
-            width: popup_width.clamp(40, 70),
+            width: 40,
             max_height: 10,
             bordered: true,
-            border_style: Style::default()
-                .theme_fg(&self.theme.read().unwrap(), "ui.popup_border_fg"),
-            background_style: Style::default().theme_bg(&self.theme.read().unwrap(), "ui.popup_bg"),
+            border_style: Default::default(),
+            background_style: Default::default(),
             scroll_offset: 0,
             pager: Default::default(),
             text_selection: None,
@@ -1597,28 +1625,7 @@ impl Editor {
             resolver: PopupResolver::WorkspaceTrust,
             focused: true,
             focus_key_hint: None,
-        };
-
-        self.global_popups.show(popup);
-    }
-
-    /// Dispatch the choice selected from the workspace-trust prompt.
-    /// `"trusted"` / `"restricted"` / `"blocked"` set the level (persisted);
-    /// the new policy applies live to the next authority-routed spawn, scoped
-    /// to this session's window — no editor restart. Anything else is logged
-    /// and ignored.
-    pub fn handle_workspace_trust_action(&mut self, action_key: &str) {
-        use crate::services::workspace_trust::TrustLevel;
-        let level = match action_key {
-            "trusted" => TrustLevel::Trusted,
-            "restricted" => TrustLevel::Restricted,
-            "blocked" => TrustLevel::Blocked,
-            other => {
-                tracing::warn!("handle_workspace_trust_action: unknown action key '{other}'");
-                return;
-            }
-        };
-        self.set_workspace_trust_level(level);
+        });
     }
 
     /// Whether a server command resolves on the active authority, probed
@@ -1684,99 +1691,111 @@ impl Editor {
     }
 
     /// Keyboard handling for the workspace-trust modal. Returns `Some(Consumed)`
-    /// for every key (the modal swallows everything): arrows and the mnemonics
-    /// `T`/`K`/`B` move the radio selection (two-step — they don't confirm),
-    /// `Enter` confirms the current selection, and `Esc` puts the question
-    /// off.
+    /// for every key (the modal swallows everything). Tab and the arrows move
+    /// between the checkbox and the answers, Space ticks the checkbox when it
+    /// has the focus, `Enter` confirms, and `Esc` puts the question off. No
+    /// letter does anything: text typed as the prompt comes up must not
+    /// answer it.
     pub(crate) fn handle_workspace_trust_key(
         &mut self,
         event: &crossterm::event::KeyEvent,
     ) -> Option<crate::input::handler::InputResult> {
         use crate::input::handler::InputResult;
-        use crossterm::event::KeyCode;
+        use crossterm::event::{KeyCode, KeyModifiers};
 
+        let question = &mut self.workspace_trust_question;
         match event.code {
-            KeyCode::Up => self.move_workspace_trust_selection(-1),
-            KeyCode::Down => self.move_workspace_trust_selection(1),
-            KeyCode::Char('t') | KeyCode::Char('T') => self.set_workspace_trust_selection(0),
-            KeyCode::Char('k') | KeyCode::Char('K') => self.set_workspace_trust_selection(1),
-            KeyCode::Char('b') | KeyCode::Char('B') => self.set_workspace_trust_selection(2),
-            // Enter only. `o` used to confirm too, shown nowhere: typing a
-            // word with an o in it at the prompt (the next command, thinking
-            // it had closed) trusted the folder and sent the rest of the word
-            // into the document.
-            KeyCode::Enter => {
-                self.confirm_workspace_trust(self.current_workspace_trust_selection());
+            KeyCode::Tab if event.modifiers.contains(KeyModifiers::SHIFT) => {
+                question.focus = question.focus.next(-1);
             }
-            // Every other key is inert but still consumed (modal).
+            KeyCode::BackTab | KeyCode::Left | KeyCode::Up => {
+                question.focus = question.focus.next(-1);
+            }
+            KeyCode::Tab | KeyCode::Right | KeyCode::Down => {
+                question.focus = question.focus.next(1);
+            }
+            KeyCode::Char(' ') if question.focus == TrustFocus::Everywhere => {
+                self.toggle_workspace_trust_everywhere();
+            }
+            KeyCode::Enter => self.confirm_workspace_trust(),
             KeyCode::Esc => self.decline_workspace_trust(),
+            // Every other key is inert but still consumed (modal).
             _ => {}
         }
         Some(InputResult::Consumed)
     }
 
-    /// Set the radio selection to an absolute index (0=Trust, 1=Restricted,
-    /// 2=Block) without confirming. Shared by the keyboard mnemonics and the
-    /// mouse hit-test — both select, only [ OK ] / Enter commits.
-    pub(crate) fn set_workspace_trust_selection(&mut self, index: usize) {
-        if let Some(popup) = self.global_popups.top_mut() {
-            if let crate::view::popup::PopupContent::List { selected, .. } = &mut popup.content {
-                *selected = index.min(2);
-            }
+    /// Tick or untick "do this for every folder".
+    pub(crate) fn toggle_workspace_trust_everywhere(&mut self) {
+        let question = &mut self.workspace_trust_question;
+        question.everywhere = !question.everywhere;
+    }
+
+    /// Enter on the prompt: the focused answer, or a tick on the checkbox.
+    pub(crate) fn confirm_workspace_trust(&mut self) {
+        use crate::services::workspace_trust::TrustLevel;
+        match self.workspace_trust_question.focus {
+            TrustFocus::Everywhere => self.toggle_workspace_trust_everywhere(),
+            TrustFocus::Trust => self.answer_workspace_trust(TrustLevel::Trusted),
+            TrustFocus::Restrict => self.answer_workspace_trust(TrustLevel::Restricted),
         }
     }
 
-    /// The currently-highlighted radio index (0=Trust, 1=Restricted, 2=Block).
-    pub(crate) fn current_workspace_trust_selection(&self) -> usize {
-        self.global_popups
-            .top()
-            .and_then(|p| match &p.content {
-                crate::view::popup::PopupContent::List { selected, .. } => Some(*selected),
-                _ => None,
-            })
-            .unwrap_or(1)
-    }
-
-    /// Move the radio selection by `delta`, wrapping across the three options.
-    fn move_workspace_trust_selection(&mut self, delta: i32) {
-        if let Some(popup) = self.global_popups.top_mut() {
-            if let crate::view::popup::PopupContent::List { selected, .. } = &mut popup.content {
-                *selected = (((*selected as i32) + delta).rem_euclid(3)) as usize;
-            }
-        }
-    }
-
-    /// The prompt's second button: put the question off. An undecided
-    /// folder stays undecided and Restricted, and isn't asked about again
-    /// this session; one a person decided about keeps that decision.
+    /// "Not now": put the question off. An undecided project stays undecided
+    /// and Restricted, and isn't asked about again this session; one a person
+    /// decided about keeps that decision.
     pub(crate) fn decline_workspace_trust(&mut self) {
         self.hide_popup();
-        let trust = &self.authority().workspace_trust;
-        if !trust.is_chosen() {
-            trust.not_now();
-            if !self.workspace_trust_wanted.is_empty() {
-                self.set_status_message(
-                    fresh_i18n::t!(
-                        "trust.not_now",
-                        programs = self.workspace_trust_wanted.join(", ")
-                    )
-                    .to_string(),
-                );
-            }
+        let question = std::mem::take(&mut self.workspace_trust_question);
+        if question.programs.is_empty() {
+            return;
         }
-        self.workspace_trust_wanted.clear();
+        self.authority()
+            .workspace_trust
+            .put_off(Some(&question.folder));
+        self.set_status_message(
+            fresh_i18n::t!("trust.not_now", programs = question.programs.join(", ")).to_string(),
+        );
     }
 
-    /// Record the trust decision for radio `index` and dismiss the modal.
-    pub(crate) fn confirm_workspace_trust(&mut self, index: usize) {
-        let key = match index {
-            0 => "trusted",
-            2 => "blocked",
-            _ => "restricted",
-        };
+    /// Record the answer and dismiss the modal: for the project asked about,
+    /// or, with the checkbox ticked, as the level of every folder without a
+    /// decision of its own (`workspace_trust.default_level`).
+    pub(crate) fn answer_workspace_trust(
+        &mut self,
+        level: crate::services::workspace_trust::TrustLevel,
+    ) {
+        let question = std::mem::take(&mut self.workspace_trust_question);
         self.hide_popup();
-        self.workspace_trust_wanted.clear();
-        self.handle_workspace_trust_action(key);
+        if question.everywhere && self.save_default_trust_level(level) {
+            // Done with the default (`follow_workspace_trust` does the rest),
+            // unless the project was decided otherwise before.
+            let trust = &self.authority().workspace_trust;
+            if trust.of_known(&question.folder).level == level {
+                return;
+            }
+        }
+        self.set_project_trust_level(&question.folder, level);
+    }
+
+    /// Make `level` the trust of every folder without a decision of its own,
+    /// in the user's config and in the open workspaces. Returns whether it
+    /// was saved.
+    fn save_default_trust_level(
+        &mut self,
+        level: crate::services::workspace_trust::TrustLevel,
+    ) -> bool {
+        let root = self.working_dir().to_path_buf();
+        let Some(default) =
+            crate::services::workspace_trust::save_default_level(&self.dir_context, &root, level)
+        else {
+            return false;
+        };
+        self.config_mut().workspace_trust.default_level = default;
+        for window in self.windows.values() {
+            window.authority().workspace_trust.set_default(level);
+        }
+        true
     }
 
     /// Probe for a `devcontainer.json` under the current working

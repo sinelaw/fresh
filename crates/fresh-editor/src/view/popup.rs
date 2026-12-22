@@ -89,10 +89,10 @@ pub enum PopupResolver {
     /// Confirm dispatches the selected row's `data` through
     /// `handle_remote_indicator_action`.
     RemoteIndicator,
-    /// Workspace-trust prompt (shown on opening an untrusted project that has
-    /// executable content). Confirm dispatches the selected row's `data`
-    /// ("trusted" / "restricted" / "blocked") through
-    /// `handle_workspace_trust_action`.
+    /// Workspace-trust prompt (shown when something needs trust in an
+    /// undecided project). `Editor::workspace_trust_question` holds what it
+    /// asks; confirming goes
+    /// through `confirm_workspace_trust`.
     WorkspaceTrust,
     /// Read-only indicator menu (anchored to the status bar's `{read_only}`
     /// segment). Confirm dispatches the selected row's `data`

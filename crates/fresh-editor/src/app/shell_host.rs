@@ -3693,17 +3693,16 @@ impl Editor {
             // with a raw `MouseEvent` and a hand-written hit test over four
             // recorded rectangles.
             //
-            // **Selecting is not consenting.** A click moves the selection and
-            // leaves the prompt up; `[ OK ]` commits. Accepting on click made
-            // "Trust folder & Allow Tooling" a one-click grant of execution
-            // rights on a security prompt, with no chance to read the option
-            // before committing to it.
-            UiFact::TrustSelect(i) => self.set_workspace_trust_selection(i),
-            UiFact::TrustConfirm => {
-                let idx = self.current_workspace_trust_selection();
-                self.confirm_workspace_trust(idx);
+            // A button says what it does, and is the answer.
+            UiFact::TrustAnswer(trusted) => {
+                use crate::services::workspace_trust::TrustLevel;
+                self.answer_workspace_trust(match trusted {
+                    true => TrustLevel::Trusted,
+                    false => TrustLevel::Restricted,
+                });
             }
-            UiFact::TrustSecondary => self.decline_workspace_trust(),
+            UiFact::TrustEverywhere => self.toggle_workspace_trust_everywhere(),
+            UiFact::TrustDismiss => self.decline_workspace_trust(),
             // A button on the confirmation modal. One press is the answer —
             // see `UiFact::ConfirmChoose`.
             UiFact::ConfirmChoose(i) => self.confirm_dialog_choose(i),

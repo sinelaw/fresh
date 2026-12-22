@@ -60,14 +60,14 @@ async function visit(ed) {
 test.describe("a folder nobody has trusted, kept restricted", () => {
   const server = useServer({}, null, null, { trusted: false });
 
-  test("git wanting to run asks, naming it; Keep Restricted is an answer, kept", async ({ page }) => {
+  test("git wanting to run asks, naming it; Keep restricted is an answer, kept", async ({ page }) => {
     const ed = new Editor(page, server());
     await visit(ed);
     await expect(ed.prompt).toContainText("Wants to run: git");
-    await expect(ed.prompt.locator(".list .item.sel")).toContainText("Trust folder & Allow Tooling");
-    await expect(ed.prompt.locator(".list .item")).toContainText(["Trust folder & Allow Tooling", "Keep Restricted", "Block All Execution"]);
+    await expect(ed.prompt.locator(".list .item.sel")).toContainText("Trust");
+    await expect(ed.prompt.locator(".list .item")).toContainText(["Trust", "Keep restricted", "Trust every folder", "Keep every folder restricted"]);
     await ed.press("ArrowDown");
-    await expect(ed.prompt.locator(".list .item.sel")).toContainText("Keep Restricted");
+    await expect(ed.prompt.locator(".list .item.sel")).toContainText("Keep restricted");
     await ed.press("Enter");
     await expect(ed.prompt).toBeHidden();
     await expect.poll(() => trustOf(server())).toEqual({ level: "restricted", chosen: true, wanted: [] });
@@ -116,6 +116,23 @@ test.describe("a folder nobody has trusted, trusted from the question", () => {
     await expect.poll(() => trustOf(server())).toEqual({ level: "trusted", chosen: true, wanted: [] });
     // Refused before, git runs in it now, for this page and every client.
     expect(await git()).toMatchObject({ code: 0, stdout: "true\n" });
+    expect(ed.consoleErrors).toEqual([]);
+  });
+});
+
+test.describe("a folder nobody has trusted, every folder trusted from the question", () => {
+  const server = useServer({}, null, null, { trusted: false });
+
+  test("Trust every folder trusts this one by default, and is no decision about it", async ({ page }) => {
+    const ed = new Editor(page, server());
+    await visit(ed);
+    await expect(ed.prompt).toContainText("Wants to run: git");
+    await ed.press("ArrowDown");
+    await ed.press("ArrowDown");
+    await expect(ed.prompt.locator(".list .item.sel")).toContainText("Trust every folder");
+    await ed.press("Enter");
+    await expect(ed.prompt).toBeHidden();
+    await expect.poll(async () => (await trustOf(server())).level).toBe("trusted");
     expect(ed.consoleErrors).toEqual([]);
   });
 });

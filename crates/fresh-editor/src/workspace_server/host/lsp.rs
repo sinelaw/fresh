@@ -1631,6 +1631,16 @@ impl Lsp {
         probe: bool,
     ) -> Option<Arc<Server>> {
         let known = self.shared.slots.lock().unwrap().get(language).cloned();
+        // By the trust of the file's own project, not the workspace's.
+        let trusted =
+            self.shared
+                .manager
+                .lock()
+                .unwrap()
+                .trusts(language, file_path, known.is_some());
+        if !trusted {
+            return None;
+        }
         match known {
             Some(slot) => slot.running(),
             None if !probe || self.available(language) => {
@@ -1658,18 +1668,28 @@ impl Lsp {
         }
     }
 
-    /// `language`'s server asked for while the workspace's trust holds
-    /// language servers back: the manager's gate refuses it, and one that
-    /// would start by itself asks for trust, as in the editor. Nothing is
-    /// probed or started; a trusted workspace asks nothing here.
+    /// `language`'s server asked for while the trust of the file's project
+    /// holds language servers back: the manager's gate refuses it, and one
+    /// that would start by itself asks for trust, as in the editor. Nothing
+    /// is started, and in a trusted project nothing is asked.
     pub fn ask_for(&self, language: &str, file_path: Option<&Path>) {
-        if self.ws.authority.editor().workspace_trust.level()
-            == crate::services::workspace_trust::TrustLevel::Trusted
-        {
-            return;
-        }
         let mut manager = self.shared.manager.lock().unwrap();
-        let _held = manager.try_spawn(language, file_path);
+        if !manager.trusts(language, file_path, false) {
+            let _held = manager.try_spawn(language, file_path);
+        }
+    }
+
+    /// `language`'s running server, unless the file at `file_path` is kept
+    /// from it (see `LspManager::refuses`).
+    pub fn running_for(&self, language: &str, file_path: Option<&Path>) -> Option<Arc<Server>> {
+        let server = self.running(language)?;
+        let refused = self
+            .shared
+            .manager
+            .lock()
+            .unwrap()
+            .refuses(language, file_path);
+        (!refused).then_some(server)
     }
 
     /// `language`'s servers started as the user asked (the editor's Start

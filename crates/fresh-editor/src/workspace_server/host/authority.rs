@@ -268,7 +268,9 @@ impl HostEnv {
         let fs = self.filesystem.clone().unwrap_or(real);
         let trust = WorkspaceTrust::for_session(
             root,
-            &crate::services::workspace_trust::trust_state_dir(data_dir, fs.as_ref(), root),
+            crate::services::workspace_trust::TrustStore::for_project_dir(
+                &crate::services::workspace_trust::trust_state_dir(data_dir, fs.as_ref(), root),
+            ),
         );
         if self.trust.level() == TrustLevel::Blocked {
             trust.set_level_transient(TrustLevel::Blocked);

@@ -6,7 +6,7 @@
 //! looks like. An undecided folder is Restricted; the first time something is
 //! refused for want of a decision (git in a repository, a language server, a
 //! program inside the project), the prompt asks, naming what wanted to run.
-//! "Cancel" puts the question off for the session.
+//! "Not now" puts the question off for the session.
 
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -58,7 +58,7 @@ fn opening_a_folder_with_project_files_asks_nothing() {
     }
     let screen = harness.screen_to_string();
     assert!(
-        !screen.contains("SECURITY WARNING"),
+        !screen.contains("Trust this project?"),
         "nothing needed trust yet.\nScreen:\n{screen}"
     );
     assert_eq!(
@@ -73,14 +73,14 @@ fn git_in_an_undecided_repository_asks_naming_git() {
     assert!(!run_git(&harness), "git waits for trust in a repository");
 
     harness
-        .wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .expect("a refusal for want of a decision asks");
     let screen = harness.screen_to_string();
     assert!(
         screen.contains("Wants to run: git"),
         "the prompt names what wanted to run.\nScreen:\n{screen}"
     );
-    assert!(screen.contains("Cancel"), "Screen:\n{screen}");
+    assert!(screen.contains("Not now"), "Screen:\n{screen}");
     assert!(
         !screen.contains("Quit"),
         "putting the question off never quits the editor.\nScreen:\n{screen}"
@@ -92,7 +92,7 @@ fn cancel_puts_the_question_off_for_the_session() {
     let mut harness = undecided_repository();
     assert!(!run_git(&harness));
     harness
-        .wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
 
     harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
@@ -102,7 +102,7 @@ fn cancel_puts_the_question_off_for_the_session() {
                 .contains("Folder not trusted for now: git stays off")
         })
         .expect("cancelling says what stays off");
-    assert!(!harness.screen_to_string().contains("SECURITY WARNING"));
+    assert!(!harness.screen_to_string().contains("Trust this project?"));
     let trust = &harness.editor().authority().workspace_trust;
     assert!(!trust.is_chosen(), "the folder stays undecided");
 
@@ -113,9 +113,34 @@ fn cancel_puts_the_question_off_for_the_session() {
     }
     let screen = harness.screen_to_string();
     assert!(
-        !screen.contains("SECURITY WARNING"),
+        !screen.contains("Trust this project?"),
         "put off for the session.\nScreen:\n{screen}"
     );
+}
+
+/// Text typed as the prompt comes up can't trust the folder: letters do
+/// nothing, and Enter gives the safe answer.
+#[test]
+fn typing_into_the_prompt_never_trusts() {
+    let mut harness = undecided_repository();
+    assert!(!run_git(&harness));
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
+        .unwrap();
+    for c in "start a task".chars() {
+        harness
+            .send_key(KeyCode::Char(c), KeyModifiers::NONE)
+            .unwrap();
+    }
+    harness.render().unwrap();
+    harness.assert_screen_contains("Trust this project?");
+    harness.assert_screen_not_contains("[x]");
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    let trust = &harness.editor().authority().workspace_trust;
+    assert_eq!(trust.level(), TrustLevel::Restricted);
+    assert!(trust.is_chosen(), "Enter keeps it restricted");
 }
 
 #[test]
@@ -123,17 +148,15 @@ fn trusting_the_folder_from_the_prompt_lets_git_run() {
     let mut harness = undecided_repository();
     assert!(!run_git(&harness));
     harness
-        .wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
 
-    harness
-        .send_key(KeyCode::Char('t'), KeyModifiers::NONE)
-        .unwrap();
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
     harness
-        .wait_until(|h| !h.screen_to_string().contains("SECURITY WARNING"))
+        .wait_until(|h| !h.screen_to_string().contains("Trust this project?"))
         .unwrap();
     let trust = &harness.editor().authority().workspace_trust;
     assert_eq!(trust.level(), TrustLevel::Trusted);
@@ -179,7 +202,7 @@ fn git_outside_a_repository_runs_and_asks_nothing() {
     for _ in 0..5 {
         harness.render().unwrap();
     }
-    assert!(!harness.screen_to_string().contains("SECURITY WARNING"));
+    assert!(!harness.screen_to_string().contains("Trust this project?"));
 }
 
 /// A browser on the folder's workspace server shares the window's trust: a
@@ -199,7 +222,7 @@ fn an_answer_in_another_client_closes_the_question_here() {
         .workspace_trust
         .set_level(TrustLevel::Trusted);
     harness
-        .wait_until(|h| !h.screen_to_string().contains("SECURITY WARNING"))
+        .wait_until(|h| !h.screen_to_string().contains("Trust this project?"))
         .expect("answered elsewhere: not asked here");
     assert!(run_git(&harness), "git runs once trusted");
 }
@@ -216,14 +239,14 @@ fn putting_it_off_in_another_client_closes_the_question_here() {
 
     harness.editor().authority().workspace_trust.not_now();
     harness
-        .wait_until(|h| !h.screen_to_string().contains("SECURITY WARNING"))
+        .wait_until(|h| !h.screen_to_string().contains("Trust this project?"))
         .expect("put off elsewhere: not asked here");
     assert!(!run_git(&harness));
     for _ in 0..5 {
         harness.render().unwrap();
     }
     assert!(
-        !harness.screen_to_string().contains("SECURITY WARNING"),
+        !harness.screen_to_string().contains("Trust this project?"),
         "not asked again this session"
     );
     assert!(!harness.editor().authority().workspace_trust.is_chosen());
@@ -364,4 +387,175 @@ fn a_remote_folder_is_not_trusted_by_the_local_folder_at_its_path() {
     harness.editor_mut().anchor_workspace_trust();
     harness.render().unwrap();
     harness.assert_screen_contains("Trusted");
+}
+
+/// The checkbox makes the answer every folder's, in the user's config, and
+/// records nothing for this one.
+#[test]
+fn checkbox_answers_for_every_folder() {
+    let mut harness = undecided_repository();
+    let recorded = harness
+        .editor()
+        .dir_context()
+        .project_state_dir(harness.editor().working_dir())
+        .join("trust.json");
+    harness.editor_mut().anchor_workspace_trust();
+    assert!(!run_git(&harness));
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
+        .unwrap();
+    // Letters never tick it, so typing that lands here can't.
+    for key in [KeyCode::Char('a'), KeyCode::Char(' ')] {
+        harness.send_key(key, KeyModifiers::NONE).unwrap();
+    }
+    harness.render().unwrap();
+    harness.assert_screen_not_contains("[x]");
+    for key in [KeyCode::Tab, KeyCode::Char(' '), KeyCode::Tab] {
+        harness.send_key(key, KeyModifiers::NONE).unwrap();
+    }
+    harness.render().unwrap();
+    harness.assert_screen_contains("[x]");
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Workspace trusted"))
+        .unwrap();
+    harness.assert_screen_not_contains("Trust this project?");
+    assert!(run_git(&harness));
+
+    let saved = std::fs::read_to_string(harness.editor().dir_context().config_path()).unwrap();
+    assert!(saved.contains(r#""default_level": "trusted""#), "{saved}");
+    assert!(!recorded.exists(), "the default is not a decision");
+
+    // A decision for the folder wins over it.
+    std::fs::create_dir_all(recorded.parent().unwrap()).unwrap();
+    std::fs::write(&recorded, r#"{"level":"restricted"}"#).unwrap();
+    harness.editor_mut().anchor_workspace_trust();
+    assert_eq!(
+        harness.editor().authority().workspace_trust.level(),
+        TrustLevel::Restricted
+    );
+}
+
+/// A repository can't vouch for itself, and a plugin can't grant trust.
+#[test]
+fn project_config_and_plugins_cannot_set_the_default_level() {
+    let mut harness = undecided_repository();
+    let project = harness.editor().working_dir().join(".fresh");
+    std::fs::create_dir_all(&project).unwrap();
+    let trusted = r#"{"workspace_trust": {"default_level": "trusted"}}"#;
+    std::fs::write(project.join("config.json"), trusted).unwrap();
+    std::fs::write(project.join("session.json"), trusted).unwrap();
+    for (path, value) in [
+        (
+            "workspace_trust.default_level",
+            serde_json::json!("trusted"),
+        ),
+        (
+            ".workspace_trust",
+            serde_json::json!({"default_level": "trusted"}),
+        ),
+    ] {
+        let editor = harness.editor_mut();
+        editor.handle_set_setting(path.to_string(), value.clone());
+        editor.handle_save_setting(path.to_string(), value);
+    }
+    let config_file = harness.editor().dir_context().config_path();
+    let saved = std::fs::read_to_string(config_file).unwrap_or_default();
+    assert!(!saved.contains("workspace_trust"), "{saved}");
+    harness.editor_mut().anchor_workspace_trust();
+    assert_eq!(
+        harness.editor().authority().workspace_trust.level(),
+        TrustLevel::Restricted
+    );
+}
+
+/// A language server for a file of another project asks about that project,
+/// also in a trusted workspace, and the answer is that project's.
+#[test]
+#[cfg(unix)]
+fn a_file_from_another_project_asks_about_its_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let other = temp.path().canonicalize().unwrap().join("other-project");
+    std::fs::create_dir_all(other.join("src")).unwrap();
+    std::fs::write(other.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    std::fs::write(other.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+    let mut config = fresh::config::Config::default();
+    config.lsp.insert(
+        "rust".to_string(),
+        fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
+            command: "cat".to_string(),
+            enabled: true,
+            auto_start: true,
+            ..Default::default()
+        }]),
+    );
+    let mut harness =
+        EditorTestHarness::with_temp_project_and_config(WIDTH, HEIGHT, config).unwrap();
+    harness.trust_folder(&harness.editor().working_dir().to_path_buf());
+    harness.editor_mut().anchor_workspace_trust();
+    harness.open_file(&other.join("src/main.rs")).unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Wants to run: cat"))
+        .unwrap();
+    harness.assert_screen_contains("other-project");
+
+    // "Keep restricted" is preselected.
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_not_contains("Trust this project?");
+    let recorded = harness
+        .editor()
+        .dir_context()
+        .project_state_dir(&other)
+        .join("trust.json");
+    let recorded = std::fs::read_to_string(recorded).unwrap();
+    assert!(recorded.contains("restricted"), "{recorded}");
+    assert_eq!(
+        harness.editor().authority().workspace_trust.level(),
+        TrustLevel::Trusted,
+        "the workspace keeps its own"
+    );
+}
+
+/// git goes by the repository of the file it works on, not by the open
+/// folder: one nobody decided about asks, and its answer is its own.
+#[test]
+fn git_in_the_repository_of_an_outside_file_goes_by_that_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    let other = temp.path().canonicalize().unwrap().join("other-repo");
+    std::fs::create_dir_all(other.join(".git")).unwrap();
+    std::fs::write(other.join("notes.txt"), "text\n").unwrap();
+    let mut harness = EditorTestHarness::with_temp_project(WIDTH, HEIGHT).unwrap();
+    harness.trust_folder(&harness.editor().working_dir().to_path_buf());
+    harness.editor_mut().anchor_workspace_trust();
+    harness.open_file(&other.join("notes.txt")).unwrap();
+    let trust = harness.editor().authority().workspace_trust.clone();
+    let git = |dir: &std::path::Path| {
+        use fresh::services::workspace_trust::SpawnDecision;
+        let decision = trust.decide("git", Some(&dir.to_string_lossy()));
+        matches!(decision, SpawnDecision::Allow)
+    };
+    assert!(git(harness.editor().working_dir()));
+    assert!(!git(&other), "nobody trusted the other repository");
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Wants to run: git"))
+        .unwrap();
+    harness.assert_screen_contains("other-repo");
+    for key in [KeyCode::Left, KeyCode::Enter] {
+        harness.send_key(key, KeyModifiers::NONE).unwrap();
+    }
+    harness.render().unwrap();
+    assert!(git(&other), "trusted: git runs there");
+
+    // The other way round: the open folder's restriction doesn't hold back
+    // the project the user trusts, and Blocked holds back everything.
+    trust.set_level(TrustLevel::Restricted);
+    assert!(git(&other));
+    trust.set_level(TrustLevel::Blocked);
+    assert!(!git(&other));
 }
