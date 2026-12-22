@@ -2277,6 +2277,27 @@ fn on_the_ring(spec: &WidgetSpec, cx: &Ctx<'_>, n: Node<UiMsg>) -> Node<UiMsg> {
     })
 }
 
+/// A row's children (`kids`, built from `children`), with a cell after a
+/// button that shows its key, where a control follows it straight on: a
+/// row of controls has no gap of its own here, and the key would read as
+/// the next button's. A spacer after it already parts them; at the row's
+/// end there is nothing to part it from.
+fn parted(children: &[WidgetSpec], kids: Vec<Node<UiMsg>>) -> Vec<Node<UiMsg>> {
+    let hinted =
+        |c: &WidgetSpec| matches!(c, WidgetSpec::Button { hint: Some(h), .. } if !h.is_empty());
+    let mut out = Vec::with_capacity(kids.len());
+    for (i, n) in kids.into_iter().enumerate() {
+        out.push(n);
+        let next = children.get(i + 1);
+        if children.get(i).is_some_and(hinted)
+            && next.is_some_and(|c| !matches!(c, WidgetSpec::Spacer { .. }))
+        {
+            out.push(text(" "));
+        }
+    }
+    out
+}
+
 fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<UiMsg> {
     let axis = site.axis;
     match spec {
@@ -2345,6 +2366,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                     }
                 })
                 .collect::<Vec<_>>();
+            let kids = parted(children, kids);
             // A row holding a block that fills down (a board of columns, each
             // an auto-sized tree) fills down too, or its columns get no rows.
             let fills = cx.fill && kids.iter().any(fills_down);
@@ -3032,10 +3054,8 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                 &cx.surface,
             );
             // Its key, bold in the key-hint ink after the button, as the
-            // tabs say theirs; one control, so one hit over both. A cell
-            // after the key sets the pair off from what follows it in a row
-            // (a row of controls has no gap of its own here), so a toolbar
-            // of hinted buttons does not read one's key as the next one's.
+            // tabs say theirs; one control, so one hit over both (the row
+            // it is in sets it off from what follows: `parted`).
             let n = match hint.as_deref().filter(|h| !h.is_empty()) {
                 Some(h) => {
                     let ink = Ink::new(Paint::key("ui.help_key_fg"), cx.surface.bg.clone())
@@ -3044,7 +3064,7 @@ fn node_body(spec: &WidgetSpec, width: u16, cx: &Ctx<'_>, site: Site) -> Node<Ui
                     row()
                         .h(Sizing::Cells(1))
                         .gap(1)
-                        .children([n, text(format!("{h} ")).theme(ink)])
+                        .children([n, text(h.to_string()).theme(ink)])
                 }
                 None => n,
             };
@@ -7752,6 +7772,51 @@ pub(crate) mod tests {
             W as usize,
             "the last button must end in the panel's last column, not at the \
              width of the widest other row. Rows:\n{rows:#?}",
+        );
+    }
+
+    /// **A button's key is parted from the next control, once.** A row of
+    /// hinted buttons keeps a cell after each key, so a key does not read as
+    /// the next button's; a spacer after one parts them already, and the
+    /// row's last ends at its key.
+    #[test]
+    fn a_hinted_buttons_key_is_parted_from_what_follows_it_once() {
+        let button = |label: &str, hint: &str| WidgetSpec::Button {
+            label: label.into(),
+            focused: false,
+            intent: Default::default(),
+            key: None,
+            disabled: false,
+            focusable: true,
+            bare: false,
+            full_width: false,
+            hover_style: None,
+            style: None,
+            hint: Some(hint.into()),
+        };
+        let row = |children: Vec<WidgetSpec>| WidgetSpec::Row {
+            children,
+            wrap: false,
+            justify_end: false,
+            key: None,
+        };
+        let spacer = WidgetSpec::Spacer {
+            cols: 1,
+            flex: false,
+            key: None,
+        };
+        let line = |spec: &WidgetSpec| rows_at(spec, 60)[0].trim_end().to_string();
+        assert_eq!(
+            line(&row(vec![button("Open", "Enter"), button("Quit", "Q")])),
+            "[ Open ] Enter [ Quit ] Q",
+        );
+        assert_eq!(
+            line(&row(vec![
+                button("Cancel", "Esc"),
+                spacer,
+                button("Go", "Enter")
+            ])),
+            "[ Cancel ] Esc [ Go ] Enter",
         );
     }
 
