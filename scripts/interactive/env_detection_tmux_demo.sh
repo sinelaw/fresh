@@ -78,7 +78,7 @@ if wait_for "Palette: Ctrl\+P" 40; then :; else note "editor did not start"; cap
 sleep 1; shot "00-boot-plain"
 
 note "boot session = plain-proj (no env files)"
-if cap | grep -qE "^ Trusted " && ! cap | grep -q "SECURITY WARNING"; then
+if cap | grep -qE "^ Trusted " && ! cap | grep -q "Trust this project"; then
   pass "plain folder boots Trusted with no trust modal"
 else
   fail "plain folder should boot Trusted with no modal"
@@ -108,7 +108,7 @@ check_shell_env() { # label abs_path marker
   local label="$1" path="$2" marker="$3"
   note "session: $label  ($marker)"
   open_session "$path" || { fail "$label: could not open New Session form"; return; }
-  if wait_for "SECURITY WARNING" 40; then
+  if wait_for "Trust this project" 40; then
     shot "10-$label-modal"
     if cap | grep -qE "Detected: .*$marker"; then
       pass "$label: single core trust modal, names '$marker'"
@@ -141,7 +141,7 @@ check_path_only() { # label abs_path
   # Wait for the new session's terminal tab to appear.
   wait_for "$(basename "$path")" 40 || true
   sleep 2; shot "20-$label"
-  if cap | grep -q "SECURITY WARNING"; then
+  if cap | grep -q "Trust this project"; then
     fail "$label: path-only venv must NOT raise a trust modal"
     S k; sleep 0.3; S Enter
   else

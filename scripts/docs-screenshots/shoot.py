@@ -145,10 +145,10 @@ class Kitty:
     def answer_trust_prompt(self):
         """Trust the project if Fresh asks, so shots show a normal workspace."""
         self.settle()
-        if "SECURITY WARNING" in self.plain():
+        if "Trust this project" in self.plain():
             self.key("t")
             self.settle()
-            if "SECURITY WARNING" in self.plain():
+            if "Trust this project" in self.plain():
                 self.key("Return")
             self.settle()
 
