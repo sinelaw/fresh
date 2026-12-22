@@ -63,7 +63,7 @@ fn quitting_with_unsaved_work_asks_in_a_centred_dialog() {
     assert!(!harness.should_quit(), "the question must block the exit");
 
     harness.assert_screen_contains("Unsaved Changes");
-    harness.assert_screen_contains("1 buffer has unsaved changes.");
+    harness.assert_screen_contains("1 file has unsaved changes.");
     harness.assert_screen_contains("Save and Quit");
     harness.assert_screen_contains("Discard and Quit");
     harness.assert_screen_contains("Cancel");
@@ -776,7 +776,7 @@ fn the_quit_prompt_lists_each_unsaved_buffer_with_its_reason() {
     harness.render().unwrap();
 
     quit(&mut harness);
-    harness.assert_screen_contains("2 buffers have unsaved changes.");
+    harness.assert_screen_contains("2 files have unsaved changes.");
     harness.assert_screen_contains("notes.txt — unsaved changes");
     harness.assert_screen_contains("other.txt — changed on disk");
 }
@@ -800,7 +800,7 @@ fn the_quit_prompt_trims_a_long_list() {
     harness.render().unwrap();
 
     quit(&mut harness);
-    harness.assert_screen_contains("8 buffers have unsaved changes.");
+    harness.assert_screen_contains("8 files have unsaved changes.");
     harness.assert_screen_contains("f1.txt — unsaved changes");
     harness.assert_screen_contains("f6.txt — unsaved changes");
     harness.assert_screen_not_contains("f7.txt — unsaved changes");
