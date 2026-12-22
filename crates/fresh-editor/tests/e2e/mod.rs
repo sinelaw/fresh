@@ -306,6 +306,7 @@ pub mod markdown_compose_scroll_perf;
 pub mod markdown_compose_scroll_reach;
 #[cfg(feature = "plugins")]
 pub mod markdown_compose_scrollbar_markers;
+pub mod markdown_compose_select_hidden;
 pub mod markdown_compose_table_border;
 pub mod markdown_compose_table_structure;
 pub mod markdown_export_direction;

@@ -516,6 +516,25 @@ impl ConcealManager {
         starts
     }
 
+    /// The end of the hidden range `position` is in, in a view that is
+    /// composing or not: one drawn as nothing, rather than as a
+    /// replacement, and shown in such a view. Cursor-dependent activation
+    /// is not consulted: this asks what the markup is while no cursor is
+    /// on it.
+    pub fn hidden_end_at(
+        &self,
+        position: usize,
+        marker_list: &MarkerList,
+        composing: bool,
+    ) -> Option<usize> {
+        self.ranges
+            .iter()
+            .filter(|r| r.replacement.is_none() && (composing || !r.compose_only))
+            .map(|r| r.range(marker_list))
+            .find(|range| range.contains(&position))
+            .map(|range| range.end)
+    }
+
     /// Check if a byte position is inside any conceal range.
     /// Returns the conceal info if concealed.
     pub fn is_concealed(
