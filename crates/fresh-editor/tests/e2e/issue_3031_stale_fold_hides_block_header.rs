@@ -87,15 +87,6 @@ fn header_line_text(harness: &mut EditorTestHarness, line: usize) -> String {
 ///
 /// Returns how many folds were aged, so the test can tell a real repro
 /// from a session that never recorded one.
-/// DIAGNOSTIC, temporary: say which step the test is entering, so a hang
-/// shows where it stopped.
-fn diag(start: std::time::Instant, step: &str) {
-    eprintln!(
-        "[diag] +{:>7.1}ms {step}",
-        start.elapsed().as_secs_f64() * 1000.0
-    );
-}
-
 fn age_session_folds_to_blank_header(project_dir: &std::path::Path) -> usize {
     let mut workspace = Workspace::load(project_dir)
         .expect("session 1 wrote a workspace")
@@ -121,9 +112,6 @@ fn age_session_folds_to_blank_header(project_dir: &std::path::Path) -> usize {
 /// screen.
 #[test]
 fn test_stale_legacy_fold_on_blank_line_is_dropped_on_restore() {
-    crate::common::tracing::init_tracing_from_env();
-    let t0 = std::time::Instant::now();
-    diag(t0, "start");
     let temp_dir = TempDir::new().unwrap();
     let project_dir = temp_dir.path().join("niri");
     std::fs::create_dir(&project_dir).unwrap();
@@ -141,7 +129,6 @@ fn test_stale_legacy_fold_on_blank_line_is_dropped_on_restore() {
         let mut config = Config::default();
         config.editor.hot_exit = true;
 
-        diag(t0, "create");
         let mut harness = EditorTestHarness::create(
             80,
             24,
@@ -153,7 +140,6 @@ fn test_stale_legacy_fold_on_blank_line_is_dropped_on_restore() {
         )
         .unwrap();
         harness.editor_mut().set_session_mode(true);
-        diag(t0, "session 1: open_file");
         harness.open_file(&file_path).unwrap();
         harness.render().unwrap();
 
@@ -171,16 +157,11 @@ fn test_stale_legacy_fold_on_blank_line_is_dropped_on_restore() {
             harness.screen_to_string()
         );
 
-        diag(t0, "session 1: shutdown");
         harness.shutdown(true).unwrap();
-        diag(t0, "session 1: drop");
-        drop(harness);
-        diag(t0, "session 1: dropped");
     }
 
     // --- Between sessions: age the session file into the pre-#1568 shape
     //     and slide its header onto the blank line above `debug {`.
-    diag(t0, "age session file");
     let aged = age_session_folds_to_blank_header(&project_dir);
     assert_eq!(
         aged, 1,
@@ -193,7 +174,6 @@ fn test_stale_legacy_fold_on_blank_line_is_dropped_on_restore() {
         let mut config = Config::default();
         config.editor.hot_exit = true;
 
-        diag(t0, "create");
         let mut harness = EditorTestHarness::create(
             80,
             24,
@@ -205,12 +185,9 @@ fn test_stale_legacy_fold_on_blank_line_is_dropped_on_restore() {
         )
         .unwrap();
 
-        diag(t0, "session 2: startup");
         let _ = harness.startup(true, &[]).unwrap();
-        diag(t0, "session 2: open_file");
         harness.open_file(&file_path).unwrap();
         harness.render().unwrap();
-        diag(t0, "session 2: asserts");
 
         let screen = harness.screen_to_string();
         assert!(
@@ -226,18 +203,7 @@ fn test_stale_legacy_fold_on_blank_line_is_dropped_on_restore() {
              restored. Screen:\n{}",
             screen
         );
-        diag(t0, "session 2: drop");
-        drop(harness);
-        diag(t0, "session 2: dropped");
     }
-    diag(t0, "end");
-}
-
-/// DIAGNOSTIC, temporary: fails, so the pull request cannot merge while
-/// the Windows fold-restore diagnostic is in it.
-#[test]
-fn diag_fold_restore_blocks_merge() {
-    panic!("DIAGNOSTIC (temporary): remove with the fold-restore diagnostic");
 }
 
 /// Defence in depth for the same symptom: whatever put a collapsed fold on
