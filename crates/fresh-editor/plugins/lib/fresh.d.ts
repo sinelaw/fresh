@@ -11076,6 +11076,12 @@ interface HookEventMap {
 		* document undecorated until an edit or a scroll produces another
 		* batch. */
 		is_composing_in_any_split: boolean;
+		/** The text width of the pane composing this buffer (the narrowest, when
+		* more than one does), or null when none does. Read from the same live
+		* state as the batch, so a layout measured from it fits the pane it is
+		* drawn in. `getViewport()` is the focused pane's, which with the source
+		* and its rendered view side by side is the source. */
+		composing_pane_width: number | null;
 	};
 	// ── commands ─────────────────────────────────────────────────────────────
 	pre_command: {

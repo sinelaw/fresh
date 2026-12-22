@@ -351,11 +351,17 @@ impl Editor {
         // `getBufferInfo()` would be reading a mirror that is refreshed
         // on the editor thread's own schedule, and would silently drop
         // its only decoration pass whenever it read too early (#2968).
-        let composing_in_any_split = self.active_window().split_view_states().values().any(|vs| {
-            vs.buffer_state(buffer_id)
-                .map(|bs| matches!(bs.view_mode, crate::state::ViewMode::PageView))
-                .unwrap_or(false)
-        });
+        // And the width of the pane doing it, which is what a reflow has to
+        // fit: the narrowest, when more than one pane composes the buffer.
+        let composing_pane_width = self
+            .active_window()
+            .split_view_states()
+            .values()
+            .filter_map(|vs| vs.buffer_state(buffer_id))
+            .filter(|bs| matches!(bs.view_mode, crate::state::ViewMode::PageView))
+            .map(|bs| bs.viewport.width)
+            .min();
+        let composing_in_any_split = composing_pane_width.is_some();
 
         let __active_id = self.active_window.clone();
         let __win = self
@@ -657,6 +663,7 @@ impl Editor {
                             lines: new_lines,
                             epoch: state.buffer.version(),
                             is_composing_in_any_split: composing_in_any_split,
+                            composing_pane_width,
                         },
                     );
                     for range in fresh_ranges {

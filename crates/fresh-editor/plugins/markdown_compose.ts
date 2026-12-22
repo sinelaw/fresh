@@ -1231,6 +1231,14 @@ function toolInput(
  * (`Dialect.prelude`). Set with `syntax`. */
 let currentPrelude = "";
 
+// The width of the pane the batch is composed for, set at the top of each
+// `lines_changed` batch, as `syntax` is. It is the composing pane's, which the
+// batch carries: with the source and its rendered view side by side, the
+// pane in focus — the one `getViewport()` reports — is usually the source,
+// and a paragraph reflowed to the source's width spilled a word's trailing
+// space onto a blank row of the narrower rendered pane.
+let batchPaneWidth = 80;
+
 /** What a tool's drawing of a block is cached by. */
 function toolKey(kind: string, lang: string, t: NamedTool, input: string, width: number): string {
   const steps = toolCommands(t.tool).join("\u0001") + "\u0002" + t.tool.args.join("\u0001") +
@@ -3874,8 +3882,7 @@ function tableCells(content: string): string[] {
 // open), `effectiveComposeWidth` clamps to the pane and every border line
 // folded.
 function allocatedFor(maxW: number[]): number[] {
-  const viewport = editor.getViewport();
-  const composeW = effectiveComposeWidth(viewport ? viewport.width : 80);
+  const composeW = effectiveComposeWidth(batchPaneWidth);
   const available = composeW - 2 - (maxW.length + 1);
   return distributeColumnWidths(maxW, available);
 }
@@ -6807,6 +6814,7 @@ editor.on("lines_changed", (data) => {
   // the whole document is read once it is shown.
   if (d.documents && !d.documents.known(data.buffer_id)) void d.documents.refresh(data.buffer_id);
   currentPrelude = d.prelude(data.buffer_id);
+  batchPaneWidth = data.composing_pane_width ?? editor.getViewport()?.width ?? 80;
   // Cursor reveal/conceal decisions are NOT made here: every emitted
   // decoration carries an activation scope and the renderer evaluates it
   // per frame against each split's own cursors. This handler runs only
@@ -6830,8 +6838,7 @@ editor.on("lines_changed", (data) => {
   // The page measure, read once for the batch rather than per line — the
   // conceal pass needs it for the thematic-break rule and the list indent, and
   // it can't change within a single render.
-  const batchViewport = editor.getViewport();
-  const measure = effectiveComposeWidth(batchViewport ? batchViewport.width : 80);
+  const measure = effectiveComposeWidth(batchPaneWidth);
 
   // The batch's flow blocks, computed before the per-line pass because the
   // conceal pass needs to know which lines are continuations: their leading
