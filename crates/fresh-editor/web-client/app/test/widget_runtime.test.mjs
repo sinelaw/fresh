@@ -474,12 +474,12 @@ test("a dual list's buttons and a double press move items across and reorder the
   ]);
 });
 
-test("a picture is drawn by its handle; with none, the rows it holds are blank", () => {
+test("a picture is drawn by its handle; with none it is blank, holding no terminal rows", () => {
   const { mem } = pane(rig(), { kind: "col", children: [{ kind: "image", key: "i", handle: 7, rows: 4, focusable: true }, { kind: "image", handle: 0, rows: 3 }] });
   const [shown, blank] = live(mem, "wimage");
   assert.deepEqual(shown.children.map((h) => mem.nodes()[h]).filter((n) => n.type === "img").map((n) => n.attrs.find((a) => a.key === "src")?.value), ["blob:seven"]);
   assert.equal(blank.cls, "wimage blank");
-  assert.equal(blank.styles.find((x) => x.key === "height")?.value, "calc(3 * var(--w-lh))");
+  assert.equal(blank.styles.find((x) => x.key === "height"), undefined);
 });
 
 test("at a bound the stepper that would move nothing is off; one past it still steps back in", () => {

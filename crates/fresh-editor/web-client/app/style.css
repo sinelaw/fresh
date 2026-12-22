@@ -562,14 +562,15 @@ body {
 .wcompletion:hover { background: var(--hover-bg); }
 .wcompletion.sel { background: var(--sel-bg); color: var(--sel-fg); }
 .wlist, .wtree { display: flex; flex-direction: column; min-height: 0; overflow: auto; outline: none; }
-/* A list, a tree and a dual list's columns scroll their own rows, in the
-   room their panel leaves them (what the parts between the panel and
-   them grow into), and keep three of their rows where it is short; the
-   panel scrolls past that. However many rows the plugin windows its
-   terminal list to, the page's is as tall as its room. */
-:is(.wpanel, .wcol, .wsection, .wrow, .wdual) > :is(.wcol, .wrow, .wsection, .wdual, .wdual-cols):has(.wlist, .wtree, .wdual-rows) { flex: 1 1 auto; min-height: 0; }
-.wrow:has(.wlist, .wtree, .wdual-rows) > :has(.wlist, .wtree, .wdual-rows) { align-self: stretch; }
+/* A list, a tree, a dual list's columns and a document (a markdown field)
+   scroll their own rows, in the room their panel leaves them (what the
+   parts between the panel and them grow into), and keep three of their
+   rows where it is short; the panel scrolls past that. However many rows
+   the plugin gives its terminal one, the page's is as tall as its room. */
+:is(.wpanel, .wcol, .wsection, .wrow, .wdual) > :is(.wcol, .wrow, .wsection, .wdual, .wdual-cols):has(.wlist, .wtree, .wdual-rows, .wprose) { flex: 1 1 auto; min-height: 0; }
+.wrow:has(.wlist, .wtree, .wdual-rows, .wprose) > :has(.wlist, .wtree, .wdual-rows, .wprose) { align-self: stretch; }
 :is(.wlist, .wtree, .wdual-rows) { flex: 1 1 auto; }
+.wprose { min-height: calc(3 * var(--w-lh)); }
 :is(.wlist, .wtree, .wdual-rows):has(> :nth-child(3)) { min-height: calc(3 * var(--w-lh)); }
 :is(.wlist, .wtree, .wdual-rows):not(:has(> :nth-child(3))) { flex-shrink: 0; }
 .wlist-row, .wtree-row { cursor: pointer; min-width: 0; }

@@ -1124,10 +1124,9 @@ export class PluginPanel {
     if (s.kind !== "image") return;
     const { picture } = this.runtime.host;
     const pictures = s.handle === 0 ? [] : picture(s.handle);
-    // Its rows are the editor's cells, a hint: blank, it holds them where
-    // there is room, and gives them up where there is not.
+    // Its rows are the terminal's, which the page's picture is not drawn
+    // in: blank, it holds no room for one whose size it does not know.
     b.open("div", id, "wimage" + (pictures.length === 0 ? " blank" : "") + (this.focus === s.key && s.key !== "" ? " focused" : ""));
-    if (pictures.length === 0) b.style("height", `calc(${s.rows} * var(--w-lh))`);
     if (s.key !== "" && s.focusable) {
       b.attr("tabindex", "0");
       this.focusable(b, c, s.key);
@@ -1352,7 +1351,6 @@ export class PluginPanel {
     if (s.kind !== "text") return;
     b.open("div", id, "wprose md" + (this.focus === s.key ? " focused" : ""));
     b.attr("tabindex", "0");
-    if (s.rows > 1) b.style("height", `calc(${s.rows} * var(--w-lh))`);
     if (s.key !== "") this.focusable(b, c, s.key);
     proseView(b, s.value);
     b.close();
