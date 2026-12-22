@@ -3619,7 +3619,7 @@ mod tests {
         s.lsp.configure(
             "python",
             vec![crate::types::LspServerConfig {
-                command: "pylsp".into(),
+                command: "false".into(), // installed, and no server
                 enabled: true,
                 auto_start: true,
                 ..Default::default()
@@ -3668,22 +3668,20 @@ mod tests {
         // A document of a language whose server would start by itself asks
         // for it; nothing is probed or started.
         orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap();
-        assert!(rx.trust_wanting(json!(["git", "pylsp"])).is_some());
+        assert!(rx.trust_wanting(json!(["git", "false"])).is_some());
         assert!(!s.lsp.probed(), "nothing was run for it");
-        for (op, m) in [
-            ("lsp.status", json!({})),
-            (
-                "fs.call",
-                json!({"call": {"method": "sudo_write", "path": "/nonexistent/x", "data": "", "mode": null, "owner": null}}),
-            ),
-        ] {
-            let e = orch.ask(&c, op, &m).unwrap_err();
-            assert_eq!(code_of(&e), Code::Untrusted, "{op}: {e}");
-        }
+        assert_eq!(
+            orch.ask(&c, "lsp.status", &json!({})).unwrap(),
+            json!({}),
+            "no server started"
+        );
+        let sudo = json!({"call": {"method": "sudo_write", "path": "/nonexistent/x", "data": "", "mode": null, "owner": null}});
+        let e = orch.ask(&c, "fs.call", &sudo).unwrap_err();
+        assert_eq!(code_of(&e), Code::Untrusted, "{e}");
         // A client joining now is asked too.
         let (later, _later_rx) = client(&orch);
         let hello = orch.ask(&later, "workspace.hello", &json!({})).unwrap();
-        assert_eq!(hello["trust_wanted"], json!(["git", "pylsp"]));
+        assert_eq!(hello["trust_wanted"], json!(["git", "false"]));
 
         // Trusting runs what was refused.
         orch.ask(&c, "workspace.trust", &json!({})).unwrap();
