@@ -89,10 +89,12 @@ export class EditorWindow {
     this.buffers = new Map();
     /** this.docs: Map<Number, Buffer> */
     this.docs = new Map();
-    // Diagnostics of documents being opened, by document (App
-    // `placeDiagnostics`).
-    /** this.earlyDiagnostics: Map<Number, LspDiagnostics> */
-    this.earlyDiagnostics = new Map();
+    // The events about documents being opened, by document, in the order
+    // they came: they can come before the answer to `doc.open` (on the
+    // event stream, another connection), and are taken once the document
+    // is adopted (App `adoptDoc`).
+    /** this.early: Map<Number, ServerEvent[]> */
+    this.early = new Map();
     // Its splits: the layout, the active split, the splits by when they
     // were last made active (the latest first), the split filling the
     // editor area (a list of at most one), each split's size as laid out

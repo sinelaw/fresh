@@ -79,6 +79,23 @@ function styledPart(r) {
   return { start: r.start, end: r.end, style, props: {} };
 }
 
+// The document event `ev` is about (none: it is about none).
+/** function eventDoc(ev: ServerEvent) => Number | Null */
+function eventDoc(ev) {
+  if (ev.ev === "doc.ops" || ev.ev === "doc.saved" || ev.ev === "doc.renamed" || ev.ev === "doc.info" || ev.ev === "doc.deleted" || ev.ev === "doc.reloaded") return ev.doc;
+  if (ev.ev === "doc.changed_on_disk" || ev.ev === "doc.indexing" || ev.ev === "doc.indexed" || ev.ev === "doc.index_failed" || ev.ev === "lsp.diagnostics") return ev.doc;
+  return null;
+}
+// Whether `ev`, which came while its document was being opened, is older
+// than the document as the opening read it (`info`): it was sent to an
+// earlier holding of it, closed since. (An entry of its log from before
+// is passed over where entries are taken: `Buffer.onOps`.)
+/** function olderThan(ev: ServerEvent, info: DocInfo) => Boolean */
+function olderThan(ev, info) {
+  if (ev.ev === "doc.saved" || ev.ev === "doc.renamed" || ev.ev === "doc.info" || ev.ev === "doc.deleted" || ev.ev === "doc.reloaded") return ev.info.version < info.version;
+  if (ev.ev === "doc.indexed" || ev.ev === "lsp.diagnostics") return ev.version < info.version;
+  return false;
+}
 // A process's exit (types/fresh.d.js ProcResult).
 /** function procResult(code: Number | Null, stdout: String, stderr: String) => ProcResult */
 function procResult(code, stdout, stderr) { return { code, stdout, stderr }; }
@@ -1232,9 +1249,12 @@ export class App {
     for (const hl of this.hl) hl.detach(b);
     for (const doc of listOf(b.doc)) {
       w.docs.delete(doc);
-      w.earlyDiagnostics.delete(doc);
+      w.early.delete(doc);
       const discard = b.discard;
       rpcIn(w.id, "doc.close", { doc, discard }).then((r) => {
+        // What came for it as it closed is the closed holding's: an open
+        // of it again is ordered after the close.
+        if (!w.docs.has(doc)) w.early.delete(doc);
         if (!discard) return;
         if (r.dropped) this.setStatus(`Discarded the changes to ${b.name}`);
         else if (r.others) this.setStatus(`${b.name} is open in ${plural(r.others, "other window")}; its unsaved changes stay there`);
@@ -1710,10 +1730,12 @@ export class App {
     const b = fileBuffer(info, this.wasm, w.id);
     w.buffers.set(b.id, b);
     w.docs.set(info.doc, b);
-    for (const ev of found(w.earlyDiagnostics.get(info.doc))) {
-      w.earlyDiagnostics.delete(info.doc);
-      this.placeDiagnostics(b, ev);
-    }
+    // What came of it since it was read, as if it came now (an entry of
+    // its log, a reload; its diagnostics): those from before (a holding of
+    // it closed since) are passed over.
+    const early = found(w.early.get(info.doc)).flat();
+    w.early.delete(info.doc);
+    for (const ev of early) if (!olderThan(ev, info)) this.windowEvent(w, ev);
     this.watchBuffer(b);
     // Its text, and the view state kept for its file (put on its first
     // view).
@@ -2103,6 +2125,13 @@ export class App {
   windowEvent(w, news) {
     const ev /*: ServerEvent */ = news;
     const shown = w === this.win;
+    // About a document this page is still opening: kept until it is
+    // adopted.
+    for (const doc of listOf(eventDoc(ev))) {
+      if (w.docs.has(doc)) break;
+      w.early.set(doc, [...found(w.early.get(doc)).flat(), ev]);
+      return;
+    }
     if (ev.ev === "doc.ops") {
       const b = w.docs.get(ev.doc);
       if (!b) return;
@@ -2188,11 +2217,7 @@ export class App {
       return;
     }
     if (ev.ev === "lsp.diagnostics") {
-      const b = w.docs.get(ev.doc);
-      // A document this page is still opening (they can come before the
-      // answer to `doc.open`): kept until it is adopted.
-      if (b === undefined) w.earlyDiagnostics.set(ev.doc, ev);
-      else this.placeDiagnostics(b, ev);
+      for (const b of found(w.docs.get(ev.doc))) this.placeDiagnostics(b, ev);
       return;
     }
     if (ev.ev === "term.data") { w.terminals.onEvent(ev); return; }
