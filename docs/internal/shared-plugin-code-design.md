@@ -1021,8 +1021,12 @@ Export (`number`, and an `image` for its preview); `dualList`, `popup` and
 
 CI pinned inty at `6d0b393` through stage 4. Its main branch at `d139d75`
 fixes most of what the generator and the web client worked around (each
-checked with a minimal reproduction, and against Fresh's own code), and
-CI now pins it.
+checked with a minimal reproduction, and against Fresh's own code). CI now
+pins a later main, `c08085b`, which also fixes an optional parameter in a
+`const`'s function type, and on which Fresh passes as it does on
+`d139d75` (an intermediate revision, `6b79a86`, added a temporal-dead-zone
+check that flagged 269 callbacks stored for later; `c08085b` follows them
+and flags none).
 
 - **Thenables.** A row with a `then` is awaitable. The generator writes
   `interface ProcessHandle<T> extends PromiseLike<T>` as a row with

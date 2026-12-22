@@ -167,7 +167,7 @@ jobs:
           fi
       # The revision web-client.yml pins: one checker for both.
       - name: Install inty
-        run: cargo install --git https://github.com/sinelaw/inty --rev d139d75929df0788712a1afddcd2dc9f0ac3d563 --locked inty-cli
+        run: cargo install --git https://github.com/sinelaw/inty --rev c08085ba01b555ff6e9038dcc1078a96be8ce8d5 --locked inty-cli
       - name: Regenerate fresh.d.js and editor_api.d.js
         run: |
           cargo run -p fresh-editor --features ts --bin generate_plugin_api_inty > crates/fresh-editor/plugins/lib/fresh.d.js
