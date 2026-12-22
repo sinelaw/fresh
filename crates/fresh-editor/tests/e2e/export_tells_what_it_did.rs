@@ -96,3 +96,85 @@ fn export_says_what_it_replaced_and_made() {
     h.wait_for_screen_contains("The folder was made for it.")
         .unwrap();
 }
+
+/// The preview's heading counts the pages, and so does the notice a PDF
+/// ends with. In the study, a writer had to check in a PDF viewer whether
+/// the flyer fitted on one page.
+#[test]
+fn export_counts_the_pages() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let root = temp_dir.path().join("project");
+    let plugins_dir = root.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    copy_plugin(&plugins_dir, "markdown_compose");
+    copy_plugin_lib(&plugins_dir);
+    let path = root.join("flyer.md");
+    let long: String = (0..12)
+        .map(|k| format!("## Part {k}\n\n{}\n\n", "Words to fill a page. ".repeat(40)))
+        .collect();
+    std::fs::write(&path, format!("# Winter Sale\n\n{long}")).unwrap();
+
+    let mut h = EditorTestHarness::create(
+        140,
+        44,
+        HarnessOptions::new()
+            .with_working_dir(root.clone())
+            .without_empty_plugins_dir(),
+    )
+    .unwrap();
+    h.open_file(&path).unwrap();
+    h.wait_for_screen_contains("Winter Sale").unwrap();
+
+    h.editor_mut()
+        .dispatch_action_for_tests(Action::PluginAction("markdownExport".to_string()));
+    h.wait_for_screen_contains("Export flyer.md").unwrap();
+    // A web page has no pages; a PDF's are counted.
+    h.wait_for_screen_contains("[flyer.html").unwrap();
+    h.wait_for_screen_contains("Preview ").unwrap();
+    assert!(!h.screen_to_string().contains("Preview: page"));
+    for _ in 0..30 {
+        if h.screen_to_string().contains("▸ Format") {
+            break;
+        }
+        h.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        h.process_async_and_render().unwrap();
+    }
+    h.send_key(KeyCode::Right, KeyModifiers::NONE).unwrap();
+    h.wait_for_screen_contains("[flyer.pdf").unwrap();
+    h.wait_for_screen_contains("Preview: page 1 of").unwrap();
+    let screen = h.screen_to_string();
+    let count = screen
+        .split("Preview: page 1 of ")
+        .nth(1)
+        .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("the preview's heading counts the pages:\n{screen}"));
+    assert!(count > 1, "a long document has more than a page:\n{screen}");
+
+    // A smaller size typed, and Alt+Enter at once: the PDF is set at the
+    // size the field shows, though the field was never left.
+    for _ in 0..30 {
+        if h.screen_to_string().contains("▸ Size") {
+            break;
+        }
+        h.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        h.process_async_and_render().unwrap();
+    }
+    h.type_text("6").unwrap();
+    h.send_key(KeyCode::Enter, KeyModifiers::ALT).unwrap();
+    let out = root.join("flyer.pdf");
+    h.wait_until(|_| std::fs::read(&out).is_ok_and(|b| b.starts_with(b"%PDF")))
+        .unwrap();
+    h.wait_for_screen_contains("Pages: ").unwrap();
+    let screen = h.screen_to_string();
+    let pages = screen
+        .split("Pages: ")
+        .nth(1)
+        .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("the notice counts the pages:\n{screen}"));
+    assert!(
+        pages < count,
+        "set at 6, the {count} pages at 16 are fewer, not {pages}:\n{screen}"
+    );
+}

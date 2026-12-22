@@ -3554,6 +3554,17 @@ impl Editor {
                     self.hand_key_to_editor(ev);
                 }
             }
+            // The panel's focused control makes what it shows its value
+            // before the shortcut acts on the form.
+            UiFact::PanelShortcut { slot, action } => {
+                if let Some(pk) = self.panel_key_of_slot(&slot) {
+                    self.settle_focused_widget(&pk);
+                }
+                self.active_window_mut().chord_state.clear();
+                if let Err(e) = self.handle_action(action.clone()) {
+                    tracing::warn!("panel shortcut {action:?} failed: {e}");
+                }
+            }
             UiFact::PanelKey(slot) => {
                 use crate::view::shell::widgets::Slot;
                 let Some(ev) = self.shell_key_event else {

@@ -116,8 +116,10 @@
 
   The dialog says when Save to names a file that is there already
   (its button then reads Replace). When the export is written, a
-  notice says where, with Open and Show folder. Alt+Enter exports
-  from any field, and the dialog keeps your choices for next time.
+  notice says where, with Open and Show folder. For a PDF, the
+  preview's heading and the notice count the pages, so you can see
+  when it fits. Alt+Enter exports from any field, and the dialog
+  keeps your choices for next time.
 
   Footnotes print as a paper's: [^1] in the text, and the note on a
   line of its own, "[^1]: The note.". An image alone in its paragraph

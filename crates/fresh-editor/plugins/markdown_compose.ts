@@ -8215,14 +8215,14 @@ async function drawPreview(pv: ExportPreview, options: ExportOptions, room: Prev
   }
   const png = editor.pathJoin(dir, "page.png");
   const px = Math.max(PREVIEW_PAGE_PX, room.cols * PREVIEW_PX_PER_COL);
-  const failed = await typesetPreview(page.blocks, page.page, png, px);
+  const set = await typesetPreview(page.blocks, page.page, png, px);
   if (!current()) {
     void editor.scratchDiscardAsync(token);
     return;
   }
-  if (failed !== null) {
+  if ("error" in set) {
     void editor.scratchDiscardAsync(token);
-    showExportPreview({ message: editor.t("export.preview_failed", { reason: failed }) });
+    showExportPreview({ message: editor.t("export.preview_failed", { reason: set.error }) });
     return;
   }
   let picture: Picture;
@@ -8242,7 +8242,7 @@ async function drawPreview(pv: ExportPreview, options: ExportOptions, room: Prev
   }
   if (pv.token) void editor.scratchDiscardAsync(pv.token);
   pv.token = token;
-  showExportPreview({ handle: picture.handle, cols: picture.cols, rows: picture.rows });
+  showExportPreview({ handle: picture.handle, cols: picture.cols, rows: picture.rows, pages: set.pages });
 }
 
 /** The dialog's choices changed: the preview drawn again once they settle. */
@@ -8371,6 +8371,8 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
     // the folder for it.
     const replaced = await editor.fileExistsAsync(out);
     const madeFolder = dir !== "" && !(await editor.fileExistsAsync(dir));
+    // A PDF's pages, once it is written.
+    let pages: number | null = null;
     // A PDF has its pictures in it whatever the choice.
     const page = await buildPage(bufferId, options, options.format === "pdf", (done, total) => {
       if (total > 0) editor.setStatus(editor.t("status.export_drawing", { done: String(done), total: String(total) }));
@@ -8385,13 +8387,15 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
       }
     } else {
       editor.setStatus(editor.t("status.export_printing"));
-      const failed = await typesetPdf(page.blocks, page.page, out);
-      if (failed !== null) {
-        editor.setStatus(editor.t("status.export_failed", { reason: failed }));
+      const set = await typesetPdf(page.blocks, page.page, out);
+      if ("error" in set) {
+        editor.setStatus(editor.t("status.export_failed", { reason: set.error }));
         return;
       }
+      pages = set.pages;
     }
     const notes: string[] = [editor.t("export_done.where", { dir })];
+    if (pages !== null) notes.push(editor.t("export_done.pages", { count: pages.toLocaleString() }));
     if (replaced) notes.push(editor.t("export_done.replaced"));
     if (madeFolder) notes.push(editor.t("export_done.made_folder"));
     // A PDF is set in the fonts this computer has; a page names its own,

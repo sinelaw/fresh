@@ -128,7 +128,7 @@ function prepareParagraph(c: Inline[], doc: Doc, ctx: Ctx): Prep {
     // No line left alone at the foot or the head of a column; a drop
     // capital's lines together.
     fl.forEach((l, i) => (l.canBreak = i === 0 || (i >= 2 && fl.length - i >= 2 && i >= capLines)));
-    return { lines: fl, before: 0, after: ctx.tight ? 0 : spec.gap };
+    return { lines: fl, before: 0, after: ctx.tight ? 0 : spec.gap, prose: true };
   };
 }
 

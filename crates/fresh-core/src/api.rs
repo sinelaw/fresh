@@ -3095,9 +3095,12 @@ pub enum WidgetSpec {
     /// the keyboard (Left/Down decrement, Right/Up increment) in
     /// `step` units, clamped to `[min, max]` when set; Enter, a click
     /// on the value cell, or typing a digit begins an in-place edit
-    /// that Enter commits (Tab commits before it advances) and Escape
-    /// abandons. The draft is the widget's own state; the plugin sees
-    /// the `change` a commit fires.
+    /// that Enter commits and Escape abandons; any other key the edit
+    /// does not take, and a dialog-wide shortcut (`defineMode`'s
+    /// `"shortcut"`), commits it before acting (Tab before it advances,
+    /// Alt+Enter before it submits). The draft is the widget's own
+    /// state; the plugin sees the `change` a commit fires, ahead of the
+    /// shortcut's action.
     ///
     /// Like `Text`/`List`, the *value* is host-owned instance state
     /// after first render: the spec's `value` is initial-only. Every

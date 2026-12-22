@@ -156,7 +156,7 @@ export type ExportDialogContext = {
 export type PreviewRoom = { cols: number; rows: number };
 
 /** What the preview shows: the page's picture, or why there is none. */
-type Preview = { handle: number; cols: number; rows: number } | { message: string };
+type Preview = { handle: number; cols: number; rows: number; pages: number } | { message: string };
 
 /** Fonts the page wants that aren't installed (`showExportFonts`). */
 export type FontOffer = {
@@ -384,9 +384,12 @@ function previewSpec(s: State): WidgetSpec {
   // The page as wide as the column, cut at the bottom of the room: the
   // rest scrolls into view, with the wheel or, once Tab has focused the
   // page, the arrow and page keys.
+  // A PDF's heading counts its pages, so a page too many shows as the
+  // choices change (a web page has none).
   if ("handle" in p) {
     const page = image(p.handle, p.rows, { key: "export-preview-page", focusable: true });
-    return col(section(t("export.preview")), scroll([page], { key: "export-preview" }));
+    const title = s.format === "pdf" ? t("export.preview_pages", { count: p.pages.toLocaleString() }) : t("export.preview");
+    return col(section(title), scroll([page], { key: "export-preview" }));
   }
   // While there is no picture, why; and blank rows under it, so the dialog
   // keeps its shape while the page is drawn.

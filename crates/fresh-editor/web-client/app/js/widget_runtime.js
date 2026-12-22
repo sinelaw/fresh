@@ -1102,6 +1102,10 @@ export class PluginPanel {
       if (["Space", "Up", "Down", "PageUp", "PageDown"].includes(k)) return "took";
       if (FIELD_KEYS.has(k)) return "native";
       if (ch !== "") return isNumberChar(ch) ? "native" : "took";
+      // Any other key is the surface's, on the value the cell shows: the
+      // draft committed first (a form's Alt+Enter submits that).
+      this.commitNumber(s);
+      this.redraw();
       return "pass";
     }
     if (k === "Up" || k === "Right") { this.stepNumber(s, 1); this.redraw(); return "took"; }
@@ -2055,7 +2059,11 @@ export class PluginPanel {
     const held = this.chord;
     this.chord = "";
     if (held !== "" && this.chordKey(mode, `${held} ${k}`)) return "took";
-    for (const m of mode.filter((x) => x.shortcut && x.key === k)) { m.run(); return "took"; }
+    for (const m of mode.filter((x) => x.shortcut && x.key === k)) {
+      this.settleFocus();
+      m.run();
+      return "took";
+    }
     const took = this.controlKey(k, ch);
     if (took !== "pass") return took;
     if (this.panelKey(k)) return "took";
@@ -2165,6 +2173,19 @@ export class PluginPanel {
 
   // Key `k` (typing `ch`) to the focused control: "took" it, left it to
   // the browser's own field ("native"), or "pass".
+  // The surface is about to act ahead of the focused control (a mode's
+  // shortcut): the control first makes what it shows its value, as the
+  // editor's kinds do (`WidgetImpl::settle`): a number's edit committed.
+  /** method settleFocus() => Undefined */
+  settleFocus() {
+    for (const s of this.find(this.focus)) {
+      if (s.kind === "number" && this.numberOf(s).draft !== null) {
+        this.commitNumber(s);
+        this.redraw();
+      }
+    }
+  }
+
   /** method controlKey(k: String, ch: String) => String */
   controlKey(k, ch) {
     for (const s of this.find(this.focus)) {

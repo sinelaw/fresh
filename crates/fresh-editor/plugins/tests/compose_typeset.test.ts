@@ -353,6 +353,27 @@ const run = async () => {
     ok(at("Then.").x > at("After.").x, "the one after that runs on, indented");
   }
 
+  // A figure that does not fit goes to the next page alone after a table
+  // or under a heading's table: the heading and the table stay where they
+  // fit. The line that introduces a figure goes with it.
+  {
+    const images = new Map([["pic.png", "data:image/png;base64,BB"]]);
+    const pageOf = (req: { pages: TypesetPage[] }, word: string) =>
+      req.pages.findIndex((pg) => glyphTexts(pg).some((g) => g.glyphs.map((x) => String.fromCodePoint(x[0])).join("") === word));
+    const picPage = (req: { pages: TypesetPage[] }) => req.pages.findIndex((pg) => pg.items.some((i) => i.t === "image"));
+    const table = "| Group | Mean |\n|:--|--:|\n| Control | 62 |\n| Audio | 88 |\n| Print | 104 |";
+    let leftAbove = false;
+    let introduced = true;
+    for (let n = 200; n <= 1400 && !leftAbove; n += 15) {
+      const after = await typesetDocument(parseMarkdown(`${words(n)}\n\n## Results\n\n${table}\n\n![](pic.png)\n\nEnd.`), opts({ style: "article", images }), fakeMeasure);
+      if (picPage(after) === 1 && pageOf(after, "Results") === 0 && pageOf(after, "Audio") === 0) leftAbove = true;
+      const lead = await typesetDocument(parseMarkdown(`${words(n)}\n\nSee chart:\n\n![](pic.png)\n\nEnd.`), opts({ style: "article", images }), fakeMeasure);
+      if (picPage(lead) === 1 && pageOf(lead, "chart:") !== 1) introduced = false;
+    }
+    ok(leftAbove, "a figure that goes over leaves the heading and the table before it on their page");
+    ok(introduced, "a line that introduces a figure goes over with it");
+  }
+
   // A listing: lines numbered in a gutter.
   {
     const req = await typesetDocument([{ t: "listing", source: "a\nb\n", spans: [], numbered: true }], opts({ style: "book" }), fakeMeasure);
