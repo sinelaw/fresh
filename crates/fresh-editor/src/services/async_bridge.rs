@@ -108,6 +108,15 @@ pub enum AsyncMessage {
     /// the app-level `RemoteAttachMode::Reconnect` rebuild path.
     RemoteReconnected { connection_id: u64 },
 
+    /// Whether a language server's command resolves on `window_id`'s
+    /// authority, probed off the editor loop for the status bar (see
+    /// `Editor::lsp_commands_installed`).
+    LspCommandProbed {
+        window_id: fresh_core::WindowId,
+        command: String,
+        present: bool,
+    },
+
     /// Content for a remote session's placeholder buffer, read off the editor
     /// loop (see `Window::pending_content_load`). The main loop installs it into
     /// `window_id`'s `buffer_id`, replacing the empty placeholder — or logs and

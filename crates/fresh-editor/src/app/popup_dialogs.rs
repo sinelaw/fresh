@@ -1622,8 +1622,9 @@ impl Editor {
     }
 
     /// Whether a server command resolves on the active authority, probed
-    /// now. The LSP popup asks this; the status bar reads the answer it
-    /// leaves in `Window::lsp_command_present` (see `lsp_commands_installed`).
+    /// now. The LSP popup asks this, on a click; the status bar reads the
+    /// answer it leaves in `Window::lsp_command_present`, and never waits
+    /// for one (see `lsp_commands_installed`).
     pub(crate) fn probe_lsp_command(&self, command: &str) -> bool {
         match self.lsp() {
             Some(mgr) => mgr.command_exists_via_authority(command),
@@ -1633,7 +1634,10 @@ impl Editor {
 
     /// Whether any enabled server configured for `language` is installed:
     /// what the status bar's "LSP (off)" pill asks before offering itself as
-    /// something to start. Probes each command at most once per window.
+    /// something to start. Asked while drawing, so it reads only what is
+    /// known: a command not yet probed counts as absent while its probe runs
+    /// off the editor loop, once per command per window, and its answer
+    /// (`AsyncMessage::LspCommandProbed`) redraws the bar.
     pub(crate) fn lsp_commands_installed(&mut self, language: &str) -> bool {
         let commands: Vec<String> = self
             .config
@@ -1647,16 +1651,34 @@ impl Editor {
                     .collect()
             })
             .unwrap_or_default();
-        commands.iter().any(|command| {
-            if let Some(&present) = self.active_window().lsp_command_present.get(command) {
-                return present;
+        let window_id = self.active_window.clone();
+        let sender = self.async_bridge.as_ref().map(|bridge| bridge.sender());
+        let mut installed = false;
+        for command in commands {
+            if let Some(&present) = self.active_window().lsp_command_present.get(&command) {
+                installed |= present;
+                continue;
             }
-            let present = self.probe_lsp_command(command);
             self.active_window_mut()
                 .lsp_command_present
-                .insert(command.clone(), present);
-            present
-        })
+                .insert(command.clone(), false);
+            let Some(sender) = sender.clone() else {
+                continue;
+            };
+            let window_id = window_id.clone();
+            self.active_window()
+                .lsp
+                .probe_command_in_background(command.clone(), move |present| {
+                    let _ = sender.send(
+                        crate::services::async_bridge::AsyncMessage::LspCommandProbed {
+                            window_id,
+                            command,
+                            present,
+                        },
+                    );
+                });
+        }
+        installed
     }
 
     /// Keyboard handling for the workspace-trust modal. Returns `Some(Consumed)`

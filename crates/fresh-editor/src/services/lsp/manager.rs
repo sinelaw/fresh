@@ -758,6 +758,24 @@ impl LspManager {
         runtime.block_on(spawner.command_exists(command))
     }
 
+    /// [`command_exists_via_authority`](Self::command_exists_via_authority)
+    /// off the editor loop: `done` gets the answer from the runtime, where
+    /// a container's or a remote host's `command -v` takes as long as it
+    /// takes. Without a runtime the local `PATH` is read, and `done` runs
+    /// at once.
+    pub fn probe_command_in_background(
+        &self,
+        command: String,
+        done: impl FnOnce(bool) + Send + 'static,
+    ) {
+        match (self.runtime.as_ref(), self.long_running_spawner.clone()) {
+            (Some(runtime), Some(spawner)) => {
+                runtime.spawn(async move { done(spawner.command_exists(&command).await) });
+            }
+            _ => done(crate::services::lsp::command_exists(&command)),
+        }
+    }
+
     /// Allow a language to spawn LSP server (used by manual start command)
     pub fn allow_language(&mut self, language: &str) {
         self.allowed_languages.insert(language.to_string());

@@ -323,11 +323,13 @@ fn dormant_rust_lsp(command: &str) -> fresh::config::Config {
     config
 }
 
+type Bg = Option<ratatui::style::Color>;
+
 /// The pill's background and the bar's own, on a status bar showing
-/// "LSP (off)".
-fn pill_and_bar_bg(
-    command: &str,
-) -> anyhow::Result<(Option<ratatui::style::Color>, Option<ratatui::style::Color>)> {
+/// "LSP (off)", once `settled` holds for them: whether the command is
+/// installed is probed off the editor loop, so the highlight can come a
+/// frame or two after the pill.
+fn pill_and_bar_bg(command: &str, settled: fn(Bg, Bg) -> bool) -> anyhow::Result<(Bg, Bg)> {
     let temp = tempfile::tempdir()?;
     let file = temp.path().join("hello.rs");
     std::fs::write(&file, "fn main() {}\n")?;
@@ -339,13 +341,16 @@ fn pill_and_bar_bg(
             .with_working_dir(temp.path().to_path_buf()),
     )?;
     harness.open_file(&file)?;
-    harness.wait_until(|h| h.get_status_bar().contains("LSP (off)"))?;
-    let (px, py) = harness.find_text_on_screen("LSP (off)").unwrap();
-    let (bx, by) = harness.find_text_on_screen("Ln 1").unwrap();
-    Ok((
-        harness.get_cell_style(px, py).and_then(|s| s.bg),
-        harness.get_cell_style(bx, by).and_then(|s| s.bg),
-    ))
+    let colors = |h: &EditorTestHarness| -> Option<(Bg, Bg)> {
+        let (px, py) = h.find_text_on_screen("LSP (off)")?;
+        let (bx, by) = h.find_text_on_screen("Ln 1")?;
+        Some((
+            h.get_cell_style(px, py).and_then(|s| s.bg),
+            h.get_cell_style(bx, by).and_then(|s| s.bg),
+        ))
+    };
+    harness.wait_until(|h| colors(h).is_some_and(|(pill, bar)| settled(pill, bar)))?;
+    Ok(colors(&harness).unwrap())
 }
 
 /// A configured server that is not installed is not something to start, so
@@ -356,9 +361,10 @@ fn pill_and_bar_bg(
 #[test]
 #[cfg_attr(target_os = "windows", ignore)]
 fn the_off_pill_is_highlighted_only_for_a_server_that_is_installed() -> anyhow::Result<()> {
-    let (pill, bar) = pill_and_bar_bg("fresh-test-no-such-language-server")?;
+    // Not installed: never highlighted, before the probe answers or after.
+    let (pill, bar) = pill_and_bar_bg("fresh-test-no-such-language-server", |_, _| true)?;
     assert_eq!(pill, bar, "a server that is not installed: no highlight");
-    let (pill, bar) = pill_and_bar_bg("sh")?;
+    let (pill, bar) = pill_and_bar_bg("sh", |pill, bar| pill != bar)?;
     assert_ne!(
         pill, bar,
         "an installed server, ready to start: highlighted"

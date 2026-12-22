@@ -543,6 +543,15 @@ impl Editor {
                 AsyncMessage::RemoteReconnected { connection_id } => {
                     self.handle_remote_reconnected(connection_id);
                 }
+                AsyncMessage::LspCommandProbed {
+                    window_id,
+                    command,
+                    present,
+                } => {
+                    if let Some(window) = self.windows.get_mut(&window_id) {
+                        window.lsp_command_present.insert(command, present);
+                    }
+                }
                 AsyncMessage::RemoteBufferContentLoaded {
                     window_id,
                     buffer_id,
