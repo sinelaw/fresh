@@ -8,6 +8,7 @@
 // grammar that does not build is reported to the plugin that registered
 // it, and the engine keeps the set it has.
 
+/** import type { Highlighting } from "./hl.js" */
 import { found } from "./maybe.js";
 
 // What travels to the worker and back (grammar-worker.js).

@@ -1,6 +1,7 @@
 // A pane and the views in it: one view per buffer tab, each with its own
 // scroll, cursors, options and folds — all of it this client's.
 
+/** import type { FlatSide, SyncSide } from "./wasm.js" */
 import { listOf, found, some } from "./maybe.js";
 
 import { setClass, escapeHtml } from "./dom.js";

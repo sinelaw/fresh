@@ -15,6 +15,8 @@
 // one takes lines from the block above (measured again), and a line after
 // a block that did not head one now heads its own.
 
+/** import type { Buffer, Lines, TextChange } from "./buffer.js" */
+/** import type { Decor } from "./decor.js" */
 import { shiftPos } from "./ot.js";
 
 // Lines per chunk (a chunk is split past twice as many).

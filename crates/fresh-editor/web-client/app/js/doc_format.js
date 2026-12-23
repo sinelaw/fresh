@@ -4,6 +4,7 @@
 //
 // What it asks of the editor is `DocFormatEditor` (main.js builds it).
 
+/** import type { Buffer } from "./buffer.js" */
 import { Palette, pickAmong } from "./palette.js";
 import { rpcIn, attemptIn } from "./rpc.js";
 import { some, none } from "./maybe.js";

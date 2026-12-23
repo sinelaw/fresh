@@ -18,6 +18,7 @@
 // Escape closes. While a menu is open it has the keyboard; closing gives it
 // back to the editor.
 
+/** import type { Chrome } from "./chrome.js" */
 import { listOf, found } from "./maybe.js";
 
 // A row that runs `run`, with `keys` shown beside it, a check when

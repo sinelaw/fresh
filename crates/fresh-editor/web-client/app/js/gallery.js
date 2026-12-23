@@ -15,6 +15,7 @@
 // A workspace this page has not shown has no window yet, so nothing
 // drawn to show: its card says so.
 
+/** import type { Pane, PanePicture } from "./view.js" */
 import { leaf, paneAt, forkAt, panesOf, shownTree, sidesFlex } from "./splits.js";
 import { listOf, found } from "./maybe.js";
 import { displayName } from "./workspaces.js";

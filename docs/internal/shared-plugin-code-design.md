@@ -1026,7 +1026,11 @@ pins a later main, `c08085b`, which also fixes an optional parameter in a
 `const`'s function type, and on which Fresh passes as it does on
 `d139d75` (an intermediate revision, `6b79a86`, added a temporal-dead-zone
 check that flagged 269 callbacks stored for later; `c08085b` follows them
-and flags none).
+and flags none). The pin has since moved to `38d0424`, where a module's
+type names are its own and those of what it imports: a type of a module it
+doesn't import is named in a comment, `/** import type { Pane } from
+"./view.js" */` (before, it was known if that module happened to be
+checked earlier in the run).
 
 - **Thenables.** A row with a `then` is awaitable. The generator writes
   `interface ProcessHandle<T> extends PromiseLike<T>` as a row with

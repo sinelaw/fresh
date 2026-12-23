@@ -1305,7 +1305,9 @@ by row belongs in a string.
 
 The client is plain JavaScript checked by [inty](https://github.com/sinelaw/inty)
 (types are inferred; where one is stated it is a `/** … */` annotation, so
-the files run as they are):
+the files run as they are; a type of a module the file doesn't import is
+named by `/** import type { Pane } from "./view.js" */`, which loads
+nothing):
 
 ```
 cargo install --git https://github.com/sinelaw/inty inty-cli
