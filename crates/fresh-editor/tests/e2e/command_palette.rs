@@ -31,7 +31,10 @@ fn test_command_palette_trigger() {
     assert!(names.len() >= 5, "the palette lists commands:\n{screen}");
     let mut sorted = names.clone();
     sorted.sort();
-    assert_eq!(names, sorted, "commands are listed alphabetically:\n{screen}");
+    assert_eq!(
+        names, sorted,
+        "commands are listed alphabetically:\n{screen}"
+    );
 }
 
 /// Test command palette autocomplete filtering

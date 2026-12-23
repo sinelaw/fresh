@@ -230,7 +230,7 @@ fn test_goto_implementation_unsupported_shows_message() -> anyhow::Result<()> {
     // ("LSP (on)" is no sign of that: the status bar reads it while the
     // server is still initializing, and a key pressed then is not sent and
     // not refused — the server's capabilities are not known yet.)
-    harness.wait_until(|h| h.get_status_bar().contains("LSP (python) ready"))?;
+    harness.wait_for_lsp_ready("python")?;
     harness.send_key(KeyCode::F(12), KeyModifiers::CONTROL)?;
     // (Read whole: the status bar cuts the message at this width.)
     harness.wait_until(|h| {
@@ -246,4 +246,3 @@ fn test_goto_implementation_unsupported_shows_message() -> anyhow::Result<()> {
     );
     Ok(())
 }
-

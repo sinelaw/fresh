@@ -3559,6 +3559,24 @@ impl EditorTestHarness {
         self.wait_until(move |h| h.screen_to_string().contains(&text))
     }
 
+    /// Wait until the editor has taken in the `language` server's answer to
+    /// `initialize` — what it says by showing "LSP (`language`) ready".
+    ///
+    /// Until then the editor doesn't know what the server can do, so it
+    /// sends it no feature request: a code action, a format or a completion
+    /// asked for before that goes nowhere. The server's own log is no sign
+    /// of it — the server can have answered `initialize` and taken
+    /// `didOpen` while the editor has yet to read the answer, and a test that
+    /// acts on the log alone then loses its first request.
+    pub fn wait_for_lsp_ready(&mut self, language: &str) -> anyhow::Result<()> {
+        let ready = format!("LSP ({language}) ready");
+        self.wait_until(move |h| {
+            h.editor()
+                .get_status_message()
+                .is_some_and(|m| m.contains(&ready))
+        })
+    }
+
     /// Wait for buffer content to match expected value
     /// Useful for async plugin operations that modify the buffer
     pub fn wait_for_buffer_content(&mut self, expected: &str) -> anyhow::Result<()> {
