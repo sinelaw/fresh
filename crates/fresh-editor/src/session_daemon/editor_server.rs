@@ -2212,6 +2212,29 @@ mod terminal_setup_on_resume_tests {
         );
     }
 
+    /// The per-frame bidi switch is skipped for a client owed its whole
+    /// setup (`render_and_broadcast`), because the setup carries
+    /// `bidi.enter()` itself. Pin that, so the skip cannot quietly leave a
+    /// resumed client's terminal reordering right-to-left text again.
+    #[test]
+    fn the_resume_setup_carries_the_clients_bidi() {
+        let keyboard = KeyboardConfig::default();
+        let bidi = BidiSetup {
+            reordering: crate::config::BidiReordering::Editor,
+            terminal: BidiTerminal::Plain,
+        };
+        let enter = bidi.enter();
+        assert!(
+            !enter.is_empty(),
+            "this setup does tell the terminal something"
+        );
+        let out = client_output(true, true, &keyboard, bidi, CursorStyle::Default, b"x");
+        assert!(
+            out.windows(enter.len()).any(|w| w == enter.as_slice()),
+            "the setup has to carry the bidi the per-frame switch no longer sends, got {out:?}"
+        );
+    }
+
     /// With every keyboard setting off the server pushed nothing, so the setup
     /// it re-sends must not push anything either.
     #[test]
