@@ -13,6 +13,7 @@
 use super::typst_compose::{picture_rows, RED_PNG};
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
 use crate::common::tracing::init_tracing_from_env;
+use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::{Config, PluginConfig};
 
 const DOC: &str = "# Doc\n\n![red](red.png)\n\n```dot\na -> b\n```\n\nTail.\n";
@@ -26,9 +27,14 @@ fn script(dir: &std::path::Path, name: &str, body: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// `DOC` (and `red.png`) composed in a trusted folder, with the `dot`
-/// block's two stub tools and `settings` over them.
+/// `DOC` composed, with `settings` over the stub tools' (see `composed_doc`).
 fn composed(settings: serde_json::Value) -> (EditorTestHarness, tempfile::TempDir) {
+    composed_doc(DOC, settings)
+}
+
+/// `doc` (beside `red.png`) composed in a trusted folder, with the `dot`
+/// block's two stub tools and `settings` over them.
+fn composed_doc(doc: &str, settings: serde_json::Value) -> (EditorTestHarness, tempfile::TempDir) {
     init_tracing_from_env();
     let temp_dir = tempfile::TempDir::new().unwrap();
     let root = temp_dir.path().join("project");
@@ -85,7 +91,7 @@ fn composed(settings: serde_json::Value) -> (EditorTestHarness, tempfile::TempDi
     h.editor_mut()
         .dispatch_action_for_tests(fresh::input::keybindings::Action::WorkspaceTrustTrust);
     let path = root.join("doc.md");
-    std::fs::write(&path, DOC).unwrap();
+    std::fs::write(&path, doc).unwrap();
     h.open_file(&path).unwrap();
     h.wait_for_screen_contains("doc.md").unwrap();
     run(&mut h, "Markdown: Rendered View");
@@ -166,5 +172,63 @@ fn changing_the_setting_redraws_open_documents() {
         } else {
             h.wait_until(no_pictures).unwrap();
         }
+    }
+}
+
+/// A picture block whose closing fence is the document's last line is drawn,
+/// as tall as with text after it, with and without a final newline and with
+/// nothing above it either.
+#[test]
+fn a_picture_block_that_ends_the_document_is_drawn() {
+    let block = "```dot\na -> b\n```";
+    let drawn = |h: &EditorTestHarness| picture_rows(h) > 0 && !screen_has(h, "a -> b");
+    let tall = |doc: &str| {
+        let (mut h, _tmp) = composed_doc(doc, serde_json::json!({}));
+        h.wait_until(drawn).unwrap();
+        picture_rows(&h)
+    };
+    let followed = tall(&format!("# Doc\n\ntext\n\n{block}\n\nTail.\n"));
+    assert_eq!(tall(&format!("# Doc\n\ntext\n\n{block}")), followed);
+    assert_eq!(tall(&format!("# Doc\n\ntext\n\n{block}\n")), followed);
+}
+
+/// The last block of a document longer than the screen is drawn once
+/// scrolled to, and moving into it shows its source, the picture under it.
+#[test]
+fn the_last_picture_block_of_a_long_document_is_reached() {
+    let lines: String = (0..40).map(|n| format!("line {n}\n\n")).collect();
+    let doc = format!("{lines}```dot\na -> b\n```\n");
+    let (mut h, _tmp) = composed_doc(&doc, serde_json::json!({}));
+    h.send_key(KeyCode::End, KeyModifiers::CONTROL).unwrap();
+    h.wait_until(|h| picture_rows(h) > 0 && !screen_has(h, "a -> b"))
+        .unwrap();
+    h.send_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+    h.wait_until(|h| picture_rows(h) > 0 && screen_has(h, "a -> b"))
+        .unwrap();
+}
+
+/// A picture block that starts the document is drawn while the cursor is
+/// past it, with text after it or nothing.
+#[test]
+fn a_picture_block_that_starts_the_document_is_drawn() {
+    for tail in ["", "Tail.\n", "\nTail.\n"] {
+        let doc = format!("```dot\na -> b\n```\n{tail}");
+        let (mut h, _tmp) = composed_doc(&doc, serde_json::json!({}));
+        h.send_key(KeyCode::End, KeyModifiers::CONTROL).unwrap();
+        h.wait_until(|h| picture_rows(h) > 0 && !screen_has(h, "a -> b"))
+            .unwrap();
+        assert_eq!(screen_has(&h, "Tail."), !tail.is_empty());
+    }
+}
+
+/// A block drawn as text that ends the document has its whole frame.
+#[test]
+fn a_text_drawing_that_ends_the_document_is_drawn() {
+    for end in ["", "\n"] {
+        let doc = format!("# Doc\n\n```dot\na -> b\n```{end}");
+        let (mut h, _tmp) = composed_doc(&doc, serde_json::json!({ "pictures": "never" }));
+        h.wait_until(|h| screen_has(h, "TEXT DRAWN") && screen_has(h, "└──"))
+            .unwrap();
+        assert!(!screen_has(&h, "a -> b"), "{}", h.screen_to_string());
     }
 }

@@ -576,6 +576,14 @@ pub(super) struct RowWindow {
     pub rows: usize,
 }
 
+/// The bytes a build covers, hidden ones included: from its top line's start,
+/// and to the buffer's end when it reaches it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Covered {
+    pub start: usize,
+    pub buffer_end: Option<usize>,
+}
+
 /// Inject `LineAbove` / `LineBelow` virtual lines into the view line stream.
 ///
 /// `wrap_width` is the viewport's effective content width when soft-wrap is
@@ -598,6 +606,7 @@ pub(super) fn inject_virtual_lines(
     wrap_width: Option<usize>,
     is_compose: bool,
     window: Option<RowWindow>,
+    covered: Covered,
 ) -> (Vec<ViewLine>, usize) {
     // Compose-only lines (markdown_compose's table borders and list spacing)
     // belong only to a Compose-mode split: virtual lines live on the buffer,
@@ -693,6 +702,27 @@ pub(super) fn inject_virtual_lines(
         starts
     };
 
+    // Lines hidden whole at the top have no row before them to put the lines
+    // below them under: those come first.
+    let first_drawn = logical_start_of.iter().find_map(|s| *s);
+    let hidden_top_end = match first_drawn {
+        Some(b) => state
+            .buffer
+            .line_start_offset(state.buffer.get_line_number(b)),
+        None => covered.buffer_end,
+    };
+    if let Some(end) = hidden_top_end.filter(|end| *end > covered.start) {
+        if !add(
+            &mut result,
+            &mut skipped,
+            VirtualTextPosition::LineBelow,
+            covered.start,
+            end,
+        ) {
+            return (result, skipped);
+        }
+    }
+
     for (idx, source_line) in source_lines.iter().enumerate() {
         let logical_start = logical_start_of[idx];
         let line_end_byte = source_line
@@ -729,9 +759,11 @@ pub(super) fn inject_virtual_lines(
             // Up to where the next row's line starts: a line hidden whole
             // (compose hides a block drawn as a picture) has no row, and the
             // lines below it go below the row before it, where it would be.
+            // With no line drawn after it, that is up to the buffer's end.
             let next_start = logical_start_of
                 .get(idx + 1..)
-                .and_then(|rest| rest.iter().find_map(|s| *s));
+                .and_then(|rest| rest.iter().find_map(|s| *s))
+                .or(covered.buffer_end);
             let line_end_byte = match (line_end_byte, next_start) {
                 (Some(end), Some(next)) => Some(end.max(next)),
                 (end, _) => end,

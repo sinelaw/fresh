@@ -414,6 +414,9 @@ impl crate::app::window::Window {
             byte: view.top_byte,
             rows_above: pane_state.map_or(0, |v| v.viewport.top_view_line_offset()),
         };
+        // The rows on screen: one more follows them for an empty last line
+        // that has no room.
+        let rows = &view.rows[..view.rows.len().min(usize::from(text.height))];
         // Each picture shown: where its line is, its top row, and itself.
         let mut shown: Vec<(usize, i32, Reserved, &Placed)> = Vec::new();
         let composing = pane_state.is_some_and(|v| v.is_page_view());
@@ -443,7 +446,7 @@ impl crate::app::window::Window {
             {
                 continue;
             }
-            let Some(top) = picture_top(&view.rows, line_start, next_line, top_line, p.rows) else {
+            let Some(top) = picture_top(rows, line_start, next_line, top_line, p.rows) else {
                 continue;
             };
             shown.push((anchor, top, p.rows, p));
@@ -564,7 +567,12 @@ fn picture_top(
                 .take_while(|r| r.is_plugin_virtual)
                 .count();
             let above = &rows[..end - run];
-            let shown_above = above.last().is_some_and(|r| start(r) < line_start);
+            // Nothing above it: the pane starts with the hidden lines.
+            let shown_above = above
+                .last()
+                .map_or(top.rows_above == 0 && top.byte <= line_start, |r| {
+                    start(r) < line_start
+                });
             if run > 0 && shown_above && (end < rows.len() || run <= blank_rows as usize) {
                 // All of them, or as many as fit before the pane ends.
                 let ours = run.min(blank_rows as usize);
@@ -657,6 +665,22 @@ mod tests {
         // Below the pane.
         let rows = [row(0, 9)];
         assert_eq!(picture_top(&rows, 10, Some(20), at(0, 0), under(3)), None);
+    }
+
+    /// Hidden lines that start the pane: the picture under them does too.
+    #[test]
+    fn a_picture_under_hidden_lines_at_the_top_starts_the_pane() {
+        let rows = [blank(), blank(), blank(), row(20, 29)];
+        assert_eq!(
+            picture_top(&rows, 10, Some(20), at(0, 0), under(3)),
+            Some(0)
+        );
+        // The document's last lines: nothing after them but its empty line.
+        let rows = [blank(), blank(), blank(), hidden(20)];
+        assert_eq!(
+            picture_top(&rows, 10, Some(20), at(0, 0), under(3)),
+            Some(0)
+        );
     }
 
     #[test]
