@@ -1784,7 +1784,7 @@ mod integration_tests {
     fn wait_for_suspend(
         conn: &ClientConnection,
         output: &mut Vec<u8>,
-        control: &mut crate::server::ipc::ControlReader,
+        control: &mut crate::session_daemon::ipc::ControlReader,
     ) {
         let mut buf = [0u8; 8192];
         loop {
@@ -1817,8 +1817,8 @@ mod integration_tests {
     /// may set its terminal up again on top of the setup it still has.
     #[test]
     fn a_client_that_cannot_suspend_keeps_receiving_frames() {
-        use crate::server::editor_server::EditorServer;
-        use crate::server::ipc::ControlReader;
+        use crate::session_daemon::editor_server::EditorServer;
+        use crate::session_daemon::ipc::ControlReader;
 
         const SETUP: &str = "\x1b[?1049h";
 
