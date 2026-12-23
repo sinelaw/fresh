@@ -1421,7 +1421,10 @@ impl EditorTestHarness {
     /// Open a file in the editor
     pub fn open_file(&mut self, path: &Path) -> anyhow::Result<()> {
         let mut t = crate::common::timing::Timer::start("harness::open_file");
-        self.editor.open_file(path)?;
+        {
+            let _stall = StallReport::start("EditorTestHarness::open_file");
+            self.editor.open_file(path)?;
+        }
         t.phase("editor.open_file");
         self.render()?;
         t.phase("render");
@@ -1476,7 +1479,10 @@ impl EditorTestHarness {
         }
 
         // Delegate to the editor's handle_key method (just like main.rs does)
-        self.editor.handle_key(code, modifiers)?;
+        {
+            let _stall = StallReport::start("EditorTestHarness::send_key: handling the key");
+            self.editor.handle_key(code, modifiers)?;
+        }
         // Drain async work this key kicked off before returning.
         // The editor dispatches mode bindings (e.g. `Home` ->
         // `search_replace_home`) as plugin actions that run on a
@@ -2001,6 +2007,7 @@ impl EditorTestHarness {
 
     /// Force a render cycle and capture output
     pub fn render(&mut self) -> anyhow::Result<()> {
+        let _stall = StallReport::start("EditorTestHarness::render");
         let before = fresh::test_api::frame_counters();
         self.terminal.draw(|frame| {
             self.editor.render(frame);
@@ -2514,7 +2521,12 @@ impl EditorTestHarness {
     /// from production), then the workspace server writes its registry and
     /// stops what its workspaces started.
     pub fn shutdown(&mut self, workspace_enabled: bool) -> anyhow::Result<()> {
-        let saved = self.editor.persist_on_exit(workspace_enabled);
+        let saved = {
+            let _stall = StallReport::start("EditorTestHarness::shutdown: persisting on exit");
+            self.editor.persist_on_exit(workspace_enabled)
+        };
+        let _stall =
+            StallReport::start("EditorTestHarness::shutdown: stopping the workspace server");
         self.workspace_server.shutdown();
         saved
     }
@@ -2541,6 +2553,7 @@ impl EditorTestHarness {
         force_restore: bool,
         cli_files: &[std::path::PathBuf],
     ) -> anyhow::Result<bool> {
+        let _stall = StallReport::start("EditorTestHarness::startup");
         let restore_full_session = workspace_enabled
             && (force_restore || self.editor.config().editor.restore_previous_session);
         let mut restored = false;
@@ -3223,7 +3236,10 @@ impl EditorTestHarness {
     /// processing, search-scan progress, search-overlay refresh, and all
     /// other periodic checks that `editor_tick()` handles.
     pub fn tick_and_render(&mut self) -> anyhow::Result<()> {
-        let _ = fresh::app::editor_tick(&mut self.editor, || Ok(()));
+        {
+            let _stall = StallReport::start("EditorTestHarness: an editor tick");
+            let _ = fresh::app::editor_tick(&mut self.editor, || Ok(()));
+        }
         self.render()?;
         Ok(())
     }
