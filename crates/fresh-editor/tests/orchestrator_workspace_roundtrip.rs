@@ -48,16 +48,30 @@ fn open_paths(editor: &fresh::app::Editor) -> BTreeSet<PathBuf> {
     editor.active_window().buffers.paths().into_iter().collect()
 }
 
+/// A file's stem as the round-trip draws it: an ordinary name, never one
+/// of Windows' device names (`prn.txt` is the printer there, whatever its
+/// extension, and its path comes back in its `\\?\` form).
+fn file_stem() -> impl Strategy<Value = String> {
+    "[a-z][a-z0-9]{2,7}".prop_filter("not a Windows device name", |n| {
+        let device = matches!(n.as_str(), "con" | "prn" | "aux" | "nul")
+            || ((n.starts_with("com") || n.starts_with("lpt"))
+                && n.len() == 4
+                && n.as_bytes()[3].is_ascii_digit()
+                && n.as_bytes()[3] != b'0');
+        !device
+    })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 40, ..ProptestConfig::default() })]
 
     /// Any set of opened files round-trips through save → restore.
     #[test]
     fn open_files_roundtrip_through_workspace(
-        names in prop::collection::btree_set("[a-z][a-z0-9]{2,7}", 1..=5),
+        names in prop::collection::btree_set(file_stem(), 1..=5),
         // a few external (out-of-project) files exercise the
         // `external_files` path specifically.
-        ext_names in prop::collection::btree_set("[a-z][a-z0-9]{2,7}", 0..=3),
+        ext_names in prop::collection::btree_set(file_stem(), 0..=3),
     ) {
         let sandbox = tempfile::tempdir().unwrap();
         let project = sandbox.path().join("project");

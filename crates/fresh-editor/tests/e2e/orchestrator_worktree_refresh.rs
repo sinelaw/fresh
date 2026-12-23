@@ -8,6 +8,7 @@
 //! reporting it (as `prunable`) until `git worktree prune`. These drive the
 //! real plugin and assert on the rendered dock.
 
+use crate::common::fixtures::remove_dir_all_when_free;
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::{Config, PluginConfig};
@@ -141,7 +142,8 @@ fn context_menu_refresh_rescans_worktrees_and_drops_prunable() {
     h.wait_until(|h| shows(h, "alpha-wt") && shows(h, "delta-wt"))
         .unwrap();
 
-    fs::remove_dir_all(root.parent().unwrap().join("wt-delta")).unwrap();
+    // (When the editor's probes of it are done: see the helper.)
+    remove_dir_all_when_free(&root.parent().unwrap().join("wt-delta"));
     add_worktree(&root, "gamma");
 
     let (col, row) = pos_of(&h, "alpha-wt");

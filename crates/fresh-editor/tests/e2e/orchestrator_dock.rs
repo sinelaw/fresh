@@ -15,6 +15,7 @@
 //! * mouse clicks land on dock widgets (the `[ + New ]` button opens
 //!   the create dropdown).
 
+use crate::common::fixtures::remove_dir_all_when_free;
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crate::common::launch_form;
 use crate::common::tracing::init_tracing_from_env;
@@ -3293,7 +3294,7 @@ fn dock_git_summary_survives_transient_probe_failure() {
     // Force the target's NEXT probe to FAIL (remove its `.git` so `git status`
     // exits non-zero — the same class as a transient lock/error), and give the
     // witness a new, distinctive summary ("+7") to change to.
-    fs::remove_dir_all(root_a.join(".git")).unwrap();
+    remove_dir_all_when_free(&root_a.join(".git"));
     fs::write(root_b.join("readme.txt"), "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n").unwrap();
 
     // Wait for the witness to re-probe to "+7": the same poll cycle re-probes
