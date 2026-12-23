@@ -1,8 +1,5 @@
-//! E2E: the images a document places with raw HTML (`<img>`) are in its
-//! export: in the dialog's preview, in the PDF, and inside the HTML page.
-//!
-//! The document's only picture is `red.png`, so red half blocks on the
-//! screen are the preview showing it.
+//! E2E: a document's HTML images (`<img>`) are in its export: the preview (red
+//! half blocks, the only picture being `red.png`), the PDF and the HTML page.
 #![cfg(all(unix, feature = "pdf-export"))]
 
 use super::typst_compose::{picture_rows, RED_PNG};

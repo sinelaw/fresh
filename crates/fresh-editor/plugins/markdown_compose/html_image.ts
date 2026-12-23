@@ -1,8 +1,5 @@
-/**
- * The `<img>`s of a document's raw HTML, for the compose view and the
- * export: read from the HTML's tags, never by a pattern over its text, so a
- * `>` in an `alt` or a `src` in a comment is not taken for markup.
- */
+/** The `<img>`s of a document's raw HTML, for the compose view and the export,
+ * read tag by tag: a `>` in an `alt` ends nothing, and a comment holds none. */
 
 /** A `width` or `height` attribute: CSS pixels, or a percentage. */
 export type HtmlLength = { n: number; unit: "px" | "%" };

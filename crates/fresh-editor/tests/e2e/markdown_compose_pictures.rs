@@ -175,9 +175,8 @@ fn changing_the_setting_redraws_open_documents() {
     }
 }
 
-/// A picture block whose closing fence is the document's last line is drawn,
-/// as tall as with text after it, with and without a final newline and with
-/// nothing above it either.
+/// A picture block that ends the document is drawn, with a final newline or
+/// without, as tall as with text after it.
 #[test]
 fn a_picture_block_that_ends_the_document_is_drawn() {
     let block = "```dot\na -> b\n```";
