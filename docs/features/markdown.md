@@ -178,7 +178,7 @@ In a terminal that shows neither kitty graphics nor sixel, a picture is drawn in
 An image on a line of its own, `![alt](path)`, is shown in compose mode as its picture, in the line's place, as a rendered document shows it.
 - **Size.** The picture appears at its natural size, shrunk to fit the page and at most 20 rows tall.
 - **Editing.** Put the cursor on the line to edit its markup; the picture comes back when the cursor leaves.
-- **HTML images.** An `<img src="path" alt="text">` alone in its HTML block is shown the same way, bare or inside `<div>`, `<p>`, `<a>`, `<picture>`, `<figure>` or `<center>`. Its `width` and `height` make it smaller: a `%` width is of the text's, and pixels are counted as 10 to a column and 20 to a row. All of the block's lines show while the cursor is on one of them. Other HTML shows as written.
+- **HTML images.** An `<img src="path" alt="text">` alone in its HTML block is shown the same way, bare or inside `<div>`, `<p>`, `<a>`, `<picture>`, `<figure>` or `<center>`. Its `width` and `height` make it smaller: a `%` width is of the text's, and pixels are counted as 10 to a column and 20 to a row. While the cursor is on any of the block's lines they all show, and the picture of a block of several lines stays under them. Other HTML shows as written.
 - **Formats.** Fresh reads PNG, JPEG, GIF (its first frame), WebP and BMP itself; no program runs.
 - **Display.** The picture is shown as kitty graphics, sixel or colored half blocks, whichever the terminal Fresh runs in can display (see [terminal images](./terminal.md#images)), or as pixels in the GUI.
 

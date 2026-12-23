@@ -5766,7 +5766,9 @@ function processLineConceals(
     const [alt, url] = imageMatch;
     const path = picturesIn(bufferId) ? localImagePath(bufferId, url) : null;
     const drawn = path === null ? null : picture(bufferId, path, Math.max(4, measure - leadingIndent(lineContent)));
-    drawImageLine(bufferId, byteStart, byteEnd, drawn, `Image: ${alt} — ${url}`, byteStart, lineScope);
+    // Its line ending stays: the row below is the next line's, not its own.
+    const end = lineContentEndByte(lineContent, byteStart);
+    drawImageLine(bufferId, byteStart, end, drawn, `Image: ${alt} — ${url}`, byteStart, lineScope);
     return;
   }
 
@@ -6004,15 +6006,14 @@ function htmlImagePicture(bufferId: number, image: HtmlImage, room: number): Pic
   return picture(bufferId, path, Math.min(cols, room), Math.min(rows, IMAGE_MAX_ROWS));
 }
 
-/** Draw raw HTML that is one image as an image line is drawn: the picture on
- * the `<img>`'s line, and its wrappers' lines hidden. */
+/** Draw raw HTML that is one image: on one line as an image line is drawn, on
+ * several as a drawn block, the picture under them while a cursor is in it. */
 function drawHtmlImage(bufferId: number, lines: LineInfoLike[], block: HtmlImageBlock, measure: number): void {
   const { image } = block;
   const own = lines.slice(block.open, block.close + 1);
+  const last = own[own.length - 1];
   const scopeStart = own[0].byte_start;
-  const scopeEnd = blockScopeEnd(own[own.length - 1]);
-  const cursor = composeCursor(bufferId);
-  const cursorIn = own.length > 1 && cursor !== null && cursor >= scopeStart && cursor < scopeEnd;
+  const scopeEnd = blockScopeEnd(last);
   const line = lines[block.line];
   const drawn = htmlImagePicture(bufferId, image, Math.max(4, measure - leadingIndent(line.content)));
   const name = `Image: ${image.alt} — ${image.src}`;
@@ -6025,16 +6026,15 @@ function drawHtmlImage(bufferId: number, lines: LineInfoLike[], block: HtmlImage
       { start: l.byte_start, end, ...(l === line ? { text: name } : {}) },
     ];
     editor.addDocumentLine(bufferId, DOC_NS, l.byte_start, { kind: "code", ...(l === own[0] ? {} : { continues: true }), markup });
-    if (l !== line) {
+    if (own.length === 1 || (l === line && drawn === null)) {
+      drawImageLine(bufferId, l.byte_start, end, drawn, name, scopeStart, scopeEnd);
+    } else {
       addComposeConceal(
         bufferId, "md-syntax", l.byte_start, Math.max(end, l.byte_end), null, "unless-cursor-in", scopeStart, scopeEnd,
       );
-      continue;
     }
-    // The picture gives way to a cursor on its own line; one on another of
-    // the block's lines is seen here (see the cursor_moved hook).
-    drawImageLine(bufferId, l.byte_start, end, cursorIn ? null : drawn, name, scopeStart, scopeEnd);
   }
+  if (own.length > 1 && drawn !== null) editor.placeProgramImage(bufferId, last.byte_start, drawn.handle, IMAGE_NS, true);
   const path = filesAreLocal() ? htmlImageFilePath(bufferId, image.src) : null;
   if (path !== null) followImage(bufferId, path);
 }
@@ -6491,16 +6491,6 @@ function processFlowBlock(
                  parsed.type === 'code-content' || parsed.type === 'hr' ||
                  parsed.type === 'heading' || parsed.type === 'image' ||
                  parsed.type === 'empty';
-
-  // Image blocks: add a trailing blank line for visual separation when
-  // concealed. Deactivates while the cursor is on the line (same scope as
-  // the image conceal), where the raw markup shows instead.
-  if (parsed.type === 'image') {
-    editor.addSoftBreak(
-      bufferId, "md-wrap", byteEnd - 1, 0,
-      "unless-cursor-in", byteStart, lineScopeEnd(lineContent, byteEnd),
-    );
-  }
 
   // Table row wrapping: add soft breaks for multi-line cells. Computed from
   // concealed cell widths — the cursor-OFF rendering. The breaks deactivate
@@ -7504,12 +7494,7 @@ editor.on("lines_changed", (data) => {
     }
   }
 
-  for (const block of htmlImages) {
-    drawHtmlImage(data.buffer_id, data.lines, block, measure);
-    if (block.close > block.open) {
-      rangesForBuf.push({ start: data.lines[block.open].byte_start, end: blockScopeEnd(data.lines[block.close]) });
-    }
-  }
+  for (const block of htmlImages) drawHtmlImage(data.buffer_id, data.lines, block, measure);
 
   // As the full pass below hides a picture's lines, and puts the picture
   // under the last.

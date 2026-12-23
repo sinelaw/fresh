@@ -58,13 +58,24 @@ fn composed_doc(doc: &str, settings: serde_json::Value) -> (EditorTestHarness, t
         .status()
         .unwrap();
     assert!(made.success());
+    let tall_png = root.join("tall.png");
+    red_square(&tall_png, 200);
+    let tall = script(
+        &tools,
+        "tall-stub",
+        &format!("cp '{}' \"$2\"", tall_png.display()),
+    );
 
     let mut all = serde_json::json!({
         "renderer_tools": {
+            "tall-picture": { "command": tall, "args": ["{file}", "{out}"], "output": "png" },
             "dot-picture": { "command": picture, "args": ["{file}", "{out}"], "output": "png" },
             "dot-text": { "command": text, "args": ["{file}"] },
         },
-        "renderer_languages": { "dot": { "tools": ["dot-picture", "dot-text"] } },
+        "renderer_languages": {
+            "dot": { "tools": ["dot-picture", "dot-text"] },
+            "tall": { "tools": ["tall-picture"] },
+        },
     });
     for (k, v) in settings.as_object().unwrap() {
         all[k] = v.clone();
@@ -261,14 +272,14 @@ fn an_html_image_is_drawn_as_a_markdown_one() {
 }
 
 /// The source of an HTML image shows while the cursor is on any of its
-/// lines, and the picture again once it leaves.
+/// lines, over the picture, which is alone again once it leaves.
 #[test]
 fn an_html_image_shows_its_source_under_the_cursor() {
     let doc = "Before.\n\n<div>\n<img src=\"red.png\">\n</div>\n\nAfter.\n";
     let (mut h, _tmp) = composed_doc(doc, serde_json::json!({}));
     let drawn = |h: &EditorTestHarness| picture_rows(h) > 0 && !screen_has(h, "<div>");
     let source = |h: &EditorTestHarness| {
-        picture_rows(h) == 0
+        picture_rows(h) > 0
             && ["<div>", "<img src=\"red.png\">", "</div>"]
                 .iter()
                 .all(|t| screen_has(h, t))
@@ -343,5 +354,106 @@ fn other_html_is_left_as_written() {
         "<img src=\"red.png\" alt=\"code\">",
     ] {
         assert!(screen_has(&h, source), "{source}\n{}", h.screen_to_string());
+    }
+}
+
+/// A red square of `side` pixels, as a PNG file at `path`.
+fn red_square(path: &std::path::Path, side: u32) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, side, side);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    let pixels = [255, 0, 0].repeat((side * side) as usize);
+    writer.write_image_data(&pixels).unwrap();
+}
+
+/// The pictures a document can show: an image line, a line of HTML, HTML on
+/// several lines, a drawn block; each ten rows tall.
+const TALL: [&str; 4] = [
+    "![red](tall.png)",
+    "<img src=\"tall.png\">",
+    "<div>\n<img src=\"tall.png\">\n</div>",
+    "```tall\na -> b\n```",
+];
+
+/// A picture scrolled part way past the pane's top shows the rest of itself,
+/// also when lines hidden before its own are what the pane starts with.
+#[test]
+fn a_picture_scrolled_past_the_top_shows_its_rest() {
+    for image in TALL {
+        let tail: String = (0..60).map(|n| format!("line {n}\n\n")).collect();
+        let doc = format!("# Doc\n\nBefore.\n\n{image}\n\n{tail}");
+        let (mut h, _tmp) = composed_doc(&doc, serde_json::json!({}));
+        h.wait_until(|h| picture_rows(h) == 10).unwrap();
+        // Three rows a step; the picture starts four rows down.
+        for left in [10, 8, 5, 2, 0] {
+            h.mouse_scroll_down(40, 10).unwrap();
+            h.wait_until(|h| picture_rows(h) == left).unwrap();
+        }
+    }
+}
+
+/// The same with the cursor in a block, whose source lines shown above its
+/// picture are scrolled past too.
+#[test]
+fn a_picture_under_its_shown_source_scrolls_past_the_top() {
+    let tail: String = (0..60).map(|n| format!("line {n}\n\n")).collect();
+    for (block, source) in [(TALL[2], "<div>"), (TALL[3], "a -> b")] {
+        let doc = format!("{block}\n\n{tail}");
+        let (mut h, _tmp) = composed_doc(&doc, serde_json::json!({}));
+        // The cursor is on the first line: three lines, then the picture.
+        h.wait_until(|h| picture_rows(h) == 10 && screen_has(h, source))
+            .unwrap();
+        for left in [10, 7, 4] {
+            h.mouse_scroll_down(40, 10).unwrap();
+            h.wait_until(|h| picture_rows(h) == left).unwrap();
+        }
+    }
+}
+
+/// The picture is there while the cursor is on the line right after it.
+#[test]
+fn a_picture_stays_with_the_cursor_on_the_line_after_it() {
+    for image in TALL {
+        let doc = format!("Before.\n\n{image}\n\nAfter.\n");
+        let (mut h, _tmp) = composed_doc(&doc, serde_json::json!({}));
+        h.wait_until(|h| picture_rows(h) == 10).unwrap();
+        // Down through the image's lines, onto the blank one after them.
+        for _ in 0..image.lines().count() + 2 {
+            h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+            h.process_async_and_render().unwrap();
+        }
+        assert_eq!(h.cursor_position(), doc.len() - "\nAfter.\n".len());
+        h.wait_until(|h| picture_rows(h) == 10).unwrap();
+        assert!(!screen_has(&h, "tall"), "{}", h.screen_to_string());
+        // The cursor's row is below the picture's.
+        let (_, cursor) = h.screen_cursor_position();
+        let screen = h.screen_to_string();
+        let after = screen.lines().position(|l| l.contains("After."));
+        assert_eq!(after, Some(usize::from(cursor) + 1), "{image}");
+    }
+}
+
+/// A picture below the pane is not painted over a paragraph that runs into
+/// the pane's end, wrapped at the page's width.
+#[test]
+fn a_picture_below_the_pane_leaves_the_text_at_its_end() {
+    let lines: String = (0..40).map(|n| format!("line {n}\n\n")).collect();
+    let paragraph = "word ".repeat(300);
+    let doc = format!("{lines}{paragraph}\n\n{}\n", TALL[2]);
+    let (mut h, _tmp) = composed_doc(&doc, serde_json::json!({}));
+    // Seen at the document's end, so it is drawn and placed.
+    h.send_key(KeyCode::End, KeyModifiers::CONTROL).unwrap();
+    h.wait_until(|h| picture_rows(h) == 10).unwrap();
+    h.send_key(KeyCode::Home, KeyModifiers::CONTROL).unwrap();
+    h.wait_until(|h| screen_has(h, "line 0")).unwrap();
+    // Down until the paragraph is in view whole, the picture under it.
+    while !(picture_rows(&h) > 0 && !screen_has(&h, "line ")) {
+        h.mouse_scroll_down(40, 10).unwrap();
+        let screen = h.screen_to_string();
+        let covered = screen
+            .lines()
+            .any(|l| l.contains('▀') && l.contains("word"));
+        assert!(!covered, "{screen}");
     }
 }

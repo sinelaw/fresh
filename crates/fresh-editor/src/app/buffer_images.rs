@@ -439,10 +439,10 @@ impl crate::app::window::Window {
                 .and_then(|l| state.buffer.line_start_offset(l))
                 .unwrap_or(anchor);
             let next_line = line.and_then(|l| state.buffer.line_start_offset(l + 1));
-            // On the line, or at the start of the next: as compose's
-            // conceals count it.
+            // Not at the start of the next, where compose's conceal hides
+            // the line's text again.
             if p.rows.over_line
-                && cursor.is_some_and(|c| c >= line_start && next_line.is_none_or(|n| c <= n))
+                && cursor.is_some_and(|c| c >= line_start && next_line.is_none_or(|n| c < n))
             {
                 continue;
             }
@@ -578,24 +578,46 @@ fn picture_top(
                 let ours = run.min(blank_rows as usize);
                 return Some((end - ours) as i32);
             }
-            scrolled_into(top, line_start, reserved)
+            // Scrolled past the top, the line after it drawn: right above
+            // that one, whether its own lines are hidden or shown.
+            let next_drawn = rows.get(end).map(start);
+            if run > 0 && above.is_empty() && next_drawn.is_some() && next_drawn == next_line {
+                return Some(end as i32 - blank_rows);
+            }
+            scrolled_into(rows, top, line_start, next_line, reserved)
         }
-        None => scrolled_into(top, line_start, reserved),
+        None => scrolled_into(rows, top, line_start, next_line, reserved),
     }
 }
 
 /// Where a picture starts when its line is scrolled above the pane, the pane
 /// starting part way into it and its lines below (see `picture_top`).
-fn scrolled_into(top: TopLine, line_start: usize, reserved: Reserved) -> Option<i32> {
+fn scrolled_into(
+    rows: &[ViewLineMapping],
+    top: TopLine,
+    line_start: usize,
+    next_line: Option<usize>,
+    reserved: Reserved,
+) -> Option<i32> {
     // Counted from the viewport, not from the rows: a row says only by a
     // guess whether it is a virtual line, and a blank line after them looks
     // like one. Its own rows above are taken as one (as compose's hidden line
     // is); the picture starts on it, or under it.
-    if top.byte != line_start || top.rows_above == 0 {
+    if top.byte > line_start || top.rows_above == 0 {
         return None;
     }
-    let start_row = i32::from(!reserved.over_line);
-    Some(start_row - top.rows_above as i32)
+    if top.byte == line_start {
+        let start_row = i32::from(!reserved.over_line);
+        return Some(start_row - top.rows_above as i32);
+    }
+    // The pane's top line is hidden lines before this one, which take no
+    // rows: the rows are this line's when the line after it is the next drawn.
+    let next_drawn = rows.iter().find(|r| !r.is_plugin_virtual);
+    let ours = next_drawn.is_none_or(|r| {
+        let start = r.first_source_byte().unwrap_or(r.line_end_byte);
+        next_line.is_some_and(|next| start == next)
+    });
+    ours.then_some(-(top.rows_above as i32))
 }
 
 #[cfg(test)]
@@ -741,7 +763,21 @@ mod tests {
             picture_top(&rows, 10, Some(20), at(10, 2), under(3)),
             Some(-1)
         );
-        // The pane starting at another line: these rows aren't its.
+        // Hidden whole, with the lines before it (at 5): no rows of its own.
+        let rows = [blank(), blank(), row(20, 29)];
+        assert_eq!(
+            picture_top(&rows, 10, Some(20), at(5, 1), under(3)),
+            Some(-1)
+        );
+        // Its three source lines shown and scrolled past, and a row of it.
+        assert_eq!(
+            picture_top(&rows, 10, Some(20), at(5, 4), under(3)),
+            Some(-1)
+        );
+        // Another line comes next: these rows aren't its.
+        assert_eq!(picture_top(&rows, 7, Some(10), at(5, 1), under(3)), None);
+        // The pane starting at another line, nor are these.
+        let rows = [blank(), blank(), blank(), row(21, 29)];
         assert_eq!(picture_top(&rows, 10, Some(20), at(20, 1), under(3)), None);
     }
 
