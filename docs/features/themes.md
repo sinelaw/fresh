@@ -226,8 +226,10 @@ palette. A theme can choose any of the 16 basic colors instead with
 Each key is optional: a color the theme leaves out follows the host terminal.
 The keys apply to the live terminal and its scrollback, and switching themes
 recolors output already on screen. Colors 16–255 and RGB colors a program
-prints are always drawn as printed. `ui.terminal_bg` and `ui.terminal_fg` set
-the pane's default background and text color.
+prints are always drawn as printed, and so is a palette entry a program
+redefined for itself (`OSC 4`) — a theme's key applies to the entries a
+program has left alone. `ui.terminal_bg` and `ui.terminal_fg` set the pane's
+default background and text color.
 
 ```json
 {
