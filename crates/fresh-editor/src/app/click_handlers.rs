@@ -583,6 +583,19 @@ impl Editor {
         let drawn_column = self
             .active_window()
             .byte_to_visual_column(split_id, target_position);
+        // Whether the clicked column puts the caret at the end of a row whose
+        // end byte the row below draws (see the goal column below).
+        let clicked_column_claims_row_end = self
+            .active_window()
+            .current_pane_view(split_id)
+            .is_some_and(|view| {
+                view.rows.iter().any(|row| {
+                    row.claims_contested_end(
+                        target_position,
+                        Some(left_col + click_target.text_col),
+                    )
+                })
+            });
         let new_sticky_column = self.buffers().get(&buffer_id).and_then(|state| {
             if virtual_lines_below > 0 {
                 return Some(left_col + click_target.text_col);
@@ -597,6 +610,16 @@ impl Editor {
                 ) {
                     return Some(width + click_overshoot);
                 }
+            }
+            // A click past the content of a row a soft wrap broke inside a run
+            // lands on that row's end — a byte the row below draws as its
+            // first character. The clicked column is what keeps the caret on
+            // the row clicked: at or past the row's content end, it is the
+            // same goal column `End` leaves (`ViewLineMapping::contested_end`).
+            // `drawn_column` cannot say it: the byte's cell is the row below's,
+            // so it reads as that row's first column.
+            if clicked_column_claims_row_end {
+                return Some(left_col + click_target.text_col);
             }
             drawn_column.or_else(|| {
                 crate::primitives::display_width::visual_column_of(&state.buffer, target_position)

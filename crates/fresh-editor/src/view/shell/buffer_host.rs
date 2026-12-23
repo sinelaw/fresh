@@ -117,6 +117,9 @@ impl PaneView {
             if let Some(end) = row.end_exclusive.as_mut() {
                 *end = map(*end)?;
             }
+            if let Some(end) = row.contested_end.as_mut() {
+                *end = map(*end)?;
+            }
         }
         Some(view)
     }
@@ -185,6 +188,22 @@ impl PaneView {
             .position(|m| m.end_exclusive == Some(byte_pos))
     }
 
+    /// Which visual row a cursor aiming at `goal_col` is on at `byte_pos`.
+    ///
+    /// Two rows have a claim on the byte past the last character of a row a
+    /// wrap broke inside a run: that row, whose end it is, and the row below,
+    /// which draws it as its first character. The cursor's goal column settles
+    /// it — at or past the upper row's content end the cursor walked to that
+    /// row's end (`End`, a click past its content, a `Down` from a longer row),
+    /// below it the cursor is on the row that draws the byte. Every other byte
+    /// has one row, which [`Self::find_visual_row`] names.
+    pub fn row_for_goal(&self, byte_pos: usize, goal_col: Option<usize>) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|m| m.claims_contested_end(byte_pos, goal_col))
+            .or_else(|| self.find_visual_row(byte_pos))
+    }
+
     /// The visual column of `byte_pos` within its row.
     pub fn byte_to_visual_column(&self, byte_pos: usize) -> Option<usize> {
         let row = self.rows.get(self.find_visual_row(byte_pos)?)?;
@@ -237,7 +256,11 @@ impl PaneView {
         direction: i8,
     ) -> Option<(usize, usize)> {
         let rows = &self.rows;
-        let current_row = self.find_visual_row(current_pos)?;
+        // The goal column is the cursor's own: a cursor sitting on a byte two
+        // rows claim is on the row its column aims at, so a step from the end
+        // of a row a wrap broke inside a run starts from that row and not from
+        // the row below, which draws the byte.
+        let current_row = self.row_for_goal(current_pos, Some(goal_visual_col))?;
 
         // Walk past purely-virtual rows (markdown_compose table borders and
         // separators, live-diff deletion lines). They are plugin-injected and
@@ -280,21 +303,34 @@ impl PaneView {
         // The byte at the goal column; past the end of the row's content,
         // the row's end; a column with no source byte (padding on a wrapped
         // continuation), the nearest column that has one.
-        let new_pos = if goal_visual_col >= target.visual_to_char.len() {
-            target.line_end_byte
+        //
+        // Past the row's *content*, not past its last cell: a row carries
+        // cells no character of the buffer owns (the padding of a hanging
+        // indent, the indentation guides of a blank line), and a goal column
+        // beyond the row's text asks for the row's end — the position past
+        // its last character on a row a wrap broke inside a run, where `End`
+        // goes, and `line_end_byte` on every other row.
+        let new_pos = if goal_visual_col >= target.content_end_col() {
+            target.row_end()
         } else {
             target
                 .source_byte_at_visual_col(goal_visual_col)
                 .or_else(|| target.nearest_source_byte(goal_visual_col))
-                .unwrap_or(target.line_end_byte)
+                .unwrap_or(target.row_end())
         };
         Some((new_pos, goal_visual_col))
     }
 
-    /// The start of the visual row showing `byte_pos`; with `allow_advance`,
-    /// a cursor already at that start moves to the previous row's start.
-    pub fn visual_line_start(&self, byte_pos: usize, allow_advance: bool) -> Option<usize> {
-        let row_idx = self.find_visual_row(byte_pos)?;
+    /// The start of the visual row a cursor at `byte_pos` aiming at `goal_col`
+    /// is on (see [`Self::row_for_goal`]); with `allow_advance`, a cursor
+    /// already at that start moves to the previous row's start.
+    pub fn visual_line_start(
+        &self,
+        byte_pos: usize,
+        goal_col: Option<usize>,
+        allow_advance: bool,
+    ) -> Option<usize> {
+        let row_idx = self.row_for_goal(byte_pos, goal_col)?;
         let row = self.rows.get(row_idx)?;
         let row_start = row.first_source_byte()?;
         if allow_advance && byte_pos == row_start && row_idx > 0 {
@@ -304,16 +340,28 @@ impl PaneView {
         }
     }
 
-    /// The end of the visual row showing `byte_pos`; with `allow_advance`, a
-    /// cursor already at that end moves to the next row's end.
-    pub fn visual_line_end(&self, byte_pos: usize, allow_advance: bool) -> Option<usize> {
-        let row_idx = self.find_visual_row(byte_pos)?;
+    /// The end of the visual row a cursor at `byte_pos` aiming at `goal_col`
+    /// is on, and the column that end is at — where `End` takes the cursor and
+    /// the column it leaves it aiming for. With `allow_advance`, a cursor
+    /// already at that end moves on to the next row's end.
+    ///
+    /// The end is the row's own ([`ViewLineMapping::row_end`]): past the last
+    /// character of a row that ends on a content character, which is where the
+    /// next character typed belongs, and `line_end_byte` on every other row.
+    pub fn visual_line_end(
+        &self,
+        byte_pos: usize,
+        goal_col: Option<usize>,
+        allow_advance: bool,
+    ) -> Option<(usize, usize)> {
+        let row_idx = self.row_for_goal(byte_pos, goal_col)?;
         let row = self.rows.get(row_idx)?;
-        if allow_advance && byte_pos == row.line_end_byte && row_idx + 1 < self.rows.len() {
-            Some(self.rows.get(row_idx + 1)?.line_end_byte)
+        let row = if allow_advance && byte_pos == row.row_end() && row_idx + 1 < self.rows.len() {
+            self.rows.get(row_idx + 1)?
         } else {
-            Some(row.line_end_byte)
-        }
+            row
+        };
+        Some((row.row_end(), row.content_end_col()))
     }
 }
 
@@ -895,6 +943,7 @@ mod tests {
             line_end_byte: start + n,
             is_plugin_virtual: false,
             end_exclusive: None,
+            contested_end: None,
         }
     }
 

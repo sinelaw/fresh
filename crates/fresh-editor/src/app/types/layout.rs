@@ -32,6 +32,20 @@ pub struct ViewLineMapping {
     /// the row below claims the byte, and a `Home` or `Up` after `End` acts on
     /// the wrong row.
     pub end_exclusive: Option<usize>,
+    /// The same position — one byte past the last character this row drew —
+    /// when a cell *does* carry it: a soft wrap that broke the row inside a run
+    /// with no whitespace in it (CJK text, a long URL, a token longer than the
+    /// row) leaves the byte past the row's last character as the first
+    /// character of the row BELOW, which draws it.
+    ///
+    /// Two rows can then each claim the byte with reason, and which of them
+    /// shows the caret is the cursor's own goal column — the column it walked
+    /// to and is still aiming for (`Cursor::sticky_column`). At or past this
+    /// row's content end the caret belongs here, past the row's last
+    /// character, which is where `End` and a click past the row leave it; below
+    /// that (a `Home`, a click, a `Left` onto the row below) the row below
+    /// draws it as its first character. `None` for every other row.
+    pub contested_end: Option<usize>,
 }
 
 impl ViewLineMapping {
@@ -105,10 +119,13 @@ impl ViewLineMapping {
 
     /// The position just past everything this row drew: `line_end_byte`,
     /// except on a row that ends on a content character, where the row's end
-    /// is the position past that character (`end_exclusive`).
+    /// is the position past that character (`end_exclusive` when no cell
+    /// carries it, `contested_end` when the row below draws it).
     #[inline]
     pub fn row_end(&self) -> usize {
-        self.end_exclusive.unwrap_or(self.line_end_byte)
+        self.end_exclusive
+            .or(self.contested_end)
+            .unwrap_or(self.line_end_byte)
     }
 
     /// Visual column just past the last *content* cell: the last
@@ -137,6 +154,16 @@ impl ViewLineMapping {
             .map(|(visual_col, _)| visual_col + 1)
             .unwrap_or(0)
     }
+
+    /// Whether this row claims the caret for a cursor at `byte_pos` whose
+    /// goal column is `goal_col`: the byte is the row's contested end — the
+    /// row below draws it as its first character — and the cursor is still
+    /// aiming at or past this row's content end, which is where `End` and a
+    /// click past the row's content leave it.
+    pub fn claims_contested_end(&self, byte_pos: usize, goal_col: Option<usize>) -> bool {
+        self.contested_end == Some(byte_pos)
+            && goal_col.is_some_and(|col| col >= self.content_end_col())
+    }
 }
 
 #[cfg(test)]
@@ -150,6 +177,17 @@ mod view_line_mapping_tests {
             line_end_byte,
             is_plugin_virtual: false,
             end_exclusive: None,
+            contested_end: None,
+        }
+    }
+
+    /// A row a soft wrap broke inside a run: `line_end_byte` is its last
+    /// character's own byte and `contested_end` the position past it, which
+    /// the row below draws.
+    fn wrapped_in_run(cells: &[Option<usize>], line_end_byte: usize) -> ViewLineMapping {
+        ViewLineMapping {
+            contested_end: Some(line_end_byte + 1),
+            ..mapping(cells, line_end_byte)
         }
     }
 
@@ -186,6 +224,36 @@ mod view_line_mapping_tests {
         assert_eq!(row.row_end(), 2);
         // The cell is still there and still maps to `b`.
         assert_eq!(row.source_byte_at_visual_col(1), Some(1));
+    }
+
+    /// The same, where the byte past the row's last character is the first
+    /// character of the row below rather than a consumed separator.
+    #[test]
+    fn content_end_col_counts_the_last_character_of_a_row_wrapped_in_a_run() {
+        // "ab|cd" wrapped after `b`: cells for `a` and `b`, the row's end is
+        // `c`'s byte, which the row below draws.
+        let row = wrapped_in_run(&[Some(0), Some(1)], 1);
+        assert_eq!(row.content_end_col(), 2);
+        assert_eq!(row.row_end(), 2);
+        assert_eq!(row.source_byte_at_visual_col(1), Some(1));
+    }
+
+    /// The contested byte goes to the row above only for a cursor still
+    /// aiming at or past that row's end — where `End` and a click past the
+    /// row's content leave it, and not where `Home` or a click on the row
+    /// below does.
+    #[test]
+    fn a_contested_end_is_claimed_by_the_goal_column() {
+        let row = wrapped_in_run(&[Some(0), Some(1)], 1);
+        assert!(row.claims_contested_end(2, Some(2)));
+        assert!(row.claims_contested_end(2, Some(9)));
+        assert!(!row.claims_contested_end(2, Some(1)));
+        assert!(!row.claims_contested_end(2, Some(0)));
+        assert!(!row.claims_contested_end(2, None));
+        // Another byte of the row is its own cell's, never contested.
+        assert!(!row.claims_contested_end(1, Some(2)));
+        // A row that ends at its line ending has nothing to claim.
+        assert!(!mapping(&[Some(0), Some(1)], 2).claims_contested_end(2, Some(9)));
     }
 }
 

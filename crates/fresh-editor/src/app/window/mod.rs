@@ -3546,30 +3546,34 @@ impl Window {
             .move_visual_line(current_pos, goal_visual_col, direction)
     }
 
-    /// Get the start byte position of the visual row containing the given byte position.
+    /// Get the start byte position of the visual row a cursor at the given
+    /// byte position, aiming at `goal_col`, is on.
     /// When `allow_advance` is true and the cursor is already at the row start,
     /// moves to the previous visual row's start.
     pub fn visual_line_start(
         &self,
         split_id: LeafId,
         byte_pos: usize,
+        goal_col: Option<usize>,
         allow_advance: bool,
     ) -> Option<usize> {
         self.current_pane_view(split_id)?
-            .visual_line_start(byte_pos, allow_advance)
+            .visual_line_start(byte_pos, goal_col, allow_advance)
     }
 
-    /// Get the end byte position of the visual row containing the given byte position.
+    /// Get the end byte position of the visual row a cursor at the given byte
+    /// position, aiming at `goal_col`, is on, and that end's column.
     /// When `allow_advance` is true and the cursor is already at the row end,
     /// advances to the next visual row's end.
     pub fn visual_line_end(
         &self,
         split_id: LeafId,
         byte_pos: usize,
+        goal_col: Option<usize>,
         allow_advance: bool,
-    ) -> Option<usize> {
+    ) -> Option<(usize, usize)> {
         self.current_pane_view(split_id)?
-            .visual_line_end(byte_pos, allow_advance)
+            .visual_line_end(byte_pos, goal_col, allow_advance)
     }
 
     /// The split id whose `SplitViewState` owns the currently-focused

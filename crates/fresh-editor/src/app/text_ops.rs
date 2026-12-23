@@ -163,7 +163,7 @@ impl Editor {
 
         let visual_start = self
             .active_window()
-            .visual_line_start(split_id, cursor_pos, false)?;
+            .visual_line_start(split_id, cursor_pos, None, false)?;
 
         // Determine the physical line start to tell first-row from continuation.
         // The buffer the user is on, which `split_id`'s pane shows — not
@@ -188,7 +188,8 @@ impl Editor {
         let visual_len = if is_first_visual_row {
             let visual_end = self
                 .active_window()
-                .visual_line_end(split_id, cursor_pos, false)
+                .visual_line_end(split_id, cursor_pos, None, false)
+                .map(|(end, _col)| end)
                 .unwrap_or(visual_start);
             visual_end.saturating_sub(visual_start)
         } else {
@@ -204,7 +205,7 @@ impl Editor {
             SmartHomeTarget::At(offset) => Some(visual_start + offset),
             SmartHomeTarget::PreviousVisualRowStart => self
                 .active_window()
-                .visual_line_start(split_id, cursor_pos, true),
+                .visual_line_start(split_id, cursor_pos, None, true),
         }
     }
 
