@@ -948,5 +948,14 @@ editor.registerCommand(
   null,
 );
 
+// View ▸ Contents, under the Markdown views (the end of the menu if they
+// aren't there). It says so when the file isn't Markdown.
+editor.addMenuItem({
+  menu: "View",
+  label: editor.t("cmd.toggle_toc"),
+  action: "markdownTocToggle",
+  after: "markdownModeDual",
+});
+
 // Initialization
-editor.debug("Markdown TOC plugin loaded - use 'Markdown: Toggle Table of Contents' command");
+editor.debug("Markdown TOC plugin loaded");

@@ -139,7 +139,7 @@ fn git_log_diff_colours_stay_on_their_lines_after_non_ascii() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("switch pane")
+            s.contains("Switch pane")
                 && s.contains(CTX_ROW)
                 && s.contains(ADDED_ROW)
                 && s.contains(CLEAN_ROW)
@@ -250,7 +250,7 @@ fn git_log_enter_opens_the_line_under_the_cursor_after_non_ascii() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("switch pane") && s.contains("Author:") && s.contains(ENTER_TARGET)
+            s.contains("Switch pane") && s.contains("Author:") && s.contains(ENTER_TARGET)
         })
         .unwrap();
 

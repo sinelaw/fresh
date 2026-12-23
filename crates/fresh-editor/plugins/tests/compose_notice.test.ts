@@ -54,7 +54,7 @@ await (async () => {
     byteLimit: () => 1 << 20,
     toolsMayRun: () => true,
     waitingCommand: () => null,
-    missingCommands: (lang) => (missing.get(lang) ?? []).filter((p) => !hidden.has(p)),
+    missingCommands: (_bufferId, lang) => (missing.get(lang) ?? []).filter((p) => !hidden.has(p)),
     probe: async () => {},
     openInstallHelp: () => {},
     hidePrograms: (programs) => {

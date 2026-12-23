@@ -69,7 +69,8 @@ pub struct Keepalive {
 /// `req()`, made again once the server's workspace is trusted when the
 /// server refused it for being restricted and the editor trusts the
 /// folder: what the user trusts here, the server's workspace is trusted
-/// for. A restricted editor gets the refusal.
+/// for, unless a decision is already recorded for it there. A restricted
+/// editor gets the refusal.
 pub(crate) async fn trusted<T, Fut>(
     client: &Client,
     trust: &WorkspaceTrust,
@@ -80,7 +81,15 @@ where
 {
     match req().await {
         Err(e) if error_code(&e) == Some("untrusted") && trust.level() == TrustLevel::Trusted => {
-            client.call(&msg::WorkspaceTrust {}).await?;
+            // Only where nobody decided: a folder the person blocked or
+            // restricted there (or in another client) stays so, and the
+            // refusal stands.
+            client
+                .call(&msg::WorkspaceTrust {
+                    unless_chosen: true,
+                    ..Default::default()
+                })
+                .await?;
             req().await
         }
         other => other,
@@ -764,6 +773,7 @@ impl SharedDocs {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load,
+                followed: false,
             })
             .map_err(|e| full_load_question(e, path))?;
         self.opened(info)
@@ -777,6 +787,7 @@ impl SharedDocs {
             path: None,
             untitled: Some(n),
             full_load: false,
+            followed: false,
         })?;
         self.opened(info)
     }
@@ -1220,12 +1231,16 @@ impl TermShared {
         }
         let opened = match self.client.call_here(&req) {
             // The editor's trust allows a terminal: so does the server's
-            // workspace, now.
+            // workspace, now, unless a decision is recorded for it there (a
+            // person's Blocked stands, and the refusal with it).
             Err(e)
                 if error_code(&e) == Some("untrusted")
                     && self.trust.level() == TrustLevel::Trusted =>
             {
-                self.client.call_here(&msg::WorkspaceTrust {})?;
+                self.client.call_here(&msg::WorkspaceTrust {
+                    unless_chosen: true,
+                    ..Default::default()
+                })?;
                 self.client.call_here(&req)
             }
             other => other,
@@ -1689,6 +1704,7 @@ mod tests {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                followed: false,
             }))
             .unwrap()
             .doc;
@@ -1767,6 +1783,7 @@ mod tests {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                followed: false,
             }))
             .unwrap()
             .doc;
@@ -1971,6 +1988,7 @@ mod tests {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                followed: false,
             }))
             .unwrap();
         assert!(info.large, "read as it is viewed");
@@ -2102,6 +2120,7 @@ mod tests {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                followed: false,
             }))
             .unwrap();
         assert!(info.large, "read as it is viewed");

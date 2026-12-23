@@ -12,6 +12,7 @@ use crate::services::diff_baseline::{
     diff_contents, diff_texts, load_text, slice_lines, BaselineContent, BaselineSpec,
     FIDELITY_EXACT,
 };
+use crate::services::workspace_trust::TrustLevel;
 use crate::workspace_server::host::authority::runtime;
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::root::Root;
@@ -35,21 +36,18 @@ pub struct Baselines {
     held: Mutex<HashMap<u64, Baseline>>,
 }
 
-/// The text of `spec`, loaded through the workspace (git runs only in a
-/// trusted one) and decoded with `encoding`.
-fn load(
-    ws: &Root,
-    trusted: bool,
-    spec: &BaselineSpec,
-    encoding: Encoding,
-) -> Result<BaselineContent> {
-    if matches!(spec, BaselineSpec::Git { .. }) && !trusted {
-        return Err(err(
-            Code::Untrusted,
-            "workspace is restricted: trust it to run git".to_string(),
-        ));
-    }
+/// The text of `spec`, loaded through the workspace (git runs only where the
+/// file's project is trusted) and decoded with `encoding`.
+fn load(ws: &Root, spec: &BaselineSpec, encoding: Encoding) -> Result<BaselineContent> {
     let a = ws.authority.editor();
+    if let BaselineSpec::Git { cwd, .. } = spec {
+        if a.workspace_trust.of_known(cwd).level != TrustLevel::Trusted {
+            return Err(err(
+                Code::Untrusted,
+                "workspace is restricted: trust it to run git".to_string(),
+            ));
+        }
+    }
     let text = runtime()
         .block_on(load_text(
             a.filesystem.clone(),
@@ -69,7 +67,6 @@ impl Baselines {
     pub fn register(
         &self,
         ws: &Root,
-        trusted: bool,
         client: u64,
         path: PathBuf,
         kind: &str,
@@ -84,7 +81,7 @@ impl Baselines {
         }
         let spec =
             BaselineSpec::of(kind, Some(path), git_ref).map_err(|e| err(Code::BadRequest, e))?;
-        let content = load(ws, trusted, &spec, encoding)?;
+        let content = load(ws, &spec, encoding)?;
         Ok(self.hold(Baseline {
             client,
             spec,
@@ -101,9 +98,9 @@ impl Baselines {
     }
 
     /// Baseline `id`'s text loaded again (its file changed, or HEAD moved).
-    pub fn refresh(&self, ws: &Root, trusted: bool, client: u64, id: u64) -> Result<()> {
+    pub fn refresh(&self, ws: &Root, client: u64, id: u64) -> Result<()> {
         let (spec, encoding) = self.with(client, id, |b| (b.spec.clone(), b.encoding))?;
-        let content = load(ws, trusted, &spec, encoding)?;
+        let content = load(ws, &spec, encoding)?;
         if let Some(b) = self.held.lock().unwrap().get_mut(&id) {
             b.content = content;
         }

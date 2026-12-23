@@ -475,7 +475,9 @@ fn markdown_toc_lists_headings_and_follows_the_cursor_in_compose_mode() {
     harness
         .send_key(KeyCode::End, KeyModifiers::CONTROL)
         .unwrap();
-    harness.run_palette_command("Toggle Compose").unwrap();
+    harness
+        .run_palette_command("Markdown: Rendered View")
+        .unwrap();
     harness.wait_for_prompt_closed().unwrap();
     harness
         .wait_until_stable(|h| !h.screen_to_string().contains("## Setup"))
@@ -599,7 +601,7 @@ fn markdown_toc_lists_a_typst_documents_headings() {
 }
 
 /// With the sidebar hidden, the Contents section is still mounted for the
-/// file (`auto_open`) but out of sight: "Toggle Table of Contents" shows it
+/// file (`auto_open`) but out of sight: "Markdown: Contents" shows it
 /// — the sidebar with it — rather than turning off what nobody could see.
 /// Run again, it turns it off.
 #[test]
@@ -621,9 +623,7 @@ fn markdown_toc_toggle_shows_a_section_out_of_sight() {
         .expect("the sidebar hides again");
     assert!(!harness.screen_to_string().contains("▼ Contents"));
 
-    harness
-        .run_palette_command("Markdown: Toggle Table of Contents")
-        .unwrap();
+    harness.run_palette_command("Markdown: Contents").unwrap();
     harness.wait_for_prompt_closed().unwrap();
     harness
         .wait_until(|h| {
@@ -631,9 +631,7 @@ fn markdown_toc_toggle_shows_a_section_out_of_sight() {
         })
         .expect("the first toggle shows the section");
 
-    harness
-        .run_palette_command("Markdown: Toggle Table of Contents")
-        .unwrap();
+    harness.run_palette_command("Markdown: Contents").unwrap();
     harness.wait_for_prompt_closed().unwrap();
     harness
         .wait_until(|h| {

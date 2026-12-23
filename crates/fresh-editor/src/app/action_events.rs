@@ -589,6 +589,13 @@ impl crate::app::window::Window {
                     // as a picture) have no rows to step onto: stop at the
                     // first of them on the way, which shows them.
                     let stop = self.stop_at_revealable_line(split_id, from_pos, moved.0);
+                    // A selection going down ends before a line's hidden
+                    // markup, not after it: what it takes is what it shows.
+                    let stop = if *is_select && *direction > 0 {
+                        self.before_hidden_line_start(split_id, stop)
+                    } else {
+                        stop
+                    };
                     (stop, moved.1)
                 }
                 VisualAction::LineEnd { .. } => {
@@ -757,6 +764,39 @@ impl crate::app::window::Window {
                 found.unwrap_or(to)
             })
             .unwrap_or(to)
+    }
+
+    /// The start of `pos`'s line when everything before `pos` on it is
+    /// hidden (a Markdown heading's `## ` in the rendered view), else `pos`.
+    ///
+    /// The first cell of such a line is both: the line's start and the
+    /// first byte drawn. A cursor moving there goes past the markup, so
+    /// typing goes into the heading; the end of a selection stops before
+    /// it, so replacing the rows it covers leaves the heading a heading
+    /// (in the study, Shift+Down over three rows took the hidden `## ` of
+    /// the next one with them).
+    fn before_hidden_line_start(&mut self, split_id: LeafId, pos: usize) -> usize {
+        let buffer_id = self.active_buffer();
+        self.buffers
+            .with_buffer_and_split(buffer_id, split_id, |state, vs| {
+                if state.conceals.is_empty() {
+                    return pos;
+                }
+                let composing = matches!(vs.view_mode, crate::state::ViewMode::PageView);
+                let start = state.buffer.line_iterator(pos, 80).current_position();
+                let mut at = start;
+                while at < pos {
+                    match state
+                        .conceals
+                        .hidden_end_at(at, &state.marker_list, composing)
+                    {
+                        Some(end) if end > at => at = end,
+                        _ => return pos,
+                    }
+                }
+                start
+            })
+            .unwrap_or(pos)
     }
 
     /// [`FoldManager::nearest_visible_position`](crate::view::folding::FoldManager::nearest_visible_position)

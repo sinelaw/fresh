@@ -240,7 +240,7 @@ async function main() {
   /** const openInTab: (WindowId, String, Number | Null, Number) => Undefined */
   const openInTab = (win, path, line, column) => {
     /** const at: OpenOptions */
-    const at = { line, column, place: "tab", preview: null, focus: true };
+    const at = { line, column, place: "tab", preview: null, focus: true, followed: false };
     app.windowById(win).files.open(path, at).then((_v) => undefined).catch((e) => { app.report(failure(e)); });
   };
   const paletteEditor /*: PaletteEditor */ = {
@@ -440,8 +440,8 @@ async function main() {
     // The buffer active in the window shown, announced (after a switch).
     announceActive: () => { app.announceActive(); },
     authorityLabel: () => app.win.hello.authority_label,
-    trustLevel: () => app.win.trustLevel,
-    trustChosen: () => app.win.trustChosen,
+    trustLevel: (path) => app.trustAt(app.win, path).level,
+    trustChosen: (path) => app.trustAt(app.win, path).chosen,
     workspaces: () => app.workspaces.list,
     // A workspace the plugins opened, listed before the server's news of
     // it comes.
@@ -511,7 +511,7 @@ async function main() {
     syntaxOf: (b) => app.syntaxOf(b),
     wantColours: (b, from, to) => { for (const hl of app.hl) hl.want(b, from, to); },
     setSyntaxRegions: (b, regions) => app.setSyntaxRegions(b, regions),
-    loadFile: (win, path) => app.loadFile(app.windowById(win), path),
+    loadFile: (win, path) => app.loadFile(app.windowById(win), path, false),
     openFile: (path, at) => app.win.files.open(path, at),
     openFileIn: (pane, path, at) => app.win.files.openIn(pane, path, at),
     createVirtual: (win, o) => app.createVirtual(app.windowById(win), o),
@@ -620,7 +620,7 @@ async function main() {
       // (Its own: what it remembers is its state, not the page's.)
       sidebarShown: () => self().sidebar,
       showSidebar: (on) => { self().sidebar = on; if (shown()) app.sideShown(); },
-      loadFile: (path) => app.loadFile(self(), path),
+      loadFile: (path) => app.loadFile(self(), path, false),
       loadUntitled: (n) => app.loadUntitled(self(), n),
       terminalBuffer: (id) => (terminals.has(id) ? [terminalTabs.buffer(id)] : []),
       closePane: (p) => app.closePane(p),
@@ -649,7 +649,7 @@ async function main() {
     // lately, remembering the layout, the status bar, and saying
     // something.
     const filesEditor /*: FileOpeningEditor */ = {
-      loadFile: (path) => app.loadFile(self(), path),
+      loadFile: (path, followed) => app.loadFile(self(), path, followed),
       fileTarget: () => app.fileTarget(self()),
       pushHistory: (v) => { app.pushHistory(v, v.primary.pos); },
       showBufferIn: (pane, b, place, o) => app.showBufferIn(pane, b, place, o),
@@ -730,11 +730,11 @@ async function main() {
     sectionsShown: () => sections.shown().length > 0,
     editorArea: (b) => { app.areaView(b); },
     status: (b) => { app.statusView(b); },
+    notices: (b) => { app.noticeView(b); },
     overlays: (b) => {
       floats.view(b);
       gallery.view(b);
       prompt.view(b);
-      app.noticeView(b);
       app.popupView(b);
       app.ui.dialogs(b);
       layer.view(b);

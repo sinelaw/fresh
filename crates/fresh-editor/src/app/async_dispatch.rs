@@ -267,10 +267,11 @@ impl Editor {
                 }
                 AsyncMessage::LspError {
                     language,
+                    server_name,
                     error,
                     stderr_log_path,
                 } => {
-                    self.handle_lsp_error(language, error, stderr_log_path);
+                    self.handle_lsp_error(language, server_name, error, stderr_log_path);
                 }
                 AsyncMessage::LspCompletion { request_id, items } => {
                     if let Err(e) = self.handle_completion_response(request_id, items) {
@@ -485,7 +486,17 @@ impl Editor {
                     self.handle_terminal_output(terminal);
                 }
                 AsyncMessage::TerminalClipboardStore { text } => {
-                    self.clipboard.copy(text);
+                    // A program's output, not a keystroke of the user's: what
+                    // a terminal shows (`cat` of a file, a remote session)
+                    // can set it. Never silently: the status bar says so.
+                    if self.config.terminal.clipboard_write {
+                        self.clipboard.copy(text);
+                        self.set_status_message(t!("terminal.clipboard_set").to_string());
+                    } else {
+                        tracing::debug!(
+                            "terminal clipboard write ignored (terminal.clipboard_write is off)"
+                        );
+                    }
                 }
                 AsyncMessage::PathChanged { handle, path, kind } => {
                     self.handle_path_changed(handle, path, kind);
@@ -532,6 +543,15 @@ impl Editor {
                 }
                 AsyncMessage::RemoteReconnected { connection_id } => {
                     self.handle_remote_reconnected(connection_id);
+                }
+                AsyncMessage::LspCommandProbed {
+                    window_id,
+                    command,
+                    present,
+                } => {
+                    if let Some(window) = self.windows.get_mut(&window_id) {
+                        window.lsp_command_present.insert(command, present);
+                    }
                 }
                 AsyncMessage::RemoteBufferContentLoaded {
                     window_id,
@@ -719,6 +739,13 @@ impl Editor {
             self.mark_plugin_snapshot_dirty();
         }
 
+        // Something this pass ran (or tried to) was refused for want of a
+        // trust decision: ask now, while the user can see what wanted to run.
+        let asked = self.ask_for_workspace_trust_if_needed();
+        // A decision made in another client of the folder is followed here
+        // as one made in this window is.
+        let asked = self.follow_workspace_trust() || asked;
+
         // Trigger render if any async messages, plugin commands were processed, or plugin requested render
         //
         // A non-empty backlog also counts: the frame budget deferred work, and
@@ -737,6 +764,7 @@ impl Editor {
             || backlogged
             || macro_replay_moved
             || held_keys_ran
+            || asked
     }
 
     /// Whether the plugin command frame budget left work for the next tick.
@@ -876,6 +904,7 @@ impl Editor {
     fn handle_lsp_error(
         &mut self,
         language: String,
+        server_name: String,
         error: String,
         stderr_log_path: Option<std::path::PathBuf>,
     ) {
@@ -895,12 +924,20 @@ impl Editor {
             return;
         }
 
-        // Get server command from config for the hook
+        // The command of the server that failed, for the hook: a language
+        // can have several (Check Spelling adds Harper beside a Markdown
+        // file's own), and the plugin that answers is the one for that
+        // server, not the first configured.
         let server_command = self
             .config
             .lsp
             .get(&language)
-            .and_then(|configs| configs.as_slice().first())
+            .and_then(|configs| {
+                configs
+                    .as_slice()
+                    .iter()
+                    .find(|c| c.display_name() == server_name)
+            })
             .map(|c| c.command.clone())
             .unwrap_or_else(|| "unknown".to_string());
 
@@ -916,6 +953,8 @@ impl Editor {
         }
         .to_string();
 
+        let not_installed = error_type == "not_found";
+
         // Fire the LspServerError hook for plugins
         self.plugin_manager.read().unwrap().run_hook(
             "lsp_server_error",
@@ -928,8 +967,11 @@ impl Editor {
         );
 
         // Open stderr log as read-only buffer if it exists and has content
-        // Opens in background (new tab) without stealing focus
-        if let Some(log_path) = stderr_log_path {
+        // Opens in background (new tab) without stealing focus. Not for a
+        // server that isn't installed: its log is the stub that repeats
+        // this message, and the status bar's install help is the answer
+        // (the LSP popup's View Log still opens it).
+        if let Some(log_path) = stderr_log_path.filter(|_| !not_installed) {
             let has_content = log_path.metadata().map(|m| m.len() > 0).unwrap_or(false);
             if has_content {
                 tracing::info!("Opening LSP stderr log in background: {:?}", log_path);
@@ -1885,6 +1927,23 @@ impl Editor {
         let root = working_dir
             .or_else(|| authority.filesystem.home_dir().ok().map(Into::into))
             .unwrap_or_else(|| std::path::PathBuf::from("/"));
+        // The session's folder, found: its own decision, kept for that host
+        // (a machine handle has no folder, and stays Blocked).
+        #[cfg(feature = "plugins")]
+        let for_folder = !matches!(
+            mode,
+            crate::services::async_bridge::RemoteAttachMode::Machine
+        );
+        #[cfg(not(feature = "plugins"))]
+        let for_folder = true;
+        if for_folder {
+            crate::services::workspace_trust::anchor(
+                &authority.workspace_trust,
+                &self.dir_context,
+                authority.filesystem.as_ref(),
+                &root,
+            );
+        }
         match mode {
             crate::services::async_bridge::RemoteAttachMode::Restart => {
                 tracing::info!(

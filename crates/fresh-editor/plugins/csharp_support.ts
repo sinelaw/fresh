@@ -82,6 +82,18 @@ function isTrusted(): boolean {
 }
 
 /**
+ * Whether `projectPath` belongs to the workspace, inside it or around it: the
+ * workspace's trust speaks for no other project (`fresh ../other/Main.cs`).
+ */
+function isWorkspaceProject(projectPath: string): boolean {
+  const within = (path: string, dir: string) =>
+    path === dir || path.startsWith(dir) && /[\\/]/.test(path[dir.length] + dir[dir.length - 1]);
+  const cwd = editor.getCwd();
+  const dir = /\.(csproj|sln)$/.test(projectPath) ? getDirectory(projectPath) : projectPath;
+  return within(cwd, dir) || within(dir, cwd);
+}
+
+/**
  * Check if dotnet CLI is available
  */
 async function isDotnetAvailable(): Promise<boolean> {
@@ -163,15 +175,22 @@ function findProjectRoot(startPath: string): string | null {
  * (the project path), which the path-based gate never inspects. So the plugin
  * that initiates the side effect enforces the policy — exactly as env-manager
  * gates activation. When the workspace isn't trusted we record the project in
- * `pendingRestores` and return; the `trust_changed` hook re-drives it once the
- * user trusts the folder.
+ * `pendingRestores`, ask core to ask for trust, and return; the
+ * `trust_changed` hook re-drives it once the user trusts the folder.
  */
 async function restoreProject(projectPath: string): Promise<void> {
+  if (!isWorkspaceProject(projectPath)) {
+    editor.debug(`csharp_support: ${projectPath} is another project, not restored`);
+    return;
+  }
+
   if (!isTrusted()) {
     pendingRestores.add(projectPath);
     editor.debug(
       `csharp_support: workspace not trusted, deferring dotnet restore for ${projectPath}`
     );
+    // Core asks, if nobody has decided about this folder yet.
+    editor.requestWorkspaceTrust("dotnet restore");
     return;
   }
 

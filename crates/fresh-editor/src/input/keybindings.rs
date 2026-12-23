@@ -4097,6 +4097,52 @@ impl KeybindingResolver {
         }
         out
     }
+
+    /// The key to show for each action bound in a plugin's mode, as
+    /// `(mode, action name, label)`, for every mode a plugin (`defineMode`)
+    /// or the user (`"when": "mode:<name>"`) binds keys in: the key that
+    /// pressing runs it there ([`Self::effective_keybinding_for_actions`]),
+    /// so the user's own binding is shown over the plugin's, and an action
+    /// the user unbound shows none.
+    pub fn mode_action_labels(&self) -> Vec<(String, String, String)> {
+        let mut modes: std::collections::BTreeMap<String, Vec<Action>> =
+            std::collections::BTreeMap::new();
+        let singles = [&self.plugin_defaults, &self.bindings]
+            .into_iter()
+            .flat_map(|m| {
+                m.iter()
+                    .map(|(c, keys)| (c, keys.values().collect::<Vec<_>>()))
+            });
+        let chords = [&self.plugin_chord_defaults, &self.chord_bindings]
+            .into_iter()
+            .flat_map(|m| {
+                m.iter()
+                    .map(|(c, seqs)| (c, seqs.values().collect::<Vec<_>>()))
+            });
+        for (context, actions) in singles.chain(chords) {
+            let KeyContext::Mode(name) = context else {
+                continue;
+            };
+            let bound = modes.entry(name.clone()).or_default();
+            for action in actions {
+                if !bound.contains(action) {
+                    bound.push(action.clone());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (name, actions) in modes {
+            for action in actions {
+                let context = KeyContext::Mode(name.clone());
+                if let Some(label) =
+                    self.effective_keybinding_for_actions(std::slice::from_ref(&action), context)
+                {
+                    out.push((name.clone(), action.to_action_str(), label));
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]

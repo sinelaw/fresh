@@ -69,6 +69,13 @@ export class EditorWindow {
     this.trustLevel = hello.trust_level;
     /** this.trustChosen: Boolean */
     this.trustChosen = hello.trust_chosen;
+    // What was refused for want of a decision about the folder, which the
+    // person is asked about (`trust_wanted`, then `workspace.trust_state`).
+    /** this.trustWanted: String[] */
+    this.trustWanted = hello.trust_wanted;
+    // The other projects files were opened from, and the trust of each.
+    /** this.trustProjects: ProjectTrust[] */
+    this.trustProjects = hello.trust_projects;
     // The languages with a server on the host, and each one's server
     // started so far, as `lsp.status` says.
     /** this.lspLanguages: Set<String> */

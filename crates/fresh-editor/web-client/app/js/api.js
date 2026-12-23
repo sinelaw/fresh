@@ -200,7 +200,7 @@ export const bufferByPath = (app, path) => { const b = [...app.win.buffers.value
 // `at`: OpenOptions (types/fresh.d.js). In window `win`.
 export const open = async (app, win, path, at) => (await app.windowById(win).files.open(path, at)).map((v) => bufferHandle(app, v.buf)).at(0) ?? null;
 // The buffer for a file of window `win`, without showing it.
-export const load = async (app, win, path) => bufferHandle(app, await app.loadFile(app.windowById(win), path));
+export const load = async (app, win, path) => bufferHandle(app, await app.loadFile(app.windowById(win), path, false));
 // A VirtualOptions (types/fresh.d.js).
 export const createVirtual = (app, o) => bufferHandle(app, app.createVirtual(app.win, o));
 // (A buffer of a window not shown is shown in none.)

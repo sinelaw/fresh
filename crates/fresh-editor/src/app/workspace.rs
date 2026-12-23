@@ -23,7 +23,7 @@
 //! Performance: O(1) ≈ 10ms (lazy load) vs O(n) ≈ 1000ms (log replay)
 
 use fresh_editor_core::model::host_path::AsHostPath;
-use fresh_i18n::t;
+use fresh_i18n::{t, tn};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -264,6 +264,16 @@ impl WorkspaceTracker {
     /// Check if there are unsaved changes (for shutdown)
     pub fn is_dirty(&self) -> bool {
         self.dirty
+    }
+}
+
+/// What the status bar says after a restore brought `count` files back,
+/// in the daemon `session_name` if it has one. The shared daemon's name is
+/// the editor's own, not one the user chose: it isn't news.
+fn restored_message(count: usize, session_name: Option<&str>) -> String {
+    match session_name.filter(|n| *n != crate::session_daemon::ORCHESTRATOR_DAEMON) {
+        Some(name) => tn!("status.restored_session", count, name = name).into_owned(),
+        None => tn!("status.restored", count).into_owned(),
     }
 }
 
@@ -1053,14 +1063,7 @@ impl crate::app::window::Window {
         if restored_count == 0 {
             return;
         }
-        let msg = match session_name.map(|n| format!("session '{}'", n)) {
-            Some(label) => format!("Restored {} ({} buffer(s))", label, restored_count),
-            None => format!(
-                "Restored {} buffer(s) from previous session",
-                restored_count
-            ),
-        };
-        self.set_status_message(msg);
+        self.set_status_message(restored_message(restored_count, session_name));
     }
 
     /// Restore a terminal from serialized workspace metadata.
@@ -3776,5 +3779,24 @@ mod last_screen_tests {
         let mut buffer = Buffer::from_str_test(text);
         let (top, end) = last_screen(&mut buffer, 2);
         assert_eq!((top, end), (4, 4));
+    }
+}
+
+#[cfg(test)]
+mod restored_message_tests {
+    use super::restored_message;
+
+    #[test]
+    fn the_restore_names_a_daemon_the_user_named_and_not_the_shared_one() {
+        crate::i18n::init_with_config(Some("en"));
+        assert_eq!(restored_message(1, None), "Reopened 1 file");
+        assert_eq!(
+            restored_message(3, Some("orchestrator")),
+            "Reopened 3 files"
+        );
+        assert_eq!(
+            restored_message(2, Some("proj")),
+            "Reopened 2 files from 'proj'"
+        );
     }
 }

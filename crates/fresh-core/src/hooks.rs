@@ -294,6 +294,12 @@ pub enum HookArgs {
         /// from the same live state, in the same frame, as `lines`, so it
         /// cannot disagree with them.
         is_composing_in_any_split: bool,
+        /// The text width of the pane composing this buffer, the narrowest
+        /// when more than one does; `None` when none does. Read from the same
+        /// live view states, so a layout measured from it fits the pane it is
+        /// drawn in. `getViewport()` is the focused pane's, which, with the
+        /// source and its rendered view side by side, is the source.
+        composing_pane_width: Option<u16>,
     },
 
     /// Prompt input changed (user typed/edited)

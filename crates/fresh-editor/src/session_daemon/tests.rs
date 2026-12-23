@@ -1019,6 +1019,68 @@ mod integration_tests {
         eprintln!("[multi] === END test_second_client_gets_full_screen ===");
     }
 
+    /// Read `conn` into `screen` until the screen shows `needle`. The
+    /// server sends changed cells only, so a message's words come apart in
+    /// the byte stream: this reads what a terminal would show.
+    fn read_until_screen_shows(conn: &ClientConnection, screen: &mut vt100::Parser, needle: &str) {
+        let mut buf = [0u8; 8192];
+        while !screen.screen().contents().contains(needle) {
+            match conn.data.try_read(&mut buf) {
+                Ok(0) => panic!("the server hung up before showing {needle:?}"),
+                Ok(n) => screen.process(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    /// A `fresh` run in a second terminal joins the editor the first one
+    /// shows, and what is typed in either goes to it: the study's writer
+    /// didn't know, and lost a prompt to keys from the other terminal. Both
+    /// are told when one joins; the one left is told when the other goes.
+    #[test]
+    fn each_terminal_is_told_when_another_joins_or_leaves() {
+        let temp_dir = test_temp_dir("terminals-noted");
+        let session_name = unique_session_name("terminals-noted");
+        let (socket_paths, shutdown, handle) =
+            spawn_editor_server(&temp_dir, &session_name, Some(Duration::from_secs(30)));
+        let hello = |conn: &ClientConnection| {
+            // Wide enough for the status bar to hold the whole message.
+            conn.send_hello(ClientHello::new(TermSize::new(160, 30)))
+                .unwrap();
+            let reply = conn.read_control().unwrap().unwrap();
+            assert!(matches!(
+                serde_json::from_str::<ServerControl>(&reply).unwrap(),
+                ServerControl::Hello(_)
+            ));
+            vt100::Parser::new(30, 160, 0)
+        };
+
+        let conn1 = ClientConnection::connect(&socket_paths).unwrap();
+        let mut screen1 = hello(&conn1);
+        conn1.write_data(b"FIRST").unwrap();
+        read_until_screen_shows(&conn1, &mut screen1, "FIRST");
+        assert!(
+            !screen1.screen().contents().contains("terminal"),
+            "one terminal is nothing to report"
+        );
+
+        let conn2 = ClientConnection::connect(&socket_paths).unwrap();
+        let mut screen2 = hello(&conn2);
+        read_until_screen_shows(&conn2, &mut screen2, "Open in 2 terminals");
+        read_until_screen_shows(&conn1, &mut screen1, "Open in 2 terminals");
+
+        drop(conn2);
+        read_until_screen_shows(&conn1, &mut screen1, "Now open in 1 terminal");
+
+        shutdown.store(true, Ordering::SeqCst);
+        drop(handle.join());
+        drop(socket_paths.cleanup());
+        std::fs::remove_dir_all(&temp_dir).ok();
+    }
+
     /// Read until the latest full repaint (everything after the last erase)
     /// has drawn row `rows` and nothing below it — i.e. the session is now
     /// rendered `rows` tall. No timeout, like `read_until_contains`.

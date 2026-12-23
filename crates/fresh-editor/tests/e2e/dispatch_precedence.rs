@@ -149,8 +149,8 @@ fn click_on_popup_chrome_does_not_move_buffer_cursor() {
 /// convergence fix of the keyboard arc (`WORKSPACE_TRUST` (870) ranks
 /// above `PROMPT` (850); dispatch now agrees with `get_key_context`,
 /// which always resolved WT higher). With the command palette open
-/// UNDER the trust prompt, a trust mnemonic must act on the trust
-/// dialog and never reach the palette's input.
+/// UNDER the trust prompt, a typed letter goes to the trust
+/// dialog and never reaches the palette's input.
 #[test]
 fn workspace_trust_keys_beat_open_prompt() {
     let mut harness = EditorTestHarness::with_temp_project(100, 30).unwrap();
@@ -172,13 +172,13 @@ fn workspace_trust_keys_beat_open_prompt() {
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     harness.render().unwrap();
-    harness.editor_mut().maybe_prompt_workspace_trust(true);
+    harness.editor_mut().show_workspace_trust_popup();
     harness.render().unwrap();
     harness
-        .wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .expect("trust prompt raised over the open palette");
 
-    // A printable trust mnemonic: if the prompt outranked the trust
+    // A letter: if the prompt outranked the trust
     // dialog (the pre-arc dispatch order), this would land in the
     // palette's input instead.
     harness
@@ -189,7 +189,7 @@ fn workspace_trust_keys_beat_open_prompt() {
     let screen = harness.screen_to_string();
     assert!(
         !screen.contains("> t"),
-        "the trust mnemonic must not reach the palette input beneath the trust \
+        "a letter must not reach the palette input beneath the trust \
          dialog.\nScreen:\n{screen}"
     );
 }

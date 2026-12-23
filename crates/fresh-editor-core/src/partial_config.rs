@@ -101,6 +101,7 @@ pub struct PartialConfig {
     /// is replaced if provided), not merged per-detector.
     pub env: Option<crate::config::EnvConfig>,
     pub web: Option<PartialWebConfig>,
+    pub workspace_trust: Option<PartialWorkspaceTrustConfig>,
     /// `lsp` keys whose lone server entry leaves out `auto_start` (filled by
     /// [`PartialConfig::from_layer_value`]; not part of the file format).
     /// Such an entry inherits `auto_start` from a lower layer's entry when
@@ -133,6 +134,7 @@ impl Merge for PartialConfig {
         merge_partial(&mut self.warnings, &other.warnings);
         merge_partial(&mut self.packages, &other.packages);
         merge_partial(&mut self.web, &other.web);
+        merge_partial(&mut self.workspace_trust, &other.workspace_trust);
         // Env detectors: higher precedence replaces the whole list.
         self.env.merge_from(&other.env);
 
@@ -604,6 +606,37 @@ impl PartialWebConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PartialWorkspaceTrustConfig {
+    pub default_level: Option<crate::config::DefaultTrustLevel>,
+}
+
+impl Merge for PartialWorkspaceTrustConfig {
+    fn merge_from(&mut self, other: &Self) {
+        self.default_level.merge_from(&other.default_level);
+    }
+}
+
+impl From<&crate::config::WorkspaceTrustConfig> for PartialWorkspaceTrustConfig {
+    fn from(cfg: &crate::config::WorkspaceTrustConfig) -> Self {
+        Self {
+            default_level: Some(cfg.default_level),
+        }
+    }
+}
+
+impl PartialWorkspaceTrustConfig {
+    pub fn resolve(
+        self,
+        defaults: &crate::config::WorkspaceTrustConfig,
+    ) -> crate::config::WorkspaceTrustConfig {
+        crate::config::WorkspaceTrustConfig {
+            default_level: self.default_level.unwrap_or(defaults.default_level),
+        }
+    }
+}
+
 /// Partial terminal configuration.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -621,6 +654,7 @@ pub struct PartialTerminalConfig {
     pub graphics: Option<crate::config::TerminalGraphics>,
     pub close_on_exit: Option<bool>,
     pub pass_ctrl_v_without_text: Option<bool>,
+    pub clipboard_write: Option<bool>,
 }
 
 impl Merge for PartialTerminalConfig {
@@ -644,6 +678,7 @@ impl Merge for PartialTerminalConfig {
         self.close_on_exit.merge_from(&other.close_on_exit);
         self.pass_ctrl_v_without_text
             .merge_from(&other.pass_ctrl_v_without_text);
+        self.clipboard_write.merge_from(&other.clipboard_write);
     }
 }
 
@@ -1224,6 +1259,7 @@ impl From<&TerminalConfig> for PartialTerminalConfig {
             graphics: Some(cfg.graphics),
             close_on_exit: Some(cfg.close_on_exit),
             pass_ctrl_v_without_text: Some(cfg.pass_ctrl_v_without_text),
+            clipboard_write: Some(cfg.clipboard_write),
         }
     }
 }
@@ -1256,6 +1292,7 @@ impl PartialTerminalConfig {
             pass_ctrl_v_without_text: self
                 .pass_ctrl_v_without_text
                 .unwrap_or(defaults.pass_ctrl_v_without_text),
+            clipboard_write: self.clipboard_write.unwrap_or(defaults.clipboard_write),
         }
     }
 }
@@ -1507,6 +1544,7 @@ impl From<&crate::config::Config> for PartialConfig {
             packages: Some(PartialPackagesConfig::from(&cfg.packages)),
             env: Some(cfg.env.clone()),
             web: Some(PartialWebConfig::from(&cfg.web)),
+            workspace_trust: Some(PartialWorkspaceTrustConfig::from(&cfg.workspace_trust)),
             lsp_auto_start_unset: HashSet::new(),
             universal_lsp_auto_start_unset: HashSet::new(),
         }
@@ -1724,6 +1762,10 @@ impl PartialConfig {
                 .web
                 .map(|e| e.resolve(&defaults.web))
                 .unwrap_or_else(|| defaults.web.clone()),
+            workspace_trust: self
+                .workspace_trust
+                .map(|e| e.resolve(&defaults.workspace_trust))
+                .unwrap_or_else(|| defaults.workspace_trust.clone()),
         };
         // Treat `0` as "not set" for numeric settings where a literal zero is
         // meaningless (wrap_column, page_width, tab_size).

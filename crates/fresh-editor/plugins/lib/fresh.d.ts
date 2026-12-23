@@ -1221,6 +1221,13 @@ type BufferInfo = {
 	*/
 	use_tabs: boolean;
 	/**
+	* The direction the file is written in, as View ▸ Bidirectional Text
+	* ▸ Document Direction sets it: "auto" (each paragraph's own letters
+	* decide), "ltr" or "rtl". A plugin that lays the text out elsewhere
+	* (an export, a preview) should follow it.
+	*/
+	paragraph_direction: "auto" | "ltr" | "rtl";
+	/**
 	* Whether this tab was opened in "preview" (ephemeral) mode — true when
 	* opened via single-click in the file explorer and not yet committed
 	* (no edit, no double-click, no tab-click, no layout change). Plugins
@@ -1517,12 +1524,14 @@ type AddMenuItemOptions = {
 	action: string;
 	/**
 	* Menu-context key whose boolean value renders the row's checkmark
-	* (e.g. `"dock"`). Omit for a plain action row.
+	* (e.g. `"dock"`), or a context the plugin sets with `setContext`,
+	* checked while set. Omit for a plain action row.
 	*/
 	checkbox?: string;
 	/**
-	* Menu-context key gating whether the row is enabled. Omit for a row
-	* that is always available.
+	* Menu-context key gating whether the row is enabled, or a context the
+	* plugin sets with `setContext`, enabled while set. Omit for a row that
+	* is always available.
 	*/
 	when?: string;
 	/**
@@ -3597,8 +3606,9 @@ type WidgetSpec = {
 	* with a `▼` in the last cell inside its `]` (`▲` while its
 	* completion list is open), so the field says it has a list before
 	* it is focused. The list itself is still the plugin's
-	* `completions`: with the list closed, ↓ / Alt+↓ or a press on the
-	* arrow fires `completion_request`, which the plugin answers with
+	* `completions`: with the list closed, ↓ / Alt+↓, Enter in an empty
+	* field (as a dropdown opens on Enter) or a press on the arrow
+	* fires `completion_request`, which the plugin answers with
 	* `setCompletions`; a press on the arrow with the list open closes
 	* it (`completion_dismiss`). Opening on focus is left out on
 	* purpose — a list that opens as a form is walked covers the fields
@@ -5082,6 +5092,12 @@ interface FreshConfig {
 	* Default: `{"skin":null}`
 	*/
 	web?: FreshConfig.WebConfig;
+	/**
+	* How folders without a trust decision of their own open.
+	*
+	* Default: `{"default_level":"ask"}`
+	*/
+	workspace_trust?: FreshConfig.WorkspaceTrustConfig;
 }
 declare namespace FreshConfig {
 	/**
@@ -5115,6 +5131,10 @@ interface ClipboardConfig {
 	* Terminal cursor style
 	*/
 type CursorStyle = "default" | "blinking_block" | "steady_block" | "blinking_bar" | "steady_bar" | "blinking_underline" | "steady_underline";
+	/**
+	* The trust level a folder opens with when the user made no decision for it.
+	*/
+type DefaultTrustLevel = "ask" | "trusted" | "restricted" | "blocked";
 	/**
 	* One rule: when its key is pressed and the cursor's line matches, the
 	* line is rewritten from templates instead of the key's normal edit.
@@ -6481,7 +6501,7 @@ interface SidebarConfig {
 interface StatusBarConfig {
 		/**
 		* Elements on the left side of the status bar.
-		* Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
+		* Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{word_count:words}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
 		*/
 		left?: StatusBarElement[];
 		/**
@@ -6610,6 +6630,16 @@ interface TerminalConfig {
 		* Default: `true`
 		*/
 		pass_ctrl_v_without_text?: boolean;
+		/**
+		* Let programs in the terminal set your clipboard (OSC 52: Neovim, tmux,
+		* agent CLIs, a remote shell over SSH). The status bar says each time
+		* one does. Off: their clipboard writes are ignored, so text a program
+		* prints (`cat` of an untrusted file) can't replace what you paste next.
+		* Programs can never read the clipboard. Default: true
+		*
+		* Default: `true`
+		*/
+		clipboard_write?: boolean;
 	}
 	/**
 	* How terminal programs' images are drawn.
@@ -6675,6 +6705,21 @@ interface WebConfig {
 		* `classic` paints the plain look in this file's `theme`. Unset: `default`.
 		*/
 		skin?: string | null;
+	}
+	/**
+	* How folders without a trust decision of their own open. Read only from your
+	* user config: a project's own config, or a plugin, can't set it.
+	*/
+interface WorkspaceTrustConfig {
+		/**
+		* Trust level of folders you haven't decided on: `ask` (when a program waits
+		* to run there), `trusted`, `restricted` or `blocked`. A level you choose for a
+		* folder wins. Applies to folders opened from then on. With `trusted`, any
+		* folder you open can run its code without asking.
+		*
+		* Default: `"ask"`
+		*/
+		default_level?: DefaultTrustLevel;
 	}
 }
 /**
@@ -7361,16 +7406,31 @@ interface EditorAPI {
 	* `"trusted"`, or `"blocked"` (empty when unavailable). Plugins that run
 	* repo-controlled work
 	* should treat anything other than `"trusted"` as "do not execute".
+	* 
+	* @param path - A file to ask about: the level of its own project, when
+	* it was opened from another than the workspace's
 	*/
-	workspaceTrustLevel(): string;
+	workspaceTrustLevel(path?: string): string;
+	/**
+	* Say that this plugin wants to run `program` in the workspace, which
+	* needs it trusted. If nobody has decided about the folder yet (and the
+	* user hasn't put the question off), the trust prompt asks, naming
+	* `program`; otherwise nothing happens. Never grants trust: wait for the
+	* `trust_changed` hook. Returns whether the request was sent.
+	* 
+	* @param program - What wants to run, e.g. "dotnet restore" or "direnv"
+	*/
+	requestWorkspaceTrust(program: string): boolean;
 	/**
 	* Whether the Workspace Trust level is one the user chose (the trust
-	* dialog or a trust command) rather than one Fresh picked by itself — a
-	* folder with no project files is trusted silently. A plugin that runs
-	* a document's own code (not the project's tooling) should wait for a
-	* chosen `"trusted"`.
+	* dialog or a trust command) rather than the Restricted stand-in of a
+	* folder nobody has decided about yet. A plugin that runs a document's
+	* own code (not the project's tooling) should wait for a chosen
+	* `"trusted"`.
+	* 
+	* @param path - A file to ask about, as for `workspaceTrustLevel`
 	*/
-	workspaceTrustChosen(): boolean;
+	workspaceTrustChosen(path?: string): boolean;
 	/**
 	* Whether an environment is currently active (set via `editor.setEnv`).
 	* Lets the env-manager plugin
@@ -9723,8 +9783,13 @@ interface EditorAPI {
 	disableLspForLanguage(language: string): boolean;
 	/**
 	* Restart LSP server for a specific language
+	* 
+	* With `server`, only the language's server of that name: it starts
+	* anew from the language's settings, or stops if they no longer have
+	* it. A plugin that adds or removes one server with `saveSetting`
+	* applies the change to open files this way, leaving the others be.
 	*/
-	restartLspForLanguage(language: string): boolean;
+	restartLspForLanguage(language: string, server?: string): boolean;
 	/**
 	* Claim an LSP URI scheme (e.g. "slang-synth"). LSP navigations that
 	* resolve to a non-file URI with this scheme are routed to the
@@ -11061,6 +11126,12 @@ interface HookEventMap {
 		* document undecorated until an edit or a scroll produces another
 		* batch. */
 		is_composing_in_any_split: boolean;
+		/** The text width of the pane composing this buffer (the narrowest, when
+		* more than one does), or null when none does. Read from the same live
+		* state as the batch, so a layout measured from it fits the pane it is
+		* drawn in. `getViewport()` is the focused pane's, which with the source
+		* and its rendered view side by side is the source. */
+		composing_pane_width: number | null;
 	};
 	// ── commands ─────────────────────────────────────────────────────────────
 	pre_command: {
@@ -11408,7 +11479,10 @@ interface EditorAPI {
 	*
 	* `layout` is a JSON string. A leaf is `{type: "scrollable", id}` or
 	* `{type: "fixed", id, height}`; `{type: "split", direction: "h" | "v",
-	* ratio, first, second}` arranges two of them, `"h"` side by side.
+	* ratio, first, second}` arranges two of them, `"h"` side by side. A
+	* fixed leaf that shows a widget panel is as tall as its panel, wherever
+	* it is drawn: a row that wraps where the pane is narrow takes the lines it
+	* wraps onto. `height`, in the terminal's rows, is where it starts.
 	*
 	* A leaf gets a new read-only panel buffer, which the group owns and
 	* closes with itself. A leaf with `bufferId` shows that existing buffer

@@ -165,7 +165,7 @@ fn compose_draws_an_image_line_as_its_picture() {
     .unwrap();
     h.open_file(&md).unwrap();
     h.wait_for_screen_contains("test.md").unwrap();
-    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.run_palette_command("Markdown: Rendered View").unwrap();
     h.wait_for_prompt_closed().unwrap();
 
     // The image's line is two rows under "Intro." (a blank line between).
@@ -223,7 +223,7 @@ fn compose_draws_an_image_line_as_its_picture() {
     h.wait_until(in_place).unwrap();
 
     // Out of compose view: the link as written, and no picture.
-    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.run_palette_command("Markdown: Rendered View").unwrap();
     h.wait_for_prompt_closed().unwrap();
     h.wait_until(|h| {
         h.screen_to_string().contains("![red](red.png)") && picture_rows(h).is_empty()
@@ -304,7 +304,7 @@ fn compose_draws_an_image_again_when_its_file_changes() {
     .unwrap();
     h.open_file(&md).unwrap();
     h.wait_for_screen_contains("test.md").unwrap();
-    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.run_palette_command("Markdown: Rendered View").unwrap();
     h.wait_for_prompt_closed().unwrap();
     h.wait_until(|h| picture_rows(h).len() == 2).unwrap();
     let red = picture_rows(&h);
@@ -360,7 +360,7 @@ fn a_picture_scrolled_partly_off_the_top_shows_what_is_left() {
     std::fs::write(&md, text).unwrap();
     h.open_file(&md).unwrap();
     h.wait_for_screen_contains("test.md").unwrap();
-    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.run_palette_command("Markdown: Rendered View").unwrap();
     h.wait_for_prompt_closed().unwrap();
     h.wait_until(|h| picture_rows(h).len() == 2).unwrap();
 
@@ -416,7 +416,7 @@ fn a_picture_scrolled_in_from_the_bottom_shows_what_is_in_view() {
     std::fs::write(&md, text).unwrap();
     h.open_file(&md).unwrap();
     h.wait_for_screen_contains("test.md").unwrap();
-    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.run_palette_command("Markdown: Rendered View").unwrap();
     h.wait_for_prompt_closed().unwrap();
     h.wait_for_screen_contains("Para 0.").unwrap();
 
@@ -465,7 +465,7 @@ fn with_external_image_programs_off_compose_names_the_image() {
     std::fs::write(&md, "# Title\n\n![red](red.png)\n\nAfter.\n").unwrap();
     h.open_file(&md).unwrap();
     h.wait_for_screen_contains("test.md").unwrap();
-    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.run_palette_command("Markdown: Rendered View").unwrap();
     h.wait_for_prompt_closed().unwrap();
     h.wait_for_screen_contains("Image: red — red.png").unwrap();
     // Nothing still to come: the plugin has done all it will.
@@ -559,7 +559,7 @@ fn compose_shows_the_images_in_view_after_jumping_through_many() {
     std::fs::write(&path, md).unwrap();
     h.open_file(&path).unwrap();
     h.wait_for_screen_contains("many.md").unwrap();
-    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.run_palette_command("Markdown: Rendered View").unwrap();
     h.wait_for_prompt_closed().unwrap();
     // A picture on every third row from the first image's, to the pane's end.
     let all_in_view = |h: &EditorTestHarness| {
@@ -702,7 +702,7 @@ fn dual_with_pictures(md: &str) -> (EditorTestHarness, tempfile::TempDir, tempfi
     std::fs::write(&path, md).unwrap();
     h.open_file(&path).unwrap();
     h.wait_for_screen_contains("doc.md").unwrap();
-    h.run_palette_command("Markdown: Source/Compose Dual Mode")
+    h.run_palette_command("Markdown: Source and Rendered Side by Side")
         .unwrap();
     h.wait_for_prompt_closed().unwrap();
     h.wait_until(|h| !picture_rows(h).is_empty()).unwrap();
@@ -793,7 +793,7 @@ fn a_picture_shows_under_its_source_while_the_cursor_is_in_its_block() {
         h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
     }
     h.send_key(KeyCode::End, KeyModifiers::NONE).unwrap();
-    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.run_palette_command("Markdown: Rendered View").unwrap();
     h.wait_for_prompt_closed().unwrap();
     h.wait_until(|h| !picture_rows(h).is_empty() && h.screen_to_string().contains("alpha"))
         .unwrap();
@@ -843,7 +843,7 @@ fn a_picture_is_under_its_source_in_a_composed_pane_whose_cursor_is_in_it() {
         h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
     }
     h.send_key(KeyCode::End, KeyModifiers::NONE).unwrap();
-    h.run_palette_command("Markdown: Source/Compose Dual Mode")
+    h.run_palette_command("Markdown: Source and Rendered Side by Side")
         .unwrap();
     h.wait_for_prompt_closed().unwrap();
     // Typed in the source pane, which has the focus.
@@ -880,7 +880,7 @@ fn composed_with_pictures(md: &str) -> (EditorTestHarness, tempfile::TempDir, te
     std::fs::write(&path, md).unwrap();
     h.open_file(&path).unwrap();
     h.wait_for_screen_contains("doc.md").unwrap();
-    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.run_palette_command("Markdown: Rendered View").unwrap();
     h.wait_for_prompt_closed().unwrap();
     h.wait_until(|h| !picture_rows(h).is_empty()).unwrap();
     (h, tmp, tools)

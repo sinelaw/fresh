@@ -1417,7 +1417,7 @@ Released under the **Apache 2.0** license. See [LICENSE](https://github.com/sine
     h.send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     h.render().unwrap();
-    h.type_text("Toggle Compose").unwrap();
+    h.type_text("Markdown: Rendered View").unwrap();
     h.render().unwrap();
     h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
 
@@ -1426,7 +1426,7 @@ Released under the **Apache 2.0** license. See [LICENSE](https://github.com/sine
         h.render().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    snap(&mut h, &mut s, Some("Toggle Compose"), 300);
+    snap(&mut h, &mut s, Some("Markdown: Rendered View"), 300);
     hold(&mut h, &mut s, 5, 100);
 
     // Enable scroll sync
@@ -4549,7 +4549,7 @@ fn blog_showcase_fresh_0_4_0_agent_sessions() {
 /// Workspace Trust — open an untrusted project that can run code (here a Rust
 /// crate with a `build.rs`) and Fresh raises a full-screen security prompt that
 /// names the markers it found, with Trust / Keep Restricted / Block choices.
-/// Choosing "Trust folder & Allow Tooling" flips the `{trust}` status element
+/// Choosing "Trust" flips the `{trust}` status element
 /// from Restricted to Trusted.
 #[test]
 #[ignore]
@@ -4595,9 +4595,9 @@ fn blog_showcase_fresh_0_4_0_workspace_trust() {
     h.open_file(&repo.path.join("src/main.rs")).unwrap();
     hide_prompt_line(&mut h);
 
-    // Mirror `main.rs`'s launch: wire a per-project trust store and resolve
-    // trust. An undecided folder with executable-content markers (Cargo.toml,
-    // build.rs) starts Restricted and raises the full-screen trust prompt.
+    // Wire a per-project trust store: an undecided folder starts Restricted,
+    // and the first thing refused for want of a decision (git, in this
+    // repository) raises the prompt.
     let store_path = {
         let editor = h.editor();
         editor.dir_context().project_state_dir(editor.working_dir())
@@ -4607,13 +4607,14 @@ fn blog_showcase_fresh_0_4_0_workspace_trust() {
         .authority()
         .workspace_trust
         .set_store(Some(store));
-    h.editor_mut().maybe_prompt_workspace_trust(false);
+    h.editor_mut().anchor_workspace_trust();
     h.render().unwrap();
 
-    // The folder opens Restricted, and the security prompt names the markers.
+    // The folder opens Restricted, and the security prompt names why it is
+    // up: git, wanting to run in the repository.
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        s.contains("Restricted") && s.contains("SECURITY WARNING") && s.contains("Cargo.toml")
+        s.contains("Restricted") && s.contains("Trust this project?") && s.contains("Wants to run")
     })
     .unwrap();
 
@@ -4622,7 +4623,7 @@ fn blog_showcase_fresh_0_4_0_workspace_trust() {
         "Workspace Trust",
         "Open a folder that can run code — a project manifest, a build script, a \
          direnv/mise env — and Fresh raises a full-screen prompt that names what \
-         it found and lets you Trust, Keep Restricted, or Block. Trust is \
+         wants to run and lets you trust the project or keep it restricted. Trust is \
          per-workspace, shown by a clickable {trust} element that now leads the \
          status bar; Restricted runs your system tools but blocks the project's \
          own scripts, env activation, and language servers. Trusting activates \
@@ -4634,7 +4635,7 @@ fn blog_showcase_fresh_0_4_0_workspace_trust() {
     hold(&mut h, &mut s, 8, 150);
 
     // Move the selection from the safe default ("Keep Restricted") up to
-    // "Trust folder & Allow Tooling".
+    // "Trust".
     h.send_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
     h.render().unwrap();
     snap(&mut h, &mut s, Some("↑"), 240);
@@ -4644,7 +4645,7 @@ fn blog_showcase_fresh_0_4_0_workspace_trust() {
     h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     h.wait_until(|h| {
         let s = h.screen_to_string();
-        !s.contains("SECURITY WARNING") && s.contains("Trusted") && !s.contains("Restricted")
+        !s.contains("Trust this project?") && s.contains("Trusted") && !s.contains("Restricted")
     })
     .unwrap();
     snap(&mut h, &mut s, Some("Enter"), 320);

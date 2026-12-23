@@ -67,15 +67,15 @@ export interface TrustHost {
   isComposing(bufferId: number): boolean;
   /** The most of a buffer read. */
   byteLimit(): number;
-  /** Whether tools may run on this folder's documents. */
-  toolsMayRun(): boolean;
+  /** Whether tools may run on a buffer's document: its project is trusted. */
+  toolsMayRun(bufferId: number): boolean;
   /** The program that would draw or check `lang` in a trusted folder, by
    * its name, or null when none would. */
-  waitingCommand(lang: string): string | null;
+  waitingCommand(bufferId: number, lang: string): string | null;
   /** In a trusted folder: the programs, by name, that `lang` has none of
    * its tools for because they could not be run (not installed), less the
    * ones the user asked not to be told about. Empty when `lang` is drawn. */
-  missingCommands(lang: string): string[];
+  missingCommands(bufferId: number, lang: string): string[];
   /** Find out which of the programs `langs` would use are installed (the
    * notice is shown again once that's known). */
   probe(langs: string[]): Promise<void>;
@@ -145,7 +145,7 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       languages.set(bufferId, langs.join(" "));
       // Which of their programs are installed: what's found missing is
       // shown once known.
-      if (host.toolsMayRun()) await host.probe(langs);
+      if (host.toolsMayRun(bufferId)) await host.probe(langs);
       update(bufferId);
     } catch (e) {
       editor.debug(`Blocks waiting for trust not read for buffer ${bufferId}: ${e}`);
@@ -163,14 +163,14 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
    * and the languages shown as written for want of them, each once. */
   function waiting(bufferId: number): Said {
     const langs = languagesOf(bufferId);
-    if (!host.toolsMayRun()) {
-      const commands = langs.map((lang) => host.waitingCommand(lang)).filter((c): c is string => c !== null);
+    if (!host.toolsMayRun(bufferId)) {
+      const commands = langs.map((lang) => host.waitingCommand(bufferId, lang)).filter((c): c is string => c !== null);
       return { trust: true, commands: [...new Set(commands)], langs: [] };
     }
     const commands: string[] = [];
     const missing: string[] = [];
     for (const lang of langs) {
-      const these = host.missingCommands(lang);
+      const these = host.missingCommands(bufferId, lang);
       if (these.length === 0) continue;
       missing.push(lang);
       commands.push(...these);

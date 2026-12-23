@@ -755,6 +755,13 @@ impl Orchestrator {
             }
             msg::ConfigSave::OP => {
                 let r: msg::ConfigSave = args(op, m)?;
+                if crate::app::grants_trust(&r.path) {
+                    fail!(
+                        BadRequest,
+                        "saveSetting({}): only the user can set workspace trust",
+                        r.path
+                    );
+                }
                 let pointer = crate::app::json_pointer_for_dot_path(&r.path);
                 if !crate::app::pointer_is_a_real_setting(&r.path, &pointer, &r.value) {
                     fail!(BadRequest, "saveSetting({}): not a config setting", r.path);
@@ -997,6 +1004,60 @@ impl Orchestrator {
     /// `config`, in the editor's recovery store beside the registry, and
     /// bring back what its root left there. A server that keeps no registry
     /// (a test's) keeps none.
+    /// The trust and environment of the folder at `root`: the folder's own,
+    /// as the editor keeps it ([`authority::HostEnv::for_root`]), in the
+    /// registry's data directory for a server given no more of the
+    /// editor's, and undecided, in memory, for one with neither.
+    fn folder_env(&self, root: &Path) -> authority::HostEnv {
+        match (&self.host_env.dirs, &self.store) {
+            (None, Some(registry)) => self.host_env.recorded(root, &registry.data_dir),
+            _ => self.host_env.for_root(root),
+        }
+    }
+
+    /// Point the trust of `authority`, reached before its folder was known,
+    /// at the folder `root` there, when its files are another machine's (an
+    /// SSH host's): that folder's own decision, kept per host
+    /// ([`workspace_trust::trust_state_dir`]), so trusting a folder here
+    /// never trusts the one at the same path there, and the server's own
+    /// level is never a remote folder's. A server keeping no data directory
+    /// keeps the folder undecided, in memory. This machine's folders (a
+    /// container's are mounted from here) get theirs from [`Self::folder_env`].
+    ///
+    /// [`workspace_trust::trust_state_dir`]: crate::services::workspace_trust::trust_state_dir
+    fn anchor_remote_trust(&self, authority: &authority::Authority, root: &Path) {
+        self.anchor_remote_trust_by(
+            &authority.editor().workspace_trust,
+            authority.fs().as_ref(),
+            root,
+        );
+    }
+
+    /// [`Self::anchor_remote_trust`] for `trust`, with the folder read
+    /// through `fs` (which says which machine it is on).
+    fn anchor_remote_trust_by(
+        &self,
+        trust: &crate::services::workspace_trust::WorkspaceTrust,
+        fs: &dyn crate::model::filesystem::FileSystem,
+        root: &Path,
+    ) {
+        if fs.trust_place().is_none() {
+            return;
+        }
+        use crate::services::workspace_trust as wt;
+        match (&self.host_env.dirs, &self.store) {
+            (Some(dirs), _) => wt::anchor(trust, dirs, fs, root),
+            (None, Some(registry)) => {
+                let dir = wt::trust_state_dir(&registry.data_dir, fs, root);
+                wt::anchor_to(trust, fs, root, wt::TrustStore::for_project_dir(&dir));
+            }
+            (None, None) => trust.set_root(Some(root.to_path_buf())),
+        }
+        if self.host_env.trust.level() == crate::services::workspace_trust::TrustLevel::Blocked {
+            trust.set_level_transient(crate::services::workspace_trust::TrustLevel::Blocked);
+        }
+    }
+
     fn start_recovery(&self, s: &Arc<Workspace>, config: &Config) {
         if let Some(registry) = &self.store {
             s.start_recovery(&registry.data_dir, config);
@@ -1007,20 +1068,32 @@ impl Orchestrator {
     /// reached), find its root there and start following it.
     fn start(&self, r: Record, waker: Waker) -> Result<Arc<Workspace>> {
         let root = PathBuf::from(&r.root);
-        // A window brings its own authority, whose trust is the window's:
-        // that decides (`Workspace::trusted`), as for a workspace new to the
-        // window, not what the record kept from its last session — which
-        // could be a level that session only held for itself. Its
-        // configuration is the window's too.
-        let by_window = matches!(waker, Waker::Window(..));
-        let (host, trusted, window) = match waker {
-            Waker::Registry(host) => (host, r.trusted, None),
-            Waker::Window(host, config) => (Some(host), true, config),
+        // Its trust is the folder's record, read by its authority (a
+        // window's own, when a window brings it): that decides
+        // (`Workspace::trusted`), not what the registry kept from its last
+        // session. A window's configuration is the window's too.
+        let (host, window) = match waker {
+            Waker::Registry(host) => (host, None),
+            Waker::Window(host, config) => (Some(host), config),
         };
         let authority = match host {
             Some(h) => h,
-            None => authority::connect_spec(&r.meta.host, &self.host_env.for_root(&root))
-                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?,
+            None => {
+                // Another machine's folder starts undecided, its own decision
+                // read once it is reached (not this machine's folder at that
+                // path, nor its environment); this machine's (a container's
+                // is mounted from here) is the folder's from the start.
+                let with = match &r.meta.host {
+                    crate::services::authority::SessionAuthoritySpec::RemoteAgent(_) => {
+                        self.host_env.undecided_anywhere()
+                    }
+                    _ => self.folder_env(&root),
+                };
+                let authority = authority::connect_spec(&r.meta.host, &with)
+                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+                self.anchor_remote_trust(&authority, &root);
+                authority
+            }
         };
         if !authority
             .fs()
@@ -1044,7 +1117,6 @@ impl Orchestrator {
         let s = Workspace::new(
             r.seq,
             ws,
-            trusted,
             r.meta,
             self.hub.clone(),
             &config,
@@ -1056,10 +1128,9 @@ impl Orchestrator {
             .lock()
             .unwrap()
             .insert(s.id.clone(), s.clone());
-        // Its agents take up where they left off (a restricted workspace
-        // runs none; a window's is as trusted as the window says).
-        let runs_agents = if by_window { s.trusted() } else { r.trusted };
-        if runs_agents {
+        // Its agents take up where they left off, where terminals may run
+        // (not in a Blocked workspace).
+        if s.runs_host_programs() {
             for cmd in &resume {
                 if let Err(e) =
                     s.open_terminal(msg::pty_size(120, 30, 0, 0), None, Some(cmd), Some(cmd))
@@ -1109,7 +1180,14 @@ impl Orchestrator {
             );
         }
         self.check_folder(o.folder)?;
-        let mut authority = authority::connect(&o.host, None, &self.host_env.own_trust(None))
+        // Another machine's folder is undecided until it is found there and
+        // its own decision read (below); this machine's take theirs once the
+        // folder is known.
+        let reach = match o.host {
+            HostSpec::Ssh { .. } | HostSpec::Agent => self.host_env.undecided_anywhere(),
+            _ => self.host_env.own_trust(None),
+        };
+        let mut authority = authority::connect(&o.host, None, &reach)
             .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
         let fs = authority.fs();
         if o.root.trim().is_empty() {
@@ -1123,6 +1201,8 @@ impl Orchestrator {
         if !fs.is_dir(root::host(&root).as_host_path()).unwrap_or(false) {
             fail!(BadRequest, "{} is not a folder", root.display());
         }
+        // Its git (a worktree made) runs under the folder's own decision.
+        self.anchor_remote_trust(&authority, &root);
         let worktree = match &o.worktree {
             Some(plan) => {
                 let (dir, wt) = make_worktree(&authority, &fs, &root, plan)?;
@@ -1131,18 +1211,19 @@ impl Orchestrator {
             }
             None => None,
         };
+        if worktree.is_some() {
+            // The worktree's, which is its repository's.
+            self.anchor_remote_trust(&authority, &root);
+        }
         if o.host == HostSpec::Local {
             // Its own trust and environment, now that its folder is known,
             // as an editor window there gets: trusting it trusts it alone.
-            authority = Arc::new(authority::Authority::local_with(
-                &self.host_env.for_root(&root),
-            ));
+            authority = Arc::new(authority::Authority::local_with(&self.folder_env(&root)));
         }
         if matches!(o.host, HostSpec::Container { .. }) {
             // Its programs and terminals run at the folder, now known.
-            authority =
-                authority::connect(&o.host, Some(&root), &self.host_env.own_trust(Some(&root)))
-                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+            authority = authority::connect(&o.host, Some(&root), &self.folder_env(&root))
+                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
             check_mounted(&authority, &root)?;
         }
         // How the registry keeps the host: none for the agent here.
@@ -1190,7 +1271,6 @@ impl Orchestrator {
                 let s = Workspace::new(
                     seq,
                     ws,
-                    o.trusted,
                     meta,
                     self.hub.clone(),
                     &config,
@@ -1304,13 +1384,11 @@ impl Orchestrator {
         } else {
             stable_id.clone()
         };
-        // Trusted here: the host's trust, the window's, decides
-        // (`Workspace::trusted`).
+        // The host's trust, the window's, decides (`Workspace::trusted`).
         let term_ids = self.term_ids(&meta.stable_id);
         let session = Workspace::new(
             seq,
             ws,
-            true,
             meta,
             self.hub.clone(),
             &config,
@@ -1462,6 +1540,45 @@ impl Orchestrator {
         if remove_worktree && worktree.is_none() {
             fail!(BadRequest, "{} is not a worktree", session.name());
         }
+        // The person asked for it, as for making one (`open`), and as
+        // there: on this machine under the server's own trust, on another
+        // under the repository's own decision there (never the server's
+        // level, which is no remote folder's). Asked before anything is torn
+        // down, so a refusal leaves the workspace as it was.
+        let remover = match (&worktree, remove_worktree) {
+            (Some(wt), true) => {
+                // Which machine the repository is on is the workspace's own
+                // filesystem's to say (the registry keeps no host for some,
+                // the agent on this machine among them).
+                let live = session.ws.authority.fs();
+                let host = HostSpec::of(&session.meta().host);
+                let reach = if live.trust_place().is_some() {
+                    self.host_env.undecided_anywhere()
+                } else {
+                    self.host_env.own_trust(None)
+                };
+                let authority = authority::connect(&host, None, &reach)
+                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+                self.anchor_remote_trust_by(
+                    &authority.editor().workspace_trust,
+                    live.as_ref(),
+                    Path::new(&wt.repo),
+                );
+                if let crate::services::workspace_trust::SpawnDecision::Deny(_) = authority
+                    .editor()
+                    .workspace_trust
+                    .decide("git", Some(&wt.repo))
+                {
+                    fail!(
+                        Untrusted,
+                        "removing the worktree runs git in {}: trust the folder first",
+                        wt.repo
+                    );
+                }
+                Some((authority, wt.repo.clone()))
+            }
+            _ => None,
+        };
         self.workspaces.lock().unwrap().remove(id);
         self.held.lock().unwrap().remove(id);
         if discard {
@@ -1475,12 +1592,12 @@ impl Orchestrator {
         self.hub.closed(id);
         self.hub
             .broadcast(&json!({"ev": "workspace.removed", "workspace": id}));
-        if let (true, Some(wt)) = (remove_worktree, worktree) {
+        if let Some((authority, repo)) = remover {
             let root = session.ws.root.to_string_lossy().into_owned();
             git(
-                &session.ws.authority,
-                &["-C", &wt.repo, "worktree", "remove", "--force", &root],
-                Path::new(&wt.repo),
+                &authority,
+                &["-C", &repo, "worktree", "remove", "--force", &root],
+                Path::new(&repo),
             )?;
         }
         Ok(())
@@ -2371,6 +2488,19 @@ fn make_worktree(
     project: &Path,
     plan: &WorktreePlan,
 ) -> Result<(PathBuf, Worktree)> {
+    // Git in a repository nobody trusts is refused (its configuration names
+    // programs git runs): say so, not that it is no repository.
+    if let crate::services::workspace_trust::SpawnDecision::Deny(_) = authority
+        .editor()
+        .workspace_trust
+        .decide("git", Some(&project.to_string_lossy()))
+    {
+        fail!(
+            Untrusted,
+            "making a worktree runs git in {}: trust the folder first",
+            project.display()
+        );
+    }
     let top = git(authority, &["rev-parse", "--show-toplevel"], project).map_err(|_| {
         err(
             Code::BadRequest,
@@ -2505,10 +2635,17 @@ pub(crate) mod tests {
         );
     }
 
-    fn open(orch: &Orchestrator, root: &Path, trusted: bool) -> Arc<Workspace> {
-        orch.open(&Open::new(HostSpec::Local, root.to_str().unwrap(), trusted))
+    /// The folder at `root` opened; `trusted`: and trusted, as by a person
+    /// answering its trust question (`workspace.trust`).
+    pub(crate) fn open(orch: &Orchestrator, root: &Path, trusted: bool) -> Arc<Workspace> {
+        let s = orch
+            .open(&Open::new(HostSpec::Local, root.to_str().unwrap(), trusted))
             .unwrap()
-            .0
+            .0;
+        if trusted {
+            s.dispatch(0, "workspace.trust", &json!({})).unwrap();
+        }
+        s
     }
 
     /// A client with its event stream open, and the workspace its
@@ -3119,6 +3256,134 @@ pub(crate) mod tests {
         ))
     }
 
+    /// `git init` in `dir`, for real: git there runs the repository's
+    /// configuration, which is what trust is about.
+    fn git_init(dir: &Path) {
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    /// A folder on another machine (here the remote agent, whose files are
+    /// another host's to the editor, as an SSH host's are) has a decision
+    /// of its own, kept for that host: not the one of the folder at the
+    /// same path on this machine, and never the server's own level (which
+    /// a server in the editor's process has as Trusted).
+    #[test]
+    fn a_folder_on_another_machine_keeps_its_own_trust() {
+        let (state, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dir.path().canonicalize().unwrap();
+        let level = |s: &Workspace| {
+            let t = s.trust_state();
+            (t["level"].clone(), t["chosen"].clone())
+        };
+        let on_agent = |orch: &Orchestrator| {
+            orch.open(&Open::new(HostSpec::Agent, root.to_str().unwrap(), false))
+                .unwrap()
+                .0
+        };
+        let orch = Orchestrator::new(store(state.path()));
+        let here = open(&orch, &root, true);
+        assert_eq!(level(&here), (json!("trusted"), json!(true)));
+        let there = on_agent(&orch);
+        assert_eq!(
+            level(&there),
+            (json!("restricted"), json!(false)),
+            "neither this machine's folder's decision nor the server's level"
+        );
+        // Blocked there is that folder's alone, and kept for that host.
+        there
+            .dispatch(0, "workspace.trust", &json!({"level": "blocked"}))
+            .unwrap();
+        assert_eq!(level(&here), (json!("trusted"), json!(true)));
+        orch.shutdown();
+        let orch = Orchestrator::new(store(state.path()));
+        assert_eq!(level(&on_agent(&orch)), (json!("blocked"), json!(true)));
+        assert_eq!(
+            level(&open(&orch, &root, false)),
+            (json!("trusted"), json!(true))
+        );
+    }
+
+    /// A worktree is made by git in the repository: on a host where nobody
+    /// trusts it, that is refused, saying so (not that it is no repository).
+    #[test]
+    fn a_worktree_in_a_repository_nobody_trusts_there_is_refused_for_trust() {
+        let (state, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dir.path().canonicalize().unwrap();
+        git_init(&root);
+        let orch = Orchestrator::new(store(state.path()));
+        let e = orch
+            .open(&Open {
+                worktree: Some(WorktreePlan {
+                    branch: Some("fix"),
+                    base: None,
+                }),
+                ..Open::new(HostSpec::Agent, root.to_str().unwrap(), true)
+            })
+            .err()
+            .expect("refused");
+        assert_eq!(code_of(&e), Code::Untrusted, "{e}");
+        assert!(e.to_string().contains("trust the folder first"), "{e}");
+    }
+
+    /// Removing a worktree on another host runs git in its repository
+    /// there, under that repository's decision: refused while it is not
+    /// trusted, and refused before anything is torn down, so the workspace
+    /// stays as it was.
+    #[test]
+    fn a_worktree_removal_refused_for_trust_leaves_the_workspace() {
+        let (state, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dir.path().canonicalize().unwrap();
+        git_init(&root);
+        assert!(std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let orch = Orchestrator::new(store(state.path()));
+        let repo = orch
+            .open(&Open::new(HostSpec::Agent, root.to_str().unwrap(), false))
+            .unwrap()
+            .0;
+        repo.dispatch(0, "workspace.trust", &json!({})).unwrap();
+        let wt = orch
+            .open(&Open {
+                worktree: Some(WorktreePlan {
+                    branch: Some("fix"),
+                    base: None,
+                }),
+                ..Open::new(HostSpec::Agent, root.to_str().unwrap(), true)
+            })
+            .expect("trusted there: the worktree is made")
+            .0;
+        repo.dispatch(0, "workspace.trust", &json!({"level": "restricted"}))
+            .unwrap();
+
+        let e = orch.close(&wt.id, false, true).unwrap_err();
+        assert_eq!(code_of(&e), Code::Untrusted, "{e}");
+        assert!(
+            orch.workspace(&wt.id).is_some(),
+            "refused before the workspace went"
+        );
+        assert!(wt.ws.root.exists(), "the worktree is still there");
+        orch.shutdown();
+    }
+
     #[test]
     fn a_plugin_sets_another_windows_state() {
         let (state, a_root, b_root) = (
@@ -3432,6 +3697,8 @@ pub(crate) mod tests {
         for bad in [
             json!({"path": "editor.no_such_setting", "value": true}),
             json!({"path": "editor.nerd_font_icons", "value": "yes"}),
+            // Plugins can't grant trust.
+            json!({"path": "workspace_trust.default_level", "value": "trusted"}),
         ] {
             let refused = orch.ask(&a, "config.save", &bad).unwrap_err();
             assert_eq!(code_of(&refused), Code::BadRequest);

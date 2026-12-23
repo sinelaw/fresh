@@ -104,6 +104,9 @@ pub struct EditorServer {
     size_owner: Option<u64>,
     /// Index of the client that most recently provided input (for per-client detach)
     last_input_client: Option<usize>,
+    /// How many terminals the editor was last told show it
+    /// ([`Self::note_terminal_count`]).
+    terminals_noted: usize,
     /// Next wait ID for --wait tracking
     next_wait_id: u64,
     /// Maps wait_id → client_id for clients waiting on file events
@@ -270,6 +273,7 @@ impl EditorServer {
             term_size: TermSize::new(80, 24), // Default until first client connects
             size_owner: None,
             last_input_client: None,
+            terminals_noted: 0,
             next_wait_id: 1,
             waiting_clients: std::collections::HashMap::new(),
             pending_commands: std::collections::HashMap::new(),
@@ -506,6 +510,10 @@ impl EditorServer {
                     tracing::warn!("Suspend requested but no input source; ignoring");
                 }
                 continue;
+            }
+
+            if self.note_terminal_count() {
+                needs_render = true;
             }
 
             // Handle resize
@@ -866,8 +874,10 @@ impl EditorServer {
         self.terminal = Some(terminal);
         self.editor = Some(editor);
 
-        // Initial open-time gate: secondary is Quit (nothing to fall back to).
-        self.maybe_prompt_workspace_trust(false);
+        // Adopt the project's recorded trust decision (nothing is asked here).
+        if let Some(editor) = self.editor.as_mut() {
+            editor.anchor_workspace_trust();
+        }
 
         tracing::info!(
             "Editor initialized with size {}x{}",
@@ -878,19 +888,25 @@ impl EditorServer {
         Ok(())
     }
 
-    /// Surface the workspace-trust prompt after the editor is built. Delegates
-    /// to `Editor::maybe_prompt_workspace_trust` (single source of truth shared
-    /// with the in-process run path). `cancellable` selects the secondary
-    /// button: `false` (Quit) for the initial open-time gate, `true` (Cancel)
-    /// for a re-evaluation after a working-directory change on a running
-    /// editor.
-    fn maybe_prompt_workspace_trust(&mut self, cancellable: bool) {
-        if let Some(editor) = self.editor.as_mut() {
-            editor.maybe_prompt_workspace_trust(cancellable);
+    /// Handle a new client connection
+    /// Tell the editor when the number of terminals showing it changes: a
+    /// `fresh` run in another terminal joins this editor, and what is typed
+    /// in either goes to both, so each should be able to see that.
+    fn note_terminal_count(&mut self) -> bool {
+        let count = self.clients.len();
+        if count == self.terminals_noted {
+            return false;
+        }
+        let before = std::mem::replace(&mut self.terminals_noted, count);
+        match self.editor.as_mut() {
+            Some(editor) => {
+                editor.note_terminals(before, count);
+                true
+            }
+            None => false,
         }
     }
 
-    /// Handle a new client connection
     fn handle_new_connection(
         &self,
         conn: ServerConnection,
@@ -1234,7 +1250,7 @@ impl EditorServer {
                             let id = editor.create_window_at(path, label);
                             editor.set_active_window(id);
                             // Same trust gate as a first launch in this folder.
-                            editor.maybe_prompt_workspace_trust_for_opened_directory();
+                            editor.anchor_workspace_trust_for_opened_directory();
                             resize_occurred = true; // Force re-render
                         } else {
                             tracing::warn!(

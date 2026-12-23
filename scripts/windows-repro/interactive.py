@@ -132,9 +132,9 @@ def trust_if_asked(term):
     state = {"done": False}
 
     def each(text):
-        if not state["done"] and "SECURITY WARNING" in text:
+        if not state["done"] and "Trust this project?" in text:
             state["done"] = True
-            term.send("T")
+            term.send("Up")
             term.send("Enter")
 
     return each
@@ -243,6 +243,9 @@ def scenario_lsp_subfolder(s):
         uris = s.state / "fake_lsp_uris"
         end = time.monotonic() + 60
         while time.monotonic() < end:
+            # Trust is asked when something needs it: the language server
+            # for the file just opened.
+            trust(term.text())
             log = uris.read_text() if uris.exists() else ""
             if any(l.startswith("didOpen ") and "main.py" in l for l in log.splitlines()):
                 break
