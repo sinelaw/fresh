@@ -44,6 +44,7 @@ export default defineConfig({
         text: "Blog",
         link: "/blog/",
         items: [
+          { text: "Fresh 0.5.13", link: "/blog/fresh-0.5.13/" },
           { text: "Packaging for Linux", link: "/blog/packaging-for-linux/" },
           { text: "One Editor, Every Worktree", link: "/blog/orchestrator-worktrees/" },
           { text: "Fresh 0.4.0", link: "/blog/fresh-0.4.0/" },
