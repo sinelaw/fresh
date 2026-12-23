@@ -113,13 +113,25 @@ test.describe("image_viewer", () => {
     await ed.goto(`?open=${encodeURIComponent("photo.tif")}`);
     const picture = page.locator(".pane.active .surface .pictures img.picture");
     await expect(picture).toHaveCount(1);
-    await expect.poll(() => picture.evaluate((el) => el.complete && el.naturalWidth > 0)).toBe(true);
-    // Four cells across and two down, at this page's cell size.
-    const [w, h, cssW, cssH] = await picture.evaluate((el) => [el.naturalWidth, el.naturalHeight, el.getBoundingClientRect().width, el.getBoundingClientRect().height]);
+    // Four cells across and two down, at this page's cell size. The page may
+    // draw the picture again, in a new element, between finding one and
+    // measuring it: one no longer on the page has no size, so it is looked
+    // for again.
+    let drawn = null, sizes = null;
+    await expect.poll(async () => {
+      drawn = await picture.elementHandle();
+      sizes = await drawn.evaluate((el) => {
+        if (!el.isConnected || !el.complete || el.naturalWidth === 0) return null;
+        const r = el.getBoundingClientRect();
+        return [el.naturalWidth, el.naturalHeight, r.width, r.height];
+      });
+      return sizes !== null;
+    }).toBe(true);
+    const [w, h, cssW, cssH] = sizes;
     expect(w % 4).toBe(0);
     expect(h % 2).toBe(0);
     expect(cssW / cssH).toBeCloseTo(w / h, 1);
-    expect(await middle(picture)).toEqual([255, 0, 0, 255]);
+    expect(await middle(drawn)).toEqual([255, 0, 0, 255]);
     // The file's place is the picture's buffer: its name over the picture.
     await expect(ed.activeTab).toHaveText(/^photo\.tif×$/);
     await expect.poll(async () => (await ed.lines())[0]).toBe("photo.tif");
