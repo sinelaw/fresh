@@ -1375,6 +1375,22 @@ export function frontMatter(text: string): FrontMatter {
   return meta;
 }
 
+/** What the text under a title block follows: the title, as a top-level
+ * heading, so the paragraph opening the text opens a section (a design's
+ * drop capital, a lead), as it would under the heading the title block
+ * stands for. */
+export const TITLE_HEADING: Block = { t: "heading", level: 1, c: [] };
+
+/** `blocks` without a first heading that repeats the front matter's title,
+ * which the title block already sets: a post often carries both, for a
+ * site that shows only its heading. A first heading of other words stays. */
+export function withoutRepeatedTitle(blocks: Block[], meta: FrontMatter): Block[] {
+  const first = blocks[0];
+  if (!meta.title || !first || first.t !== "heading" || first.level !== 1) return blocks;
+  const words = (s: string) => s.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+  return words(plainText(first.c)) === words(meta.title) ? blocks.slice(1) : blocks;
+}
+
 /** Letters of the scripts written right to left: Hebrew, and Arabic and
  * the scripts that join their letters as it does (Syriac, Thaana, N'Ko). */
 const HEBREW = /[\u0590-\u05FF\uFB1D-\uFB4F]/gu;
@@ -1778,7 +1794,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
       (meta.date ? `<p class="date">${escapeHtml(meta.date)}</p>\n` : "") +
       (term ? `<div class="rule">${"─".repeat(Math.max(1, columns - 2))}</div>\n` : "") + "</header>\n"
     : "";
-  const body = titleBlock + blocks.map((b, k) => block(b, false, columns, blocks[k - 1])).join("\n");
+  const body = titleBlock + blocks.map((b, k) => block(b, false, columns, k > 0 ? blocks[k - 1] : titleBlock ? TITLE_HEADING : undefined)).join("\n");
   const lang = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/.test(opts.lang ?? "") ? opts.lang!.replace(/_/g, "-") : "";
   return `<!DOCTYPE html>
 <html${lang ? ` lang="${lang}"` : ""}${pageDir === "rtl" ? ` dir="rtl"` : ""}>

@@ -13,7 +13,7 @@
  * the designs `page_designs.ts` gives the HTML page as CSS.
  */
 
-import type { Block, PageOptions } from "../export.ts";
+import { TITLE_HEADING, type Block, type PageOptions } from "../export.ts";
 import { prepareBlocks, prepareTitleBlock } from "./blocks.ts";
 import type { Ctx, Doc } from "./context.ts";
 import { specFor, type Spec } from "./design.ts";
@@ -46,7 +46,7 @@ export async function typesetDocument(blocks: Block[], opts: PageOptions, measur
   const ctx: Ctx = { look: body, prev: null, tight: false, cols: columns, top: true };
   const meta = opts.meta ?? {};
   const titleBlock = prepareTitleBlock(meta, doc, ctx);
-  const main = prepareBlocks(blocks, doc, { ...ctx, first: titleBlock === null });
+  const main = prepareBlocks(blocks, doc, { ...ctx, prev: titleBlock ? TITLE_HEADING : null, first: titleBlock === null });
   // What every page has: its number, and the title at its head.
   const folio = spec.folio
     ? digits(c, { face: spec.folio.face, weight: spec.folio.weight, size: spec.folio.size, color: spec.folio.color })
