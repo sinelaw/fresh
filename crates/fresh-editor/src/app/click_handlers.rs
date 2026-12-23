@@ -694,6 +694,7 @@ impl Editor {
     /// park the cursor on the clicked virtual line, and arm a selection drag
     /// anchored at `drag_anchor`. A plain click and an Alt-click differ only
     /// in the event — which cursor ends up at `head`, moved or added.
+    #[allow(clippy::too_many_arguments)]
     fn settle_clicked_caret(
         &mut self,
         split_id: crate::model::event::LeafId,

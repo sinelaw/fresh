@@ -387,7 +387,12 @@ pub(crate) fn compute_buffer_layout(
         state.buffer.len()
     );
 
+    // A primary drawn at the end of the row above its byte is left out of
+    // `cursor_positions` on purpose, so that the cell its byte has — the first
+    // of the row below — is not painted as the primary's (see
+    // `selection_context`). Its absence is not the lost primary this warns of.
     if !selection.cursor_positions.is_empty()
+        && !selection.primary_at_wrap_end
         && !selection
             .cursor_positions
             .contains(&selection.primary_cursor_position)

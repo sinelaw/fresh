@@ -233,7 +233,18 @@ pub(crate) fn screen_to_buffer_position_with_overshoot(
                 }
                 // A row wrapped inside a run ends past its last character, as
                 // `End` takes it; `line_end_byte` is that character.
+                //
+                // Its cells are the row's last, and `content_end_col` counts
+                // only cells *before* `line_end_byte` — on this row that is
+                // the last character's own byte, so the column it reports is
+                // one character short and a click ON that character arrives
+                // here. Such a click still belongs to the character, before
+                // it, as it did before the row claimed an end past it: only a
+                // click past the row's last cell is a click past its content.
                 if let Some(end) = line_mapping.wrap_end {
+                    if let Some(byte) = line_mapping.source_byte_at_visual_col(col) {
+                        return (byte, 0, false);
+                    }
                     return (end, overshoot, true);
                 }
                 (line_mapping.line_end_byte, overshoot, false)
