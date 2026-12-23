@@ -31,6 +31,7 @@
 // A block is what is laid out as one: a source line, with the lines that
 // conceals covering its newlines join onto it.
 
+/** import type { Decor } from "./decor.js" */
 import { listOf, found } from "./maybe.js";
 import { Lines } from "./buffer.js";
 import { EMPTY, restyler, drawnOf, plainStyle } from "./paint.js";

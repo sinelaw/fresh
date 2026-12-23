@@ -13,6 +13,8 @@
 // plugin set on `globalThis` (its own scope here, as its own context is in
 // the editor).
 
+/** import type { LineSyntax, SyntaxRuns } from "./hl.js" */
+/** import type { Group, MouseAt, Pane, View } from "./view.js" */
 import { interpolate } from "./words.js";
 import { rpc, rpcIn, failure } from "./rpc.js";
 import { found, listOf, orNull, some, none } from "./maybe.js";

@@ -8,6 +8,7 @@
 //                    selected item previewed, Escape puts the view back
 // — and the general pick-from-a-list / ask-for-text prompts plugins use.
 
+/** import type { Chrome } from "./chrome.js" */
 import { rpcIn } from "./rpc.js";
 import { shownFrom, parentOf } from "./paths.js";
 import { FilePicker, startFolder, joined } from "./file_browser.js";

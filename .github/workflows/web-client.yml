@@ -47,7 +47,7 @@ jobs:
       # The checker, at the revision the client's annotations are written
       # for.
       - name: Install inty
-        run: cargo install --git https://github.com/sinelaw/inty --rev c08085ba01b555ff6e9038dcc1078a96be8ce8d5 --locked inty-cli
+        run: cargo install --git https://github.com/sinelaw/inty --rev 38d0424d1397aa0a7cf370f210a751e0c2188a92 --locked inty-cli
       - name: Type check the web client
         run: crates/fresh-editor/web-client/typecheck.sh
 

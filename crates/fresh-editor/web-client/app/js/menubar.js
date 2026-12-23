@@ -10,6 +10,7 @@
 // the title's letter); Left and Right past a menu's edge move to the next
 // title's.
 
+/** import type { Chrome } from "./chrome.js" */
 import { menuSpec, anchorUnder, boxOf, actionOf, submenu, SEPARATOR } from "./menu.js";
 
 import { listOf, found } from "./maybe.js";
