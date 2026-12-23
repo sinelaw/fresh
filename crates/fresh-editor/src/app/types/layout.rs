@@ -103,13 +103,28 @@ impl ViewLineMapping {
         self.char_source_bytes.iter().filter_map(|b| *b).min()
     }
 
+    /// The position just past everything this row drew: `line_end_byte`,
+    /// except on a row that ends on a content character, where the row's end
+    /// is the position past that character (`end_exclusive`).
+    #[inline]
+    pub fn row_end(&self) -> usize {
+        self.end_exclusive.unwrap_or(self.line_end_byte)
+    }
+
     /// Visual column just past the last *content* cell: the last
-    /// source-backed cell whose byte is before `line_end_byte`. The
+    /// source-backed cell whose byte is before the row's end. The
     /// newline cell (a line-ending indicator or cursor indicator) and
     /// trailing decoration-only cells don't count, so an empty line is 0
     /// whether or not it drew a cell for its newline, and a one-character
     /// line is 1.
+    ///
+    /// Measured against [`Self::row_end`], not `line_end_byte`: a row that
+    /// ends on a content character reports that character's own byte as
+    /// `line_end_byte`, so counting cells before it left out the row's last
+    /// character and read one character short — which is what made a click on
+    /// that character resolve as a click past the row's content.
     pub fn content_end_col(&self) -> usize {
+        let row_end = self.row_end();
         self.visual_to_char
             .iter()
             .enumerate()
@@ -117,7 +132,7 @@ impl ViewLineMapping {
             .find(|(_, &char_idx)| {
                 self.char_source_bytes
                     .get(char_idx)
-                    .is_some_and(|b| b.is_some_and(|b| b < self.line_end_byte))
+                    .is_some_and(|b| b.is_some_and(|b| b < row_end))
             })
             .map(|(visual_col, _)| visual_col + 1)
             .unwrap_or(0)
@@ -153,6 +168,24 @@ mod view_line_mapping_tests {
             mapping(&[Some(0), Some(1), None, None], 2).content_end_col(),
             2
         );
+    }
+
+    /// A row that ends on a content character — one a wrap broke, the break
+    /// having consumed the separator it fell on — reports that character's
+    /// own byte as `line_end_byte`, and the position past it as the row's
+    /// end. Measured against `line_end_byte` the row read one character
+    /// short, so a click on its last character read as a click past the row.
+    #[test]
+    fn content_end_col_counts_the_last_character_of_a_row_a_wrap_broke() {
+        // "ab" wrapped after `b`, the space past it consumed by the break.
+        let row = ViewLineMapping {
+            end_exclusive: Some(2),
+            ..mapping(&[Some(0), Some(1)], 1)
+        };
+        assert_eq!(row.content_end_col(), 2);
+        assert_eq!(row.row_end(), 2);
+        // The cell is still there and still maps to `b`.
+        assert_eq!(row.source_byte_at_visual_col(1), Some(1));
     }
 }
 
