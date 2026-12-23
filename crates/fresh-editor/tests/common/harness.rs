@@ -3584,11 +3584,17 @@ impl EditorTestHarness {
     /// of it — the server can have answered `initialize` and taken
     /// `didOpen` while the editor has yet to read the answer, and a test that
     /// acts on the log alone then loses its first request.
+    ///
+    /// Read from the window's own status message, not `get_status_message`:
+    /// that prefers a plugin's, and a plugin that has said anything would
+    /// hide "ready" for good. (Status messages don't expire.)
     pub fn wait_for_lsp_ready(&mut self, language: &str) -> anyhow::Result<()> {
         let ready = format!("LSP ({language}) ready");
         self.wait_until(move |h| {
             h.editor()
-                .get_status_message()
+                .active_window()
+                .status_message
+                .as_ref()
                 .is_some_and(|m| m.contains(&ready))
         })
     }

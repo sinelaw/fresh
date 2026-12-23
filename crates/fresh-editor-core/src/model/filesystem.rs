@@ -1249,8 +1249,6 @@ pub fn create_private_temp_file_for(
     })
 }
 
-/// Run `create`, which creates a file under a freshly picked temp name, again
-/// while the name it picked turns out to exist already.
 /// `std::fs::rename`, waiting a moment, on Windows, for a file in the way
 /// to be let go.
 ///
@@ -1263,10 +1261,20 @@ pub fn create_private_temp_file_for(
 /// other error, or one that outlasts that, is the caller's. Elsewhere a
 /// file held open can be moved, and this is `std::fs::rename`.
 pub(crate) fn rename_when_free(from: &Path, to: &Path) -> io::Result<()> {
+    rename_when_free_within(from, to, std::time::Duration::from_secs(2))
+}
+
+/// [`rename_when_free`], giving the file in the way `patience` to be let go.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn rename_when_free_within(
+    from: &Path,
+    to: &Path,
+    patience: std::time::Duration,
+) -> io::Result<()> {
     #[cfg(windows)]
     {
         const ERROR_SHARING_VIOLATION: i32 = 32;
-        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let give_up = std::time::Instant::now() + patience;
         let mut wait = std::time::Duration::from_millis(10);
         loop {
             match std::fs::rename(from, to) {
@@ -1287,6 +1295,8 @@ pub(crate) fn rename_when_free(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Run `create`, which creates a file under a freshly picked temp name, again
+/// while the name it picked turns out to exist already.
 fn retry_on_name_clash<T>(mut create: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     const ATTEMPTS: usize = 16;
     let mut attempt = 0;
@@ -2555,12 +2565,14 @@ mod tests {
             std::fs::rename(&from, &to).unwrap_err().raw_os_error(),
             Some(32)
         );
-        // Let go of a moment later, while the rename waits.
+        // Let go of a moment later, while the rename waits — however long
+        // that moment turns out to be on a busy runner: the test's rename is
+        // given an hour, not the two seconds the editor's is.
         let letting_go = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(100));
             drop(held);
         });
-        rename_when_free(&from, &to).unwrap();
+        rename_when_free_within(&from, &to, std::time::Duration::from_secs(3600)).unwrap();
         letting_go.join().unwrap();
         assert!(to.exists() && !from.exists());
     }
