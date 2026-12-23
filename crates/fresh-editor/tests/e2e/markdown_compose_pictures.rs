@@ -232,3 +232,117 @@ fn a_text_drawing_that_ends_the_document_is_drawn() {
         assert!(!screen_has(&h, "a -> b"), "{}", h.screen_to_string());
     }
 }
+
+/// An HTML image alone in its block, bare or in simple wrappers on lines of
+/// their own or not, is drawn as `![](…)` is, with none of its markup shown.
+#[test]
+fn an_html_image_is_drawn_as_a_markdown_one() {
+    let html = [
+        "<img src=\"./red.png\" alt=\"bare\" />",
+        "<div class=\"x\">\n  <img src=\"./red.png\" alt=\"A > pic\" />\n</div>",
+        "<p align=\"center\"><a href=\"https://x.test/\"><img src='red.png'></a></p>",
+        "<figure>\n<picture>\n<source srcset=\"a.png\">\n<img\n  src=\"red.png\"\n>\n</picture>\n</figure>",
+        "<CENTER>\n<IMG SRC=red.png>\n</CENTER>",
+    ];
+    let shown = |image: &str| {
+        let (mut h, _tmp) = composed_doc(
+            &format!("Before.\n\n{image}\n\nAfter.\n"),
+            serde_json::json!({}),
+        );
+        h.wait_until(|h| picture_rows(h) > 0).unwrap();
+        // The document's own rows, without the tab and the panes beside it.
+        let screen = h.screen_to_string();
+        let from = screen.find("Before.").unwrap();
+        screen[from..screen.find("After.").unwrap()].to_string()
+    };
+    let markdown = shown("![red](red.png)");
+    for image in html {
+        assert_eq!(shown(image), markdown, "{image}");
+    }
+}
+
+/// The source of an HTML image shows while the cursor is on any of its
+/// lines, and the picture again once it leaves.
+#[test]
+fn an_html_image_shows_its_source_under_the_cursor() {
+    let doc = "Before.\n\n<div>\n<img src=\"red.png\">\n</div>\n\nAfter.\n";
+    let (mut h, _tmp) = composed_doc(doc, serde_json::json!({}));
+    let drawn = |h: &EditorTestHarness| picture_rows(h) > 0 && !screen_has(h, "<div>");
+    let source = |h: &EditorTestHarness| {
+        picture_rows(h) == 0
+            && ["<div>", "<img src=\"red.png\">", "</div>"]
+                .iter()
+                .all(|t| screen_has(h, t))
+    };
+    h.wait_until(drawn).unwrap();
+    for _ in 0..2 {
+        h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    for _ in 0..3 {
+        h.wait_until(source).unwrap();
+        h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    h.wait_until(drawn).unwrap();
+}
+
+/// An HTML image that can't be drawn (no such file, a web address, pictures
+/// off) is named, as a Markdown one is.
+#[test]
+fn an_html_image_that_is_not_drawn_is_named() {
+    let doc = "Before.\n\n<div>\n  <img src=\"red.png\" alt=\"here\">\n</div>\n\n\
+        <img src=\"gone.png\" alt=\"gone\">\n\n\
+        <img src=\"https://x.test/a.png\" alt=\"far &amp; away\">\n\nAfter.\n";
+    let named = |h: &EditorTestHarness| {
+        screen_has(h, "Image: gone — gone.png")
+            && screen_has(h, "Image: far & away — https://x.test/a.png")
+            && !screen_has(h, "<")
+    };
+    let (mut h, _tmp) = composed_doc(doc, serde_json::json!({}));
+    h.wait_until(|h| picture_rows(h) > 0 && named(h)).unwrap();
+    assert!(!screen_has(&h, "Image: here"), "{}", h.screen_to_string());
+
+    let (mut h, _tmp) = composed_doc(doc, serde_json::json!({ "pictures": "never" }));
+    h.wait_until(|h| screen_has(h, "Image: here — red.png") && named(h))
+        .unwrap();
+    assert_eq!(picture_rows(&h), 0);
+}
+
+/// `width` and `height` make an HTML image smaller, in pixels or a share of
+/// the text's width, and never larger than it is.
+#[test]
+fn an_html_image_is_drawn_at_its_width_and_height() {
+    let rows = |attrs: &str| {
+        let doc = format!("Before.\n\n<img src=\"red.png\" {attrs}>\n\nAfter.\n");
+        let (mut h, _tmp) = composed_doc(&doc, serde_json::json!({}));
+        h.wait_until(|h| picture_rows(h) > 0).unwrap();
+        picture_rows(&h)
+    };
+    // `red.png` is 40 pixels square: 2 rows of the test screen's 10×20 cells.
+    assert_eq!(rows(""), 2);
+    assert_eq!(rows("width=\"20\""), 1);
+    assert_eq!(rows("height=\"20px\""), 1);
+    assert_eq!(rows("width=\"100%\""), 2);
+    assert_eq!(rows("width=\"400\" height=\"400\""), 2);
+}
+
+/// Other HTML stays as written: an image with text beside it, one in a tag
+/// that is not a simple wrapper, a wrapper that isn't closed, code.
+#[test]
+fn other_html_is_left_as_written() {
+    let doc = "Before.\n\n<div>\n<img src=\"red.png\">\ncaption\n</div>\n\n\
+        <table><tr><td><img src=\"red.png\"></td></tr></table>\n\n\
+        <p><img src=\"red.png\" alt=\"open\">\n\n\
+        ```html\n<img src=\"red.png\" alt=\"code\">\n```\n\n![last](red.png)\n";
+    let (mut h, _tmp) = composed_doc(doc, serde_json::json!({}));
+    // The Markdown image after them is drawn, alone.
+    h.wait_until(|h| picture_rows(h) > 0).unwrap();
+    assert_eq!(picture_rows(&h), 2);
+    for source in [
+        "caption",
+        "<td><img src=\"red.png\"></td>",
+        "<p><img src=\"red.png\" alt=\"open\">",
+        "<img src=\"red.png\" alt=\"code\">",
+    ] {
+        assert!(screen_has(&h, source), "{source}\n{}", h.screen_to_string());
+    }
+}

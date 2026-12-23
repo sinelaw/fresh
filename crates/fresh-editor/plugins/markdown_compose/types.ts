@@ -4,6 +4,8 @@
  * from a line, and a `Dialect`, the syntax a document is read in.
  */
 
+import type { HtmlImage } from "./html_image.ts";
+
 export type LineInfoLike = {
   line_number: number;
   byte_start: number;
@@ -164,6 +166,9 @@ export interface Dialect {
   isRuleLine(text: string): boolean;
   /** An image on a line of its own: `[alt, target]`. */
   imageLine(trimmed: string): [string, string] | null;
+  /** The raw HTML of a batch that is one image each, drawn as an image line
+   * is; absent in a language without raw HTML. */
+  htmlImages?(lines: LineInfoLike[]): HtmlImageBlock[];
   /** A table row. */
   isTableRow(text: string): boolean;
   /** A line of prose that opens a block of its own (a Markdown footnote's
@@ -202,6 +207,10 @@ export interface Dialect {
    * for a client that draws the compose view as a document. */
   declareLine(bufferId: number, line: LineInfoLike, verbatim: boolean | null): void;
 }
+
+/** An image written as raw HTML: its first and last lines' indices in the
+ * batch, and the one its `<img>` starts on. */
+export type HtmlImageBlock = { open: number; close: number; line: number; image: HtmlImage };
 
 /** What a dialect keeps of each composed buffer's whole text, read outside
  * the decoration pass (which sees one batch and must not wait). */

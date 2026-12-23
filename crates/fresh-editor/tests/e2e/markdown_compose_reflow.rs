@@ -311,7 +311,7 @@ fn an_html_block_is_not_flowed() {
 Opening paragraph with **emphasis** so the cursor has a home on line 1.
 
 <div class=\"note\">
-  <img src=\"./showcase.gif\" alt=\"demo\" />
+  <b class=\"demo\">Mind the gap.</b>
 </div>
 
 <!-- A comment that runs
@@ -324,7 +324,7 @@ Tail.
 
     let screen = harness.screen_to_string();
     assert!(
-        !line_with(&harness, "<div class=").contains("<img"),
+        !line_with(&harness, "<div class=").contains("Mind the gap"),
         "an HTML block's lines must keep their own rows.\nScreen:\n{screen}",
     );
     assert!(
