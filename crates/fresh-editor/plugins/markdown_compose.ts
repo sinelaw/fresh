@@ -8238,7 +8238,7 @@ async function buildPage(
   });
   const images = new Map<string, string>();
   if (options.embedImages || allImages) {
-    for (const src of imageSources(blocks)) {
+    for (const src of imageSources(blocks, !allImages)) {
       const url = await exportImage(bufferId, src);
       if (url) images.set(src, url);
     }

@@ -11,7 +11,7 @@ import { drawLine, textLines, type FlowLine } from "./draw.ts";
 import { digits, EMPTY_LINE, padTop, type Env, type Laid, type Prep } from "./env.ts";
 import { objectSize, oneLine, setParagraph, widths } from "./paragraph.ts";
 import { formulaSpans } from "./inline.ts";
-import type { Attrs, Look, Span } from "./text.ts";
+import type { Attrs, InlineObject, Look, Span } from "./text.ts";
 import { framedRows, type Row } from "./terminal.ts";
 
 /** `line` with its tabs as spaces, to stops every `tab` columns, from
@@ -71,9 +71,9 @@ function prepareFormula(spans: Span[], doc: Doc, ctx: Ctx): Prep {
 
 /** A picture on its own line: no wider than the column nor taller than a
  * page, centred (at the start in the terminal style). */
-export function prepareDrawing(pic: { image: number; w?: number; h?: number }, doc: Doc, _ctx: Ctx): Prep {
+export function prepareDrawing(pic: Omit<InlineObject, "align">, doc: Doc, _ctx: Ctx): Prep {
   const spec = doc.spec;
-  const attrs: Attrs = { face: "text", size: spec.body, color: spec.ink.fg, object: { image: pic.image, w: pic.w || undefined, h: pic.h || undefined, align: "bottom" } };
+  const attrs: Attrs = { face: "text", size: spec.body, color: spec.ink.fg, object: { ...pic, w: pic.w || undefined, h: pic.h || undefined, align: "bottom" } };
   return (env, box) => {
     const inner = env.inner(box, env.col);
     let { w, h } = objectSize(env.m, attrs, inner);

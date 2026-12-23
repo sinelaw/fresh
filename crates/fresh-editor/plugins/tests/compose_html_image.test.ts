@@ -32,7 +32,7 @@ eq([
 ].filter((html) => image(html) !== null), [], "HTML that is not one image alone");
 
 eq(htmlContent("<p>a <b>b</b></p><img src=a.png><script>x < y</script><!-- c -->"),
-  [{ t: "text", v: "a " }, { t: "text", v: "b" }, { t: "break" }, { t: "image", image: plain("a.png") }],
+  [{ t: "break" }, { t: "text", v: "a " }, { t: "text", v: "b" }, { t: "break" }, { t: "image", image: plain("a.png") }],
   "what HTML shows");
 
 const set = '<picture><source srcset="b.png 2x, c.png"><img src="a&amp;b.png" srcset="d.png 100w"></picture><!-- <img src=no.png> -->';

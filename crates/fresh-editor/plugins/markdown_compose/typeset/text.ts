@@ -31,9 +31,9 @@ export type Look = {
 };
 
 /** A picture in a line of text: an image of the request's, `w` by `h`
- * points (unset: its own size), its middle on the text's (`middle`, a
- * formula) or its foot on the baseline. */
-export type InlineObject = { image: number; w?: number; h?: number; align: "middle" | "bottom" };
+ * points (unset: its own size) or `share` of the room's width, its middle on
+ * the text's (`middle`, a formula) or its foot on the baseline. */
+export type InlineObject = { image: number; w?: number; h?: number; share?: number; align: "middle" | "bottom" };
 
 /** A span's look, and the picture it stands for. Spans of one look in a
  * paragraph share one `Attrs`, so a link or a code span broken across

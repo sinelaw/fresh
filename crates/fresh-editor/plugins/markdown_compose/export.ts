@@ -18,6 +18,7 @@
 import { formulaHtml, formulaPieces, formulaUnicode } from "./math_text.ts";
 import { BASE_CSS, designFor } from "./page_designs.ts";
 import { readableMarkdown, WORD } from "../lib/prose.ts";
+import { type HtmlLength, htmlImageSources, withImageUrls } from "./html_image.ts";
 
 /** What a program drew of a block: a picture (`src` a `data:` URL, its size
  * in CSS pixels), or text (a diagram drawn in characters). */
@@ -42,7 +43,8 @@ export type Inline =
    * text cites the notes in. */
   | { t: "note"; n: number }
   | { t: "link"; href: string; title: string; c: Inline[] }
-  | { t: "img"; src: string; alt: string; title: string }
+  /** An image; one of raw HTML may ask for its size. */
+  | { t: "img"; src: string; alt: string; title: string; width?: HtmlLength; height?: HtmlLength }
   | { t: "math"; v: string; display: boolean };
 
 export type ListItem = { task: boolean | null; c: Block[] };
@@ -160,6 +162,12 @@ function htmlBlockStart(s: string): boolean {
   if (s.startsWith("<!--")) return true;
   const m = /^<\/?([A-Za-z][A-Za-z0-9-]*)(?:[\s/>]|$)/.exec(s);
   return m !== null && HTML_BLOCK_TAGS.has(m[1].toLowerCase());
+}
+
+/** Whether the line is one whole tag, which opens an HTML block where a
+ * paragraph would start (an `<a …>` around an image on the next line). */
+function tagAlone(s: string): boolean {
+  return HTML_TAG.exec(s)?.[0] === s.trimEnd();
 }
 
 function displayMathOpener(s: string): "$$" | "\\]" | null {
@@ -411,7 +419,7 @@ function parseRawBlocks(input: string[], refs: Map<string, LinkRef>, notes: Note
     }
 
     // HTML, as written, up to a blank line.
-    if (htmlBlockStart(s)) {
+    if (htmlBlockStart(s) || tagAlone(s)) {
       const body: string[] = [];
       while (i < n && !isBlank(lines[i])) body.push(lines[i++]);
       out.push({ t: "html", v: body.join("\n") });
@@ -1120,12 +1128,15 @@ const DISPLAY_MATH = /(?<!\\)\$\$[^$\n]+\$\$/;
  * so that "$5 or $10" and "$5-$10" are prices. */
 const INLINE_MATH = /(?<![\\$])\$(?=[^\s$])(?:\\.|[^$\\\n])*?[^\s\\$]\$(?![\d$])|(?<![\\$])\$[^\s$\\]\$(?![\d$])/;
 
-/** The images the page shows (`![alt](src)`), each once. */
-export function imageSources(blocks: Block[]): string[] {
+/** The images the page shows (`![alt](src)`, and the `<img>`s of raw HTML,
+ * with `sets` those of their `srcset`s), each once. */
+export function imageSources(blocks: Block[], sets = false): string[] {
   const out = new Set<string>();
+  const html = (v: string) => { for (const src of htmlImageSources(v, sets)) out.add(src); };
   const inlines = (nodes: Inline[]) => {
     for (const n of nodes) {
       if (n.t === "img") out.add(n.src);
+      else if (n.t === "html") html(n.v);
       else inlines(inlineChildren(n));
     }
   };
@@ -1136,6 +1147,7 @@ export function imageSources(blocks: Block[]): string[] {
       else if (b.t === "list") for (const it of b.items) walk(it.c);
       else if (b.t === "table") for (const row of [b.head, ...b.rows]) for (const cell of row) inlines(cell);
       else if (b.t === "notes") for (const note of b.items) walk(note.c);
+      else if (b.t === "html") html(b.v);
     }
   };
   walk(blocks);
@@ -1634,7 +1646,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
     switch (n.t) {
       case "text": return escapeHtml(n.v);
       case "code": return `<code>${escapeHtml(n.v)}</code>`;
-      case "html": return n.v;
+      case "html": return withImageUrls(n.v, opts.images);
       case "br": return "<br>\n";
       case "soft": return "\n";
       case "em": return `<em>${inl(n.c)}</em>`;
@@ -1767,7 +1779,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
         const rows = b.rows.map((r) => `<tr>${r.map((c, k) => cell("td", c, k)).join("")}</tr>`).join("\n");
         return `<table>\n<thead>\n${head}\n</thead>\n<tbody>\n${rows}\n</tbody>\n</table>`;
       }
-      case "html": return b.v;
+      case "html": return withImageUrls(b.v, opts.images);
       case "listing": return listingHtml(b);
       case "notes": {
         // Each note's way back to its mark, at the end of its last paragraph.

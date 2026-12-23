@@ -152,7 +152,7 @@ export function loneImage(html: string): { image: HtmlImage; at: number } | null
 }
 
 /** What raw HTML shows as text and images: a run of text, an image, or a
- * line's end (a `<br>`, a closed paragraph or cell). */
+ * line's end (a `<br>`, the edge of a block). */
 export type HtmlContent = { t: "text"; v: string } | { t: "image"; image: HtmlImage } | { t: "break" };
 
 export function htmlContent(html: string): HtmlContent[] {
@@ -166,7 +166,7 @@ export function htmlContent(html: string): HtmlContent[] {
     if (p.t !== "tag") continue;
     const image = imageOf(p);
     if (image) out.push({ t: "image", image });
-    else if (p.name === "br" || (p.closing && /^(?:p|div|li|h\d|figure|figcaption|center|tr)$/.test(p.name))) out.push({ t: "break" });
+    else if (/^(?:br|p|div|li|h\d|figure|figcaption|center|tr)$/.test(p.name)) out.push({ t: "break" });
     if (p.name === "script" || p.name === "style") hidden = !p.closing;
   }
   return out;

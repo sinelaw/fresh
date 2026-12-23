@@ -303,7 +303,7 @@ Check Spelling adds Harper to the language servers of those languages in your se
 | Size (px) | The text's size. A size typed in takes effect as it is shown: Alt+Enter exports at it without leaving the box. |
 | Colors | **Light page**: dark ink on white. **Editor theme**: the theme's text and background colours, and its heading colours. |
 | Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too, except a formula, which is set as text: its letters in italic, its scripts raised and lowered (as in the compose view, below). |
-| Put images in the file | The document's images (`![…](…)`) are put in the page, so the one file is the whole export. Off: an HTML page links to them. A PDF always has its images in it. |
+| Put images in the file | The document's images (`![…](…)`, and `<img>` in raw HTML) are put in the page, so the one file is the whole export. Off: an HTML page links to them. A PDF always has its images in it. |
 | Open the file when done | Opens the export in the program your system opens it with. |
 
 When the export is written, a notice names the file and its folder in full, and says what to know about it: how many pages a PDF has, that it replaced a file, that its folder was made, that a style's font isn't installed so the PDF is set in one this computer has, or that blocks are shown as written. Its **Open** and **Show folder** open the file or its folder; it doesn't take the keyboard, and Esc puts it away. A file that can't be opened says why there.
@@ -312,6 +312,7 @@ The page has what a paper needs beyond the text:
 
 - **Footnotes.** A mark in the text, `[^label]`, and the note's text on a line of its own, `[^label]: …` (a second paragraph of it indented four spaces). The notes are numbered in the order the text cites them, the marks raised, and set after the text under a short rule; on an HTML page each mark links to its note and back. A note never cited is left out.
 - **Figures.** An image alone in its paragraph is a figure, captioned by its title, `![A cat](cat.png "Figure 1. The cat, asleep.")`, or else by its alt text.
+- **HTML images.** An `<img>` in raw HTML is in the page, the preview and the PDF, at its `width` and `height` if it has them, without a caption. In the preview and the PDF, other raw HTML is its text. An image that can't be read there (a web address, a missing file, an SVG) is shown as its alt text, `[like this]`, as a Markdown one is.
 - **Raised and lowered text.** `<sup>…</sup>` and `<sub>…</sub>`, `s<sup>-1</sup>` or `H<sub>2</sub>O`, in the PDF as on the HTML page.
 
 The compose view shows marks and raised text in Unicode's script characters where there are some (`s⁻¹`, `H₂O`, `[^1]` as `¹`), and each note's text on a line of its own.
