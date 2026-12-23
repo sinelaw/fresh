@@ -154,6 +154,53 @@ fn test_inline_diagnostic_truncation_wide_text() {
     );
 }
 
+/// A message whose glyphs are each built from several codepoints is cut by
+/// the cells they are *drawn* in. `⚠️` is `U+26A0` (one column) plus
+/// `U+FE0F`, which asks for emoji presentation and makes the pair two cells;
+/// adding up the codepoints measured such a message at half its width, so
+/// the cut left it wider than the space it was being cut to fit (#3956) and
+/// the `…` went off the edge with it.
+#[test]
+fn test_inline_diagnostic_truncation_multi_codepoint_glyphs() {
+    let mut config = fresh::config::Config::default();
+    config.editor.diagnostics_inline_text = true;
+    config.editor.line_numbers = false;
+
+    let mut harness = EditorTestHarness::with_config(40, 10, config).unwrap();
+    harness.new_buffer().unwrap();
+    harness.type_text("let x = bad;").unwrap();
+    harness.render().unwrap();
+
+    // Twenty `⚠️`: forty cells, well past the room after `let x = bad;`,
+    // but only twenty columns if the codepoints are added up instead.
+    let message = "\u{26A0}\u{FE0F}".repeat(20);
+    harness
+        .apply_event(diagnostic_overlay(8..11, 100, &message))
+        .unwrap();
+    harness.render().unwrap();
+
+    let row = harness
+        .screen_to_string()
+        .lines()
+        .find(|l| l.starts_with("let x = bad;"))
+        .unwrap()
+        .to_string();
+
+    // The cut has to be visible: measured by codepoints the whole message was
+    // kept and the `…` ended up past the last column.
+    assert!(
+        row.contains('\u{2026}'),
+        "the message should be cut with `\u{2026}` inside the screen, got {row:?}"
+    );
+    // And it has to be a cut: roughly half the row's width in glyphs, not all
+    // twenty of them.
+    let glyphs = row.matches('\u{26A0}').count();
+    assert!(
+        glyphs <= 14,
+        "the message should be cut to the cells it is drawn in, got {glyphs} glyphs in {row:?}"
+    );
+}
+
 /// When the cursor is on a line with an inline diagnostic, the current-line
 /// highlight should extend across the full width of the line — including the
 /// padding gap and the diagnostic text itself — not stop at the end of the
