@@ -206,10 +206,15 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
     });
   }
 
-  /** Take a buffer's popup away, if it shows one. */
+  /** Take a buffer's popup away, if it shows one. Whether it does is what
+   * was last shown (`shownKey`), not whether an answer is awaited
+   * (`open`): an answer to a popup since shown again (a program found
+   * missing meanwhile) clears `open` while the popup shown again is up.
+   * (Closing one the user's answer already took down does nothing.) */
   function close(bufferId: number): void {
     if (!shownKey.delete(bufferId)) return;
-    if (open.delete(bufferId)) getEditor().closeActionPopup(popupId(bufferId));
+    open.delete(bufferId);
+    getEditor().closeActionPopup(popupId(bufferId));
   }
 
   function answer(id: string, actionId: string): void {
