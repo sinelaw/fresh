@@ -130,6 +130,7 @@ class Kitty:
             "enable_audio_bell": "no",
             "cursor_blink_interval": "0",
             "disable_ligatures": "always",
+            "force_ltr": "yes",  # else kitty mirrors Hebrew and Arabic words
         }
         cmd = ["kitty", "--config", "NONE", "--class", "docshot",
                "--listen-on", self.sock, "--directory", str(self.project)]
