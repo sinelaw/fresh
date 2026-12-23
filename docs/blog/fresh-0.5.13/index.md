@@ -73,6 +73,14 @@ Check out the "Package: Packages" (yes I know) command to explore a bunch of wei
   <img src="./packages.png" alt="The package browser listing plugins, themes and languages" />
 </div>
 
+## Towards a Modern Web client for Fresh (Experimental)
+
+Fresh has had a 'web' feature for a while now but I never published it or wrote about it. It provides a web-based, modern look and feel UI for the same functionality you get in the terminal. It's a bit like VSCode (but with Fresh's many different design choices). Why do we need it? Why did I build it? Where is it going? I don't know! Fresh is not VC backed and has no "business roadmap". But sometimes I tire of the bleakness of the terminal and feel a desire for a visual experience that is less eternally monospaced.
+
+I made a big effort to re-architect parts of Fresh to make the terminal UI part a client that can be decoupled from a shared backend. The backend turns out to be this: an efficient API for workspaces and for loading and editing possibly huge documents over possibly remote workspaces. The web client is now just another client, like the terminal, but it's a fat client not a simple mirror of the terminal itself.
+
+You can try it by building fresh with `--features web` and then running it with `--web`. This is all very experimental.
+
 ## Related
 
 - [Full changelog](https://github.com/sinelaw/fresh/blob/master/CHANGELOG.md)
