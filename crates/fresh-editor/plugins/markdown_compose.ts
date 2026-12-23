@@ -18,7 +18,7 @@ import { installRows, type Needed, programSite } from "./markdown_compose/instal
 import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import {
-  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, type FrontMatterLine, frontMatterLines, leftAsWritten, frontMatter, type Listing,
+  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, type FrontMatterLine, frontMatterLines, leftAsWritten, frontMatter, withoutRepeatedTitle, type Listing,
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
@@ -8115,7 +8115,9 @@ async function buildPage(
     ? { dir: "ltr" as const, joined: false, lang: undefined }
     : readingOrder(text, meta, editor.getCurrentLocale(), fileDir);
   // Straight quotes are set as the language's quotation marks.
-  const blocks: Block[] = listing ? [listing.block] : parseMarkdown(text, order.lang ?? "");
+  // A first heading that repeats the front matter's title is left to the
+  // title block, so the page doesn't show the title twice.
+  const blocks: Block[] = listing ? [listing.block] : withoutRepeatedTitle(parseMarkdown(text, order.lang ?? ""), meta);
   const wanted = exportWanted(blocks);
   const requests = options.draw && toolsMayRun(bufferId) ? wanted : [];
   const drawings = new Map<string, Drawing>();

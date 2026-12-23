@@ -1375,6 +1375,16 @@ export function frontMatter(text: string): FrontMatter {
   return meta;
 }
 
+/** `blocks` without a first heading that repeats the front matter's title,
+ * which the title block already sets: a post often carries both, for a
+ * site that shows only its heading. A first heading of other words stays. */
+export function withoutRepeatedTitle(blocks: Block[], meta: FrontMatter): Block[] {
+  const first = blocks[0];
+  if (!meta.title || !first || first.t !== "heading" || first.level !== 1) return blocks;
+  const words = (s: string) => s.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+  return words(plainText(first.c)) === words(meta.title) ? blocks.slice(1) : blocks;
+}
+
 /** Letters of the scripts written right to left: Hebrew, and Arabic and
  * the scripts that join their letters as it does (Syriac, Thaana, N'Ko). */
 const HEBREW = /[\u0590-\u05FF\uFB1D-\uFB4F]/gu;
