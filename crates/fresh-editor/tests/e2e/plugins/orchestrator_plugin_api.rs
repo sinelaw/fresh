@@ -126,7 +126,7 @@ registerHandler("probe_list_archived", async function () {
 // leave the old one still saying the workspace is archived, so it would keep
 // being listed after it came back.
 registerHandler("probe_unarchive_legacy", async function () {
-    const before = orch().listArchived().length;
+    const before = (await orch().listArchived()).length;
     let ok = false;
     let err = "";
     try {
@@ -134,7 +134,7 @@ registerHandler("probe_unarchive_legacy", async function () {
     } catch (e: any) {
         err = " threw=" + e.message;
     }
-    const left = orch().listArchived().map(function (r: any) { return r.name; }).join(",");
+    const left = (await orch().listArchived()).map(function (r: any) { return r.name; }).join(",");
     report("PROBE_LEGACY before=" + before + " ok=" + ok + " left=" + left + err);
 });
 
