@@ -1311,12 +1311,55 @@ mod tests {
         assert_eq!(v.move_visual_line(7, 1, 1), Some((13, 1)));
         assert_eq!(v.move_visual_line(7, 1, -1), Some((1, 1)));
         assert_eq!(v.move_visual_line(13, 1, 1), None, "off the rows on screen");
-        assert_eq!(v.visual_line_end(7, false), Some(11));
-        assert_eq!(v.visual_line_start(7, false), Some(6));
+        assert_eq!(v.visual_line_end(7, None, false), Some((11, 5)));
+        assert_eq!(v.visual_line_start(7, None, false), Some(6));
         assert_eq!(
-            v.visual_line_start(6, true),
+            v.visual_line_start(6, None, true),
             Some(0),
             "already at the start: the row above"
         );
+    }
+
+    /// A row a wrap broke inside a run ends past its last character, which is
+    /// the row below's first: the cursor's goal column says which of the two
+    /// rows it is on, and so where `End`, `Home` and a vertical step go from
+    /// there. Rows of "alpha|bravo" with no separator between them.
+    #[test]
+    fn a_contested_row_end_goes_by_the_goal_column() {
+        let h = PaneHandle::new(leaf());
+        let wrapped = |start: usize, text: &str| ViewLineMapping {
+            line_end_byte: start + text.len() - 1,
+            contested_end: Some(start + text.len()),
+            ..row(start, text)
+        };
+        h.settle(
+            Rect::new(10, 2, 40, 5),
+            vec![wrapped(0, "alpha"), row(5, "bravo")],
+            3,
+            None,
+            0,
+            None,
+            false,
+            true,
+            None,
+        );
+        let v = h.view();
+        // The byte past "alpha" is "bravo"'s first, and "bravo"'s row draws
+        // it: the goal column alone tells the two rows apart.
+        assert_eq!(v.find_visual_row(5), Some(1));
+        assert_eq!(v.row_for_goal(5, None), Some(1));
+        assert_eq!(v.row_for_goal(5, Some(0)), Some(1));
+        assert_eq!(v.row_for_goal(5, Some(5)), Some(0), "at the row's end");
+        assert_eq!(v.row_for_goal(5, Some(9)), Some(0), "past it");
+        // `End` on the first row lands past its last character and leaves the
+        // cursor aiming at that column; a second `End` goes on to the next
+        // row's end.
+        assert_eq!(v.visual_line_end(0, None, true), Some((5, 5)));
+        assert_eq!(v.visual_line_end(5, Some(5), true), Some((10, 5)));
+        // From there `Home` is the first row's start, not the row below's.
+        assert_eq!(v.visual_line_start(5, Some(5), true), Some(0));
+        // And a step down starts from the first row, not from the row that
+        // draws the byte.
+        assert_eq!(v.move_visual_line(5, 5, 1), Some((10, 5)));
     }
 }
