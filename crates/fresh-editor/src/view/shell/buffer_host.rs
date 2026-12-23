@@ -1383,4 +1383,81 @@ mod tests {
             "already at the start: the row above"
         );
     }
+
+    /// Two rows a wrap broke inside a run with no whitespace in it: the
+    /// position past the first row's last character is the second row's first
+    /// byte. One byte, two places on screen — `End` means the first, which is
+    /// what `Cursor::wrap_end_at` says and what the `wrap_end` argument here
+    /// carries.
+    fn wrapped_inside_a_run() -> PaneView {
+        let mut first = row(0, "abcde");
+        // A row that ends with a wrap break reports its end as the last
+        // *source* byte it drew — the last character's own — and the position
+        // past that character is its `wrap_end`.
+        first.line_end_byte = 4;
+        first.wrap_end = Some(5);
+        PaneView {
+            rows: vec![first, row(5, "fghij")],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_wrap_end_is_claimed_by_the_row_above_only_for_a_cursor_left_there() {
+        let v = wrapped_inside_a_run();
+        // Byte 5 is drawn by the second row and belongs to it; the first row
+        // takes it only for a cursor `End` left at its end.
+        assert_eq!(v.cursor_row(5, false), Some(1));
+        assert_eq!(v.cursor_row(5, true), Some(0));
+        assert_eq!(v.cursor_visual_column(5, false), Some(0), "the row below");
+        assert_eq!(
+            v.cursor_visual_column(5, true),
+            Some(5),
+            "past the first row's last character"
+        );
+        // Nothing changes for a byte that is not a wrap end.
+        assert_eq!(v.cursor_row(7, true), Some(1));
+        assert_eq!(v.byte_to_visual_column(7), Some(2));
+    }
+
+    #[test]
+    fn end_on_a_row_wrapped_inside_a_run_goes_past_its_last_character() {
+        let v = wrapped_inside_a_run();
+        // From anywhere on the first row: its end, and it says it is one.
+        assert_eq!(v.cursor_line_end(2, false, true), Some((5, true)));
+        // A second `End` goes on to the next row's end, which is a line
+        // ending rather than a wrap end.
+        assert_eq!(v.cursor_line_end(5, true, true), Some((10, false)));
+        // Without the flag the cursor is on the second row, so `End` is that
+        // row's end — the byte alone cannot tell the two apart.
+        assert_eq!(v.cursor_line_end(5, false, false), Some((10, false)));
+        // `visual_line_end` is unchanged: it answers for a byte, not a cursor.
+        assert_eq!(v.visual_line_end(2, false), Some(4));
+    }
+
+    #[test]
+    fn home_and_up_from_a_wrap_end_act_on_the_row_end_went_to() {
+        let v = wrapped_inside_a_run();
+        assert_eq!(
+            v.cursor_line_start(5, true, false),
+            Some(0),
+            "the first row"
+        );
+        assert_eq!(v.cursor_line_start(5, false, false), Some(5), "the second");
+        // Up from the second row's content, aiming past the first row's end,
+        // lands at that end — where `End` goes — not on its last character.
+        assert_eq!(
+            v.move_cursor_visual_line(7, false, 5, -1),
+            Some((5, 5, true))
+        );
+        // Down from the wrap end keeps the column onto the row below, whose
+        // end is a line ending.
+        assert_eq!(
+            v.move_cursor_visual_line(5, true, 5, 1),
+            Some((10, 5, false))
+        );
+        // The byte-addressed mover is unchanged: byte 5 is on the row below,
+        // so Down from it is off the rows on screen.
+        assert_eq!(v.move_visual_line(5, 5, 1), None);
+    }
 }

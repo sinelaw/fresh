@@ -164,6 +164,24 @@ mod view_line_mapping_tests {
             2
         );
     }
+
+    /// A row a soft wrap broke reports its end as the last *source* byte it
+    /// drew — its own last character's — rather than the position past it, so
+    /// that character's cell is not before `line_end_byte` and this column is
+    /// one character short of the row's content. Callers that ask "is this
+    /// column past the row's content?" must take a cell's own byte when it has
+    /// one before treating the column as past the end (see
+    /// `click_geometry::screen_to_buffer_position_with_overshoot`).
+    #[test]
+    fn content_end_col_is_short_on_a_row_a_wrap_broke() {
+        // "ab" wrapped after `b`: `line_end_byte` is `b`'s own byte.
+        assert_eq!(mapping(&[Some(0), Some(1)], 1).content_end_col(), 1);
+        // The cell is still there and still maps to `b`.
+        assert_eq!(
+            mapping(&[Some(0), Some(1)], 1).source_byte_at_visual_col(1),
+            Some(1)
+        );
+    }
 }
 
 /// What the frame leaves behind for the next one: its size, the screen-indexed
