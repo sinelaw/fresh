@@ -1496,6 +1496,7 @@
  *   pathExtname: (path: String) => String,
  *   pathIsAbsolute: (path: String) => Boolean,
  *   pathJoin: (...parts: String[]) => String,
+ *   pathStorageKey: (path: String) => String,
  *   pathToFileUri: (path: String) => String,
  *   pickFile: (label: String, directory?: String | Null, showHidden?: Boolean | Null) => Promise<String | Null>,
  *   placeProgramImage: (bufferId: Number, position: Number, handle: Number, namespace: String, composeOnly: Boolean, overLine?: Boolean) => Boolean,
