@@ -2055,6 +2055,7 @@ mod tests {
             "pathBasename",
             "pathExtname",
             "pathIsAbsolute",
+            "pathStorageKey",
             "utf8ByteLength",
             "computeLineDiff",
             "registerDiffBaseline",

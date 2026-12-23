@@ -5,7 +5,7 @@
 
 import { type WidgetSpec, button, col, endRow, label, spacer, toggle } from "../lib/widgets.ts";
 import { FRESH_CLI_ALLOW_SCRIPT } from "./agents.ts";
-import { archivedPathFor, archivedRepoRoot, loadArchiveManifest, saveArchiveManifest } from "./archive.ts";
+import { archivedPathFor, archivedRepoRoot, loadArchiveManifest, readArchiveManifestAt, saveArchiveManifest, writeArchiveManifestAt } from "./archive.ts";
 import { type DockStore, sessionShortName } from "./dock_store.ts";
 import { resolveCanonicalRepoRoot, worktreeRepoRoot } from "./git.ts";
 import { looksLikeOurRemoteWorktree, remoteWorktreeReachable, removeRemoteWorktree } from "./machines.ts";
@@ -300,7 +300,7 @@ export function stopOne(lc: Lifecycle, id: WindowId): boolean {
 ///
 /// Does NOT trigger sync — the caller batches that, matching the other
 /// lifecycle cores.
-export async function unarchiveOne(e: ArchivedSession): Promise<LifecycleResult> {
+export async function unarchiveOne(e: ArchivedSession, foundAt: string): Promise<LifecycleResult> {
   const repoRoot = await archivedRepoRoot(e);
   if (!repoRoot) return { ok: false, err: editor.t("err.not_git_repo") };
 
@@ -337,9 +337,12 @@ export async function unarchiveOne(e: ArchivedSession): Promise<LifecycleResult>
     }
   }
 
-  const manifest = await loadArchiveManifest(repoRoot);
+  // `foundAt`, not a path rebuilt from `repoRoot`: the entry has to leave
+  // the file the caller read it out of, which is the only file that will
+  // stop listing it.
+  const manifest = (await readArchiveManifestAt(foundAt)) ?? { version: 1, sessions: [] };
   manifest.sessions = manifest.sessions.filter((x) => x.root !== e.root);
-  await saveArchiveManifest(repoRoot, manifest);
+  await writeArchiveManifestAt(foundAt, manifest);
   // Nothing re-adds the row to the model here: the worktree is back on disk,
   // so the discovered-worktree scan picks it up as an unopened row the next
   // time it runs (and `focusWorkspace` / Enter opens it). Forcing a window

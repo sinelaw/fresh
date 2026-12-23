@@ -6,6 +6,7 @@
 
 import { resolveAgentLaunch, splitAgentCmd } from "../lib/agent_launch.ts";
 import { label } from "../lib/widgets.ts";
+import { safeNameComponent } from "../lib/path_slug.ts";
 import { agentEntryForCmd } from "./agents.ts";
 import { parseSshTarget } from "./ssh.ts";
 import { type CreateSpec, type RemoteWorktreePlan } from "./types.ts";
@@ -75,10 +76,15 @@ interface LocalSpecInputs extends AgentOptionInputs {
 }
 
 export function buildLocalSpec(o: LocalSpecInputs): CreateSpec {
+  // `name` becomes a directory under the data dir and the branch cut for it,
+  // so it is reduced to what both can hold. `displayLabel` is not: what the
+  // dock calls a workspace is the caller's string, and the rename path is
+  // free to make it anything.
+  const name = safeNameComponent(o.name);
   return {
     backend: "local",
     projectPath: o.projectPath,
-    name: o.name,
+    name,
     cmd: o.cmd,
     ...gateAgentOptions(o.cmd, o),
     branch: o.branch,
