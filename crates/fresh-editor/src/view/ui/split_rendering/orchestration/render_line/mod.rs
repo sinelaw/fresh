@@ -1667,19 +1667,22 @@ fn append_inline_diagnostic(
 
     // Truncate message to fit, by display columns: a CJK message takes two
     // columns a char, so counting chars pushed it past the edge.
-    use crate::primitives::display_width::{char_width, str_width};
+    use crate::primitives::display_width::{prefix_within_cols, str_width};
     let max_cols = available - gap;
     let display: String = if str_width(message) > max_cols {
+        // Cut per *cluster*, the unit the gate above and the renderer both
+        // measure in. Summing `char_width` over `chars()` instead counts a
+        // cluster at what its codepoints add up to, which is a different
+        // number for every glyph built from several of them: `⚠️` is
+        // `U+26A0` (1) + `U+FE0F` (0) by codepoint and two cells on the
+        // screen, so a message of them came back at half its width and ran
+        // past the edge it was being cut to fit inside (issue #3956). It
+        // could also stop between a base character and the selector or marks
+        // sharing its cell, cutting a glyph in half. `prefix_within_cols`
+        // leaves a straddling cluster out whole; the `…` is inside the
+        // budget, so the result is never wider than `max_cols`.
         let budget = max_cols.saturating_sub(1);
-        let mut cols = 0;
-        let truncated: String = message
-            .chars()
-            .take_while(|&ch| {
-                cols += char_width(ch);
-                cols <= budget
-            })
-            .collect();
-        format!("{}…", truncated)
+        format!("{}…", prefix_within_cols(message, budget).0)
     } else {
         message.to_string()
     };
