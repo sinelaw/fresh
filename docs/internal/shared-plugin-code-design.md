@@ -1030,7 +1030,13 @@ and flags none). The pin has since moved to `38d0424`, where a module's
 type names are its own and those of what it imports: a type of a module it
 doesn't import is named in a comment, `/** import type { Pane } from
 "./view.js" */` (before, it was known if that module happened to be
-checked earlier in the run).
+checked earlier in the run). It is now `a328ef5`, which no longer drops
+the checks that wait for a module's importers when that module is given
+before them (as `js/*.js` gives them), and so found two places in
+`api.js` that passed what the types don't take: `fresh.pick` gave
+`Palette.open`, which picks strings, values of other types, and
+`findInBuffer` left fields out of a `SearchOptions`. Neither failed at run
+time.
 
 - **Thenables.** A row with a `then` is awaitable. The generator writes
   `interface ProcessHandle<T> extends PromiseLike<T>` as a row with
