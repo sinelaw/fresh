@@ -27,7 +27,7 @@ I'm focusing on improving the text-editing features of Fresh - free, natural lan
 
 See [Right-to-Left Text](/features/right-to-left).
 
-Fresh has supported many "locales" (UI languages) since early on, but they were all left-to-right. Now, Fresh also has support for right-to-left text - עברית and عربي. The basic feature is that you can type RTL text naturally and it shows on screen, but also the UI itself can be switched to Hebrew or Arabic (use "Select Locale"). Use the command "Bidi: Cycle Paragraph Direction" to set the direction of the document's flow if the automatic logic gets it wrong.
+Fresh has supported many "locales" (UI languages) since early on, but they were all left-to-right. Now, Fresh also has support for right-to-left text - עברית and عربي. The basic feature is that you can type RTL text naturally and it shows on screen, but also the UI itself can be switched to Hebrew or Arabic (use "Select Locale"). Use the command "Bidi: Cycle Document Direction" to set the direction of the document's flow if the automatic logic gets it wrong.
 
 <div class="showcase-demo">
   <img src="./rtl-text.png" alt="A document in Hebrew, Arabic and English" />

@@ -48,7 +48,7 @@ In `config.json`, a keybinding takes the same `args` object next to its `"action
 | `add_cursor_next_match` | Add cursor at next match |
 | `add_cursors_to_line_ends` | Add cursors to line ends |
 | `add_ruler` | Add ruler |
-| `bidi_cycle_paragraph_direction` | Bidi: cycle paragraph direction |
+| `bidi_cycle_paragraph_direction` | Bidi: cycle document direction |
 | `bidi_paragraph_auto` | Bidi: document direction automatic |
 | `bidi_paragraph_ltr` | Bidi: document direction left to right |
 | `bidi_paragraph_rtl` | Bidi: document direction right to left |
