@@ -125,8 +125,8 @@ h1::after { content: ""; display: block; width: 2.5em; margin: 0.5em auto 0; bor
 h2 { font-size: 1.3em; font-variant: small-caps; letter-spacing: 0.08em; margin-top: 2.3em; }
 h3 { font-size: 1.12em; font-style: italic; }
 h4, h5, h6 { font-size: 1em; font-weight: normal; font-style: italic; }
-h1:not(.title) + p:not(.short)::first-letter { float: left; font-size: 3.5em; line-height: 0.8; padding: 0.07em 0.08em 0 0; color: var(--link); }
-h1:not(.title) + p::first-line { font-variant: small-caps; letter-spacing: 0.04em; }
+h1:not(.title) + p:not(.short)::first-letter, header.title-block + p:not(.short)::first-letter { float: left; font-size: 3.5em; line-height: 0.8; padding: 0.07em 0.08em 0 0; color: var(--link); }
+h1:not(.title) + p::first-line, header.title-block + p::first-line { font-variant: small-caps; letter-spacing: 0.04em; }
 header.title-block .title { font-size: 2.4em; font-variant: small-caps; letter-spacing: 0.06em; font-weight: normal; }
 header.title-block .title::after { content: none; }
 .author { font-style: italic; font-size: 1.1em; }
@@ -241,8 +241,8 @@ header.title-block .title { font-size: 3.6em; font-weight: 900; line-height: 0.9
 .date { font-family: var(--heading); font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.1em; }
 /* The lead: the first paragraph of a section, larger, opened by a drop
    capital in the headline's face. */
-h1:not(.title) + p { font-size: 1.12em; line-height: 1.4; }
-h1:not(.title) + p:not(.short)::first-letter { float: left; font-family: var(--heading); font-weight: 900; font-size: 3.4em; line-height: 0.82;
+h1:not(.title) + p, header.title-block + p { font-size: 1.12em; line-height: 1.4; }
+h1:not(.title) + p:not(.short)::first-letter, header.title-block + p:not(.short)::first-letter { float: left; font-family: var(--heading); font-weight: 900; font-size: 3.4em; line-height: 0.82;
   padding: 0.05em 0.08em 0 0; color: var(--link); }
 blockquote { margin: 1.1em 0; padding: 0.55em 0; border-top: 2px solid var(--link); border-bottom: 2px solid var(--link);
   font-family: var(--heading); font-size: 1.2em; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em;
