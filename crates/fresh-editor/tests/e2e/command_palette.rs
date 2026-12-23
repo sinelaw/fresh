@@ -17,10 +17,21 @@ fn test_command_palette_trigger() {
     // Check that the Quick Open hints line is visible
     harness.assert_screen_contains(">command");
 
-    // Check that suggestions are visible (commands sorted alphabetically, so Add Cursor commands appear first)
-    harness.assert_screen_contains("Add Cursor Above");
-    harness.assert_screen_contains("Add Cursor Below");
-    harness.assert_screen_contains("Calibrate Keyboard");
+    // It lists commands, in alphabetical order (a fresh editor has no
+    // history to put first). Which commands the first page shows is not
+    // asserted: it changes whenever a command is added that sorts early.
+    let screen = harness.screen_to_string();
+    let names: Vec<&str> = screen
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("│  "))
+        .filter_map(|row| row.split("  ").next())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .collect();
+    assert!(names.len() >= 5, "the palette lists commands:\n{screen}");
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted, "commands are listed alphabetically:\n{screen}");
 }
 
 /// Test command palette autocomplete filtering

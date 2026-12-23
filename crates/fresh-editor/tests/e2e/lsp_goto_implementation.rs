@@ -225,19 +225,19 @@ fn test_goto_implementation_unsupported_shows_message() -> anyhow::Result<()> {
         log.contains("ACTION: initialized")
     })?;
 
-    // Once the editor has handled the initialize answer, Ctrl+F12 reports
-    // that the server can't do it.
-    harness.wait_until(|h| h.get_status_bar().contains("LSP (on)"))?;
+    // Once the editor has handled the initialize answer (it says so: "LSP
+    // (python) ready"), Ctrl+F12 reports that the server can't do it.
+    // ("LSP (on)" is no sign of that: the status bar reads it while the
+    // server is still initializing, and a key pressed then is not sent and
+    // not refused — the server's capabilities are not known yet.)
+    harness.wait_until(|h| h.get_status_bar().contains("LSP (python) ready"))?;
     harness.send_key(KeyCode::F(12), KeyModifiers::CONTROL)?;
-    harness.process_async_and_render()?;
-    let message = harness.editor().get_status_message().cloned();
-    assert!(
-        message
-            .as_deref()
-            .is_some_and(|m| m.contains("not supported")),
-        "expected a 'not supported' status message, got {:?}",
-        message
-    );
+    // (Read whole: the status bar cuts the message at this width.)
+    harness.wait_until(|h| {
+        h.editor()
+            .get_status_message()
+            .is_some_and(|m| m.contains("not supported"))
+    })?;
 
     let log = std::fs::read_to_string(&log_file).unwrap_or_default();
     assert!(
@@ -246,3 +246,4 @@ fn test_goto_implementation_unsupported_shows_message() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
