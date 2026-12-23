@@ -319,9 +319,23 @@ impl AgentChannel {
                             connected.store(false, Ordering::SeqCst);
                             Self::drain_pending(&pending);
 
-                            // Wait for replacement reader
+                            // Wait for replacement reader, then take it the
+                            // way the branch below does — connected again
+                            // included. A transport ending in EOF is the
+                            // common case, not the odd one: a dropped SSH
+                            // connection, or the old agent quitting as soon
+                            // as the write task lets go of its stdin during
+                            // a swap. Without the flag set here the channel
+                            // stayed disconnected on a live transport, and
+                            // `replace_transport_blocking` waited for it for
+                            // ever.
                             match new_reader_rx.recv().await {
-                                Some(new_reader) => { reader = new_reader; continue; }
+                                Some(new_reader) => {
+                                    Self::drain_pending(&pending);
+                                    reader = new_reader;
+                                    connected.store(true, Ordering::SeqCst);
+                                    continue;
+                                }
                                 None => break,
                             }
                         }

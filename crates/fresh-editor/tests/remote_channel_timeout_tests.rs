@@ -829,3 +829,56 @@ fn test_transport_runtime_shutdown_mid_request_errors_not_panics() {
         ),
     }
 }
+
+/// Test: a transport that ended in EOF can be replaced, and the channel is
+/// connected again afterwards.
+///
+/// EOF is how a transport usually ends — a dropped SSH connection, or, in
+/// `test_multiple_reconnections`, the old one-shot agent quitting the moment
+/// the write task lets go of its stdin mid-swap. The read task took the new
+/// reader on that path but never marked the channel connected, so the swap
+/// waited for ever (that test hung on CI when the agent's exit won the race
+/// against the new reader). Here the EOF comes first, every time.
+#[test]
+fn test_replacing_a_transport_that_ended_reconnects() {
+    let transport_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (channel, server) = duplex_channel_on(&transport_rt);
+
+    // The far end goes away: the read task sees EOF.
+    drop(server);
+    while channel.is_connected() {
+        std::thread::yield_now();
+    }
+
+    // A fresh transport, with an agent that answers one request.
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(client);
+    let observer = observer_rt();
+    let (server_read, mut server_write) = tokio::io::split(server);
+    let answered = std::thread::spawn(move || {
+        observer.block_on(async move {
+            use tokio::io::AsyncWriteExt;
+            let mut lines = BufReader::new(server_read).lines();
+            let line = lines.next_line().await.unwrap().expect("a request");
+            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let resp = serde_json::json!({ "id": req["id"], "r": { "ok": true } });
+            server_write
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            server_write.flush().await.unwrap();
+        })
+    });
+
+    channel.replace_transport_blocking(BufReader::new(reader), writer);
+    assert!(channel.is_connected(), "the new transport is live");
+
+    arm_happy_path(&channel);
+    let r = channel.request_blocking("stat", serde_json::json!({ "path": "/" }));
+    assert!(r.is_ok(), "a request over the new transport is answered: {r:?}");
+    answered.join().unwrap();
+}
