@@ -25,8 +25,10 @@ eq(fitList([], 20), "", "none");
 // An answer to a notice that was shown again while it was on its way: the
 // user pressed "Don't show again" on the notice naming one program, and a
 // second was found missing before the answer arrived, so the notice was
-// shown again naming both. The answer hides them, and the notice goes: it
-// once stayed up, as the popup the editor showed again was never closed.
+// shown again naming both. The answer hides the one the user read about —
+// not the other, which they never saw — and the notice that is up then
+// names only the other. (It once hid both, and left the popup shown again
+// up for good, naming programs that were hidden.)
 await (async () => {
   /** The popups up, by id: what each says. */
   const up = new Map<string, string>();
@@ -72,8 +74,8 @@ await (async () => {
   notice.update(1);
   eq([...up.values()], ['install.notice{"langs":"mermaid, dot"}'], "shown again, naming both");
   notice.answer(id, "hide");
-  eq([...hidden].sort(), ["dot", "mmdc"], "the answer hides the programs the notice names");
-  eq([...up.keys()], [], "and the notice goes");
+  eq([...hidden].sort(), ["mmdc"], "the answer hides the program the notice answered named");
+  eq([...up.values()], ['install.notice{"langs":"dot"}'], "and the notice up names only the other");
 })();
 
 if (failures > 0) {

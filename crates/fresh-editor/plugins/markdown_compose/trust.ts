@@ -27,11 +27,15 @@
 
 import type { Dialect } from "./types.ts";
 
-/** A buffer's popup's id, for its answer (`action_popup_result`) and to
- * close it: each buffer's its own, so closing one leaves the others'. */
+/** A popup's id, for its answer (`action_popup_result`) and to close it:
+ * each buffer's its own, so closing one leaves the others', and each
+ * showing its own, so an answer to a notice since shown again applies to
+ * what the user read, not to what it says now. */
 const NOTICE_POPUP_ID = "markdown-compose-notice:";
-function popupId(bufferId: number): string {
-  return `${NOTICE_POPUP_ID}${bufferId}`;
+let showings = 0;
+function nextPopupId(bufferId: number): string {
+  showings += 1;
+  return `${NOTICE_POPUP_ID}${bufferId}:${showings}`;
 }
 
 /** The popup's width in columns: narrow, in the corner, its text wrapped. */
@@ -119,8 +123,11 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
   /** What each buffer's notice last said, as a key: shown again only when
    * that changes. */
   const shownKey = new Map<number, string>();
-  /** What each buffer's popup that is up says, for its answer. */
-  const open = new Map<number, Said>();
+  /** The id of each buffer's popup that is up. */
+  const shownId = new Map<number, string>();
+  /** What each popup shown said, by its id, until its answer: one shown
+   * again is answered for what it said when the user read it. */
+  const open = new Map<string, { bufferId: number; said: Said }>();
   /** Buffers whose trust notice was dismissed: off until they're opened again. */
   const dismissed = new Set<number>();
 
@@ -194,9 +201,15 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
           { id: "hide", label: editor.t("notice.hide") },
           { id: "dismiss", label: editor.t("notice.dismiss") },
         ];
-    open.set(bufferId, said);
+    // The notice shown before goes: this one takes its place. What it said
+    // stays in `open`, for an answer already on its way.
+    const before = shownId.get(bufferId);
+    if (before !== undefined) editor.closeActionPopup(before);
+    const id = nextPopupId(bufferId);
+    shownId.set(bufferId, id);
+    open.set(id, { bufferId, said });
     editor.showActionPopup({
-      id: popupId(bufferId),
+      id,
       title: fitList(said.commands, NOTICE_TITLE_WIDTH),
       message: said.trust ? editor.t("trust.notice") : editor.t("install.notice", { langs: said.langs.join(", ") }),
       actions,
@@ -206,23 +219,22 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
     });
   }
 
-  /** Take a buffer's popup away, if it shows one. Whether it does is what
-   * was last shown (`shownKey`), not whether an answer is awaited
-   * (`open`): an answer to a popup since shown again (a program found
-   * missing meanwhile) clears `open` while the popup shown again is up.
-   * (Closing one the user's answer already took down does nothing.) */
+  /** Take a buffer's popup away, if it shows one (closing one the user's
+   * answer already took down does nothing). */
   function close(bufferId: number): void {
-    if (!shownKey.delete(bufferId)) return;
-    open.delete(bufferId);
-    getEditor().closeActionPopup(popupId(bufferId));
+    shownKey.delete(bufferId);
+    const id = shownId.get(bufferId);
+    if (id === undefined) return;
+    shownId.delete(bufferId);
+    open.delete(id);
+    getEditor().closeActionPopup(id);
   }
 
   function answer(id: string, actionId: string): void {
-    if (!id.startsWith(NOTICE_POPUP_ID)) return;
-    const bufferId = Number(id.slice(NOTICE_POPUP_ID.length));
-    const said = open.get(bufferId);
-    if (!said) return;
-    open.delete(bufferId);
+    const shown = open.get(id);
+    if (!shown) return;
+    open.delete(id);
+    const { bufferId, said } = shown;
     if (actionId === "trust") getEditor().executeAction("workspace_trust_prompt");
     else if (actionId === "install") host.openInstallHelp(bufferId);
     else if (actionId === "hide") host.hidePrograms(said.commands);
@@ -253,7 +265,8 @@ export function createTrustNotice(host: TrustHost): TrustNotice {
       dismissed.delete(bufferId);
       languages.delete(bufferId);
       edits.delete(bufferId);
-      open.delete(bufferId);
+      shownId.delete(bufferId);
+      for (const [id, shown] of open) if (shown.bufferId === bufferId) open.delete(id);
     },
     languagesOf,
   };
