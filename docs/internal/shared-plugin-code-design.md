@@ -222,14 +222,14 @@ and strings stripped) of the 155 non-test plugin sources (103k lines):
 | `x as T` casts | ~520, plus 49 `as const`; 55 of them `as unknown`/`as any` (a first count of 1,740 included the word "as" in comments) | No casts. Annotate the binding (`/** const x: T */`) when the value comes from an `unknown`-returning API. That works because the generator makes such results a type parameter: `getViewState: <A>(…) => A`. A cast in the middle of an expression has to be pulled out into a binding. This is the largest manual cost. |
 | `unknown`/`any` annotations | ~90 | A concrete type, `Json`, or a type parameter |
 | Record literal passed as `Record<string, T>` | common (`t()` arguments, option maps) | A record is not a `Dict` unless the binding is annotated `Dict<…>` (found in `diff_nav.js`) |
-| Rest parameters | 13 typed | Bounded optional parameters |
+| Rest parameters | 13 typed | **supported** from inty `d139d75` (§14); before it, bounded optional parameters |
 | `keyof`/`typeof` in types, constrained generics, overloads, `satisfies`, `declare global` (9), declaration merging | ~40 | No form; widen, or write the type out |
-| Thenables (`ProcessHandle`) | API-wide | See above |
+| Thenables (`ProcessHandle`) | API-wide | **supported** from inty `d139d75` (§14): a row with a `then` is awaited |
 | Indexed access, `HookEventMap[K]` | `editor.on` with a function (179 calls) | No form: the handler is a type parameter, so its argument is typed only by the plugin's own annotation |
 | Optional fields that may be explicitly `undefined` | common in options objects | inty's `x?: T` means the field may be *absent*; passing `x: undefined` is an error (TS allows it unless `exactOptionalPropertyTypes`). Omit the field instead |
-| Optional fields in a union's members | a few API types (`RemoteIndicatorStatePayload`) | an inty bug at the pinned revision (§7): the generator writes them as `x: T \| Undefined`, so a caller passes them |
+| Optional fields in a union's members | a few API types (`RemoteIndicatorStatePayload`) | an inty bug until `d139d75` (§7, §14); the generator's rewrite to `x: T \| Undefined` is gone |
 | `class … extends` | 2 | inty rejects `extends`/`super` |
-| `?.`/`??` (2,141 uses), spread, generic aliases, class fields | | **supported** at the pinned revision |
+| `?.`/`??` (2,141 uses), spread, generic aliases, class fields | | **supported** (from the first pinned revision) |
 | Tuples (`[number, number]`) | | **supported** (`BufferSavedDiff.byte_ranges`) |
 | Cross-module types (`import type`, 25 uses; 409 imports in all) | | Not tried in the proof of concept. inty checks module graphs and has `inty bundle`, but how a type alias crosses a module boundary must be checked before any multi-file plugin (`orchestrator/`, `markdown_compose/`, `lib/widgets.ts`) is converted |
 
@@ -1016,3 +1016,68 @@ Export (`number`, and an `image` for its preview); `dualList`, `popup` and
   buttons are in view, and drives the font size by click, arrows and
   typing. The `rows` hints did what §11 meant them to: the web was free
   to read them its own way.
+
+## 14. inty `d139d75`: the workarounds it removes
+
+CI pinned inty at `6d0b393` through stage 4. Its main branch at `d139d75`
+fixes most of what the generator and the web client worked around (each
+checked with a minimal reproduction, and against Fresh's own code). CI now
+pins a later main, `c08085b`, which also fixes an optional parameter in a
+`const`'s function type, and on which Fresh passes as it does on
+`d139d75` (an intermediate revision, `6b79a86`, added a temporal-dead-zone
+check that flagged 269 callbacks stored for later; `c08085b` follows them
+and flags none).
+
+- **Thenables.** A row with a `then` is awaitable. The generator writes
+  `interface ProcessHandle<T> extends PromiseLike<T>` as a row with
+  `then: <R>(ok: (value: T) => R, fail?: (error: Error) => R) =>
+  Promise<R>`, so it awaits and chains as a promise does, and a
+  `Promise<T> & {…}` intersection merges the same way. That brings
+  `spawnProcess`, `spawnBackgroundProcess`, `spawnHostProcess`,
+  `runOnTarget`, `httpFetch`, `openMachine`, `FreshMachine` and
+  `searchBuffer` into the header. inty takes a generic function type only
+  at a declaration's top, so a member whose result is such a record
+  inline (`searchBuffer`'s) gets it named (`SearchBufferHandle`).
+- **Optional fields in a union's members.** Fixed in inty, so the
+  generator's rewrite of them to `x: T | Undefined` is deleted: a caller
+  may leave such a field out again.
+- **Rest parameters.** `t(key, ...args)` and `pathJoin(...parts)` are
+  written as the API has them; their bounded overrides are gone. (`t`'s
+  arguments are a type parameter, as the API's `unknown[]`: a map is
+  passed, but inty no longer insists.) A rest parameter stays an array in
+  a host's view, unchecked members included.
+- **Memory.** An inty regression between the two revisions (over 13 GB
+  checking the web client) is fixed at `d139d75`, which checks it in
+  about 5 s.
+
+What the stricter inty found on the web, all fixed:
+
+- Optional arguments are now read as possibly missing (`T | Undefined`):
+  the options of `mountWidgetPanel`, `mountSidebarSection` and
+  `mountFloatingWidget`, `createBufferGroup`'s `inTabOf`, two markers'
+  `endLine`, `createWindowWithTerminal`'s `adoptWindow`. None failed at
+  run time; each is now typed.
+- `createTerminal()` with no options threw (it read `opts.windowId`): a
+  real bug, now fixed, and the member is checked `exact`.
+- A rejection handed on as an `Error` without being one (`getHighlights`).
+- With `ProcessHandle` declared, the web's process handles are checked:
+  `runOnTarget` and `spawnHostProcess` threw on `processId`, which the API
+  promises. Each handle now has an id, and the command is kept among the
+  plugin's processes until it ends, so `isProcessRunning` and
+  `killProcess` know it (each process says how it is killed and, when its
+  input is piped, written to). The background handle's extra `catch` (not
+  in the API) is gone. `spawnHostProcess` refuses a `stderrTo` it cannot
+  honour rather than drop it. The web's own server-process type, which
+  shared the name, is `HostProcess`.
+- `pathJoin` and `t` are rest-parameter functions on the web too: before,
+  `pathJoin` took at most eight parts and dropped the rest.
+- Five members typed by hand for want of these forms are checked against
+  the API: `pathJoin`, `openMachine`, `runOnTarget`,
+  `spawnBackgroundProcess`, `spawnHostProcess`. `httpFetch` stays by
+  hand: the web answers a promise of the result, not a handle.
+
+Still open in inty (reported upstream): an explicit `undefined` for an
+optional field; narrowing a field by a test on it (`s.min !== null`), now
+met more often since optional values are typed as possibly missing;
+`String[]` where a `Json` value is wanted; `BigInt` and `Object.is`; and
+`class … extends`, by design.

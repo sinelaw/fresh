@@ -329,7 +329,10 @@ fn the_install_notice_can_be_put_away() {
         }),
     );
     run(&mut h, "Markdown: Rendered View");
-    h.wait_until(|h| screen_has(h, "Install help…") && screen_has(h, "Don't show again"))
+    // Both programs found missing: "Don't show again" answers the notice
+    // the user read, so pressed while it named only one, the other would
+    // be named next.
+    h.wait_until(|h| screen_has(h, "mermaid, dot.") && screen_has(h, "Don't show again"))
         .unwrap();
     click_text(&mut h, "Don't show again");
     h.wait_until(|h| !screen_has(h, "Install help…") && screen_has(h, "graph TD"))

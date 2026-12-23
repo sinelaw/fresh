@@ -122,3 +122,26 @@ mod tests {
         assert_eq!(fixture.read_content().unwrap(), "");
     }
 }
+
+/// Delete the directory `path` and everything in it, as a user would from
+/// outside the editor, once nothing holds it open.
+///
+/// Windows refuses to delete a file another process has open, or a folder
+/// that is a process's working directory (`ERROR_SHARING_VIOLATION`, 32):
+/// the editor's own probes of a folder (a `git` run in it) can still be
+/// going when a test deletes it. A user's delete would wait for them too,
+/// so this tries again while that is the error, and only then. (Any other
+/// error is the test's to see. POSIX systems delete open files, so there
+/// it is the first try.)
+pub fn remove_dir_all_when_free(path: &std::path::Path) {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    loop {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return,
+            Err(e) if cfg!(windows) && e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => panic!("removing {}: {e}", path.display()),
+        }
+    }
+}

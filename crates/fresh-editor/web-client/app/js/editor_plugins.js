@@ -185,20 +185,9 @@ function pathJoin(parts) {
   }
   return out;
 }
-// `pathJoin` as plugins call it, with the parts as arguments. The editor
-// takes any number; the checker takes no variadic function, so this takes
-// up to eight (the editor's plugins pass at most five).
-/** function joinArgs(
- *   a: String,
- *   b?: String,
- *   c?: String,
- *   d?: String,
- *   e?: String,
- *   f?: String,
- *   g?: String,
- *   h?: String,
- * ) => String */
-function joinArgs(a, b, c, d, e, f, g, h) { return pathJoin([a, ...[b, c, d, e, f, g, h].flatMap((p) => found(p))]); }
+// `pathJoin` as plugins call it, with any number of parts as arguments.
+/** function joinArgs(...parts: String[]) => String */
+function joinArgs(...parts) { return pathJoin(parts); }
 /** function pathDirname(p: String) => String */
 function pathDirname(p) {
   const trimmed = p.length > 1 ? p.replace(/\/+$/, "") : p;
@@ -546,8 +535,10 @@ function inOrderIn(plugins, plugin, what, f) {
 
 // A plugin's value that is an object's fields (none given: no fields;
 // another value: `what` is refused).
-/** function fieldsOf(v: PluginValue, what: String) => Dict<PluginValue> */
+/** function fieldsOf(v: PluginValue | Undefined, what: String) => Dict<PluginValue> */
 function fieldsOf(v, what) {
+  // (Left out: an optional argument the plugin did not pass.)
+  if (v === undefined) return {};
   const w = viewOf(v);
   if (w.kind === "none") return {};
   if (w.kind !== "object") throw new Error(`${what} are not an object`);
@@ -603,25 +594,30 @@ export function menuItemOf(opts, pluginActions, context) {
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
 // A plugin's handle on a command started (`started`), as the editor gives
-// it (`runOnTarget`, `spawnHostProcess`): its result, in the shape `as`
-// makes of it, is never rejected — a command that could not be started
-// (refused: a restricted workspace, say) has code -1 and the reason in
-// `stderr`, as one killed before it exited has -1.
-function commandHandle(started, as) {
+// it (`runOnTarget`, `spawnHostProcess`), process `id` to the plugin: its
+// result, in the shape `as` makes of it, is never rejected — a command
+// that could not be started (refused: a restricted workspace, say) has
+// code -1 and the reason in `stderr`, as one killed before it exited has
+// -1. Its `id` is the plugin's for it (`isProcessRunning`, `killProcess`),
+// and `done` is called when it has ended. (Its output is not heard as it
+// comes, so no event names the id.)
+function commandHandle(started, as, id, done) {
   const result = (async () => {
     try {
       const r = await (await started).result;
       return as({ code: r.code ?? -1, stdout: r.stdout, stderr: r.stderr });
     } catch (e) {
       return as({ code: -1, stdout: "", stderr: failure(e) });
+    } finally {
+      done();
     }
   })();
   return {
     result,
-    // No id here: the handle is how a process is reached.
-    get processId() { throw new Error("processId: this client gives no process id (use the handle's kill)"); },
+    processId: id,
     kill: async () => (await started).kill(),
-    then: (ok) => result.then(ok),
+    // (`result` never rejects, so a rejection handler is never called.)
+    then: (ok, _failed) => result.then(ok),
   };
 }
 
@@ -728,8 +724,8 @@ function commandHandle(started, as) {
  *   distributeSplitsEvenly: () => Undefined,
  *   setModeKeys: (String, ModeKey[]) => Undefined,
  *   setReadOnly: (String, Boolean) => Undefined,
- *   startProcess: (WindowId, String, String[], {cwd: String}, String[]) => Promise<ProcessHandle>,
- *   startHostProcess: (WindowId, String, String[], String[]) => Promise<ProcessHandle>,
+ *   startProcess: (WindowId, String, String[], {cwd: String}, String[]) => Promise<HostProcess>,
+ *   startHostProcess: (WindowId, String, String[], String[]) => Promise<HostProcess>,
  *   startPipe: (WindowId, String, String[], String[], Boolean, (String, String) => Undefined) => Promise<PipeHandle>,
  *   watch: (WindowId, String, (String) => Undefined) => Promise<() => Undefined>,
  * } */
@@ -870,7 +866,10 @@ export class EditorPlugins {
     // server answers): the window it was started in (it is stopped with
     // that window), its pipe once started, and the writes to its input, in
     // order.
-    /** this.processes: Map<Number, {window: WindowId, started: Promise<PipeHandle>, writes: Promise<Undefined>}> */
+    // A plugin's processes still running, by the id it has for them: their
+    // window, how each is killed, how text is written to its standard input
+    // (none: a command, whose input is not piped), and the writes queued.
+    /** this.processes: Map<Number, {window: WindowId, kill: () => Promise<Boolean>, write: ((String) => Promise<Undefined>)[], writes: Promise<Undefined>}> */
     this.processes = new Map();
     this.nextProcess = 1;
     // The buffers whose cursor's line carries a plugin's overlay
@@ -1008,6 +1007,19 @@ export class EditorPlugins {
     this.fire({ hook: "window_interaction", args: { window_id: windowOf(this.editor) } });
   }
 
+  // A command a plugin started in window `win` (`started`) kept among its
+  // processes until it ends (`done`): `isProcessRunning` and `killProcess`
+  // know it by its id, as the editor's do (its handle: `commandHandle`).
+  /** method command(
+   *   win: WindowId,
+   *   started: Promise<HostProcess>,
+   * ) => {id: Number, done: () => Undefined} */
+  command(win, started) {
+    const id = this.nextProcess++;
+    this.processes.set(id, { window: win, kill: async () => (await started).kill(), write: [], writes: Promise.resolve(undefined) });
+    return { id, done: () => { this.processes.delete(id); } };
+  }
+
   // Background process `pid` (`spawnBackgroundProcess`) stopped: whether
   // it was still running.
   /** method killProcess(pid: Number) => Promise<Boolean> */
@@ -1015,7 +1027,7 @@ export class EditorPlugins {
     const p = this.processes.get(pid);
     if (p === undefined) return false;
     this.processes.delete(pid);
-    try { return await (await p.started).kill(); } catch { return false; }
+    try { return await p.kill(); } catch { return false; }
   }
 
   // The shown window's trust changed: the plugins hear its level
@@ -2017,7 +2029,7 @@ export class EditorPlugins {
    *   id: Number,
    *   bufferId: Number,
    *   spec: PluginValue,
-   *   options: PluginValue,
+   *   options: PluginValue | Undefined,
    * ) => Boolean */
   mountPanel(plugin, id, bufferId, spec, options) {
     const ed = this.editor;
@@ -2047,7 +2059,7 @@ export class EditorPlugins {
    *   spec: PluginValue,
    *   title: String,
    *   rows: Number,
-   *   opts: PluginValue,
+   *   opts: PluginValue | Undefined,
    * ) => Boolean */
   mountSection(plugin, id, spec, title, rows, opts) {
     const ed = this.editor;
@@ -2079,13 +2091,13 @@ export class EditorPlugins {
    *   spec: PluginValue,
    *   widthPct: Number,
    *   heightPct: Number,
-   *   rest: PluginValue[],
+   *   rest: (PluginValue | Undefined)[],
    * ) => Boolean */
   mountFloat(plugin, id, spec, widthPct, heightPct, rest) {
     /** const flag: (Number) => Boolean */
-    const flag = (i) => { const v = viewOf(rest[i]); return v.kind === "boolean" && v.value; };
+    const flag = (i) => { const x = rest[i]; if (x === undefined) return false; const v = viewOf(x); return v.kind === "boolean" && v.value; };
     /** const text: (Number) => String | Null */
-    const text = (i) => { const v = viewOf(rest[i]); return v.kind === "string" && v.value !== "" ? v.value : null; };
+    const text = (i) => { const x = rest[i]; if (x === undefined) return null; const v = viewOf(x); return v.kind === "string" && v.value !== "" ? v.value : null; };
     const pct = (n) => Math.round(Math.min(100, Math.max(1, n)));
     if (flag(0)) this.dockReserved = false;
     this.editor.floats.mount(plugin, id, spec, {
@@ -2470,7 +2482,12 @@ export class EditorPlugins {
     /** const api: WebEditorAPI */
     const api = {
       // ---------------------------------------------------------- strings and logs
-      t,
+      // (`t(key, ...args)`: a plugin passes one map of the `%{name}`
+      // values, or nothing.)
+      t: (key, ...args) => {
+        const values = args.at(0);
+        return t(key, values === undefined ? noArgs() : values);
+      },
       debug: (msg) => { console.debug(`[${plugin}] ${msg}`); },
       info: (msg) => { console.info(`[${plugin}] ${msg}`); },
       warn: (msg) => { console.warn(`[${plugin}] ${msg}`); },
@@ -2896,16 +2913,19 @@ export class EditorPlugins {
       },
       createWindowWithTerminal: (o) => tracked(this, (async () => {
         const cwd = o.cwd ?? o.root;
+        const adoptWindow = o.adoptWindow;
         if (cwd !== o.root) throw new Error(`createWindowWithTerminal: a terminal starts in its workspace's folder here, not ${cwd}`);
         if (o.env !== undefined && o.env !== null && Object.keys(o.env).length > 0) throw new Error("createWindowWithTerminal: this client starts no terminal with an environment of its own");
         const { workspace, terminal } = await this.openWindow({
           root: o.root, label: o.label ?? "", host: { kind: "local" }, command: o.command ?? [], resume: o.resume ?? [],
-          adopt: o.adoptWindow === undefined || o.adoptWindow === null ? [] : [o.adoptWindow],
+          adopt: adoptWindow === undefined || adoptWindow === null ? [] : [adoptWindow],
         });
         return { windowId: workspace.id, terminalId: terminal, bufferId: 0 };
       })()),
       createTerminal: (o) => tracked(this, (async () => {
-        const opts = o;
+        // (The options may be left out: none of their fields is needed.)
+        /** const opts: CreateTerminalOptions */
+        const opts = o ?? {};
         const target = opts.windowId ?? this.activeWindow();
         const w = windowsOf(ed, this.preparing).find((x) => x.id === target);
         if (w === undefined || this.preparing.has(target)) throw new Error(`createTerminal: no window ${target}`);
@@ -2960,10 +2980,12 @@ export class EditorPlugins {
       // workspace is on, as the editor runs it (`proc.run` with `host`),
       // started after the plugin's commands still being applied (a file it
       // wrote for it). Its result as the editor gives it: -1 when not run.
-      spawnHostProcess: (command, args, cwd) => {
+      spawnHostProcess: (command, args, cwd, stderrTo) => {
+        if (stderrTo !== undefined && stderrTo !== null) throw new Error(`spawnHostProcess("${command}"): this client sends no process's errors to a file`);
         const win = windowOf(ed);
         const started = this.tail.then(() => ed.startHostProcess(win, command, args ?? [], cwd === undefined || cwd === null ? [] : [cwd]));
-        return commandHandle(started, (r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code }));
+        const { id, done } = this.command(win, started);
+        return commandHandle(started, (r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code }), id, done);
       },
       // A program kept running beside the editor (a language server, a
       // LilyPond session), on the workspace's host, its standard streams
@@ -2978,7 +3000,10 @@ export class EditorPlugins {
           else this.fire({ hook: "onProcessStdout", args: { process_id: pid, data: text } });
         };
         const started = this.tail.then(() => ed.startPipe(windowOf(ed), command, args ?? [], cwd ? [cwd] : [], stdin === true, hear));
-        this.processes.set(pid, { window: windowOf(ed), started, writes: Promise.resolve(undefined) });
+        this.processes.set(pid, {
+          window: windowOf(ed), kill: async () => (await started).kill(),
+          write: [async (text) => { await (await started).write(text); }], writes: Promise.resolve(undefined),
+        });
         const result = (async () => {
           let code = -1;
           try { code = (await (await started).result).code ?? -1; } catch (e) { logged(plugin, `spawnBackgroundProcess("${command}")`, e); }
@@ -2992,14 +3017,17 @@ export class EditorPlugins {
           // (`result` never rejects: a process that could not start ends
           // with -1. So a rejection handler is taken and never called.)
           then: (ok, _failed) => result.then(ok),
-          catch: (failed) => result.catch(failed),
         };
       },
       writeProcessStdin: (pid, text) => {
         const p = this.processes.get(pid);
         if (p === undefined) return false;
-        p.writes = p.writes.then(async () => { await (await p.started).write(text); }).catch((e) => { logged(plugin, "writeProcessStdin", e); });
-        return true;
+        // (A command's input is not piped: nothing to write it to.)
+        for (const write of p.write) {
+          p.writes = p.writes.then(() => write(text)).catch((e) => { logged(plugin, "writeProcessStdin", e); });
+          return true;
+        }
+        return false;
       },
       isProcessRunning: (pid) => this.processes.has(pid),
       // (Whether the kill was sent: the process is not running from then on,
@@ -3505,6 +3533,7 @@ export class EditorPlugins {
       createBufferGroup: async (name, mode, layout, options) => {
         const win = windowOf(ed);
         const inTabOf = options === undefined || options === null ? [] : listOf(options.inTabOf).flatMap((id) => {
+          if (id === undefined) return [];
           const b = found(ed.buffer(id));
           if (b.length === 0) throw new Error(`createBufferGroup: inTabOf names no buffer ${id}`);
           return b;
@@ -3823,7 +3852,8 @@ export class EditorPlugins {
             /** const exact: Promise<SyntaxRuns> */
             const exact = new Promise((ok, fail) => {
               setTimeout(() => { fail(new Error("timed out")); }, HIGHLIGHTS_WAIT_MS);
-              ed.highlightsOf(b, start, end).then(ok).catch(fail);
+              // (A rejection may be anything: made an `Error` to reject with.)
+              ed.highlightsOf(b, start, end).then(ok).catch((e) => { fail(new Error(failure(e))); });
             });
             runs = (await exact).runs;
           } catch (_e) { return []; }
@@ -3905,7 +3935,8 @@ export class EditorPlugins {
             // marker ends where that line starts).
             const start = m.position ?? this.lineStart(bufferId, m.line ?? -1).at(0);
             if (start === undefined) continue;
-            const end = m.end ?? (m.endLine === undefined ? start : this.lineStart(bufferId, m.endLine).at(0) ?? start);
+            const endLine = m.endLine;
+            const end = m.end ?? (endLine === undefined ? start : this.lineStart(bufferId, endLine).at(0) ?? start);
             buf.decor.addScroll({ ns, start, end: Math.max(start, end), color: m.color, priority: m.priority ?? 0 });
           }
           ed.renderBuffer(bufferId);
@@ -3921,7 +3952,8 @@ export class EditorPlugins {
           for (const m of markers) {
             const from = m.position ?? this.lineStart(bufferId, m.line ?? -1).at(0);
             if (from === undefined) continue;
-            const to = m.end ?? (m.endLine === undefined ? from : this.lineStart(bufferId, m.endLine).at(0) ?? from);
+            const endLine = m.endLine;
+            const to = m.end ?? (endLine === undefined ? from : this.lineStart(bufferId, endLine).at(0) ?? from);
             buf.decor.addScroll({ ns, start: from, end: Math.max(from, to), color: m.color, priority: m.priority ?? 0 });
           }
           ed.renderBuffer(bufferId);
@@ -4222,8 +4254,10 @@ export class EditorPlugins {
       // ---------------------------------------------------------- processes and watches
       // (`stdoutTo`: its output goes to that file, as it comes.)
       runOnTarget: (program, args, cwd, stdoutTo) => {
-        const started = ed.startProcess(windowOf(ed), program, args ?? [], { cwd: cwd ?? ed.root() }, stdoutTo === undefined || stdoutTo === null ? [] : [stdoutTo]);
-        return commandHandle(started, (r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr }));
+        const win = windowOf(ed);
+        const started = ed.startProcess(win, program, args ?? [], { cwd: cwd ?? ed.root() }, stdoutTo === undefined || stdoutTo === null ? [] : [stdoutTo]);
+        const { id, done } = this.command(win, started);
+        return commandHandle(started, (r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr }), id, done);
       },
       watchPath: async (path, _recursive) => {
         const handle = this.nextWatch++;

@@ -1213,9 +1213,9 @@
 // result once it exits, and `kill`, which stops it and its process group
 // there: whether it was still running (its result then comes, without a
 // code).
-/** type ProcessHandle = {id: Number, result: Promise<ProcResult>, kill: () => Promise<Boolean>} */
+/** type HostProcess = {id: Number, result: Promise<ProcResult>, kill: () => Promise<Boolean>} */
 // A process with its standard streams piped (`startPipe`): as a
-// `ProcessHandle`, and `write`, which writes text to its standard input.
+// `HostProcess`, and `write`, which writes text to its standard input.
 /** type PipeHandle = {
  *   id: Number,
  *   result: Promise<ProcResult>,

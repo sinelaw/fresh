@@ -1426,7 +1426,10 @@ impl EditorTestHarness {
     /// Open a file in the editor
     pub fn open_file(&mut self, path: &Path) -> anyhow::Result<()> {
         let mut t = crate::common::timing::Timer::start("harness::open_file");
-        self.editor.open_file(path)?;
+        {
+            let _stall = StallReport::start("EditorTestHarness::open_file");
+            self.editor.open_file(path)?;
+        }
         t.phase("editor.open_file");
         self.render()?;
         t.phase("render");
@@ -1481,7 +1484,10 @@ impl EditorTestHarness {
         }
 
         // Delegate to the editor's handle_key method (just like main.rs does)
-        self.editor.handle_key(code, modifiers)?;
+        {
+            let _stall = StallReport::start("EditorTestHarness::send_key: handling the key");
+            self.editor.handle_key(code, modifiers)?;
+        }
         // Drain async work this key kicked off before returning.
         // The editor dispatches mode bindings (e.g. `Home` ->
         // `search_replace_home`) as plugin actions that run on a
@@ -2006,6 +2012,7 @@ impl EditorTestHarness {
 
     /// Force a render cycle and capture output
     pub fn render(&mut self) -> anyhow::Result<()> {
+        let _stall = StallReport::start("EditorTestHarness::render");
         let before = fresh::test_api::frame_counters();
         self.terminal.draw(|frame| {
             self.editor.render(frame);
@@ -2544,7 +2551,12 @@ impl EditorTestHarness {
     /// from production), then the workspace server writes its registry and
     /// stops what its workspaces started.
     pub fn shutdown(&mut self, workspace_enabled: bool) -> anyhow::Result<()> {
-        let saved = self.editor.persist_on_exit(workspace_enabled);
+        let saved = {
+            let _stall = StallReport::start("EditorTestHarness::shutdown: persisting on exit");
+            self.editor.persist_on_exit(workspace_enabled)
+        };
+        let _stall =
+            StallReport::start("EditorTestHarness::shutdown: stopping the workspace server");
         self.workspace_server.shutdown();
         saved
     }
@@ -2571,6 +2583,7 @@ impl EditorTestHarness {
         force_restore: bool,
         cli_files: &[std::path::PathBuf],
     ) -> anyhow::Result<bool> {
+        let _stall = StallReport::start("EditorTestHarness::startup");
         let restore_full_session = workspace_enabled
             && (force_restore || self.editor.config().editor.restore_previous_session);
         let mut restored = false;
@@ -3306,7 +3319,10 @@ impl EditorTestHarness {
     /// processing, search-scan progress, search-overlay refresh, and all
     /// other periodic checks that `editor_tick()` handles.
     pub fn tick_and_render(&mut self) -> anyhow::Result<()> {
-        let _ = fresh::app::editor_tick(&mut self.editor, || Ok(()));
+        {
+            let _stall = StallReport::start("EditorTestHarness: an editor tick");
+            let _ = fresh::app::editor_tick(&mut self.editor, || Ok(()));
+        }
         self.render()?;
         Ok(())
     }
@@ -3640,6 +3656,30 @@ impl EditorTestHarness {
         let text = text.to_string();
         tracing::info!("wait_for_screen_contains: {:?}", text);
         self.wait_until(move |h| h.screen_to_string().contains(&text))
+    }
+
+    /// Wait until the editor has taken in the `language` server's answer to
+    /// `initialize` — what it says by showing "LSP (`language`) ready".
+    ///
+    /// Until then the editor doesn't know what the server can do, so it
+    /// sends it no feature request: a code action, a format or a completion
+    /// asked for before that goes nowhere. The server's own log is no sign
+    /// of it — the server can have answered `initialize` and taken
+    /// `didOpen` while the editor has yet to read the answer, and a test that
+    /// acts on the log alone then loses its first request.
+    ///
+    /// Read from the window's own status message, not `get_status_message`:
+    /// that prefers a plugin's, and a plugin that has said anything would
+    /// hide "ready" for good. (Status messages don't expire.)
+    pub fn wait_for_lsp_ready(&mut self, language: &str) -> anyhow::Result<()> {
+        let ready = format!("LSP ({language}) ready");
+        self.wait_until(move |h| {
+            h.editor()
+                .active_window()
+                .status_message
+                .as_ref()
+                .is_some_and(|m| m.contains(&ready))
+        })
     }
 
     /// Wait for buffer content to match expected value
