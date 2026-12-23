@@ -868,6 +868,30 @@ impl TerminalState {
         }
     }
 
+    /// The color a cell is drawn in: [`to_editor_color`], except where the
+    /// program redefined that palette entry itself (OSC 4), which only an
+    /// RGB color can carry.
+    ///
+    /// Handing the palette number on asks the host terminal for *its* color
+    /// N, and the host is never told about the program's OSC 4 — the
+    /// emulator consumes it (there is no path that forwards OSC 4 on). So an
+    /// entry the program redefined has to be resolved here, through
+    /// [`Self::color`], the same table [`Self::palette`] answers OSC 4
+    /// queries from. An entry it left alone is not a request for any
+    /// particular RGB: the program asked for "color N", and sinelaw/fresh#3210
+    /// is that the user's own palette should decide what that looks like.
+    fn cell_color(&self, color: &alacritty_terminal::vte::ansi::Color) -> Option<Color> {
+        match to_editor_color(color)? {
+            // `to_editor_color` only ever yields 0-255 here, which
+            // `self.color` reads as the palette.
+            Color::Indexed(idx) if self.term.colors()[idx as usize].is_some() => {
+                let (r, g, b) = self.color(idx as usize);
+                Some(Color::Rgb(r, g, b))
+            }
+            color => Some(color),
+        }
+    }
+
     /// The pane's colors changed: a program that asked to be told
     /// (`CSI ? 2031 h`) is, among its answers (drain them with
     /// [`Self::drain_pty_write_queue`]).
@@ -1283,14 +1307,14 @@ impl TerminalState {
             if graphics::is_image_cell(c) {
                 // A piece of an image, drawn over the cell by the frame.
                 cells.push(TerminalCell {
-                    bg: to_editor_color(&cell.bg),
+                    bg: self.cell_color(&cell.bg),
                     ..TerminalCell::default()
                 });
                 continue;
             }
 
-            let fg = to_editor_color(&cell.fg);
-            let bg = to_editor_color(&cell.bg);
+            let fg = self.cell_color(&cell.fg);
+            let bg = self.cell_color(&cell.bg);
 
             // Check flags
             let flags = cell.flags;
@@ -1788,8 +1812,8 @@ impl TerminalState {
             {
                 continue;
             }
-            let fg = to_editor_color(&cell.fg);
-            let bg = to_editor_color(&cell.bg);
+            let fg = self.cell_color(&cell.fg);
+            let bg = self.cell_color(&cell.bg);
             let flags = cell.flags;
             let bold = flags.contains(Flags::BOLD);
             let dim = flags.contains(Flags::DIM);
@@ -3316,5 +3340,39 @@ mod color_query_tests {
         t.process_output(b"\x1b[?2032h\x1b[?9960n\x1b[?20311h");
         t.colors_changed();
         assert!(t.drain_pty_write_queue().is_empty());
+    }
+
+    /// A palette color is handed to the host terminal as a palette number,
+    /// for the user's own palette to draw (sinelaw/fresh#3210) — but a
+    /// program that redefined the entry itself (OSC 4) asked for a specific
+    /// color, and the host is never told, so that cell carries the RGB.
+    #[test]
+    fn a_redefined_palette_entry_is_drawn_as_the_color_the_program_set() {
+        let mut t = TerminalState::new(20, 5);
+        t.process_output(b"\x1b[31mA\x1b[0m");
+        assert_eq!(
+            t.get_line(0)[0].fg,
+            Some(Color::Indexed(1)),
+            "an untouched entry stays a palette number"
+        );
+
+        t.process_output(b"\x1b]4;1;rgb:0000/ffff/0000\x1b\\");
+        assert_eq!(
+            t.get_line(0)[0].fg,
+            Some(Color::Rgb(0, 255, 0)),
+            "the program redefined color 1"
+        );
+        assert_eq!(
+            t.palette()[1],
+            (0, 255, 0),
+            "and is told the same when it asks"
+        );
+
+        t.process_output(b"\x1b]104;1\x1b\\");
+        assert_eq!(
+            t.get_line(0)[0].fg,
+            Some(Color::Indexed(1)),
+            "reset: the host's palette decides again"
+        );
     }
 }
