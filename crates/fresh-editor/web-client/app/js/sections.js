@@ -4,7 +4,8 @@
 // panel is.
 //
 // What is here is where it goes: in the sidebar, after the client's own
-// panels, as tall as the rows its plugin asks for, shown while what it is
+// panels, as tall as what it shows (or what the column has left, if its
+// plugin asks for no rows), shown while what it is
 // about is (its scope: the active buffer, or always), and the keyboard
 // moved to it and away from it. Its keys are the runtime's: a section
 // gives up the keyboard with Esc, and with a chord or a named key it does
@@ -201,7 +202,7 @@ export class Sections {
 
   // The sections on screen, drawn into the sidebar: each a panel (its head:
   // its title and close; its body: the element its plugin panel is drawn
-  // in, as tall as its rows, or what the column has left).
+  // in, as tall as what it shows, or what the column has left).
   /** method view(b: Builder) => Undefined */
   view(b) {
     for (const s of this.shown()) {
@@ -217,7 +218,6 @@ export class Sections {
       }
       b.close();
       b.open("div", "body", "panel-body section-body");
-      if (s.rows > 0) b.style("height", `calc(${s.rows} * var(--lh))`);
       b.place("surface", s.el);
       b.close();
       b.close();

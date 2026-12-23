@@ -1048,6 +1048,12 @@ interface HookEventMap {
      * document undecorated until an edit or a scroll produces another
      * batch. */
     is_composing_in_any_split: boolean;
+    /** The text width of the pane composing this buffer (the narrowest, when
+     * more than one does), or null when none does. Read from the same live
+     * state as the batch, so a layout measured from it fits the pane it is
+     * drawn in. `getViewport()` is the focused pane's, which with the source
+     * and its rendered view side by side is the source. */
+    composing_pane_width: number | null;
   };
 
   // ── commands ─────────────────────────────────────────────────────────────
@@ -1322,7 +1328,10 @@ interface EditorAPI {
    *
    * `layout` is a JSON string. A leaf is `{type: "scrollable", id}` or
    * `{type: "fixed", id, height}`; `{type: "split", direction: "h" | "v",
-   * ratio, first, second}` arranges two of them, `"h"` side by side.
+   * ratio, first, second}` arranges two of them, `"h"` side by side. A
+   * fixed leaf that shows a widget panel is as tall as its panel, wherever
+   * it is drawn: a row that wraps where the pane is narrow takes the lines it
+   * wraps onto. `height`, in the terminal's rows, is where it starts.
    *
    * A leaf gets a new read-only panel buffer, which the group owns and
    * closes with itself. A leaf with `bufferId` shows that existing buffer

@@ -1776,12 +1776,19 @@ static COMMAND_DEFS: &[CommandDef] = &[
         contexts: &[Normal],
         custom_contexts: &[],
     },
-    // Workspace trust — a single command that opens the trust dialog; the
-    // dialog itself is where the level is chosen.
+    // Workspace trust: the dialog, where a project is trusted or kept
+    // restricted, and Block, which it leaves out as rarely the answer.
     CommandDef {
         name_key: "cmd.workspace_trust",
         desc_key: "cmd.workspace_trust_desc",
         action: || Action::WorkspaceTrustPrompt,
+        contexts: &[],
+        custom_contexts: &[],
+    },
+    CommandDef {
+        name_key: "action.workspace_trust_block",
+        desc_key: "trust.dialog.opt_block_desc",
+        action: || Action::WorkspaceTrustBlock,
         contexts: &[],
         custom_contexts: &[],
     },

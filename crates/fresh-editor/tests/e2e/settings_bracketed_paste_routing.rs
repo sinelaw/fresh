@@ -15,8 +15,9 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 /// A label only rendered while the Terminal settings panel is shown. Used
 /// both to detect that the Terminal category is selected and to confirm the
-/// dialog has closed.
-const TERMINAL_PANEL_MARKER: &str = "Jump To End On Output";
+/// dialog has closed. The panel's first row (its settings are in name
+/// order), so it is on screen however long the rows under it are.
+const TERMINAL_PANEL_MARKER: &str = "Advertise Image Support";
 
 /// Arrow down through the category list until the right panel renders
 /// `marker`, i.e. the desired category is selected.

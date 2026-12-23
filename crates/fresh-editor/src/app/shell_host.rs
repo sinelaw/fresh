@@ -3028,6 +3028,15 @@ impl Editor {
                     .top()
                     .and_then(|p| p.link_at_position(col, line));
                 if let Some(url) = link {
+                    // The link is the popup's markdown, not the user's (an
+                    // LSP hover shows the project's doc comments): only a web
+                    // page or a mail address goes to the system's opener.
+                    if !crate::view::popup::opens_in_browser(&url) {
+                        self.set_status_message(
+                            fresh_i18n::t!("popup.link_not_opened", url = &url).to_string(),
+                        );
+                        return;
+                    }
                     #[cfg(feature = "runtime")]
                     match open::that(&url) {
                         Err(e) => self.set_status_message(format!("Failed to open URL: {e}")),
@@ -3554,6 +3563,17 @@ impl Editor {
                     self.hand_key_to_editor(ev);
                 }
             }
+            // The panel's focused control makes what it shows its value
+            // before the shortcut acts on the form.
+            UiFact::PanelShortcut { slot, action } => {
+                if let Some(pk) = self.panel_key_of_slot(&slot) {
+                    self.settle_focused_widget(&pk);
+                }
+                self.active_window_mut().chord_state.clear();
+                if let Err(e) = self.handle_action(action.clone()) {
+                    tracing::warn!("panel shortcut {action:?} failed: {e}");
+                }
+            }
             UiFact::PanelKey(slot) => {
                 use crate::view::shell::widgets::Slot;
                 let Some(ev) = self.shell_key_event else {
@@ -3673,17 +3693,16 @@ impl Editor {
             // with a raw `MouseEvent` and a hand-written hit test over four
             // recorded rectangles.
             //
-            // **Selecting is not consenting.** A click moves the selection and
-            // leaves the prompt up; `[ OK ]` commits. Accepting on click made
-            // "Trust folder & Allow Tooling" a one-click grant of execution
-            // rights on a security prompt, with no chance to read the option
-            // before committing to it.
-            UiFact::TrustSelect(i) => self.set_workspace_trust_selection(i),
-            UiFact::TrustConfirm => {
-                let idx = self.current_workspace_trust_selection();
-                self.confirm_workspace_trust(idx);
+            // A button says what it does, and is the answer.
+            UiFact::TrustAnswer(trusted) => {
+                use crate::services::workspace_trust::TrustLevel;
+                self.answer_workspace_trust(match trusted {
+                    true => TrustLevel::Trusted,
+                    false => TrustLevel::Restricted,
+                });
             }
-            UiFact::TrustSecondary => self.decline_workspace_trust(),
+            UiFact::TrustEverywhere => self.toggle_workspace_trust_everywhere(),
+            UiFact::TrustDismiss => self.decline_workspace_trust(),
             // A button on the confirmation modal. One press is the answer —
             // see `UiFact::ConfirmChoose`.
             UiFact::ConfirmChoose(i) => self.confirm_dialog_choose(i),

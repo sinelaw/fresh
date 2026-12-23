@@ -16,7 +16,7 @@
 //!
 //! 3. Clicking a radio row in the trust modal recorded the decision and
 //!    dismissed the dialog, rather than moving the selection and waiting for
-//!    [ OK ] — so "Trust folder & Allow Tooling" was a one-click grant of full
+//!    [ OK ] — so "Trust (T)" was a one-click grant of full
 //!    execution rights. The web UI forwards its radio clicks to the same
 //!    hit-test, so both frontends are covered by the same fix.
 
@@ -295,14 +295,14 @@ fn worktree_inherits_base_repo_trust_decision() {
     // The user already answered the prompt for the base repo.
     record_trusted_on_disk(&h, &base);
 
-    // Activating the worktree workspace runs the same gate the Orchestrator's
-    // new-session path runs.
-    h.editor_mut().maybe_prompt_workspace_trust(true);
+    // Activating the worktree workspace adopts its trust as the
+    // Orchestrator's new-session path does.
+    h.editor_mut().anchor_workspace_trust();
     h.render().unwrap();
 
     let screen = h.screen_to_string();
     assert!(
-        !screen.contains("SECURITY WARNING"),
+        !screen.contains("Trust this project?"),
         "a worktree of an already-trusted repo must not re-prompt for \
          trust.\nScreen:\n{screen}"
     );
@@ -313,95 +313,72 @@ fn worktree_inherits_base_repo_trust_decision() {
     );
 }
 
-/// The counterpart: an *undecided* repo still prompts through its worktree —
+/// The counterpart: an *undecided* repo's worktree stays undecided —
 /// inheritance shares a real decision, it never invents one.
 #[test]
-fn worktree_of_undecided_repo_still_prompts() {
+fn worktree_of_undecided_repo_stays_undecided() {
     let (_tmp, _base, wt) = repo_with_worktree();
     let mut h =
         EditorTestHarness::with_config_and_working_dir(WIDTH, HEIGHT, Default::default(), wt)
             .unwrap();
 
-    h.editor_mut().maybe_prompt_workspace_trust(true);
+    h.editor_mut().anchor_workspace_trust();
     h.render().unwrap();
 
-    h.wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
-        .unwrap();
-    h.assert_screen_contains("Cargo.toml");
+    let trust = &h.editor().authority().workspace_trust;
+    assert_eq!(
+        trust.level(),
+        fresh::services::workspace_trust::TrustLevel::Restricted
+    );
+    assert!(!trust.is_chosen());
+    let status = status_bar(&h);
+    assert!(status.contains("Restricted"), "Status bar: {status}");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Issue 3 — clicking a trust radio selects, it does not accept
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Clicking a radio row in the workspace-trust modal must only move the
-/// selection — the decision is committed by [ OK ], exactly as the keyboard
-/// mnemonics (`T`/`K`/`B` select, Enter/`O` confirm) already behave. The web
-/// UI forwards its clicks to this same hit-test, so the two share the fix.
+/// The trust prompt's buttons and checkbox answer clicks: ticking the box only
+/// ticks it, and a button is the answer it says. The web UI forwards its
+/// clicks to this same hit-test.
 #[test]
-fn trust_dialog_radio_click_selects_without_accepting() {
+fn trust_dialog_buttons_answer_clicks() {
     let mut h = EditorTestHarness::with_temp_project(WIDTH, HEIGHT).unwrap();
     let dir = h.editor().working_dir().to_path_buf();
     fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    // A folder nobody has decided about, as the prompt usually finds it.
+    h.editor()
+        .authority()
+        .workspace_trust
+        .set_level_transient(fresh::services::workspace_trust::TrustLevel::Restricted);
 
-    h.editor_mut().maybe_prompt_workspace_trust(true);
+    h.editor_mut().show_workspace_trust_popup();
     h.render().unwrap();
-    h.wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
+    h.wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
 
-    // The prompt opens on the safe default, so the "(*)" assertion below is a
-    // real state change rather than a value that was already there.
-    let trust_row = row_of(&h, "Trust folder & Allow Tooling");
-    let before = h
-        .screen_to_string()
-        .lines()
-        .nth(trust_row)
-        .unwrap()
-        .to_string();
-    assert!(
-        before.contains("( )"),
-        "the Trust option should start unselected.\nRow: {before}"
-    );
-
-    // Click "Trust folder & Allow Tooling (T)".
-    let (col, row) = pos_of(&h, "Trust folder & Allow Tooling");
-    h.mouse_click(col + 2, row).unwrap();
+    let (col, row) = pos_of(&h, "[ ]");
+    h.mouse_click(col + 1, row).unwrap();
     h.render().unwrap();
-
-    let screen = h.screen_to_string();
-    assert!(
-        screen.contains("SECURITY WARNING"),
-        "clicking a trust option must only move the radio — the dialog stays up \
-         until [ OK ].\nScreen:\n{screen}"
-    );
+    h.assert_screen_contains("[x]");
+    h.assert_screen_contains("Trust this project?");
     let status = status_bar(&h);
     assert!(
         status.contains("Restricted"),
-        "an un-committed selection must not change the live trust \
-         level.\nStatus bar: {status}"
+        "a tick is not an answer.\nStatus bar: {status}"
     );
+    h.mouse_click(col + 1, row).unwrap();
+    h.render().unwrap();
+    h.assert_screen_contains("[ ]");
 
-    // The click did move the selection: the Trust row is now the marked radio.
-    let line = h
-        .screen_to_string()
-        .lines()
-        .nth(trust_row)
-        .unwrap()
-        .to_string();
-    assert!(
-        line.contains("(*)"),
-        "the clicked row should become the selected radio.\nRow: {line}"
-    );
-
-    // [ OK ] commits it. Match the rendered button so the hit can't land on a
-    // stray "OK" elsewhere on screen.
-    let (ok_col, ok_row) = pos_of(&h, "[ OK ]");
-    h.mouse_click(ok_col + 2, ok_row).unwrap();
-    h.wait_until(|h| !h.screen_to_string().contains("SECURITY WARNING"))
+    let (col, row) = pos_of(&h, "[ Trust ]");
+    h.mouse_click(col + 2, row).unwrap();
+    h.wait_until(|h| !h.screen_to_string().contains("Trust this project?"))
         .unwrap();
     let status = status_bar(&h);
     assert!(
         status.contains("Trusted"),
-        "[ OK ] must commit the highlighted option.\nStatus bar: {status}"
+        "the button is the answer.\nStatus bar: {status}"
     );
 }

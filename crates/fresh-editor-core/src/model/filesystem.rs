@@ -833,6 +833,15 @@ pub trait FileSystem: Send + Sync {
         None
     }
 
+    /// The machine this filesystem's folders are on, as far as keeping a
+    /// folder's decisions apart goes (its Workspace Trust): `None` for this
+    /// machine's own folders, else the host's name (`[user@]host[:port]` for
+    /// SSH). `/home/me/proj` there and `/home/me/proj` here are different
+    /// folders, so trusting one must not trust the other.
+    fn trust_place(&self) -> Option<&str> {
+        self.remote_connection_info()
+    }
+
     /// Check if a remote filesystem is currently connected.
     ///
     /// Returns `true` for local filesystems (always "connected") and for
@@ -1247,6 +1256,52 @@ pub fn create_private_temp_file_for(
         let file = fs.create_new_private_file(&temp_path)?;
         Ok((temp_path, file))
     })
+}
+
+/// `std::fs::rename`, waiting a moment, on Windows, for a file in the way
+/// to be let go.
+///
+/// Windows refuses to move a file (or a folder with one in it) that another
+/// process holds open without leaving it deletable: an antivirus scan of a
+/// file just written, an indexer, a program reading it. Such a hold is
+/// brief, and the move done a moment later succeeds, so a rename that fails
+/// with `ERROR_SHARING_VIOLATION`, and only that, is tried again for a
+/// couple of seconds (as Git for Windows does for the same reason). Any
+/// other error, or one that outlasts that, is the caller's. Elsewhere a
+/// file held open can be moved, and this is `std::fs::rename`.
+pub(crate) fn rename_when_free(from: &Path, to: &Path) -> io::Result<()> {
+    rename_when_free_within(from, to, std::time::Duration::from_secs(2))
+}
+
+/// [`rename_when_free`], giving the file in the way `patience` to be let go.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn rename_when_free_within(
+    from: &Path,
+    to: &Path,
+    patience: std::time::Duration,
+) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let give_up = std::time::Instant::now() + patience;
+        let mut wait = std::time::Duration::from_millis(10);
+        loop {
+            match std::fs::rename(from, to) {
+                Err(e)
+                    if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+                        && std::time::Instant::now() < give_up =>
+                {
+                    std::thread::sleep(wait);
+                    wait = (wait * 2).min(std::time::Duration::from_millis(200));
+                }
+                done => return done,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
+    }
 }
 
 /// Run `create`, which creates a file under a freshly picked temp name, again
@@ -2057,9 +2112,7 @@ impl FileSystem for StdFileSystem {
 
     // File Operations
     fn rename(&self, from: &HostPath, to: &HostPath) -> io::Result<()> {
-        let from = from.as_path();
-        let to = to.as_path();
-        std::fs::rename(from, to)
+        rename_when_free(from.as_path(), to.as_path())
     }
 
     fn copy(&self, from: &HostPath, to: &HostPath) -> io::Result<u64> {
@@ -2498,6 +2551,40 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use tempfile::NamedTempFile;
+
+    /// A file another process holds without letting it be moved (as an
+    /// antivirus scan of a file just written does, now and then, on
+    /// Windows) is moved once it is let go: the explorer's rename of a
+    /// folder failed with "being used by another process" on CI.
+    #[cfg(windows)]
+    #[test]
+    fn a_rename_waits_for_a_file_held_open_to_be_let_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("inner.txt");
+        let to = dir.path().join("renamed.txt");
+        std::fs::write(&from, "orig\n").unwrap();
+        // Held with no sharing at all: Windows refuses the move outright.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&from)
+            .unwrap();
+        assert_eq!(
+            std::fs::rename(&from, &to).unwrap_err().raw_os_error(),
+            Some(32)
+        );
+        // Let go of a moment later, while the rename waits — however long
+        // that moment turns out to be on a busy runner: the test's rename is
+        // given an hour, not the two seconds the editor's is.
+        let letting_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        rename_when_free_within(&from, &to, std::time::Duration::from_secs(3600)).unwrap();
+        letting_go.join().unwrap();
+        assert!(to.exists() && !from.exists());
+    }
 
     /// [`SetAttributes`] whose `chown` fails with EPERM, as it does for a
     /// non-root user and a group they aren't in.

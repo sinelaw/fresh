@@ -293,10 +293,12 @@ fn copy_for_editor(m: &AsyncMessage) -> Option<AsyncMessage> {
         },
         AsyncMessage::LspError {
             language,
+            server_name,
             error,
             stderr_log_path,
         } => AsyncMessage::LspError {
             language: language.clone(),
+            server_name: server_name.clone(),
             error: error.clone(),
             stderr_log_path: stderr_log_path.clone(),
         },
@@ -1629,6 +1631,16 @@ impl Lsp {
         probe: bool,
     ) -> Option<Arc<Server>> {
         let known = self.shared.slots.lock().unwrap().get(language).cloned();
+        // By the trust of the file's own project, not the workspace's.
+        let trusted =
+            self.shared
+                .manager
+                .lock()
+                .unwrap()
+                .trusts(language, file_path, known.is_some());
+        if !trusted {
+            return None;
+        }
         match known {
             Some(slot) => slot.running(),
             None if !probe || self.available(language) => {
@@ -1654,6 +1666,30 @@ impl Lsp {
             }
             None => None,
         }
+    }
+
+    /// `language`'s server asked for while the trust of the file's project
+    /// holds language servers back: the manager's gate refuses it, and one
+    /// that would start by itself asks for trust, as in the editor. Nothing
+    /// is started, and in a trusted project nothing is asked.
+    pub fn ask_for(&self, language: &str, file_path: Option<&Path>) {
+        let mut manager = self.shared.manager.lock().unwrap();
+        if !manager.trusts(language, file_path, false) {
+            let _held = manager.try_spawn(language, file_path);
+        }
+    }
+
+    /// `language`'s running server, unless the file at `file_path` is kept
+    /// from it (see `LspManager::refuses`).
+    pub fn running_for(&self, language: &str, file_path: Option<&Path>) -> Option<Arc<Server>> {
+        let server = self.running(language)?;
+        let refused = self
+            .shared
+            .manager
+            .lock()
+            .unwrap()
+            .refuses(language, file_path);
+        (!refused).then_some(server)
     }
 
     /// `language`'s servers started as the user asked (the editor's Start

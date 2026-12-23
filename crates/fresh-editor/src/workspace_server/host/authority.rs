@@ -25,7 +25,7 @@ use crate::services::remote::{
     StdioChild, SSH_EXEC_LOGIN_SHELL,
 };
 use crate::services::runtime::LiveRuntime;
-use crate::services::workspace_trust::WorkspaceTrust;
+use crate::services::workspace_trust::{TrustLevel, WorkspaceTrust};
 use crate::workspace_server::host::root::Fs;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -217,6 +217,70 @@ impl HostEnv {
         }
     }
 
+    /// This environment with a trust of its own for the folder at `root`
+    /// that nobody has decided about, kept in memory (a server without the
+    /// editor's directories records no decision): Restricted, asking when
+    /// something needs more, as every folder does. Blocked when this
+    /// environment's own trust is.
+    pub fn undecided(&self, root: &Path) -> HostEnv {
+        let trust = WorkspaceTrust::new(Some(root.to_path_buf()), TrustLevel::Restricted);
+        if self.trust.level() == TrustLevel::Blocked {
+            trust.set_level(TrustLevel::Blocked);
+        } else {
+            trust.set_level_transient(TrustLevel::Restricted);
+        }
+        HostEnv {
+            trust: Arc::new(trust),
+            ..self.clone()
+        }
+    }
+
+    /// This environment for reaching another machine: a trust of its own
+    /// that nobody has decided about and no folder yet (Restricted, git
+    /// refused, as on any remote folder), its folder found there and its
+    /// decision read after (`Orchestrator::anchor_remote_trust`); and an
+    /// environment of its own, inactive: this machine's activated recipe,
+    /// or another workspace's, is never a remote folder's. Blocked when
+    /// this environment's own trust is.
+    pub fn undecided_anywhere(&self) -> HostEnv {
+        let trust = WorkspaceTrust::new(None, TrustLevel::Restricted);
+        trust.set_remote(true);
+        if self.trust.level() == TrustLevel::Blocked {
+            trust.set_level(TrustLevel::Blocked);
+        } else {
+            trust.set_level_transient(TrustLevel::Restricted);
+        }
+        HostEnv {
+            trust: Arc::new(trust),
+            env: Arc::new(EnvProvider::inactive()),
+            ..self.clone()
+        }
+    }
+
+    /// This environment with the trust the editor records for the folder at
+    /// `root` in its data directory `data_dir` (that of the repository a
+    /// worktree is of): for a server that knows only the editor's data
+    /// directory, so a person's answer is the folder's, kept, and the
+    /// editor's windows there read it too. Blocked when this environment's
+    /// own trust is.
+    pub fn recorded(&self, root: &Path, data_dir: &Path) -> HostEnv {
+        let real: Fs = Arc::new(crate::model::filesystem::StdFileSystem);
+        let fs = self.filesystem.clone().unwrap_or(real);
+        let trust = WorkspaceTrust::for_session(
+            root,
+            crate::services::workspace_trust::TrustStore::for_project_dir(
+                &crate::services::workspace_trust::trust_state_dir(data_dir, fs.as_ref(), root),
+            ),
+        );
+        if self.trust.level() == TrustLevel::Blocked {
+            trust.set_level_transient(TrustLevel::Blocked);
+        }
+        HostEnv {
+            trust,
+            ..self.clone()
+        }
+    }
+
     /// The host environment of the workspace at `root` on this machine: its
     /// own trust and environment, as an editor window there is born under
     /// ([`SessionScope::for_workspace`]), so trusting one project trusts
@@ -227,7 +291,7 @@ impl HostEnv {
     /// of its own ([`Self::own_trust`]).
     pub fn for_root(&self, root: &Path) -> HostEnv {
         let Some(dirs) = &self.dirs else {
-            return self.own_trust(Some(root));
+            return self.undecided(root);
         };
         let real: Fs = Arc::new(crate::model::filesystem::StdFileSystem);
         let fs = self.filesystem.clone().unwrap_or(real);
@@ -494,6 +558,29 @@ mod tests {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    /// Reaching another machine starts from nothing of this one's: its
+    /// trust is undecided there (and git, unlookable from here, refused),
+    /// and the environment this machine activated does not go with it.
+    #[test]
+    fn another_machine_gets_a_trust_and_an_environment_of_its_own() {
+        let here = HostEnv::default();
+        here.trust.set_level(TrustLevel::Trusted);
+        here.env.set("export FROM_HERE=1".into(), None);
+        let there = here.undecided_anywhere();
+        assert!(!Arc::ptr_eq(&here.env, &there.env));
+        assert!(
+            !there.env.is_active(),
+            "this machine's environment stays here"
+        );
+        assert_eq!(there.trust.level(), TrustLevel::Restricted);
+        assert!(!there.trust.is_chosen());
+        assert!(there.trust.is_remote());
+        assert!(matches!(
+            there.trust.decide("git", None),
+            crate::services::workspace_trust::SpawnDecision::Deny(_)
+        ));
     }
 
     #[test]

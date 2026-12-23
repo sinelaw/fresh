@@ -162,7 +162,7 @@ impl ProcessSpawner for DockerExecSpawner {
         if let Some(p) = stdout_to {
             return self.spawn_to_file(command, args, cwd, p).await;
         }
-        gate(&self.trust, &command, cwd.as_deref())?;
+        gate(&self.trust, &command, &args, cwd.as_deref())?;
         let (group, (cmd, cargs)) = self.recorded(&command, &args);
         let docker_args =
             self.build_exec_args(&cmd, &cargs, cwd.as_deref().map(Path::new), false, &[]);
@@ -234,7 +234,7 @@ impl ProcessSpawner for DockerExecSpawner {
         args: Vec<String>,
         cwd: Option<String>,
     ) -> Result<RawSpawnResult, SpawnError> {
-        gate(&self.trust, &command, cwd.as_deref())?;
+        gate(&self.trust, &command, &args, cwd.as_deref())?;
         let cwd_path = cwd.as_deref().map(Path::new);
         let docker_args = self.build_exec_args(&command, &args, cwd_path, false, &[]);
 
@@ -327,6 +327,7 @@ impl LongRunningSpawner for DockerLongRunningSpawner {
         gate(
             &self.inner.trust,
             command,
+            args,
             cwd.map(|p| p.to_string_lossy()).as_deref(),
         )?;
         // Docker authorities can't meaningfully enforce host-side

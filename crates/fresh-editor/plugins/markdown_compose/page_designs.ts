@@ -50,14 +50,16 @@ export const BASE_CSS = `body { font-family: var(--text); line-height: var(--lea
 main { max-width: var(--measure); margin: 0 auto; padding: 3.5em 1.5em 5em; }
 main > :first-child { margin-top: 0; }
 h1, h2, h3, h4, h5, h6 { font-family: var(--heading); line-height: 1.2; margin: 1.8em 0 0.6em; }
-p, ul, ol, blockquote, pre, table, figure, .math.display, p.figure { margin: 0 0 var(--gap); }
+p, ul, ol, blockquote, pre, table, figure, .math.display { margin: 0 0 var(--gap); }
 code, pre { font-family: var(--code); }
 code { font-size: 0.85em; }
 pre { font-size: 0.82em; line-height: 1.5; overflow-x: auto; position: relative; text-align: start; hyphens: none; }
 pre code { font-size: 1em; }
 pre.drawing { background: none; border: 0; padding: 0; line-height: 1.2; }
-figure.drawing, p.figure { text-align: center; }
+figure.drawing, figure.figure { text-align: center; }
 .math.display { text-align: center; overflow-x: auto; margin: 1.1em 0; }
+span.math { white-space: nowrap; } span.math.display { display: block; white-space: normal; }
+sup, sub { line-height: 0; }
 ul, ol { padding-left: 1.5em; }
 li + li { margin-top: 0.15em; }
 li > p { margin: 0.35em 0; }
@@ -89,9 +91,12 @@ header.title-block p { margin: 0.5em 0 0; text-indent: 0; }
 }`;
 
 /** Paragraphs as a book sets them: justified, hyphenated, the first line of
- * each after the first indented rather than a blank line between them. */
+ * each after the first indented rather than a blank line between them.
+ * One set in lines of its own (a sign-off, an address) isn't indented: its
+ * first line would stand out from the rest. */
 const BOOK_PARAGRAPHS = `main { text-align: justify; hyphens: auto; -webkit-hyphens: auto; }
-p + p { margin-top: calc(-1 * var(--gap)); text-indent: 1.5em; }`;
+p + p { margin-top: calc(-1 * var(--gap)); text-indent: 1.5em; }
+p + p:has(br) { text-indent: 0; }`;
 
 /** Tables ruled as typesetters rule them (booktabs): a heavy rule above
  * and below, a light one under the head, none between columns. */
@@ -120,7 +125,7 @@ h1::after { content: ""; display: block; width: 2.5em; margin: 0.5em auto 0; bor
 h2 { font-size: 1.3em; font-variant: small-caps; letter-spacing: 0.08em; margin-top: 2.3em; }
 h3 { font-size: 1.12em; font-style: italic; }
 h4, h5, h6 { font-size: 1em; font-weight: normal; font-style: italic; }
-h1:not(.title) + p::first-letter { float: left; font-size: 3.5em; line-height: 0.8; padding: 0.07em 0.08em 0 0; color: var(--link); }
+h1:not(.title) + p:not(.short)::first-letter { float: left; font-size: 3.5em; line-height: 0.8; padding: 0.07em 0.08em 0 0; color: var(--link); }
 h1:not(.title) + p::first-line { font-variant: small-caps; letter-spacing: 0.04em; }
 header.title-block .title { font-size: 2.4em; font-variant: small-caps; letter-spacing: 0.06em; font-weight: normal; }
 header.title-block .title::after { content: none; }
@@ -220,7 +225,7 @@ main { column-count: 2; column-gap: 2.4em; column-rule: 0.6px solid var(--line);
 header.title-block, h1 { column-span: all; -webkit-column-span: all; }
 /* A column breaks where a page would: not after a heading, not inside a picture or a table. */
 h1, h2, h3, h4, h5, h6 { break-after: avoid; break-inside: avoid; }
-pre, figure, table, img, .math.display, blockquote, p.figure { break-inside: avoid; }
+pre, figure, table, img, .math.display, blockquote { break-inside: avoid; }
 h1, h2, h3, h4 { font-weight: 800; letter-spacing: -0.015em; text-align: start; hyphens: none; }
 h1 { font-size: 2.3em; line-height: 1.05; letter-spacing: -0.03em; margin: 1.4em 0 0.8em; padding-top: 0.35em;
   border-top: 3px solid var(--fg); }
@@ -237,7 +242,7 @@ header.title-block .title { font-size: 3.6em; font-weight: 900; line-height: 0.9
 /* The lead: the first paragraph of a section, larger, opened by a drop
    capital in the headline's face. */
 h1:not(.title) + p { font-size: 1.12em; line-height: 1.4; }
-h1:not(.title) + p::first-letter { float: left; font-family: var(--heading); font-weight: 900; font-size: 3.4em; line-height: 0.82;
+h1:not(.title) + p:not(.short)::first-letter { float: left; font-family: var(--heading); font-weight: 900; font-size: 3.4em; line-height: 0.82;
   padding: 0.05em 0.08em 0 0; color: var(--link); }
 blockquote { margin: 1.1em 0; padding: 0.55em 0; border-top: 2px solid var(--link); border-bottom: 2px solid var(--link);
   font-family: var(--heading); font-size: 1.2em; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em;

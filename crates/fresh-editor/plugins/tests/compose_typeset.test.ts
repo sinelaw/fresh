@@ -6,6 +6,9 @@ import { fill } from "../markdown_compose/typeset/flow.ts";
 import { typesetDocument } from "../markdown_compose/typeset/index.ts";
 import { columnWidths } from "../markdown_compose/typeset/tables.ts";
 import type { FlowLine } from "../markdown_compose/typeset/draw.ts";
+import { specFor } from "../markdown_compose/typeset/design.ts";
+import { setParagraph } from "../markdown_compose/typeset/paragraph.ts";
+import { Collector, Measured } from "../markdown_compose/typeset/text.ts";
 
 let failures = 0;
 function eq(actual: unknown, expected: unknown, name: string): void {
@@ -140,6 +143,51 @@ const run = async () => {
     eq(folio, "1", "the page's number at its foot");
   }
 
+  // A paragraph `w` points wide, justified or not, each line's text.
+  const setLines = async (text: string, w: number, justify = true) => {
+    const c = new Collector({ text: ["Fake"], heading: ["Fake"], code: ["Fake"] });
+    const id = c.para([{ text, attrs: { face: "text", size: 10, color: "000000" } }], { lang: "en", hyphenate: true, dir: "ltr" });
+    const m = new Measured(c, await fakeMeasure(c.request()));
+    return setParagraph(m, id, { width: () => w, justify, align: "start" })
+      .map((l) => l.pieces.map((p) => (p.kind === "text" ? p.text.slice(0, p.end) : "")).join(" "));
+  };
+  {
+    // As TeX sets them: no hyphen where the spacing is fine without one,
+    const plain = await setLines("a shimmered considerably the the river to a of river remembered garden to the beautifully quietly", 314);
+    ok(plain.every((l) => !l.endsWith("-")), `no word is hyphenated when the lines space well without it: ${JSON.stringify(plain)}`);
+    // and not so that a word's tail is the paragraph's last line.
+    const tail = await setLines("a remembered garden to quietly beautifully garden beautifully in morning morning we morning in a morning", 237, false);
+    const last = tail[tail.length - 1];
+    ok(!tail[tail.length - 2].endsWith("-") || last.includes(" "), `a word's tail isn't the last line alone: ${JSON.stringify(tail)}`);
+    // Nor is a last line left empty to dodge that.
+    const full = await setLines("a considerably remembered shimmered we garden considerably of considerably the the to remembered light to considerably considerably garden the", 342);
+    ok(full.every((l) => l !== ""), `no line is empty: ${JSON.stringify(full)}`);
+  }
+
+  // A page alone has no number: no "1" under a flyer.
+  {
+    const req = await typesetDocument(parseMarkdown("A flyer."), opts({ style: "article" }), fakeMeasure);
+    eq(linesOf(req.pages[0]), ["A flyer."], "a one-page document has no page number");
+  }
+
+  // A text font chosen for Magazine leaves its headline in its own sans.
+  {
+    const spec = specFor(opts({ style: "magazine", fonts: { text: "Lora", code: "", size: 0 } }));
+    ok(spec.families.text[0] === "Lora" && spec.families.heading[0] !== "Lora" && spec.families.heading.includes("Lora"),
+      "the style's heading face stays, the chosen text face behind it");
+    const book = specFor(opts({ style: "book", fonts: { text: "Lora", code: "", size: 0 } }));
+    eq(book.families.heading[0], "Lora", "a style whose headings are in its text face has them in the chosen one");
+  }
+
+  // Book indents a paragraph's first line, but not one set in lines of its
+  // own: a sign-off's name lines up under its greeting.
+  {
+    const req = await typesetDocument(parseMarkdown("Thank you for the letter.\n\nWith thanks,  \nDana"), opts({ style: "book" }), fakeMeasure);
+    const g = glyphTexts(req.pages[0]);
+    const x = (word: string) => g.find((i) => i.glyphs.map((q) => String.fromCodePoint(q[0])).join("") === word)!.x;
+    eq(x("With"), x("Dana"), "a sign-off's first line isn't indented");
+  }
+
   // Hyphens: a word broken across lines ends in a hyphen that copies as one.
   {
     const req = await typesetDocument(parseMarkdown("internationalization ".repeat(60)), opts({ style: "magazine", lang: "en" }), fakeMeasure);
@@ -221,6 +269,50 @@ const run = async () => {
     const rows = linesOf(req.pages[0]).filter((r) => r !== "");
     ok(rows.includes("םולש means hello in Hebrew"), "a mostly English paragraph reads left to right");
     ok(rows.includes("רדהנ טסקט ךרוע אוה Fresh"), "a mostly Hebrew one right to left");
+    // Hebrew is written without most of its vowels, so a greeting to an
+    // English name can have more English letters than Hebrew ones: its
+    // words still read right to left.
+    const greeting = await typesetDocument(parseMarkdown("שלום רב לצוות של Northwind Readers,"), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    ok(linesOf(greeting.pages[0]).includes(", Northwind Readers לש תווצל בר םולש"), "a greeting to an English name reads right to left");
+    // Code in a Hebrew sentence is not counted for its direction.
+    const code = await typesetDocument(parseMarkdown("קראו לפונקציה `get_user_by_id(user_id)` עם המזהה."), opts({ style: "article", dir: "rtl" }), fakeMeasure);
+    const cg = glyphTexts(code.pages[0]);
+    ok(cg.find((x) => x.text === "קראו")!.x > cg.find((x) => x.text === "עם")!.x, "a Hebrew sentence with code in it reads right to left");
+  }
+
+  // A file set to read right to left in the editor reads so throughout,
+  // a mostly English paragraph included, as the editor shows it.
+  {
+    const md = "שלום means hello in Hebrew";
+    const fixed = await typesetDocument(parseMarkdown(md), opts({ style: "article", dir: "rtl", fixedDir: true }), fakeMeasure);
+    // The Hebrew word first, at the right; the English words after it, in
+    // their order.
+    ok(linesOf(fixed.pages[0]).includes("means hello in Hebrew םולש"), "the file set right to left: every paragraph reads so");
+  }
+
+  // A drop capital opens a section's first paragraph, but not one shorter
+  // than the capital, such as a byline under the title.
+  {
+    const req = await typesetDocument(parseMarkdown(`# On Walking\n\n*by Marcus Hale*\n\n# Morning\n\n${words(80)}`), opts({ style: "book" }), fakeMeasure);
+    const g = glyphTexts(req.pages[0]);
+    const big = (t: string) => g.some((x) => x.text === t && x.size > 20);
+    ok(linesOf(req.pages[0]).includes("by Marcus Hale") && !big("b"), "a one-line byline is set whole, without a capital");
+    ok(big("a") && linesOf(req.pages[0]).some((r) => r.startsWith("lpha beta")), "a section's long first paragraph opens with one");
+  }
+
+  // A formula no program drew is set as text: its variables in italic,
+  // its scripts smaller and raised or lowered; a display formula centred.
+  {
+    const req = await typesetDocument(parseMarkdown("Energy is $mc^2$ here.\n\n$$s_p$$"), opts({ style: "article" }), fakeMeasure);
+    const g = glyphTexts(req.pages[0]);
+    const mc = g.find((x) => x.text === "mc")!;
+    const two = g.find((x) => x.text === "2")!;
+    const s = g.find((x) => x.text === "s")!;
+    const p = g.find((x) => x.text === "p")!;
+    ok(mc !== undefined && two.size < mc.size && two.y < mc.y, "a superscript, smaller and raised");
+    ok(p.size < s.size && p.y > s.y, "a subscript, smaller and lowered");
+    ok(!g.some((x) => x.text.includes("^") || x.text.includes("$")), "no source shown");
+    ok(Math.abs(s.x + 5 - (req.pages[0].width ?? 0) / 2) < 60, "a display formula centred");
   }
 
   // A right-to-left word too long for a line: cut from its first letter.
@@ -271,6 +363,63 @@ const run = async () => {
     eq(req.images!.length, 2, "both sent along to be drawn");
     eq([Math.round(pics[0].w), Math.round(pics[0].h)], [150, 75], "an image at its size, a pixel ¾ of a point");
     ok(pics[1].w < 400 && Math.abs(pics[1].w / pics[1].h - 10) < 0.01, "a wide drawing made to fit the column, its shape kept");
+  }
+
+  // Footnotes: the mark raised and smaller in the line, the notes after
+  // the text under their numbers; raised and lowered text likewise.
+  {
+    const md = "Water boils[^1] at sea level, as H<sub>2</sub>O does.\n\n[^1]: At 100 degrees.";
+    const req = await typesetDocument(parseMarkdown(md), opts({ style: "article" }), fakeMeasure);
+    const gs = glyphTexts(req.pages[0]);
+    const text = (t: string) => gs.find((g) => g.glyphs.map((x) => String.fromCodePoint(x[0])).join("") === t)!;
+    const boils = text("boils");
+    const mark = gs.find((g) => g.y < boils.y + 0.01 && g.x > boils.x && g.glyphs.length === 1 && String.fromCodePoint(g.glyphs[0][0]) === "1")!;
+    ok(mark !== undefined && mark.size < boils.size && mark.y < boils.y, "a footnote's mark is smaller and raised");
+    const two = gs.find((g) => g.glyphs.length === 1 && String.fromCodePoint(g.glyphs[0][0]) === "2")!;
+    ok(two.size < boils.size && two.y > boils.y, "subscript text is smaller and lowered");
+    const rows = linesOf(req.pages[0]).filter((r) => r !== "");
+    const note = rows.indexOf("1. At 100 degrees.");
+    ok(note > rows.findIndex((r) => r.includes("boils")), "the note after the text, under its number");
+    ok(text("degrees.").size < boils.size, "in smaller type");
+    ok(req.pages[0].items.some((i) => i.t === "rect"), "under a rule");
+  }
+
+  // A figure's caption under it, from its title or else its alt text.
+  {
+    const images = new Map([["pic.png", "data:image/png;base64,BB"]]);
+    const req = await typesetDocument(parseMarkdown(`![A cat asleep](pic.png)\n\nAfter.`), opts({ style: "article", images }), fakeMeasure);
+    const pic = req.pages[0].items.find((i): i is Extract<TypesetItem, { t: "image" }> => i.t === "image")!;
+    const caption = glyphTexts(req.pages[0]).find((g) => g.glyphs.map((x) => String.fromCodePoint(x[0])).join("") === "asleep")!;
+    ok(caption !== undefined && caption.y > pic.y + pic.h, "the alt text is the caption, under the picture");
+    const after = glyphTexts(req.pages[0]).find((g) => g.glyphs.map((x) => String.fromCodePoint(x[0])).join("") === "After.")!;
+    ok(caption.size < after.size && caption.y < after.y, "smaller than the text, and before what follows");
+    // A book runs a paragraph on from the one before it, indented; not
+    // from a figure.
+    const book = await typesetDocument(parseMarkdown(`Before.\n\n![cap](pic.png)\n\nAfter.\n\nThen.`), opts({ style: "book", images }), fakeMeasure);
+    const at = (t: string) => glyphTexts(book.pages[0]).find((g) => g.glyphs.map((x) => String.fromCodePoint(x[0])).join("") === t)!;
+    eq(at("After.").x, at("Before.").x, "the paragraph after a figure starts a new run, not indented");
+    ok(at("Then.").x > at("After.").x, "the one after that runs on, indented");
+  }
+
+  // A figure that does not fit goes to the next page alone after a table
+  // or under a heading's table: the heading and the table stay where they
+  // fit. The line that introduces a figure goes with it.
+  {
+    const images = new Map([["pic.png", "data:image/png;base64,BB"]]);
+    const pageOf = (req: { pages: TypesetPage[] }, word: string) =>
+      req.pages.findIndex((pg) => glyphTexts(pg).some((g) => g.glyphs.map((x) => String.fromCodePoint(x[0])).join("") === word));
+    const picPage = (req: { pages: TypesetPage[] }) => req.pages.findIndex((pg) => pg.items.some((i) => i.t === "image"));
+    const table = "| Group | Mean |\n|:--|--:|\n| Control | 62 |\n| Audio | 88 |\n| Print | 104 |";
+    let leftAbove = false;
+    let introduced = true;
+    for (let n = 200; n <= 1400 && !leftAbove; n += 15) {
+      const after = await typesetDocument(parseMarkdown(`${words(n)}\n\n## Results\n\n${table}\n\n![](pic.png)\n\nEnd.`), opts({ style: "article", images }), fakeMeasure);
+      if (picPage(after) === 1 && pageOf(after, "Results") === 0 && pageOf(after, "Audio") === 0) leftAbove = true;
+      const lead = await typesetDocument(parseMarkdown(`${words(n)}\n\nSee chart:\n\n![](pic.png)\n\nEnd.`), opts({ style: "article", images }), fakeMeasure);
+      if (picPage(lead) === 1 && pageOf(lead, "chart:") !== 1) introduced = false;
+    }
+    ok(leftAbove, "a figure that goes over leaves the heading and the table before it on their page");
+    ok(introduced, "a line that introduces a figure goes over with it");
   }
 
   // A listing: lines numbered in a gutter.

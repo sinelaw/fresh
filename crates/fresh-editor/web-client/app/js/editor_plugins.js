@@ -580,7 +580,7 @@ export function menuItemOf(opts, pluginActions, context) {
   /** const contextKey: (String) => String | Null */
   const contextKey = (k) => {
     for (const name of optional(k)) {
-      if (context(name).length === 0) throw new Error(`addMenuItem: \`${k}\` names the editor's menu context key "${name}", which this client has no value for`);
+      if (context(name).length === 0) throw new Error(`addMenuItem: \`${k}\` names the editor's menu context key "${name}", which this client has no value for (a plugin's own key is known once it sets it: setContext)`);
       return name;
     }
     return null;
@@ -647,8 +647,8 @@ function commandHandle(started, as, id, done) {
  *   chooseWindow: () => Promise<WindowId>,
  *   announceActive: () => Undefined,
  *   authorityLabel: () => String,
- *   trustLevel: () => String,
- *   trustChosen: () => Boolean,
+ *   trustLevel: (String | Null) => String,
+ *   trustChosen: (String | Null) => Boolean,
  *   workspaces: () => WorkspaceEntry[],
  *   workspaceOpened: (WorkspaceEntry) => Undefined,
  *   runInTerminal: (String | Null, String | Null, String | Null) => Promise<Number>,
@@ -788,6 +788,11 @@ export class EditorPlugins {
     // is of its name, as the editor lists it.
     /** this.contexts: Set<String> */
     this.contexts = new Set();
+    // Every context a plugin has set, on or off: a key of the plugin's own,
+    // which its menu rows may read (`addMenuItem`'s `checkbox` and `when`),
+    // as the editor reads a plugin's contexts beside its own keys.
+    /** this.ownContexts: Set<String> */
+    this.ownContexts = new Set();
     // The editor's data folder (`getDataDir`) and the user's home folder
     // (`getHomeDir`), from the server.
     this.dataDir = "";
@@ -1210,6 +1215,13 @@ export class EditorPlugins {
     // The editor's `editor_initialized`, which it fires once its plugins
     // are loaded and it is made.
     this.fire({ hook: "editor_initialized", args: {} });
+  }
+
+  // A plugin's own context `name` (one it has set, on or off): whether it
+  // is on; none for a name no plugin has set.
+  /** method pluginContext(name: String) => Boolean[] */
+  pluginContext(name) {
+    return this.ownContexts.has(name) ? [this.contexts.has(name)] : [];
   }
 
   // Theme `name` as the server gives it, as JSON, asked of it once (null:
@@ -1676,6 +1688,10 @@ export class EditorPlugins {
     const views = ed.viewsOf(b);
     // The active split's view of it, else the first.
     const own = [...listOf(ed.view()).filter((v) => v.buf === b), ...views].slice(0, 1);
+    // This client has no Document Direction setting: each paragraph's own
+    // letters decide.
+    /** const direction: "auto" | "ltr" | "rtl" */
+    const direction = "auto";
     const info = {
       id: b.id, window_id: windowOf(this.editor), path: filePath(b.origin).at(0) ?? "", name: b.name, modified: b.modified,
       length: b.len, line_count: b.totalLines, is_virtual: b.isVirtual, is_terminal: terminalOf(b.source).length > 0,
@@ -1683,6 +1699,7 @@ export class EditorPlugins {
       is_composing_in_any_split: views.some((v) => v.mode === "compose"),
       compose_width: own.map((v) => v.opts.composeWidth).at(0) ?? null,
       language: b.language ?? "text", is_preview: views.some((v) => v.preview),
+      paragraph_direction: direction,
       splits: [...new Set(views.map((v) => v.pane.id))],
       ...indentationOf(ed, b),
     };
@@ -2136,7 +2153,7 @@ export class EditorPlugins {
     for (const pane of ed.paneById(splitId)) {
       const previewing = this.previewing;
       if (previewing === null || previewing.pane !== pane) this.previewing = { pane, before: pane.shown.slice(0, 1) };
-      ed.openFileIn([pane], path, { line, column, place: "tab", preview: true, focus: false }).then(() => undefined).catch((e) => { console.error(`preview ${path}: ${failure(e)}`); });
+      ed.openFileIn([pane], path, { line, column, place: "tab", preview: true, focus: false, followed: false }).then(() => undefined).catch((e) => { console.error(`preview ${path}: ${failure(e)}`); });
       return true;
     }
     return false;
@@ -2507,6 +2524,7 @@ export class EditorPlugins {
         return false;
       },
       setContext: (name, active) => {
+        this.ownContexts.add(name);
         if (active) this.contexts.add(name); else this.contexts.delete(name);
         return true;
       },
@@ -2743,8 +2761,8 @@ export class EditorPlugins {
       // The host the workspace is on, as the editor's window names it.
       getAuthorityLabel: () => ed.authorityLabel(),
       // The window's Workspace Trust, as the editor's snapshot gives it.
-      workspaceTrustLevel: () => ed.trustLevel(),
-      workspaceTrustChosen: () => ed.trustChosen(),
+      workspaceTrustLevel: (path) => ed.trustLevel(path ?? null),
+      workspaceTrustChosen: (path) => ed.trustChosen(path ?? null),
       // The plugins' namespaced state, in the editor's data folder: read
       // as the plugins load, answered at once, written through (a value
       // the server refuses is dropped once it says so).
@@ -4185,7 +4203,7 @@ export class EditorPlugins {
         this.previewing = null;
         const win = windowOf(ed);
         this.apply(plugin, "openFile", async () => {
-          if (windowOf(ed) === win) await ed.openFile(path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true });
+          if (windowOf(ed) === win) await ed.openFile(path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true, followed: false });
         });
         return true;
       },
@@ -4194,7 +4212,7 @@ export class EditorPlugins {
           this.previewing = null;
           const win = windowOf(ed);
           this.apply(plugin, "openFileInSplit", async () => {
-            if (windowOf(ed) === win) await ed.openFileIn([p], path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true });
+            if (windowOf(ed) === win) await ed.openFileIn([p], path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true, followed: false });
           });
           return true;
         }

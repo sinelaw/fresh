@@ -36,7 +36,7 @@ export function drawLine(line: Line, x: number, y: number, out: TypesetItem[]): 
   }
   for (const p of line.pieces) {
     if (p.kind === "text") {
-      out.push({ t: "glyphs", font: p.font, size: p.size, x: x + p.x, y, color: p.a.color, text: p.text, end: p.end, glyphs: p.glyphs });
+      out.push({ t: "glyphs", font: p.font, size: p.size, x: x + p.x, y: y - (p.a.rise ?? 0), color: p.a.color, text: p.text, end: p.end, glyphs: p.glyphs });
     } else {
       const top = p.a.object!.align === "middle" ? y - p.a.size * 0.3 - p.h / 2 : y - p.h;
       out.push({ t: "image", x: x + p.x, y: top, w: p.w, h: p.h, image: p.a.object!.image });

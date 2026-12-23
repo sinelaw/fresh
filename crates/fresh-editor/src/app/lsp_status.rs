@@ -85,7 +85,8 @@ fn speaks_for(reported: &str, current: &str, own_language_running: bool) -> bool
 /// 2b. Unresponsive  — "LSP (stuck)",            state = Warning
 /// 3. Running        — "LSP (on)",               state = On
 /// 4. Configured-but-not-running (either auto_start or opt-in dormant)
-///                   — "LSP (off)",              state = Off / OffDismissed
+///                   — "LSP (off)",              state = Off, or
+///                     OffDismissed when dismissed, disabled or not installed
 /// 5. Nothing        — empty,                    state = None
 /// ```
 ///
@@ -101,7 +102,9 @@ pub(crate) fn compose_lsp_status(
     lsp_server_statuses: &HashMap<(String, String), LspServerStatus>,
     lsp_config: &HashMap<String, LspLanguageConfig>,
     user_dismissed_languages: &HashSet<String>,
-    lsp_globally_enabled: bool,
+    // Whether a dormant server could be started from the pill: LSP is on
+    // (the global `lsp_enabled`) and a configured server is installed.
+    startable: bool,
 ) -> (String, LspIndicatorState) {
     // 0. Per-buffer LSP skip — only flag it when it's a *mismatch* with
     //    language state: LSP is running for this language, but not for
@@ -207,18 +210,21 @@ pub(crate) fn compose_lsp_status(
         // it the same way: pill stays visible but dimmed, so the user
         // has a discoverable surface to re-enable.
         // The global `lsp_enabled=false` master switch is the same flavour
-        // of deliberate opt-out, so it renders dimmed too.
+        // of deliberate opt-out, so it renders dimmed too (`startable`).
         let any_enabled = lsp_config
             .get(current_language)
             .is_some_and(|cfg| cfg.as_slice().iter().any(|c| c.enabled));
-        let state = if !lsp_globally_enabled
-            || !any_enabled
-            || user_dismissed_languages.contains(current_language)
-        {
-            LspIndicatorState::OffDismissed
-        } else {
-            LspIndicatorState::Off
-        };
+        // A server that is not installed is no more something to start
+        // than a dismissed one: the bar's own colour, not the highlight
+        // that invites a click. A writer's Markdown file showed "LSP (off)"
+        // in warning yellow for a Markdown server they had never heard of.
+        // The pill stays, and its popup still offers the install help.
+        let state =
+            if !startable || !any_enabled || user_dismissed_languages.contains(current_language) {
+                LspIndicatorState::OffDismissed
+            } else {
+                LspIndicatorState::Off
+            };
         return (centered("LSP (off)"), state);
     }
 
@@ -317,6 +323,35 @@ mod tests {
         );
         assert!(text.contains("LSP (on)"), "got {text:?}");
         assert_eq!(state, LspIndicatorState::On);
+    }
+
+    /// A configured server that is not installed is not something to start:
+    /// "LSP (off)" in the bar's own colour, as a dismissed one is, not the
+    /// highlight that invites a click (a writer read it as an error).
+    #[test]
+    fn a_server_that_is_not_installed_is_off_without_the_highlight() {
+        let cfg = configured_for("markdown", "marksman");
+        let (text, state) = compose_lsp_status(
+            "markdown",
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+            &cfg,
+            &HashSet::new(),
+            false,
+        );
+        assert!(text.contains("LSP (off)"), "got {text:?}");
+        assert_eq!(state, LspIndicatorState::OffDismissed);
+        let (_, installed) = compose_lsp_status(
+            "markdown",
+            None,
+            &HashMap::new(),
+            &HashMap::new(),
+            &cfg,
+            &HashSet::new(),
+            true,
+        );
+        assert_eq!(installed, LspIndicatorState::Off);
     }
 
     /// Trouble with a universal server belongs to the buffers it is the only

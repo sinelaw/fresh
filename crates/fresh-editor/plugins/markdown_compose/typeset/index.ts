@@ -36,7 +36,7 @@ export async function typesetDocument(blocks: Block[], opts: PageOptions, measur
   const dir = opts.dir === "rtl" ? "rtl" : "ltr";
   const c = new Collector(spec.families);
   const doc: Doc = {
-    spec, c, drawings: opts.drawings, images: opts.images, lang: opts.lang, dir, anchors: new Map(),
+    spec, c, drawings: opts.drawings, images: opts.images, lang: opts.lang, dir, fixedDir: opts.fixedDir, anchors: new Map(),
     prepare: (bs, ctx) => prepareBlocks(bs, doc, ctx),
     // A drawing's size is as it shows beside 16px text: here, beside the body's.
     drawingScale: spec.body / 16,
@@ -82,7 +82,8 @@ export async function typesetDocument(blocks: Block[], opts: PageOptions, measur
     const out: TypesetItem[] = [];
     if (paper) out.push({ t: "rect", x: 0, y: 0, w: page.w, h: page.h, color: spec.ink.bg });
     for (const one of items) out.push(one);
-    if (folio && spec.folio && (k > 0 || spec.folio.first)) {
+    // A page alone is numbered by nothing: no "1" under a flyer.
+    if (folio && spec.folio && (k > 0 || (spec.folio.first && flowed.pages.length > 1))) {
       const line = env.number(folio, String(k + 1));
       const x = spec.folio.align === "center" ? (page.w - line.width) / 2 : dir === "rtl" ? frame.x : frame.x + width - line.width;
       drawLine(line, x, page.h - spec.margin.bottom / 2 + spec.folio.size / 3, out);

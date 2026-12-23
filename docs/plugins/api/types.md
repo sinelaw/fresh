@@ -109,12 +109,14 @@ type AddMenuItemOptions = {
   action: string;
   /**
   * Menu-context key whose boolean value renders the row's checkmark
-  * (e.g. `"dock"`). Omit for a plain action row.
+  * (e.g. `"dock"`), or a context the plugin sets with `setContext`,
+  * checked while set. Omit for a plain action row.
   */
   checkbox?: string;
   /**
-  * Menu-context key gating whether the row is enabled. Omit for a row
-  * that is always available.
+  * Menu-context key gating whether the row is enabled, or a context the
+  * plugin sets with `setContext`, enabled while set. Omit for a row that
+  * is always available.
   */
   when?: string;
   /**
@@ -428,6 +430,13 @@ type BufferInfo = {
   * `tab_size` spaces, resolved the same way as `tab_size`.
   */
   use_tabs: boolean;
+  /**
+  * The direction the file is written in, as View ▸ Bidirectional Text
+  * ▸ Document Direction sets it: "auto" (each paragraph's own letters
+  * decide), "ltr" or "rtl". A plugin that lays the text out elsewhere
+  * (an export, a preview) should follow it.
+  */
+  paragraph_direction: "auto" | "ltr" | "rtl";
   /**
   * Whether this tab was opened in "preview" (ephemeral) mode — true when
   * opened via single-click in the file explorer and not yet committed
@@ -1979,6 +1988,12 @@ interface FreshConfig {
   * Default: `{"skin":null}`
   */
   web?: FreshConfig.WebConfig;
+  /**
+  * How folders without a trust decision of their own open.
+  *
+  * Default: `{"default_level":"ask"}`
+  */
+  workspace_trust?: FreshConfig.WorkspaceTrustConfig;
 }
 ```
 
@@ -2023,6 +2038,14 @@ Terminal cursor style
 
 ```typescript
 type CursorStyle = "default" | "blinking_block" | "steady_block" | "blinking_bar" | "steady_bar" | "blinking_underline" | "steady_underline";
+```
+
+### `FreshConfig.DefaultTrustLevel`
+
+The trust level a folder opens with when the user made no decision for it.
+
+```typescript
+type DefaultTrustLevel = "ask" | "trusted" | "restricted" | "blocked";
 ```
 
 ### `FreshConfig.EditorConfig`
@@ -3513,7 +3536,7 @@ Example: `{"left": ["{filename}", "{cursor:compact}"], "right": ["{language}", "
 interface StatusBarConfig {
     /**
     * Elements on the left side of the status bar.
-    * Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
+    * Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{word_count:words}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
     */
     left?: StatusBarElement[];
     /**
@@ -3651,6 +3674,16 @@ interface TerminalConfig {
     * Default: `true`
     */
     pass_ctrl_v_without_text?: boolean;
+    /**
+    * Let programs in the terminal set your clipboard (OSC 52: Neovim, tmux,
+    * agent CLIs, a remote shell over SSH). The status bar says each time
+    * one does. Off: their clipboard writes are ignored, so text a program
+    * prints (`cat` of an untrusted file) can't replace what you paste next.
+    * Programs can never read the clipboard. Default: true
+    *
+    * Default: `true`
+    */
+    clipboard_write?: boolean;
   }
 ```
 
@@ -3748,6 +3781,25 @@ interface WebConfig {
     * `classic` paints the plain look in this file's `theme`. Unset: `default`.
     */
     skin?: string | null;
+  }
+```
+
+### `FreshConfig.WorkspaceTrustConfig`
+
+How folders without a trust decision of their own open. Read only from your
+user config: a project's own config, or a plugin, can't set it.
+
+```typescript
+interface WorkspaceTrustConfig {
+    /**
+    * Trust level of folders you haven't decided on: `ask` (when a program waits
+    * to run there), `trusted`, `restricted` or `blocked`. A level you choose for a
+    * folder wins. Applies to folders opened from then on. With `trusted`, any
+    * folder you open can run its code without asking.
+    *
+    * Default: `"ask"`
+    */
+    default_level?: DefaultTrustLevel;
   }
 ```
 
@@ -7298,8 +7350,9 @@ type WidgetSpec = {
   * with a `▼` in the last cell inside its `]` (`▲` while its
   * completion list is open), so the field says it has a list before
   * it is focused. The list itself is still the plugin's
-  * `completions`: with the list closed, ↓ / Alt+↓ or a press on the
-  * arrow fires `completion_request`, which the plugin answers with
+  * `completions`: with the list closed, ↓ / Alt+↓, Enter in an empty
+  * field (as a dropdown opens on Enter) or a press on the arrow
+  * fires `completion_request`, which the plugin answers with
   * `setCompletions`; a press on the arrow with the list open closes
   * it (`completion_dismiss`). Opening on focus is left out on
   * purpose — a list that opens as a form is walked covers the fields

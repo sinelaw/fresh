@@ -111,3 +111,56 @@ fn daemon_quit_body_rows_share_one_left_edge() {
         "the body should have wrapped.\nScreen:\n{screen}"
     );
 }
+
+/// The dialog says what each choice does in a writer's words: nothing
+/// about "the background" or "agents".
+#[test]
+fn daemon_quit_says_what_each_choice_does() {
+    let mut h = daemon_harness();
+    press_quit(&mut h);
+    let screen = h.screen_to_string();
+    assert!(
+        screen.contains("Detach: close Fresh in this terminal only."),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("Quit and Stop All: close Fresh everywhere"),
+        "{screen}"
+    );
+    assert!(
+        !screen.contains("agents") && !screen.contains("background"),
+        "{screen}"
+    );
+}
+
+/// When a second terminal joins this editor, a notice says so, without
+/// taking the keyboard; Detach in it detaches the terminal it was chosen
+/// in.
+#[test]
+fn another_terminal_joining_is_noticed_and_detach_is_in_the_notice() {
+    let mut h = daemon_harness();
+    h.editor_mut().note_terminals(1, 2);
+    h.render().unwrap();
+    let screen = h.screen_to_string();
+    assert!(screen.contains("Open in 2 terminals"), "{screen}");
+    assert!(screen.contains("what is typed in"), "{screen}");
+
+    // The keyboard stayed in the document.
+    h.send_key(KeyCode::Char('x'), KeyModifiers::NONE).unwrap();
+    assert!(h.screen_to_string().contains('x'));
+    assert!(!h.editor().should_detach());
+
+    h.send_key(KeyCode::Char('t'), KeyModifiers::ALT).unwrap();
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(
+        h.editor().should_detach(),
+        "Detach is the notice's first row"
+    );
+    assert!(!h.editor().should_quit());
+
+    // One leaving is said in the status bar.
+    h.editor_mut().clear_detach();
+    h.editor_mut().note_terminals(2, 1);
+    h.render().unwrap();
+    assert!(h.screen_to_string().contains("Now open in 1 terminal"));
+}

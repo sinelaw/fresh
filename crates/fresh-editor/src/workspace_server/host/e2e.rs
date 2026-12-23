@@ -161,6 +161,7 @@ fn two_clients_edit_one_document_concurrently_and_converge() {
             path: Some(path),
             untitled: None,
             full_load: false,
+            followed: false,
         };
         let da = a.call(&open).await.unwrap();
         let db = b.call(&open).await.unwrap();
@@ -355,10 +356,14 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
 }
 
 /// A restricted workspace gives an editor that does not trust it its
-/// files, and runs nothing for it: no process, no `sudo`.
+/// files, and runs only what Restricted allows anywhere: a program from
+/// `$PATH`, not one of the project's own, and no `sudo`.
 #[test]
-fn a_restricted_workspace_gives_the_editor_files_and_runs_nothing() {
-    let s = Server::start_as(&[("a.txt", "hello\n")], false);
+fn a_restricted_workspace_gives_the_editor_files_and_runs_only_what_is_safe() {
+    let s = Server::start_as(
+        &[("a.txt", "hello\n"), ("tool.sh", "#!/bin/sh\necho ran\n")],
+        false,
+    );
     let (auth, _keep) = s.editor_authority_trusting(WorkspaceTrust::new(
         Some(s.root.clone()),
         TrustLevel::Restricted,
@@ -372,13 +377,25 @@ fn a_restricted_workspace_gives_the_editor_files_and_runs_nothing() {
         .unwrap_err();
     assert!(refused.to_string().contains("restricted"), "{refused}");
     assert!(!s.path("c.txt").exists());
+    let ran = runtime()
+        .block_on(auth.process_spawner.spawn(
+            "sh".into(),
+            vec!["-c".into(), "echo safe".into()],
+            None,
+        ))
+        .unwrap();
+    assert_eq!(ran.stdout, "safe\n");
     let refused = runtime()
-        .block_on(
-            auth.process_spawner
-                .spawn("sh".into(), vec!["-c".into(), "true".into()], None),
-        )
+        .block_on(auth.process_spawner.spawn(
+            s.path("tool.sh").to_string_lossy().into_owned(),
+            vec![],
+            None,
+        ))
         .unwrap_err();
-    assert!(refused.to_string().contains("restricted"), "{refused}");
+    assert!(
+        refused.to_string().contains("from inside the project"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -477,6 +494,7 @@ fn the_editor_and_another_client_share_a_document() {
             path: Some(path.to_string_lossy().into_owned()),
             untitled: None,
             full_load: false,
+            followed: false,
         }))
         .unwrap()
         .doc;

@@ -557,8 +557,13 @@ disableLspForLanguage(language: string): boolean;
 
 Restart LSP server for a specific language
 
+With `server`, only the language's server of that name: it starts
+anew from the language's settings, or stops if they no longer have
+it. A plugin that adds or removes one server with `saveSetting`
+applies the change to open files this way, leaving the others be.
+
 ```typescript
-restartLspForLanguage(language: string): boolean;
+restartLspForLanguage(language: string, server?: string): boolean;
 ```
 
 ### `registerLspUriScheme`

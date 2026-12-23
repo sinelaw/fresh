@@ -71,6 +71,9 @@ pub(crate) enum MenuRowStyle {
     Highlighted,
     Hovered,
     Disabled,
+    /// A disabled item under the highlight: disabled ink on the
+    /// highlight's ground, so the highlight is seen to be there.
+    DisabledHighlighted,
     /// A `Label` item: disabled ink on the ordinary dropdown ground.
     Info,
     Separator,
@@ -89,6 +92,9 @@ impl MenuRowStyle {
         match item {
             MenuItem::Separator { .. } => MenuRowStyle::Separator,
             MenuItem::Label { .. } => MenuRowStyle::Info,
+            MenuItem::Action { .. } if !enabled && is_highlighted => {
+                MenuRowStyle::DisabledHighlighted
+            }
             MenuItem::Action { .. } if !enabled => MenuRowStyle::Disabled,
             _ if is_highlighted || has_open_submenu => MenuRowStyle::Highlighted,
             _ if is_hovered => MenuRowStyle::Hovered,
@@ -103,6 +109,7 @@ impl MenuRowStyle {
             MenuRowStyle::Highlighted => ("ui.menu_highlight_fg", "ui.menu_highlight_bg"),
             MenuRowStyle::Hovered => ("ui.menu_hover_fg", "ui.menu_hover_bg"),
             MenuRowStyle::Disabled => ("ui.menu_disabled_fg", "ui.menu_disabled_bg"),
+            MenuRowStyle::DisabledHighlighted => ("ui.menu_disabled_fg", "ui.menu_highlight_bg"),
             MenuRowStyle::Info => ("ui.menu_disabled_fg", "ui.menu_dropdown_bg"),
             MenuRowStyle::Separator => ("ui.menu_separator_fg", "ui.menu_dropdown_bg"),
         }
@@ -398,7 +405,6 @@ impl MenuState {
             return;
         }
 
-        // Skip separators and disabled items
         let mut next = (idx + 1) % items.len();
         while next != idx && self.should_skip_item(&items[next]) {
             next = (next + 1) % items.len();
@@ -421,7 +427,6 @@ impl MenuState {
             return;
         }
 
-        // Skip separators and disabled items
         let total = items.len();
         let mut prev = (idx + total - 1) % total;
         while prev != idx && self.should_skip_item(&items[prev]) {
@@ -430,19 +435,13 @@ impl MenuState {
         self.highlighted_item = Some(prev);
     }
 
-    /// Check if a menu item should be skipped during navigation
+    /// Whether the arrow keys pass over `item`. Only separators: a disabled
+    /// item is stepped onto like any other (and does nothing when chosen),
+    /// so the same keys always reach the same item. Skipping them made a
+    /// count of presses land somewhere else whenever an item's state
+    /// changed — in the usability study, on Quit.
     fn should_skip_item(&self, item: &MenuItem) -> bool {
-        match item {
-            MenuItem::Separator { .. } => true,
-            MenuItem::Action { when, .. } => {
-                // Skip disabled items (when condition evaluates to false)
-                match when.as_deref() {
-                    Some(condition) => !self.context.get(condition),
-                    None => false, // No condition means enabled, don't skip
-                }
-            }
-            _ => false,
-        }
+        matches!(item, MenuItem::Separator { .. })
     }
 
     /// Get the currently highlighted action (if any)

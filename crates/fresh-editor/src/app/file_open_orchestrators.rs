@@ -914,7 +914,11 @@ impl Editor {
         // workspace edits) expect — they want the cursor to land in
         // the destination buffer afterward.
         if self.authority().filesystem.exists(host_path.as_host()) {
-            return self.open_file(&host_path);
+            // Followed into a dependency: nobody is asked to trust it.
+            self.active_window_mut().following_definition = true;
+            let opened = self.open_file(&host_path);
+            self.active_window_mut().following_definition = false;
+            return opened;
         }
 
         // Case 2: container-only fetch. Only meaningful when the
@@ -1490,6 +1494,16 @@ impl crate::app::window::Window {
             .unwrap_or(false)
         {
             anyhow::bail!(t!("buffer.cannot_open_directory"));
+        }
+
+        // What works on it goes by the trust of its project.
+        if let Some(dir) = path.parent() {
+            let authority = self.authority();
+            authority.workspace_trust.opened(
+                authority.filesystem.as_ref(),
+                dir,
+                !self.following_definition,
+            );
         }
 
         // Check if file is already open - return existing buffer without switching

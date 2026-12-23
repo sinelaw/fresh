@@ -464,7 +464,7 @@ pub enum CommandWrap {
 /// minted and handed around together.
 ///
 /// This is the one blessed way to obtain per-session `trust` + `env`:
-/// [`SessionScope::for_root`] mints **fresh** handles owned by exactly one
+/// [`SessionScope::for_workspace`] mints **fresh** handles owned by exactly one
 /// session, so trusting/activating in one window can never leak into another
 /// (issue #2280). It is move-only (not `Clone`) and consumed by
 /// `Authority::local_scoped`, and the [`Authority`] it builds is itself
@@ -476,30 +476,6 @@ pub struct SessionScope {
 }
 
 impl SessionScope {
-    /// Mint a fresh scope for a session rooted at `root`: a per-root trust
-    /// (backed by that project's store, adopting its recorded level) and a
-    /// per-session env backed by that project's recipe store. When the session
-    /// is trusted, a previously-activated recipe is restored so the session
-    /// boots already in its env (no auto-activation restart); otherwise it
-    /// starts inactive. Each call yields handles owned by exactly one session.
-    ///
-    /// The two state dirs differ for a linked git worktree: `project_state_dir`
-    /// is the worktree's own (its env recipe, its `.venv`), while
-    /// `trust_state_dir` is the *repo's* — every checkout of one repository
-    /// shares a single trust decision. See
-    /// [`trust_owner_root`](crate::services::workspace_trust::trust_owner_root).
-    pub fn for_root(root: &Path, project_state_dir: &Path, trust_state_dir: &Path) -> Self {
-        let trust = WorkspaceTrust::for_session(root, trust_state_dir);
-        let trusted = trust.level() == crate::services::workspace_trust::TrustLevel::Trusted;
-        Self {
-            trust,
-            env: Arc::new(crate::services::env_provider::EnvProvider::for_session(
-                project_state_dir,
-                trusted,
-            )),
-        }
-    }
-
     /// The scope a workspace at `root` on this machine is born under: what
     /// every editor window and every server workspace there gets, so a
     /// trust decision for one project is that project's alone.
@@ -508,18 +484,32 @@ impl SessionScope {
     /// a linked git worktree is born under the main worktree's recorded
     /// decision, so forking a worktree per agent doesn't re-ask the trust
     /// question for code the user already vouched for. Env stays keyed on
-    /// `root` (a worktree can carry its own `.venv`).
+    /// `root` (a worktree can carry its own `.venv`). When the session is
+    /// trusted, a previously-activated env recipe is restored, so it boots
+    /// already in its env (no auto-activation restart).
+    ///
+    /// Each call mints fresh handles, owned by exactly one session.
     pub fn for_workspace(
         fs: &dyn crate::model::filesystem::FileSystem,
         dirs: &crate::config_io::DirectoryContext,
         root: &Path,
     ) -> Self {
-        let trust_owner = crate::services::workspace_trust::trust_owner_root(fs, root);
-        Self::for_root(
-            root,
-            &dirs.project_state_dir(root),
-            &dirs.project_state_dir(&trust_owner),
-        )
+        // Both on the machine `fs` is of: a folder on another host keeps
+        // its own, never this machine's folder at the same path.
+        let store = crate::services::workspace_trust::store_for_workspace(dirs, fs, root);
+        let trust = WorkspaceTrust::for_session(root, store);
+        let trusted = trust.level() == crate::services::workspace_trust::TrustLevel::Trusted;
+        Self {
+            trust,
+            env: Arc::new(crate::services::env_provider::EnvProvider::for_session(
+                &crate::config_io::DirectoryContext::project_state_dir_at(
+                    &dirs.data_dir,
+                    fs.trust_place(),
+                    root,
+                ),
+                trusted,
+            )),
+        }
     }
 }
 

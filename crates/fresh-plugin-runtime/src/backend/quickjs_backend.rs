@@ -537,15 +537,19 @@ pub fn take_fatal_js_error() -> Option<String> {
     }
 }
 
-/// Take the context's pending exception, and describe it as "message: stack"
-/// if it is an `Error` object. Any other thrown value (`throw "x"`) is taken
-/// but not reported.
+/// Take the context's pending exception, and describe it (see
+/// [`describe_js_error`]).
+fn take_pending_js_error(ctx: &fresh_js::Ctx<'_>) -> Option<String> {
+    describe_js_error(&ctx.catch())
+}
+
+/// Describe a thrown value as "message: stack" if it is an `Error` object.
+/// Any other thrown value (`throw "x"`) is not reported.
 ///
 /// `Value::is_exception` is not the test for this: it means the engine's
 /// exception *marker*, which a value returned by `ctx.catch()` never is, so a
 /// check on it silently dropped every exception a job left behind.
-fn take_pending_js_error(ctx: &fresh_js::Ctx<'_>) -> Option<String> {
-    let exc: fresh_js::Value = ctx.catch();
+fn describe_js_error(exc: &fresh_js::Value<'_>) -> Option<String> {
     let err = exc.as_exception()?;
     Some(format!(
         "{}: {}",
@@ -554,41 +558,40 @@ fn take_pending_js_error(ctx: &fresh_js::Ctx<'_>) -> Option<String> {
     ))
 }
 
+/// Log an exception nothing handled, if there is one. If panic_on_js_errors is
+/// enabled, this panics. `when` completes "Unhandled JS exception ...".
+fn report_unhandled_js_error(error_msg: Option<String>, when: &str) {
+    let Some(error_msg) = error_msg else {
+        return;
+    };
+    tracing::error!("Unhandled JS exception {}: {}", when, error_msg);
+    if should_panic_on_js_errors() {
+        panic!("Unhandled JS exception {}: {}", when, error_msg);
+    }
+}
+
 /// Run all pending jobs and check for unhandled exceptions
 /// If panic_on_js_errors is enabled, this will panic on unhandled exceptions
-fn run_pending_jobs_checked(ctx: &fresh_js::Ctx<'_>, context: &str) -> usize {
-    let mut count = 0;
-    loop {
-        // Check for unhandled exception before running more jobs
-        if let Some(error_msg) = take_pending_js_error(ctx) {
-            tracing::error!("Unhandled JS exception during {}: {}", context, error_msg);
-            if should_panic_on_js_errors() {
-                panic!("Unhandled JS exception during {}: {}", context, error_msg);
-            }
-        }
+fn run_pending_jobs_checked(ctx: &fresh_js::Ctx<'_>, context: &str) {
+    let during = format!("during {}", context);
 
-        if !ctx.execute_pending_job() {
-            break;
-        }
-        count += 1;
-    }
+    // An exception left pending before any job ran.
+    report_unhandled_js_error(take_pending_js_error(ctx), &during);
 
-    // Final check for exceptions after all jobs completed
-    if let Some(error_msg) = take_pending_js_error(ctx) {
-        tracing::error!(
-            "Unhandled JS exception after running jobs in {}: {}",
-            context,
-            error_msg
-        );
-        if should_panic_on_js_errors() {
-            panic!(
-                "Unhandled JS exception after running jobs in {}: {}",
-                context, error_msg
-            );
+    // A drain stops at the first job that throws; draining again carries on
+    // with the jobs still queued.
+    while let Err(job_error) = ctx.drain_jobs() {
+        match job_error.into_value(ctx) {
+            Ok(exc) => report_unhandled_js_error(describe_js_error(&exc), &during),
+            Err(e) => tracing::error!("A JS job failed {}: {}", during, e),
         }
     }
 
-    count
+    // One a job left pending without failing.
+    report_unhandled_js_error(
+        take_pending_js_error(ctx),
+        &format!("after running jobs in {}", context),
+    );
 }
 
 /// Parse a TextPropertyEntry from a JS Object, as every client reads one
@@ -1091,6 +1094,23 @@ fn parse_label_align(v: Option<&str>) -> fresh_core::api::LabelAlign {
             fresh_core::api::LabelAlign::Left
         }
     }
+}
+
+/// The trust of the project other than the workspace's that the file at `path`
+/// belongs to: the innermost one around it.
+fn project_trust<'a>(
+    state: &'a EditorStateSnapshot,
+    path: Option<&str>,
+) -> Option<&'a fresh_core::api::ProjectTrust> {
+    let path = Path::new(path?);
+    let project = state
+        .project_trust
+        .iter()
+        .filter(|p| path.starts_with(&p.folder))
+        .max_by_key(|p| Path::new(&p.folder).components().count())?;
+    let inside =
+        path.starts_with(&state.working_dir) && state.working_dir.starts_with(&project.folder);
+    (!inside).then_some(project)
 }
 
 #[plugin_api_impl]
@@ -2892,24 +2912,49 @@ impl JsEditorApi {
     /// `"trusted"`, or `"blocked"` (empty when unavailable). Plugins that run
     /// repo-controlled work
     /// should treat anything other than `"trusted"` as "do not execute".
-    pub fn workspace_trust_level(&self) -> String {
-        self.state_snapshot
-            .read()
-            .map(|s| s.workspace_trust_level.clone())
-            .unwrap_or_default()
+    ///
+    /// @param path - A file to ask about: the level of its own project, when
+    /// it was opened from another than the workspace's
+    pub fn workspace_trust_level(&self, path: fresh_js::function::Opt<String>) -> String {
+        let Ok(s) = self.state_snapshot.read() else {
+            return String::new();
+        };
+        match project_trust(&s, path.0.as_deref()) {
+            Some(project) => project.level.clone(),
+            None => s.workspace_trust_level.clone(),
+        }
+    }
+
+    #[plugin_api(section = "Environment")]
+    /// Say that this plugin wants to run `program` in the workspace, which
+    /// needs it trusted. If nobody has decided about the folder yet (and the
+    /// user hasn't put the question off), the trust prompt asks, naming
+    /// `program`; otherwise nothing happens. Never grants trust: wait for the
+    /// `trust_changed` hook. Returns whether the request was sent.
+    ///
+    /// @param program - What wants to run, e.g. "dotnet restore" or "direnv"
+    pub fn request_workspace_trust(&self, program: String) -> bool {
+        self.command_sender
+            .send(PluginCommand::RequestWorkspaceTrust { program })
+            .is_ok()
     }
 
     #[plugin_api(section = "Environment")]
     /// Whether the Workspace Trust level is one the user chose (the trust
-    /// dialog or a trust command) rather than one Fresh picked by itself — a
-    /// folder with no project files is trusted silently. A plugin that runs
-    /// a document's own code (not the project's tooling) should wait for a
-    /// chosen `"trusted"`.
-    pub fn workspace_trust_chosen(&self) -> bool {
-        self.state_snapshot
-            .read()
-            .map(|s| s.workspace_trust_chosen)
-            .unwrap_or(false)
+    /// dialog or a trust command) rather than the Restricted stand-in of a
+    /// folder nobody has decided about yet. A plugin that runs a document's
+    /// own code (not the project's tooling) should wait for a chosen
+    /// `"trusted"`.
+    ///
+    /// @param path - A file to ask about, as for `workspaceTrustLevel`
+    pub fn workspace_trust_chosen(&self, path: fresh_js::function::Opt<String>) -> bool {
+        let Ok(s) = self.state_snapshot.read() else {
+            return false;
+        };
+        match project_trust(&s, path.0.as_deref()) {
+            Some(project) => project.chosen,
+            None => s.workspace_trust_chosen,
+        }
     }
 
     /// Whether an environment is currently active (set via `editor.setEnv`).
@@ -4887,6 +4932,7 @@ impl JsEditorApi {
             range: (start as usize)..(end as usize),
             options,
             compose_only,
+            epoch: self.hook_epoch_for(buffer_id),
         });
 
         Ok(true)
@@ -4986,6 +5032,7 @@ impl JsEditorApi {
                 buffer_id: BufferId(buffer_id as usize),
                 start: start as usize,
                 end: end as usize,
+                epoch: self.hook_epoch_for(buffer_id),
             })
             .is_ok()
     }
@@ -5004,6 +5051,7 @@ impl JsEditorApi {
                 namespace: OverlayNamespace::from_string(namespace),
                 start: start as usize,
                 end: end as usize,
+                epoch: self.hook_epoch_for(buffer_id),
             })
             .is_ok()
     }
@@ -8249,9 +8297,21 @@ impl JsEditorApi {
     }
 
     /// Restart LSP server for a specific language
-    pub fn restart_lsp_for_language(&self, language: String) -> bool {
+    ///
+    /// With `server`, only the language's server of that name: it starts
+    /// anew from the language's settings, or stops if they no longer have
+    /// it. A plugin that adds or removes one server with `saveSetting`
+    /// applies the change to open files this way, leaving the others be.
+    pub fn restart_lsp_for_language(
+        &self,
+        language: String,
+        server: fresh_js::function::Opt<String>,
+    ) -> bool {
         self.command_sender
-            .send(PluginCommand::RestartLspForLanguage { language })
+            .send(PluginCommand::RestartLspForLanguage {
+                language,
+                server: server.0,
+            })
             .is_ok()
     }
 
@@ -12376,8 +12436,7 @@ impl QuickJsBackend {
             }
             tracing::trace!("start_action: running pending microtasks");
             // Run any immediate microtasks
-            let count = run_pending_jobs_checked(&ctx, &format!("start_action {}", action_name));
-            tracing::trace!("start_action: executed {} pending jobs", count);
+            run_pending_jobs_checked(&ctx, &format!("start_action {}", action_name));
         });
 
         tracing::trace!("start_action: END '{}'", action_name);
@@ -12442,7 +12501,7 @@ impl QuickJsBackend {
                             // Check if it's a Promise by looking for 'then' method
                             if obj.get::<_, fresh_js::Function>("then").is_ok() {
                                 // Drive the runtime to process the promise
-                                // QuickJS processes promises synchronously when we call execute_pending_job
+                                // QuickJS processes promises synchronously when we drain the job queue
                                 run_pending_jobs_checked(
                                     &ctx,
                                     &format!("execute_action {} promise", action_name),
@@ -12471,24 +12530,20 @@ impl QuickJsBackend {
     }
 
     pub fn poll_event_loop_once(&mut self) -> bool {
-        let mut had_work = false;
+        // The job queue belongs to the runtime, not to a context, so this
+        // covers every plugin's jobs.
+        let had_work = self.runtime.is_job_pending();
 
         // Poll main context
         self.main_context.with(|ctx| {
-            let count = run_pending_jobs_checked(&ctx, "poll_event_loop main");
-            if count > 0 {
-                had_work = true;
-            }
+            run_pending_jobs_checked(&ctx, "poll_event_loop main");
         });
 
         // Poll all plugin contexts
         let contexts = self.plugin_contexts.borrow().clone();
         for (name, context) in contexts {
             context.with(|ctx| {
-                let count = run_pending_jobs_checked(&ctx, &format!("poll_event_loop {}", name));
-                if count > 0 {
-                    had_work = true;
-                }
+                run_pending_jobs_checked(&ctx, &format!("poll_event_loop {}", name));
             });
         }
         had_work
@@ -12627,12 +12682,7 @@ impl QuickJsBackend {
             }
 
             // IMPORTANT: Run pending jobs to process Promise continuations
-            let job_count = run_pending_jobs_checked(&ctx, &format!("resolve_callback {}", id));
-            tracing::trace!(
-                "resolve_callback: executed {} pending jobs for callback_id={}",
-                job_count,
-                id
-            );
+            run_pending_jobs_checked(&ctx, &format!("resolve_callback {}", id));
         });
     }
 
@@ -14422,6 +14472,63 @@ mod tests {
 
     // ==================== Overlay Tests ====================
 
+    /// Overlay commands a `lines_changed` handler sends for the hook's buffer
+    /// carry the hook's epoch, as its conceals do, so the editor can remap
+    /// their byte ranges past edits that landed while the handler ran. One
+    /// for another buffer carries none: versions are per-buffer.
+    #[tokio::test]
+    async fn test_overlay_commands_carry_the_hook_epoch() {
+        let (mut backend, rx) = create_test_backend();
+        backend
+            .execute_js(
+                r#"
+            const editor = getEditor();
+            globalThis.onLines = function(data) {
+                editor.clearOverlaysInRangeForNamespace(data.buffer_id, "md-emphasis", 0, 10);
+                editor.clearOverlaysInRange(data.buffer_id, 0, 10);
+                editor.addOverlay(data.buffer_id, "md-emphasis", 6, 10, { bold: true });
+                editor.addOverlay(data.buffer_id + 1, "md-emphasis", 6, 10, { bold: true });
+            };
+            editor.on("lines_changed", "onLines");
+        "#,
+                "epoch.js",
+            )
+            .unwrap();
+        while rx.try_recv().is_ok() {}
+
+        backend
+            .emit_to(
+                "lines_changed",
+                &serde_json::json!({ "buffer_id": 7, "epoch": 42 }),
+                None,
+            )
+            .await
+            .unwrap();
+        let commands = match rx.try_recv().unwrap() {
+            PluginCommand::Batch { commands } => commands,
+            cmd => vec![cmd],
+        };
+        let epochs: Vec<(usize, Option<u64>)> = commands
+            .iter()
+            .map(|cmd| match cmd {
+                PluginCommand::ClearOverlaysInRangeForNamespace {
+                    buffer_id, epoch, ..
+                }
+                | PluginCommand::ClearOverlaysInRange {
+                    buffer_id, epoch, ..
+                }
+                | PluginCommand::AddOverlay {
+                    buffer_id, epoch, ..
+                } => (buffer_id.0, *epoch),
+                cmd => panic!("Unexpected {:?}", cmd),
+            })
+            .collect();
+        assert_eq!(
+            epochs,
+            [(7, Some(42)), (7, Some(42)), (7, Some(42)), (8, None)]
+        );
+    }
+
     #[test]
     fn test_api_add_overlay() {
         let (mut backend, rx) = create_test_backend();
@@ -15124,6 +15231,7 @@ mod tests {
                     language: "text".to_string(),
                     tab_size: 4,
                     use_tabs: false,
+                    paragraph_direction: "auto".to_string(),
                     is_preview: false,
                     splits: Vec::new(),
                 },
@@ -15147,6 +15255,7 @@ mod tests {
                     language: "text".to_string(),
                     tab_size: 4,
                     use_tabs: false,
+                    paragraph_direction: "auto".to_string(),
                     is_preview: false,
                     splits: Vec::new(),
                 },
@@ -15419,7 +15528,7 @@ mod tests {
             .unwrap()
             .clone()
             .with(|ctx| {
-                while ctx.execute_pending_job() {}
+                ctx.drain_jobs().unwrap();
                 let global = ctx.globals();
                 assert!(global.get::<_, bool>("_isPromise").unwrap());
                 assert!(global.get::<_, bool>("_allFormed").unwrap());

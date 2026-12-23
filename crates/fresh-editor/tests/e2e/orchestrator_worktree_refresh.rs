@@ -8,6 +8,7 @@
 //! reporting it (as `prunable`) until `git worktree prune`. These drive the
 //! real plugin and assert on the rendered dock.
 
+use crate::common::fixtures::remove_dir_all_when_free;
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::{Config, PluginConfig};
@@ -141,7 +142,8 @@ fn context_menu_refresh_rescans_worktrees_and_drops_prunable() {
     h.wait_until(|h| shows(h, "alpha-wt") && shows(h, "delta-wt"))
         .unwrap();
 
-    fs::remove_dir_all(root.parent().unwrap().join("wt-delta")).unwrap();
+    // (When the editor's probes of it are done: see the helper.)
+    remove_dir_all_when_free(&root.parent().unwrap().join("wt-delta"));
     add_worktree(&root, "gamma");
 
     let (col, row) = pos_of(&h, "alpha-wt");
@@ -153,4 +155,51 @@ fn context_menu_refresh_rescans_worktrees_and_drops_prunable() {
     h.wait_until(|h| shows(h, "gamma-wt") && !shows(h, "delta-wt"))
         .unwrap();
     assert!(shows(&h, "alpha-wt"), "{}", h.screen_to_string());
+}
+
+/// The scan runs each session's git on that session's own window, under
+/// its Workspace Trust, not on whichever window is in front. A repository
+/// opened in a window nobody trusted is not scanned on a trusted window's
+/// say-so: its worktree is not listed, while the trusted one's is. (Run on
+/// the window in front, both were listed: git ran in the untrusted
+/// repository, which Restricted refuses.)
+#[test]
+fn worktree_scan_runs_under_each_sessions_own_trust() {
+    let (tmp, root) = setup_project();
+    add_worktree(&root, "alpha");
+    // A second repository, with a worktree of its own, in a window whose
+    // folder nobody has trusted.
+    let other = tmp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("readme.txt"), "other\n").unwrap();
+    git(&other, &["init", "-q"]);
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "-qm", "init"]);
+    git(
+        &other,
+        &["worktree", "add", "-q", "../wt-hidden", "-b", "hidden-wt"],
+    );
+    let mut h =
+        EditorTestHarness::with_config_and_working_dir(120, 32, config(1), root.clone()).unwrap();
+    let launch = h.editor().active_window().label.clone();
+    h.editor_mut()
+        .create_window_at(other.clone(), "other".to_string());
+    h.render().unwrap();
+    // The trusted launch window is the one in front for the whole scan.
+    assert_eq!(h.editor().active_window().label, launch);
+    open_dock(&mut h);
+    h.wait_until(|h| shows(h, "alpha-wt")).unwrap();
+    // A few more scans, each with the trusted window in front.
+    for _ in 0..3 {
+        h.advance_time(std::time::Duration::from_secs(2));
+        h.tick_and_render().unwrap();
+        h.wait_until_stable(|_| true).unwrap();
+    }
+    assert_eq!(h.editor().active_window().label, launch);
+    assert!(shows(&h, "alpha-wt"), "{}", h.screen_to_string());
+    assert!(
+        !shows(&h, "hidden-wt"),
+        "the untrusted repository's worktree was scanned:\n{}",
+        h.screen_to_string()
+    );
 }

@@ -202,6 +202,28 @@ impl Editor {
         self.settings_state.as_ref().is_some_and(|s| s.visible)
     }
 
+    /// The number of terminals showing this editor went from `before` to
+    /// `count`. A `fresh` run in another terminal joins the editor already
+    /// open rather than starting one of its own, so both show it and what is
+    /// typed in either goes to it: when one joins, a notice says so, with
+    /// Detach in it (it doesn't take the keyboard). When one leaves, the
+    /// status bar says how many are left.
+    pub fn note_terminals(&mut self, before: usize, count: usize) {
+        if count > before && count >= 2 {
+            self.show_notice(
+                "terminals",
+                tn!("notice.terminals.title", count).to_string(),
+                t!("notice.terminals.message", detach = t!("menu.file.detach")).to_string(),
+                &[
+                    ("detach", t!("menu.file.detach").to_string()),
+                    ("", t!("warning.dismiss").to_string()),
+                ],
+            );
+        } else if count < before && count >= 1 {
+            self.set_status_message(tn!("status.terminals_left", count).to_string());
+        }
+    }
+
     /// Request the editor to quit
     pub fn quit(&mut self) {
         // **In a daemon session, "quit" is ambiguous.** The user who presses
@@ -212,7 +234,12 @@ impl Editor {
         // included; the `confirm_quit` opt-in is skipped since this dialog
         // already asked.
         if self.session_mode {
-            let body = t!("prompt.quit_daemon").to_string();
+            let body = t!(
+                "prompt.quit_daemon",
+                detach = t!("dialog.btn.detach"),
+                quit = t!("dialog.btn.quit_daemon")
+            )
+            .to_string();
             let confirm = Confirm::new(
                 t!("dialog.title.quit_daemon").into_owned(),
                 body.clone(),

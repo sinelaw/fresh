@@ -80,8 +80,10 @@ fn enable_compose_mode(harness: &mut EditorTestHarness) {
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     harness.wait_for_prompt().unwrap();
-    harness.type_text("Toggle Compose").unwrap();
-    harness.wait_for_screen_contains("Toggle Compose").unwrap();
+    harness.type_text("Markdown: Rendered View").unwrap();
+    harness
+        .wait_for_screen_contains("Markdown: Rendered View")
+        .unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -228,7 +230,7 @@ Text after the table.
 
     // 1. Enable compose on the single view. The table renders framed and every
     //    raw '|' is concealed.
-    run_palette_command(&mut harness, "Toggle Compose");
+    run_palette_command(&mut harness, "Markdown: Rendered View");
     harness
         .wait_until_stable(|h| h.screen_to_string().contains('┌'))
         .unwrap();
@@ -249,9 +251,9 @@ Text after the table.
     //    compose) and the second runs the disable path — clearing the buffer's
     //    compose decorations — while the left split is still composing and
     //    immediately re-adds them.
-    run_palette_command(&mut harness, "Toggle Compose"); // right -> compose
+    run_palette_command(&mut harness, "Markdown: Rendered View"); // right -> compose
     harness.wait_for_async_quiescence(6).unwrap();
-    run_palette_command(&mut harness, "Toggle Compose"); // right -> source
+    run_palette_command(&mut harness, "Markdown: Rendered View"); // right -> source
     harness.wait_for_async_quiescence(10).unwrap();
 
     // -- The regression check -------------------------------------------------
@@ -603,7 +605,7 @@ Text after the code.
 
     run_palette_command(&mut harness, "Previous Split");
     harness.render().unwrap();
-    run_palette_command(&mut harness, "Toggle Compose");
+    run_palette_command(&mut harness, "Markdown: Rendered View");
     harness
         .wait_until_stable(|h| h.screen_to_string().contains('┌'))
         .unwrap();
@@ -689,7 +691,7 @@ fn test_composing_one_split_leaves_a_sibling_splits_line_wrap_alone() {
         compose_pane, source_pane,
         "the test needs focus on the other split before composing"
     );
-    run_palette_command(&mut harness, "Toggle Compose");
+    run_palette_command(&mut harness, "Markdown: Rendered View");
     // Wait for the sibling to be *actually* composing rather than for a timer:
     // compose conceals a heading's `##` markers, so a `Section` heading that
     // still reads `## Section` is a pane that is not composing yet. The scenario

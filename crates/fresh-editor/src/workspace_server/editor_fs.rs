@@ -393,6 +393,14 @@ impl FileSystem for ServerFileSystem {
         Some(&self.label)
     }
 
+    /// The server's folders keep their decisions as this machine's do, by
+    /// path: the label names the server's address, which changes from run
+    /// to run, not the machine its folders are on. (The server's own trust,
+    /// not this one, is what its workspace runs under.)
+    fn trust_place(&self) -> Option<&str> {
+        None
+    }
+
     fn home_dir(&self) -> io::Result<HostPathBuf> {
         self.home
             .clone()

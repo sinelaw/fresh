@@ -501,6 +501,12 @@ pub struct Window {
     /// leaves the list when the window opens it.
     pub unopened_files: Vec<UnopenedFile>,
 
+    /// A file is being opened by going to a definition: nobody is asked to
+    /// trust its project ([`WorkspaceTrust::opened`]).
+    ///
+    /// [`WorkspaceTrust::opened`]: crate::services::workspace_trust::WorkspaceTrust::opened
+    pub(crate) following_definition: bool,
+
     /// Things the user needs told about this window's restore, queued by
     /// `restore_unnamed_buffers` and shown by `log_restore_summary`.
     ///
@@ -1065,6 +1071,13 @@ pub struct Window {
     /// LSP for this language?" popup for. Per-window because LSP is
     /// per-window — different windows can prompt independently.
     pub user_dismissed_lsp_languages: std::collections::HashSet<String>,
+
+    /// Whether each configured server command resolves on this window's
+    /// authority, as last probed: once per command for the status bar, so a
+    /// container's `command -v` is not run every frame, and again by the
+    /// LSP popup, whose fresh answer replaces it (installing a server and
+    /// clicking the pill is how the bar learns of it).
+    pub lsp_command_present: std::collections::HashMap<String, bool>,
 
     /// This window's plugin editor mode (`setEditorMode`, e.g. flash's
     /// label mode). Per-window because such
@@ -2586,6 +2599,7 @@ impl Window {
             workspace_restored: false,
             root,
             unopened_files: Vec::new(),
+            following_definition: false,
             recovery_notices: Vec::new(),
             connection,
             file_explorer: None,
@@ -2708,6 +2722,7 @@ impl Window {
             lsp_resync_backoff: LspResyncBackoff::default(),
             scheduled_inlay_hints_request: None,
             user_dismissed_lsp_languages: std::collections::HashSet::new(),
+            lsp_command_present: std::collections::HashMap::new(),
             editor_mode: None,
             edit_rule_reach: Default::default(),
             prompt_histories: HashMap::new(),
@@ -5782,9 +5797,13 @@ impl Window {
                     // `center_on_position` counts real visual rows, so a
                     // recenter in a wrapped document doesn't under-scroll
                     // and leave the cursor below the viewport (each logical
-                    // line above the cursor can span many rows).
+                    // line above the cursor can span many rows). It knows
+                    // nothing of decorations (a picture's rows, compose's
+                    // joins), so it is an estimate: the frame's row pass,
+                    // which counts what is drawn, keeps the cursor's row
+                    // centred while the cursor stays there.
                     view_state.viewport.center_on_position(buffer, cursor_pos);
-                    view_state.viewport.set_skip_ensure_visible();
+                    view_state.viewport.center_while_head_at(cursor_pos);
                 });
         }
     }

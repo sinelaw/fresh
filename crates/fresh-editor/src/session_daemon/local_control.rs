@@ -243,8 +243,8 @@ fn pump_shared(shared: &Shared, editor: &mut Editor) -> bool {
                         crate::app::workspace::ExplorerOnEntry::Directory,
                         false,
                     );
-                    // Same trust gate as a first launch in this folder.
-                    editor.maybe_prompt_workspace_trust_for_opened_directory();
+                    // Same trust as a first launch in this folder.
+                    editor.anchor_workspace_trust_for_opened_directory();
                     editor.relayout();
                     changed = true;
                 } else {
@@ -1011,10 +1011,11 @@ mod tests {
     }
 
     /// Opening another folder on a running editor (a nested `fresh <dir>`)
-    /// raises the same trust prompt a first launch in that folder does, with
-    /// Cancel as the secondary so the other workspaces survive (#3779).
+    /// gives it the trust a first launch in that folder has (#3779): its own,
+    /// Restricted while undecided. Nothing is asked on opening; the question
+    /// comes when something in the folder needs trust.
     #[test]
-    fn opening_a_folder_with_markers_raises_the_trust_prompt() {
+    fn opening_an_undecided_folder_is_restricted_without_asking() {
         let (mut editor, _temp) = pump_test_editor();
         let project = TempDir::new().unwrap();
         std::fs::write(project.path().join("Cargo.toml"), "[package]\n").unwrap();
@@ -1039,12 +1040,10 @@ mod tests {
             crate::model::filesystem::canonical_path(project.path()).unwrap()
         );
         assert!(
-            editor.global_popups().top().is_some_and(|p| matches!(
-                p.resolver,
-                crate::view::popup::PopupResolver::WorkspaceTrust
-            )),
-            "switching to an undecided folder with a manifest must ask for trust"
+            editor.global_popups().top().is_none(),
+            "opening a folder asks nothing"
         );
+        assert!(!editor.authority().workspace_trust.is_chosen());
         assert_eq!(
             editor.authority().workspace_trust.level(),
             crate::services::workspace_trust::TrustLevel::Restricted

@@ -74,6 +74,7 @@
             "{remote}",
             "{terminal_restart}",
             "{cursor}",
+            "{word_count:words}",
             "{diagnostics}",
             "{cursor_count}",
             "{search_nav}",
@@ -229,7 +230,8 @@
         "advertise_image_support": "auto",
         "graphics": "auto",
         "close_on_exit": false,
-        "pass_ctrl_v_without_text": true
+        "pass_ctrl_v_without_text": true,
+        "clipboard_write": true
       }
     },
     "keybindings": {
@@ -416,6 +418,13 @@
       "default": {
         "skin": null
       }
+    },
+    "workspace_trust": {
+      "description": "How folders without a trust decision of their own open.",
+      "$ref": "#/$defs/WorkspaceTrustConfig",
+      "default": {
+        "default_level": "ask"
+      }
     }
   },
   "$defs": {
@@ -598,6 +607,7 @@
               "{remote}",
               "{terminal_restart}",
               "{cursor}",
+              "{word_count:words}",
               "{diagnostics}",
               "{cursor_count}",
               "{search_nav}",
@@ -1107,7 +1117,7 @@
       "type": "object",
       "properties": {
         "left": {
-          "description": "Elements on the left side of the status bar.\nDefault: [\"{trust}\", \"{remote}\", \"{terminal_restart}\", \"{cursor}\", \"{diagnostics}\", \"{cursor_count}\", \"{search_nav}\", \"{messages}\"]",
+          "description": "Elements on the left side of the status bar.\nDefault: [\"{trust}\", \"{remote}\", \"{terminal_restart}\", \"{cursor}\", \"{word_count:words}\", \"{diagnostics}\", \"{cursor_count}\", \"{search_nav}\", \"{messages}\"]",
           "type": "array",
           "items": {
             "$ref": "#/$defs/StatusBarElement"
@@ -1117,6 +1127,7 @@
             "{remote}",
             "{terminal_restart}",
             "{cursor}",
+            "{word_count:words}",
             "{diagnostics}",
             "{cursor_count}",
             "{search_nav}",
@@ -1526,6 +1537,11 @@
         },
         "pass_ctrl_v_without_text": {
           "description": "When the system clipboard holds no text (an image, or nothing), terminal\npaste sends Ctrl+V to the program instead of your last yank, so an agent\nCLI can read an image from the clipboard itself. Turn off to paste the\nyank as before. Default: true",
+          "type": "boolean",
+          "default": true
+        },
+        "clipboard_write": {
+          "description": "Let programs in the terminal set your clipboard (OSC 52: Neovim, tmux,\nagent CLIs, a remote shell over SSH). The status bar says each time\none does. Off: their clipboard writes are ignored, so text a program\nprints (`cat` of an untrusted file) can't replace what you paste next.\nPrograms can never read the clipboard. Default: true",
           "type": "boolean",
           "default": true
         }
@@ -2500,6 +2516,27 @@
           "x-enum-from": "$skins"
         }
       }
+    },
+    "WorkspaceTrustConfig": {
+      "description": "How folders without a trust decision of their own open. Read only from your\nuser config: a project's own config, or a plugin, can't set it.",
+      "type": "object",
+      "properties": {
+        "default_level": {
+          "description": "Trust level of folders you haven't decided on: `ask` (when a program waits\nto run there), `trusted`, `restricted` or `blocked`. A level you choose for a\nfolder wins. Applies to folders opened from then on. With `trusted`, any\nfolder you open can run its code without asking.",
+          "$ref": "#/$defs/DefaultTrustLevel",
+          "default": "ask"
+        }
+      }
+    },
+    "DefaultTrustLevel": {
+      "description": "The trust level a folder opens with when the user made no decision for it.",
+      "type": "string",
+      "enum": [
+        "ask",
+        "trusted",
+        "restricted",
+        "blocked"
+      ]
     }
   }
 }

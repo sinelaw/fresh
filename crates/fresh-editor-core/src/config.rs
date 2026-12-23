@@ -580,6 +580,40 @@ pub struct Config {
     /// The web client's settings (`fresh --web` and the Desktop app).
     #[serde(default)]
     pub web: WebConfig,
+
+    /// How folders without a trust decision of their own open.
+    #[serde(default)]
+    pub workspace_trust: WorkspaceTrustConfig,
+}
+
+/// How folders without a trust decision of their own open. Read only from your
+/// user config: a project's own config, or a plugin, can't set it.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+pub struct WorkspaceTrustConfig {
+    /// Trust level of folders you haven't decided on: `ask` (when a program waits
+    /// to run there), `trusted`, `restricted` or `blocked`. A level you choose for a
+    /// folder wins. Applies to folders opened from then on. With `trusted`, any
+    /// folder you open can run its code without asking.
+    #[serde(default)]
+    pub default_level: DefaultTrustLevel,
+}
+
+/// The trust level a folder opens with when the user made no decision for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultTrustLevel {
+    // Plain comments: documented variants give a schema the Settings UI
+    // can't show as a dropdown.
+    //
+    // Ask when a language server or an environment of a project waits to run.
+    #[default]
+    Ask,
+    // Run everything, without asking.
+    Trusted,
+    // Run system tools but nothing from the folder, without asking.
+    Restricted,
+    // Run nothing, without asking.
+    Blocked,
 }
 
 /// The web client's settings (`fresh --web` and the Desktop app). The
@@ -1059,6 +1093,10 @@ fn default_status_bar_left() -> Vec<StatusBarElement> {
         // where users already look.
         StatusBarElement::TerminalRestart,
         StatusBarElement::Cursor,
+        // The word count of a file written to be read (Markdown, plain text,
+        // LaTeX, Typst), from the word_count plugin: empty, so not shown,
+        // in any other buffer or without the plugin.
+        StatusBarElement::CustomToken("word_count:words".to_string()),
         StatusBarElement::Diagnostics,
         StatusBarElement::CursorCount,
         // Renders only while a search is active. Ahead of `{messages}`: the
@@ -1093,7 +1131,7 @@ fn default_status_bar_right() -> Vec<StatusBarElement> {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct StatusBarConfig {
     /// Elements on the left side of the status bar.
-    /// Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
+    /// Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{word_count:words}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
     #[serde(default = "default_status_bar_left")]
     #[schemars(extend("x-section" = "Status Bar", "x-dual-list-sibling" = "/editor/status_bar/right", "x-dynamically-extendable-status-bar-elements" = true))]
     pub left: Vec<StatusBarElement>,
@@ -2443,6 +2481,14 @@ pub struct TerminalConfig {
     /// yank as before. Default: true
     #[serde(default = "default_true")]
     pub pass_ctrl_v_without_text: bool,
+
+    /// Let programs in the terminal set your clipboard (OSC 52: Neovim, tmux,
+    /// agent CLIs, a remote shell over SSH). The status bar says each time
+    /// one does. Off: their clipboard writes are ignored, so text a program
+    /// prints (`cat` of an untrusted file) can't replace what you paste next.
+    /// Programs can never read the clipboard. Default: true
+    #[serde(default = "default_true")]
+    pub clipboard_write: bool,
 }
 
 /// When programs in the terminal get mouse events.
@@ -2612,6 +2658,7 @@ impl Default for TerminalConfig {
             graphics: TerminalGraphics::default(),
             close_on_exit: false,
             pass_ctrl_v_without_text: true,
+            clipboard_write: true,
         }
     }
 }
@@ -3373,6 +3420,7 @@ impl Default for Config {
             packages: PackagesConfig::default(),
             env: EnvConfig::default(),
             web: WebConfig::default(),
+            workspace_trust: WorkspaceTrustConfig::default(),
         }
     }
 }

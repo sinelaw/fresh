@@ -1,7 +1,7 @@
 use crate::TS;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Menu state context — provides named boolean states for menu item conditions.
 ///
@@ -13,12 +13,18 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MenuContext {
     states: HashMap<String, bool>,
+    /// The contexts plugins have set (`editor.setContext`), true while set,
+    /// so a plugin's menu row can name one in `when` or `checkbox`. The
+    /// editor's own states take precedence over a plugin context of the same
+    /// name.
+    plugins: HashSet<String>,
 }
 
 impl MenuContext {
     pub fn new() -> Self {
         Self {
             states: HashMap::new(),
+            plugins: HashSet::new(),
         }
     }
 
@@ -28,9 +34,19 @@ impl MenuContext {
         self
     }
 
-    /// Get a named boolean state (defaults to `false` if not set).
+    /// Replace the contexts plugins have set.
+    pub fn set_plugin_contexts(&mut self, names: impl IntoIterator<Item = String>) -> &mut Self {
+        self.plugins = names.into_iter().collect();
+        self
+    }
+
+    /// Get a named boolean state: the editor's, else whether a plugin has
+    /// set a context of that name (`false` when neither).
     pub fn get(&self, name: &str) -> bool {
-        self.states.get(name).copied().unwrap_or(false)
+        self.states
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| self.plugins.contains(name))
     }
 
     /// Builder-style setter.
@@ -86,4 +102,23 @@ pub struct Menu {
     /// If set, the menu is only shown when this condition evaluates to true
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MenuContext;
+
+    #[test]
+    fn a_plugin_context_reads_as_set_and_the_editors_own_state_wins() {
+        let mut context = MenuContext::new();
+        context
+            .set("line_wrap", false)
+            .set_plugin_contexts(["markdown-rendered".to_string(), "line_wrap".to_string()]);
+        assert!(context.get("markdown-rendered"));
+        assert!(!context.get("markdown-source"));
+        assert!(!context.get("line_wrap"));
+        // Set again without it: unset.
+        context.set_plugin_contexts([]);
+        assert!(!context.get("markdown-rendered"));
+    }
 }
