@@ -2197,6 +2197,16 @@
           },
           "x-section": "Advanced",
           "x-order": 15
+        },
+        "diagnostic_classes": {
+          "description": "How this server's diagnostics are drawn, beyond what their severity\nsays. A prose checker reports a misspelling and an Oxford-comma\nsuggestion at the same severity, so severity alone cannot tell them\napart; each class here names the codes it covers and how to draw them.\nThe first class whose codes match a diagnostic wins, and a class with\nno codes matches anything this server reports, so it belongs last.\nLeft empty, the server's diagnostics are drawn by severity as usual.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DiagnosticClass"
+          },
+          "default": [],
+          "x-section": "Advanced",
+          "x-order": 16
         }
       },
       "x-display-field": "/command"
@@ -2316,6 +2326,73 @@
           "default": true
         }
       }
+    },
+    "DiagnosticClass": {
+      "description": "One kind of diagnostic a server reports, and how it should be drawn.",
+      "type": "object",
+      "properties": {
+        "codes": {
+          "description": "Diagnostic codes this class covers, matched on the start of the code\nso a rule suffixed per language (LanguageTool's `MORFOLOGIK_RULE_EN_GB`)\nis covered by its stem. Empty matches every code, which makes the\nclass the server's catch-all.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "level": {
+          "description": "Which of the theme's four diagnostic levels the mark is coloured by.\nA class borrows a level rather than naming its own colour, so a theme\nkeeps one set of diagnostic colours and a class picks among them.",
+          "$ref": "#/$defs/DiagnosticLevel"
+        },
+        "face": {
+          "description": "How the mark is drawn.",
+          "$ref": "#/$defs/DiagnosticFace",
+          "default": "underline"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "level"
+      ]
+    },
+    "DiagnosticLevel": {
+      "description": "The theme's diagnostic levels, as a class borrows one for its colour.",
+      "oneOf": [
+        {
+          "description": "`diagnostic.error_fg`",
+          "type": "string",
+          "const": "error"
+        },
+        {
+          "description": "`diagnostic.warning_fg`",
+          "type": "string",
+          "const": "warning"
+        },
+        {
+          "description": "`diagnostic.info_fg`",
+          "type": "string",
+          "const": "info"
+        },
+        {
+          "description": "`diagnostic.hint_fg`",
+          "type": "string",
+          "const": "hint"
+        }
+      ]
+    },
+    "DiagnosticFace": {
+      "description": "How a classified diagnostic marks its span.",
+      "oneOf": [
+        {
+          "description": "A coloured underline under the span, and the span in that colour.",
+          "type": "string",
+          "const": "underline"
+        },
+        {
+          "description": "A wash of the colour behind the span, as a severity mark is drawn.",
+          "type": "string",
+          "const": "background"
+        }
+      ]
     },
     "WarningsConfig": {
       "description": "Warning notification settings.",

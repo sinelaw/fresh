@@ -38,6 +38,14 @@ const HARPER: FreshConfig.LspServerConfig = {
   auto_start: true,
   name: NAME,
   only_features: ["diagnostics", "code_action"],
+  // Harper reports every rule it has at the same severity, so severity
+  // cannot tell a misspelling from a style suggestion. The editor does not
+  // know that — this says which codes mean what and how each is drawn, and
+  // the first class whose codes match wins, so the catch-all comes last.
+  diagnostic_classes: [
+    { codes: ["SpellCheck"], level: "error", face: "underline" },
+    { level: "warning", face: "underline" },
+  ],
 };
 /** The menu-context key the Edit menu's row is checked by. */
 const CONTEXT = "spell-check";

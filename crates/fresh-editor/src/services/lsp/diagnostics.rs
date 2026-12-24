@@ -4,6 +4,7 @@
 //! Diagnostics are displayed as colored underlines (red for errors, yellow for warnings, etc.)
 use crate::model::buffer::Buffer;
 use crate::state::EditorState;
+use crate::types::{DiagnosticClass, DiagnosticFace, DiagnosticLevel};
 use crate::view::overlay::{Overlay, OverlayFace, OverlayNamespace, UnderlineStyle};
 use crate::view::scrollbar_marker::ResolvedMarker;
 use fresh_core::api::OverlayColorSpec;
@@ -100,12 +101,13 @@ pub fn apply_diagnostics_to_state_cached(
     state: &mut EditorState,
     diagnostics: &[Diagnostic],
     theme: &crate::view::theme::Theme,
+    classes: &DiagnosticClasses,
 ) -> bool {
     // Get cache key from buffer's file path
     let cache_key = match state.buffer.file_path() {
         Some(path) => path.to_string_lossy().to_string(),
         None => {
-            apply_diagnostics_to_state(state, diagnostics, theme);
+            apply_diagnostics_to_state(state, diagnostics, theme, classes);
             return true;
         }
     };
@@ -137,7 +139,7 @@ pub fn apply_diagnostics_to_state_cached(
     );
 
     // Diagnostics have changed, do the expensive update
-    apply_diagnostics_to_state(state, diagnostics, theme);
+    apply_diagnostics_to_state(state, diagnostics, theme, classes);
 
     // Update cache for this buffer
     if let Ok(mut cache) = DIAGNOSTIC_CACHE.lock() {
@@ -153,6 +155,7 @@ pub fn diagnostic_to_overlay(
     diagnostic: &Diagnostic,
     buffer: &Buffer,
     theme: &crate::view::theme::Theme,
+    classes: &DiagnosticClasses,
 ) -> Option<(Range<usize>, OverlayFace, i32, &'static str)> {
     // Convert LSP positions (line/character) to byte offsets
     // LSP uses 0-indexed lines and characters (UTF-16 code units)
@@ -180,28 +183,27 @@ pub fn diagnostic_to_overlay(
         diagnostic.message,
     );
 
-    // A prose checker's findings are drawn as a coloured underline rather
-    // than a background wash, and a misspelling is told apart from a grammar
-    // or style suggestion by the rule that raised it: a prose checker reports
-    // both at severity Hint, so severity alone cannot separate them (#4078).
-    //
-    // The two take the error and warning keys — two levels of the same thing,
-    // and the only diagnostic colours a theme already defines. A misspelling
-    // is the harder finding, so it takes the error colour.
-    if let Some(rule) = prose_rule(diagnostic) {
-        let (color, theme_key) = match rule {
-            ProseRule::Spelling => (theme.diagnostic_error_fg, "diagnostic.error_fg"),
-            ProseRule::Grammar => (theme.diagnostic_warning_fg, "diagnostic.warning_fg"),
+    // A server can say more about its diagnostics than their severity does:
+    // a prose checker reports a misspelling and an Oxford-comma suggestion
+    // at the same severity, so severity alone cannot tell them apart. The
+    // server's own config entry declares the classes and how to draw each
+    // (#4078); nothing about any particular server is known here.
+    if let Some(class) = classes.classify(diagnostic) {
+        let theme_key = class.level.theme_key();
+        let color = match class.level {
+            DiagnosticLevel::Error => theme.diagnostic_error_fg,
+            DiagnosticLevel::Warning => theme.diagnostic_warning_fg,
+            DiagnosticLevel::Info => theme.diagnostic_info_fg,
+            DiagnosticLevel::Hint => theme.diagnostic_hint_fg,
         };
-        return Some((
-            start_byte..end_byte,
-            OverlayFace::Underline {
+        let face = match class.face {
+            DiagnosticFace::Underline => OverlayFace::Underline {
                 color,
                 style: UnderlineStyle::Straight,
             },
-            10,
-            theme_key,
-        ));
+            DiagnosticFace::Background => OverlayFace::Background { color },
+        };
+        return Some((start_byte..end_byte, face, 10, theme_key));
     }
 
     // Determine overlay face based on diagnostic severity using theme colors
@@ -240,47 +242,51 @@ pub fn diagnostic_to_overlay(
     Some((start_byte..end_byte, face, priority, theme_key))
 }
 
-/// What a prose checker found: the two kinds worth telling apart on screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProseRule {
-    /// A word the checker does not know.
-    Spelling,
-    /// Anything else it has an opinion about: grammar, style, punctuation.
-    Grammar,
+/// The diagnostic classes a buffer's language servers declare, by the
+/// `source` their diagnostics carry.
+///
+/// Built from the config, so the editor knows nothing about any particular
+/// server: which codes mean what, and how each should be drawn, is the
+/// server entry's to say (`lsp.<language>[].diagnostic_classes`). A server
+/// that declares none is absent here and its diagnostics are drawn by
+/// severity as they always were.
+#[derive(Debug, Default, Clone)]
+pub struct DiagnosticClasses {
+    by_source: HashMap<String, Vec<DiagnosticClass>>,
 }
 
-/// Whether this diagnostic came from a prose checker, and which kind it is.
-///
-/// A prose checker is a language server that reads English rather than code,
-/// and its findings want a different treatment from a compiler's: they are
-/// dense, they are advisory, and a misspelling is a different thing from an
-/// Oxford comma. Severity cannot be used to separate them — Harper reports
-/// every one of its rules at `Hint` — so the rule's own code decides.
-///
-/// Each entry is (the server's `source`, the code that means "misspelled").
-/// Anything else from a listed source counts as grammar.
-const PROSE_CHECKERS: &[(&str, &str)] = &[
-    ("Harper", "SpellCheck"),
-    // LanguageTool and its LSP wrapper spell their spelling rule this way.
-    ("ltex", "MORFOLOGIK_RULE"),
-    ("LTeX", "MORFOLOGIK_RULE"),
-    ("vale", "Vale.Spelling"),
-];
+impl DiagnosticClasses {
+    /// Collect what every configured server declares. A server's diagnostics
+    /// arrive carrying its `source`, which is its display name.
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        let mut by_source: HashMap<String, Vec<DiagnosticClass>> = HashMap::new();
+        for language in config.lsp.values().chain(config.universal_lsp.values()) {
+            for server in language.as_slice() {
+                if server.diagnostic_classes.is_empty() {
+                    continue;
+                }
+                by_source
+                    .entry(server.display_name())
+                    .or_default()
+                    .extend(server.diagnostic_classes.iter().cloned());
+            }
+        }
+        Self { by_source }
+    }
 
-fn prose_rule(diagnostic: &Diagnostic) -> Option<ProseRule> {
-    let source = diagnostic.source.as_deref()?;
-    let (_, spelling_code) = PROSE_CHECKERS.iter().find(|(name, _)| *name == source)?;
-    let code = match &diagnostic.code {
-        Some(lsp_types::NumberOrString::String(code)) => code.as_str(),
-        _ => "",
-    };
-    // `starts_with` because LanguageTool suffixes its spelling rule per
-    // language (`MORFOLOGIK_RULE_EN_GB` and so on).
-    Some(if code.starts_with(spelling_code) {
-        ProseRule::Spelling
-    } else {
-        ProseRule::Grammar
-    })
+    /// The class covering this diagnostic, if its server declared one.
+    ///
+    /// The first class whose codes match wins, so a class with no codes is a
+    /// catch-all and belongs last. A diagnostic with no code can only be
+    /// caught by such a class.
+    fn classify(&self, diagnostic: &Diagnostic) -> Option<&DiagnosticClass> {
+        let source = diagnostic.source.as_deref()?;
+        let code = match &diagnostic.code {
+            Some(lsp_types::NumberOrString::String(code)) => code.as_str(),
+            Some(lsp_types::NumberOrString::Number(_)) | None => "",
+        };
+        self.by_source.get(source)?.iter().find(|c| c.covers(code))
+    }
 }
 
 /// Namespace for the scrollbar markers mirroring the diagnostic overlays.
@@ -310,6 +316,7 @@ pub fn apply_diagnostics_to_state(
     state: &mut EditorState,
     diagnostics: &[Diagnostic],
     theme: &crate::view::theme::Theme,
+    classes: &DiagnosticClasses,
 ) {
     let ns = lsp_diagnostic_namespace();
 
@@ -326,7 +333,7 @@ pub fn apply_diagnostics_to_state(
     let mut scrollbar_markers: Vec<ResolvedMarker> = Vec::new();
     for diagnostic in diagnostics {
         if let Some((range, face, priority, theme_key)) =
-            diagnostic_to_overlay(diagnostic, &state.buffer, theme)
+            diagnostic_to_overlay(diagnostic, &state.buffer, theme, classes)
         {
             let message = diagnostic.message.clone();
 

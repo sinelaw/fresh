@@ -2048,6 +2048,50 @@ The trust level a folder opens with when the user made no decision for it.
 type DefaultTrustLevel = "ask" | "trusted" | "restricted" | "blocked";
 ```
 
+### `FreshConfig.DiagnosticClass`
+
+One kind of diagnostic a server reports, and how it should be drawn.
+
+```typescript
+type DiagnosticClass = {
+    /**
+    * Diagnostic codes this class covers, matched on the start of the code
+    * so a rule suffixed per language (LanguageTool's `MORFOLOGIK_RULE_EN_GB`)
+    * is covered by its stem. Empty matches every code, which makes the
+    * class the server's catch-all.
+    */
+    codes?: string[];
+    /**
+    * Which of the theme's four diagnostic levels the mark is coloured by.
+    * A class borrows a level rather than naming its own colour, so a theme
+    * keeps one set of diagnostic colours and a class picks among them.
+    */
+    level?: DiagnosticLevel;
+    /**
+    * How the mark is drawn.
+    *
+    * Default: `"underline"`
+    */
+    face?: DiagnosticFace;
+  };
+```
+
+### `FreshConfig.DiagnosticFace`
+
+How a classified diagnostic marks its span.
+
+```typescript
+type DiagnosticFace = "underline" | "background";
+```
+
+### `FreshConfig.DiagnosticLevel`
+
+The theme's diagnostic levels, as a class borrows one for its colour.
+
+```typescript
+type DiagnosticLevel = "error" | "warning" | "info" | "hint";
+```
+
 ### `FreshConfig.EditorConfig`
 
 Editor behavior configuration
@@ -3361,6 +3405,16 @@ interface LspServerConfig {
     * Memory and CPU limits for the server.
     */
     process_limits?: ProcessLimits;
+    /**
+    * How this server's diagnostics are drawn, beyond what their severity
+    * says. A prose checker reports a misspelling and an Oxford-comma
+    * suggestion at the same severity, so severity alone cannot tell them
+    * apart; each class here names the codes it covers and how to draw them.
+    * The first class whose codes match a diagnostic wins, and a class with
+    * no codes matches anything this server reports, so it belongs last.
+    * Left empty, the server's diagnostics are drawn by severity as usual.
+    */
+    diagnostic_classes?: DiagnosticClass[];
   }
 ```
 
