@@ -1,6 +1,6 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
-  displayWidth, drawKey, drawRequests, formulaLanguages, frontMatter, frontMatterLines, withoutRepeatedTitle, leftAsWritten, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
+  displayWidth, drawKey, drawRequests, formulaLanguages, frontMatter, frontMatterLines, leftAsWritten, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
   ansiListing, plainText, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, terminalExportName, textDirection,
   type Block, type Drawing, type Inline,
 } from "../markdown_compose/export.ts";
@@ -212,21 +212,6 @@ eq(frontMatter("---\ntitle: \"A: B\"\nauthor:\n  - Ann\n  - name: Bo\ndate: 2026
   { title: "A: B", author: "Ann, Bo", date: "2026", lang: "de" }, "front matter: title, authors, date, language");
 eq(frontMatter("---\nauthors: [Ann, Bo]\n---"), { author: "Ann, Bo" }, "front matter: a list of authors");
 eq(frontMatter("# no front matter"), {}, "no front matter");
-{
-  const doc = "---\ntitle: \"I hate   packaging\"\n---\n\n# I hate packaging\n\nAll I wanted.";
-  eq(withoutRepeatedTitle(parseMarkdown(doc), frontMatter(doc)).map((b) => b.t), ["para"],
-    "a first heading that repeats the front matter's title is left to the title block");
-  const other = "---\ntitle: Notes\n---\n# Monday\n\ntext";
-  eq(withoutRepeatedTitle(parseMarkdown(other), frontMatter(other)).map((b) => b.t), ["heading", "para"],
-    "a first heading of other words stays");
-  const later = "---\ntitle: Notes\n---\nintro\n\n# Notes";
-  eq(withoutRepeatedTitle(parseMarkdown(later), frontMatter(later)).map((b) => b.t), ["para", "heading"],
-    "the title's words as a later heading stay");
-  eq(withoutRepeatedTitle(parseMarkdown("# Notes\n\ntext"), {}).map((b) => b.t), ["heading", "para"],
-    "without front matter, the first heading is the title and stays");
-  eq(withoutRepeatedTitle(parseMarkdown("---\ntitle: Notes\n---\n## Notes"), { title: "Notes" }).map((b) => b.t), ["heading"],
-    "a second-level heading is not the title");
-}
 {
   // Each line of the front matter, and where its value reads once the key
   // and the quotes are hidden (compose's title block shows just that).

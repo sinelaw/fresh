@@ -19,7 +19,7 @@ import { type HostPlatform, hostPlatform, installCommand } from "./markdown_comp
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import { type HtmlImage, loneImages, rawHtmlEnd } from "./markdown_compose/html_image.ts";
 import {
-  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, type FrontMatterLine, frontMatterLines, leftAsWritten, frontMatter, withoutRepeatedTitle, type Listing,
+  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, type FrontMatterLine, frontMatterLines, leftAsWritten, frontMatter, type Listing,
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
@@ -8211,9 +8211,7 @@ async function buildPage(
     ? { dir: "ltr" as const, joined: false, lang: undefined }
     : readingOrder(text, meta, editor.getCurrentLocale(), fileDir);
   // Straight quotes are set as the language's quotation marks.
-  // A first heading that repeats the front matter's title is left to the
-  // title block, so the page doesn't show the title twice.
-  const blocks: Block[] = listing ? [listing.block] : withoutRepeatedTitle(parseMarkdown(text, order.lang ?? ""), meta);
+  const blocks: Block[] = listing ? [listing.block] : parseMarkdown(text, order.lang ?? "");
   const wanted = exportWanted(blocks);
   const requests = options.draw && toolsMayRun(bufferId) ? wanted : [];
   const drawings = new Map<string, Drawing>();
@@ -8240,7 +8238,11 @@ async function buildPage(
   const headings = ["keyword", "function", "type", "type", "constant", "constant"]
     .map((k) => themeColorHex("syntax", k, ink.fg));
   const page: PageOptions = {
-    title: meta.title ?? title, drawings, images, meta,
+    // A Markdown file's front matter is the page's metadata: its title
+    // names the page (the PDF's title, the running head, the tab), its
+    // author is the PDF's. It is drawn as a title block only when asked
+    // (Pandoc's and Jekyll's way); every `#` is a heading, the first too.
+    title: meta.title ?? title, drawings, images, meta: listing || options.titleBlock ? meta : undefined, author: meta.author,
     lang: order.lang, dir: order.dir, joined: order.joined,
     // Set to one way, the file reads that way throughout, as the editor
     // shows it: not each paragraph by its own words.
@@ -8509,6 +8511,8 @@ async function markdownExport(): Promise<void> {
     trusted: toolsMayRun(bufferId),
     hasDrawn: markdown && exportWanted(parseMarkdown(text)).length > 0,
     listing: !markdown,
+    // A title block is drawn only with a title (`prepareTitleBlock`).
+    frontMatter: markdown && !!frontMatter(text).title,
     typesetter: await hasTypesetter(),
     fonts: (mono) => fontFamilies(mono),
     preview: (options, room) => schedulePreview(options, room),
@@ -8528,27 +8532,12 @@ async function freeStem(stem: string): Promise<string> {
   return stem;
 }
 
-/** The notice an export ends with: where the file went and what to know
- * about it, with Open and Show folder. */
-const EXPORT_DONE_POPUP = "markdown-export-done";
-let exportedLast: { bufferId: number; path: string } | null = null;
-
 /** Opens `path` (a file or a folder) in the program the system opens it
  * with: null once it has, else why not. */
 async function openExported(path: string): Promise<string | null> {
   const opened = await editor.openInSystemApp(editor.windowPath(editor.activeWindow(), path));
   return opened.kind === "failed" ? opened.error : null;
 }
-
-editor.on("action_popup_result", (data) => {
-  if (data.popup_id !== EXPORT_DONE_POPUP || !exportedLast) return;
-  const target = data.action_id === "open" ? exportedLast.path
-    : data.action_id === "folder" ? editor.pathDirname(exportedLast.path) : null;
-  if (target === null) return;
-  void openExported(target).then((failed) => {
-    if (failed !== null) editor.setStatus(editor.t("export_done.open_failed", { reason: failed }));
-  });
-});
 
 /** Exports `bufferId`'s document as `options` say. */
 async function exportDocument(bufferId: number, options: ExportOptions): Promise<void> {
@@ -8560,8 +8549,8 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
   const dir = editor.pathDirname(out);
   exporting = true;
   try {
-    // What the notice says it did: put a file in place of one, or made
-    // the folder for it.
+    // What the status line says it did: put a file in place of one, or
+    // made the folder for it.
     const replaced = await editor.fileExistsAsync(out);
     const madeFolder = dir !== "" && !(await editor.fileExistsAsync(dir));
     // A PDF's pages, once it is written.
@@ -8587,7 +8576,9 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
       }
       pages = set.pages;
     }
-    const notes: string[] = [editor.t("export_done.where", { dir })];
+    // The export ends with a line in the status bar, its file's name first
+    // so a narrow bar keeps it, and, as asked, the file or its folder open.
+    const notes: string[] = [editor.t("export_done.title", { name: editor.pathBasename(out) })];
     if (pages !== null) notes.push(editor.t("export_done.pages", { count: pages.toLocaleString() }));
     if (replaced) notes.push(editor.t("export_done.replaced"));
     if (madeFolder) notes.push(editor.t("export_done.made_folder"));
@@ -8603,25 +8594,12 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
         ? editor.t("export_done.as_written", { count: String(asWritten) })
         : editor.t("export_done.untrusted"));
     }
-    if (options.open) {
-      const opened = await openExported(out);
+    for (const [asked, target] of [[options.open, out], [options.openFolder, dir]] as const) {
+      if (!asked || target === "") continue;
+      const opened = await openExported(target);
       if (opened !== null) notes.push(editor.t("export_done.open_failed", { reason: opened }));
     }
-    const title = editor.t("export_done.title", { name: editor.pathBasename(out) });
-    editor.setStatus(title);
-    exportedLast = { bufferId, path: out };
-    editor.showActionPopup({
-      id: EXPORT_DONE_POPUP,
-      title,
-      message: notes.join("\n"),
-      actions: [
-        { id: "open", label: editor.t("export_done.open") },
-        { id: "folder", label: editor.t("export_done.show_folder") },
-        { id: "dismiss", label: editor.t("export_done.close") },
-      ],
-      buffer_id: bufferId,
-      focus: false,
-    });
+    editor.setStatus(notes.join(" · "));
   } catch (e) {
     editor.setStatus(editor.t("status.export_failed", { reason: String(e) }));
   } finally {

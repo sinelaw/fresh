@@ -1,5 +1,5 @@
 //! E2E: the Export dialog says when it replaces a file or makes a folder,
-//! and the export ends with a notice that says where the file went.
+//! and opens the file or its folder when asked.
 //!
 //! In the study, a writer's good PDF was replaced by a worse one without a
 //! word, a folder was made without one, and the only report was a status
@@ -9,6 +9,8 @@
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::input::keybindings::Action;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// Tabs through the dialog to the button `label`, and presses it.
 fn press(h: &mut EditorTestHarness, label: &str) {
@@ -59,19 +61,8 @@ fn export_says_what_it_replaced_and_made() {
     press(&mut h, "Replace");
     h.wait_until(|_| std::fs::read_to_string(&out).is_ok_and(|s| s.contains("</html>")))
         .unwrap();
-    // The notice names the file and its folder in full, and what it did.
-    h.wait_for_screen_contains("Exported doc.html").unwrap();
-    h.wait_for_screen_contains("It replaced the file that was there.")
-        .unwrap();
-    let screen = h.screen_to_string();
-    assert!(
-        screen.contains("Show folder") && screen.contains("Open"),
-        "the notice opens the file or its folder:\n{screen}"
-    );
 
     // Into a folder that isn't there: the dialog says it makes it.
-    h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    h.process_async_and_render().unwrap();
     h.editor_mut()
         .dispatch_action_for_tests(Action::PluginAction("markdownExport".to_string()));
     h.wait_for_screen_contains("Export doc.md").unwrap();
@@ -93,13 +84,101 @@ fn export_says_what_it_replaced_and_made() {
     let made = root.join("drafts").join("doc.html");
     h.wait_until(|_| std::fs::read_to_string(&made).is_ok_and(|s| s.contains("</html>")))
         .unwrap();
-    h.wait_for_screen_contains("The folder was made for it.")
-        .unwrap();
 }
 
-/// The preview's heading counts the pages, and so does the notice a PDF
-/// ends with. In the study, a writer had to check in a PDF viewer whether
-/// the flyer fitted on one page.
+/// Tabs through the dialog to the toggle shown as `shown` (`[ ] label` or
+/// `[v] label`), and flips it.
+fn flip(h: &mut EditorTestHarness, shown: &str) {
+    let focused = format!("▸ {shown}");
+    for _ in 0..30 {
+        if h.screen_to_string().contains(&focused) {
+            break;
+        }
+        h.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        h.process_async_and_render().unwrap();
+    }
+    h.wait_for_screen_contains(&focused).unwrap();
+    h.send_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+    let flipped = if let Some(label) = shown.strip_prefix("[ ] ") {
+        format!("[v] {label}")
+    } else {
+        format!("[ ] {}", shown.trim_start_matches("[v] "))
+    };
+    h.wait_for_screen_contains(&flipped).unwrap();
+}
+
+/// **Open the folder when done** opens the folder the export went to, and
+/// **Open the file when done** the file: each only what it says.
+#[test]
+fn export_opens_its_file_or_folder_when_asked() {
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let root = temp_dir.path().join("project");
+    let plugins_dir = root.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    copy_plugin(&plugins_dir, "markdown_compose");
+    copy_plugin_lib(&plugins_dir);
+    let path = root.join("doc.md");
+    std::fs::write(&path, "# Northwind Readers\n\nQ3 report.\n").unwrap();
+
+    let mut h = EditorTestHarness::create(
+        140,
+        44,
+        HarnessOptions::new()
+            .with_working_dir(root.clone())
+            .without_empty_plugins_dir(),
+    )
+    .unwrap();
+    let opened: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let seen = Arc::clone(&opened);
+    h.editor_mut()
+        .set_system_opener(Arc::new(move |p: &Path| -> Result<(), String> {
+            seen.lock().unwrap().push(p.to_path_buf());
+            Ok(())
+        }));
+    h.open_file(&path).unwrap();
+    h.wait_for_screen_contains("Northwind").unwrap();
+    let canonical = |p: &Path| p.canonicalize().ok();
+    let folder = canonical(&root);
+    let out = root.join("doc.html");
+
+    h.editor_mut()
+        .dispatch_action_for_tests(Action::PluginAction("markdownExport".to_string()));
+    h.wait_for_screen_contains("Export doc.md").unwrap();
+    flip(&mut h, "[ ] Open the folder when done");
+    h.send_key(KeyCode::Enter, KeyModifiers::ALT).unwrap();
+    h.wait_until(|_| !opened.lock().unwrap().is_empty())
+        .unwrap();
+    {
+        let opened = opened.lock().unwrap();
+        assert_eq!(opened.len(), 1, "only the folder is opened: {opened:?}");
+        assert_eq!(
+            canonical(&opened[0]),
+            folder,
+            "the export's folder is opened: {opened:?}"
+        );
+    }
+    h.wait_until(|_| std::fs::read_to_string(&out).is_ok_and(|s| s.contains("</html>")))
+        .unwrap();
+
+    // The file, and not its folder: the dialog kept the folder's box ticked.
+    h.editor_mut()
+        .dispatch_action_for_tests(Action::PluginAction("markdownExport".to_string()));
+    h.wait_for_screen_contains("Export doc.md").unwrap();
+    flip(&mut h, "[v] Open the folder when done");
+    flip(&mut h, "[ ] Open the file when done");
+    h.send_key(KeyCode::Enter, KeyModifiers::ALT).unwrap();
+    h.wait_until(|_| opened.lock().unwrap().len() > 1).unwrap();
+    let opened = opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 2, "only the file is opened: {opened:?}");
+    assert_eq!(
+        canonical(&opened[1]),
+        canonical(&out),
+        "the export is opened: {opened:?}"
+    );
+}
+
+/// The preview's heading counts the pages. In the study, a writer had to
+/// check in a PDF viewer whether the flyer fitted on one page.
 #[test]
 fn export_counts_the_pages() {
     let temp_dir = tempfile::TempDir::new().unwrap();
@@ -163,18 +242,15 @@ fn export_counts_the_pages() {
     h.type_text("6").unwrap();
     h.send_key(KeyCode::Enter, KeyModifiers::ALT).unwrap();
     let out = root.join("flyer.pdf");
-    h.wait_until(|_| std::fs::read(&out).is_ok_and(|b| b.starts_with(b"%PDF")))
+    h.wait_until(|_| std::fs::read(&out).is_ok_and(|b| b.trim_ascii_end().ends_with(b"%%EOF")))
         .unwrap();
-    h.wait_for_screen_contains("Pages: ").unwrap();
-    let screen = h.screen_to_string();
-    let pages = screen
-        .split("Pages: ")
-        .nth(1)
-        .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
-        .and_then(|n| n.parse::<usize>().ok())
-        .unwrap_or_else(|| panic!("the notice counts the pages:\n{screen}"));
+    // Its pages: a page object each (the tree of them is `/Pages`).
+    let pdf = std::fs::read(&out).unwrap();
+    let occurs = |needle: &[u8]| pdf.windows(needle.len()).filter(|w| *w == needle).count();
+    let pages = occurs(b"/Type /Page") - occurs(b"/Type /Pages");
+    assert!(pages >= 1, "the PDF's pages are counted");
     assert!(
         pages < count,
-        "set at 6, the {count} pages at 16 are fewer, not {pages}:\n{screen}"
+        "set at 6, the {count} pages at 16 are fewer, not {pages}"
     );
 }
