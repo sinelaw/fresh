@@ -412,6 +412,9 @@ eq(pngInfo("R0lGODlh"), null, "not a PNG");
     "a terminal's green bold word");
   eq(ansiListing("\x1b[38;5;196mR\x1b[38;2;1;2;3mG\x1b[39mx\x1b[38;5;244mg").spans.map((x) => x.color), ["FF0000", "010203", "808080"],
     "256 colors and 24-bit colors");
+  const own = Array.from({ length: 16 }, (_, n) => `0000${n.toString(16).padStart(2, "0").toUpperCase()}`);
+  eq(ansiListing("\x1b[31mR\x1b[38;5;2mG\x1b[94mB\x1b[38;5;16mk", own).spans.map((x) => x.color), ["000001", "000002", "00000C", "000000"],
+    "the 16 are the terminal's own");
   eq(ansiListing("\x1b]0;title\x07$ ls\x1b[K\r\n\x1b[2Jdone\x07").source, "$ ls\ndone", "titles, cursor moves and controls dropped");
   eq(ansiListing("\x1b[1mB\x1b[22mn").spans, [{ start: 0, end: 1, color: "", bold: true }], "bold alone keeps the page's color");
   has(renderHtml([{ t: "listing", ...ansiListing("\x1b[1mB"), numbered: false }], { title: "t", drawings: new Map(), images: new Map() }),

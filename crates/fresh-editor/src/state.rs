@@ -445,11 +445,10 @@ pub struct EditorState {
     /// take focus. Default false.
     pub interactive_widget_panel: bool,
 
-    /// The colours text with none of its own is drawn in, when this buffer
-    /// has its own rather than the theme's editor colours: a terminal's
-    /// scrollback is drawn in its pane's (foreground, background), as its
-    /// live screen is. Kept current by the window each frame.
-    pub base_colors: Option<(ratatui::style::Color, ratatui::style::Color)>,
+    /// The colours this buffer is drawn in, when it has its own rather than
+    /// the theme's editor colours: a terminal's scrollback is drawn in its
+    /// pane's, as its live screen is. Kept current by the window each frame.
+    pub base_colors: Option<crate::services::terminal::PaneColors>,
 
     /// Per-buffer user settings (tab size, indentation style, etc.)
     /// These settings are preserved across file reloads (auto-revert)

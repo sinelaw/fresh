@@ -873,6 +873,7 @@ mod tests {
         colors.set(PaneColors {
             foreground: (1, 2, 3),
             background: (250, 250, 250),
+            ..PaneColors::default()
         });
         let mut screen = TerminalState::screen_only(40, 6);
         screen.set_colors(colors.clone());
@@ -898,6 +899,7 @@ mod tests {
         colors.set(PaneColors {
             foreground: (250, 250, 250),
             background: (0, 0, 0),
+            ..PaneColors::default()
         });
         o.screen.colors_changed();
         assert_eq!(o.screen.drain_pty_write_queue(), vec!["\x1b[?997;1n"]);
@@ -915,6 +917,7 @@ mod tests {
         colors.set(PaneColors {
             foreground: (250, 250, 250),
             background: (0, 0, 0),
+            ..PaneColors::default()
         });
         let mut screen = TerminalState::screen_only(40, 6);
         screen.set_colors(colors);

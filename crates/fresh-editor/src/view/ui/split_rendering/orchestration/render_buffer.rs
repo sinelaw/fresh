@@ -230,7 +230,7 @@ pub(crate) fn compute_buffer_layout(
     // with the terminal's own background in play, its foreground is what
     // goes with it.
     let (effective_editor_fg, effective_editor_bg) = match state.base_colors {
-        Some(colors) => colors,
+        Some(pane) => (pane.foreground.into(), pane.background.into()),
         None if use_terminal_bg => (Color::Reset, Color::Reset),
         None => (theme.editor_fg, theme.editor_bg),
     };

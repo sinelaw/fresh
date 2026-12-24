@@ -3,6 +3,7 @@
 //! Provides utilities to dim areas of the frame buffer to indicate
 //! that focus is on a modal dialog layer above the dimmed content.
 
+use crate::view::color_support::AnsiColor;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 use ratatui::Frame;
@@ -20,13 +21,11 @@ fn dim_color(color: Color) -> Option<Color> {
     Some(match color {
         Color::Reset => return None,
         Color::Rgb(r, g, b) => Color::Rgb(r / 3, g / 3, b / 3),
-        Color::Indexed(idx) => {
-            if idx == 0 {
-                Color::Rgb(10, 10, 10)
-            } else {
-                Color::Rgb(40, 40, 40)
-            }
-        }
+        // An ANSI color by number (the embedded terminal's) dims as by name.
+        Color::Indexed(n) => match AnsiColor::new(n) {
+            Some(ansi) => return dim_color(ansi.name()),
+            None => Color::Rgb(40, 40, 40),
+        },
         Color::Black => Color::Rgb(10, 10, 10),
         Color::White => Color::Rgb(85, 85, 85),
         Color::Red => Color::Rgb(60, 20, 20),

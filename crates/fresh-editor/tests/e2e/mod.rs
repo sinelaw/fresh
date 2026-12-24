@@ -158,6 +158,7 @@ pub mod issue_3148_block_selection_tabs;
 pub mod issue_3150_block_selection_offset;
 pub mod issue_3189_multi_workspace_quit;
 pub mod issue_3192_scrollbar_drag_cursor;
+pub mod issue_3210_terminal_ansi_palette;
 pub mod issue_3218_cjk_tab_marker;
 pub mod issue_3294_wrap_column_cursor_visible;
 pub mod issue_3324_bare_modifier_keeps_scroll;

@@ -22,6 +22,11 @@
   --sel-bg: #3a4f78; --sel-fg: #ffffff; --sel-inactive-bg: #2c374b;
   --popup-bg: #1e1e1e; --popup-fg: #e5e5e5; --popup-border: #808080; --shadow: rgba(0,0,0,.5);
   --terminal-bg: #1e1e1e; --terminal-fg: #d4d4d4;
+  --terminal-ansi-black: #000000; --terminal-ansi-red: #cd3131; --terminal-ansi-green: #0dbc79; --terminal-ansi-yellow: #e5e510;
+  --terminal-ansi-blue: #2472c8; --terminal-ansi-magenta: #bc3fbc; --terminal-ansi-cyan: #11a8cd; --terminal-ansi-white: #e5e5e5;
+  --terminal-ansi-bright-black: #666666; --terminal-ansi-bright-red: #f14c4c; --terminal-ansi-bright-green: #23d18b;
+  --terminal-ansi-bright-yellow: #f5f543; --terminal-ansi-bright-blue: #3b8eea; --terminal-ansi-bright-magenta: #d670d6;
+  --terminal-ansi-bright-cyan: #29b8db; --terminal-ansi-bright-white: #ffffff;
   /* The text */
   --bracket-match: #d4d4d4;
   --bracket-rainbow-1: #569cd6; --bracket-rainbow-2: #ce9178; --bracket-rainbow-3: #dcdcaa;

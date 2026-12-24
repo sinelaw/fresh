@@ -696,15 +696,10 @@ impl Editor {
         // (the workspace server) is told them too: every client draws its
         // terminals in them from then on, and it answers with them.
         {
-            let theme = self.theme.read().unwrap();
-            let changed = self.terminal_colors.set_from_theme(
-                theme.terminal_fg,
-                theme.terminal_bg,
-                theme.editor_fg,
-                theme.editor_bg,
-                self.host_colors,
-            );
-            drop(theme);
+            let host = self.outer_terminal.then_some(&self.host_colors);
+            let changed = self
+                .terminal_colors
+                .set_from_theme(&self.theme.read().unwrap(), host);
             let colors = self.terminal_colors.get();
             for window in self.windows.values() {
                 if changed {

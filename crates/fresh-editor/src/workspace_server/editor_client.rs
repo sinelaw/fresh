@@ -1330,6 +1330,7 @@ impl HostPty for ServerPty {
             &msg::TermColorsSet {
                 foreground: rgb(colors.foreground),
                 background: rgb(colors.background),
+                ansi: Some(colors.ansi.map(|c| rgb(c.rgb()))),
             },
             |e| tracing::warn!("workspace server: the terminals' colors were not set: {e:#}"),
         );

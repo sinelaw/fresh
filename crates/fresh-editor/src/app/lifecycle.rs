@@ -615,13 +615,19 @@ impl Editor {
 
     /// The terminal the editor runs in said one of its colors (answering
     /// the question asked when the editor took the screen): a theme's
-    /// "Default" terminal colors are it, in the panes' colors from the next
-    /// frame.
+    /// "Default" terminal colors, and the ANSI colors it leaves unset, are
+    /// it, in the panes' colors from the next frame.
     pub fn host_color(&mut self, report: fresh_input_parser::ColorReport) {
         use fresh_input_parser::ColorReport;
         match report {
             ColorReport::Foreground(rgb) => self.host_colors.foreground = Some(rgb),
             ColorReport::Background(rgb) => self.host_colors.background = Some(rgb),
+            // Only the 16 ANSI colors are asked for, or kept.
+            ColorReport::Palette(n, rgb) => {
+                if let Some(color) = self.host_colors.ansi.get_mut(usize::from(n)) {
+                    *color = Some(rgb);
+                }
+            }
         }
     }
 

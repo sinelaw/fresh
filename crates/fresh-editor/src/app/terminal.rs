@@ -962,17 +962,18 @@ impl Window {
     /// drawn in the colours its live screen is (see
     /// [`crate::state::EditorState::base_colors`]).
     pub fn sync_terminal_colors(&mut self) {
+        let own = self.resources.terminal_colors.get();
         for (buffer_id, tb) in self.terminal_buffers.iter() {
-            let Some(colors) = self
-                .terminal_manager
-                .get(tb.terminal_id)
-                .and_then(|h| h.state.lock().ok().map(|s| s.pane_colors()))
-            else {
+            let Some(colors) = self.terminal_manager.get(tb.terminal_id).and_then(|h| {
+                h.state
+                    .lock()
+                    .ok()
+                    .map(|s| s.pane_colors().matched_to(&own))
+            }) else {
                 continue;
             };
             if let Some(state) = self.buffers.get_mut(buffer_id) {
-                let rgb = |(r, g, b): (u8, u8, u8)| ratatui::style::Color::Rgb(r, g, b);
-                state.base_colors = Some((rgb(colors.foreground), rgb(colors.background)));
+                state.base_colors = Some(colors);
             }
         }
     }
@@ -2309,6 +2310,7 @@ impl Window {
                     buffer_id: buffer_id.0 as u64,
                     lines: state.screen_lines(),
                     styled: state.screen_styled_lines(),
+                    palette: state.pane_colors().ansi.map(|c| c.rgb()),
                     file: self
                         .terminal_backing_files
                         .get(&info.terminal_id)
@@ -2990,21 +2992,19 @@ impl Window {
             .as_ref()
             .and_then(|h| (h.buffer_id == buffer_id).then(|| (h.row, h.cols.clone())));
         ratatui::widgets::Widget::render(ratatui::widgets::Clear, content_rect, buf);
-        use ratatui::style::{Color, Style};
         // The pane's own colors (its host's, for a terminal the workspace
         // server runs; the theme's otherwise): what its program is told
         // when it asks, so the answer is what shows.
-        let pane = state.pane_colors();
-        let rgb = |(r, g, b): (u8, u8, u8)| Color::Rgb(r, g, b);
-        let terminal_bg = Style::default().bg(rgb(pane.background));
+        let pane = state
+            .pane_colors()
+            .matched_to(&self.resources.terminal_colors.get());
         render::render_terminal_content(
             &content,
             cursor_pos,
             cursor_visible,
             content_rect,
             buf,
-            Style::default().fg(rgb(pane.foreground)),
-            terminal_bg,
+            &pane,
             link_highlight,
         );
         // Images last, and with the terminal unlocked: decoding one can take
@@ -3021,7 +3021,7 @@ impl Window {
             draws,
             &host,
             images_to_screen,
-            terminal_bg.bg,
+            Some(pane.background.into()),
         );
         // The cursor names a logical cell; on a row drawn reordered it is
         // shown where that cell went.
@@ -3177,12 +3177,12 @@ impl Editor {
 
 /// Terminal rendering utilities
 pub mod render {
-    use crate::services::terminal::TerminalCell;
+    use crate::services::terminal::{PaneColors, TerminalCell};
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
-    use ratatui::style::{Color, Modifier, Style};
+    use ratatui::style::{Modifier, Style};
 
-    /// Render terminal content to a ratatui buffer
+    /// Render terminal content to a ratatui buffer, in `pane`'s colors.
     #[allow(clippy::too_many_arguments)]
     pub fn render_terminal_content(
         content: &[Vec<TerminalCell>],
@@ -3190,24 +3190,16 @@ pub mod render {
         cursor_visible: bool,
         area: Rect,
         buf: &mut Buffer,
-        default_fg: Style,
-        default_bg: Style,
+        pane: &PaneColors,
         link_highlight: Option<(u16, std::ops::Range<usize>)>,
     ) {
-        // Fill the rendered area with the theme's terminal bg first so any
+        // Fill the rendered area with the pane's background first so any
         // cells past the PTY grid (e.g. transiently smaller than the rect
-        // mid-resize) show the theme background rather than leaking the
-        // host terminal's default bg. Issue #1890.
-        //
-        // Colors only: a cell takes the area's style as its base and
-        // `set_string` can add text attributes but not clear them, so the
-        // default keys' attributes here would reach cells that carry colors
-        // of their own. Those go on default-colored cells, below.
-        let ground = Style {
-            fg: default_fg.fg,
-            bg: default_bg.bg,
-            ..Style::default()
-        };
+        // mid-resize) show it rather than leaking the host terminal's
+        // default bg. Issue #1890.
+        let ground = Style::default()
+            .fg(pane.foreground.into())
+            .bg(pane.background.into());
         buf.set_style(area, ground);
 
         for (row_idx, row) in content.iter().enumerate() {
@@ -3251,16 +3243,14 @@ pub mod render {
                 let x = area.x + vis_idx as u16;
 
                 // Build style from cell attributes. A cell without a color of
-                // its own takes the theme's default — with that key's text
-                // attributes, which belong to the default, not to the cell.
-                let mut style = match cell.fg {
-                    Some((r, g, b)) => Style::default().fg(Color::Rgb(r, g, b)),
-                    None => default_fg,
-                };
-                style = match cell.bg {
-                    Some((r, g, b)) => style.bg(Color::Rgb(r, g, b)),
-                    None => style.patch(default_bg),
-                };
+                // its own takes the pane's.
+                let mut style = ground;
+                if let Some(fg) = cell.fg {
+                    style = style.fg(pane.drawn(fg));
+                }
+                if let Some(bg) = cell.bg {
+                    style = style.bg(pane.drawn(bg));
+                }
 
                 // Apply modifiers
                 if cell.bold {
@@ -3321,7 +3311,7 @@ pub mod render {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::services::terminal::TerminalCell;
+        use ratatui::style::Color;
 
         #[test]
         fn cells_past_pty_grid_get_theme_bg() {
@@ -3334,25 +3324,19 @@ pub mod render {
             let row = vec![TerminalCell::default(), TerminalCell::default()];
             let content = vec![row.clone(), row];
 
-            let default_bg = Color::Rgb(0, 0, 170);
-            let default_fg = Color::Rgb(255, 255, 85);
+            let pane = PaneColors {
+                foreground: (255, 255, 85),
+                background: (0, 0, 170),
+                ..PaneColors::default()
+            };
 
-            render_terminal_content(
-                &content,
-                (0, 0),
-                false,
-                area,
-                &mut buf,
-                Style::default().fg(default_fg),
-                Style::default().bg(default_bg),
-                None,
-            );
+            render_terminal_content(&content, (0, 0), false, area, &mut buf, &pane, None);
 
             for y in area.top()..area.bottom() {
                 for x in area.left()..area.right() {
                     assert_eq!(
                         buf[(x, y)].bg,
-                        default_bg,
+                        Color::Rgb(0, 0, 170),
                         "cell ({x}, {y}) bg should be the theme terminal_bg",
                     );
                 }
@@ -3381,8 +3365,7 @@ pub mod render {
                 false,
                 area,
                 &mut buf,
-                Style::default().fg(Color::White),
-                Style::default().bg(Color::Black),
+                &PaneColors::default(),
                 Some((0, 2..5)), // underline columns 2,3,4
             );
 

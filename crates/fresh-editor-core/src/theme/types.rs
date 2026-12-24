@@ -1432,6 +1432,56 @@ pub struct UiColors {
     /// Embedded terminal default text color
     #[serde(default)]
     pub terminal_fg: Option<StyledColorDef>,
+    /// The embedded terminal's black: ANSI color 0 of the 16 its programs
+    /// print (`ls --color`, git, prompts). Each of the 16 left unset is the
+    /// one of the terminal Fresh runs in.
+    #[serde(default)]
+    pub terminal_ansi_black: Option<StyledColorDef>,
+    /// The embedded terminal's red (ANSI color 1)
+    #[serde(default)]
+    pub terminal_ansi_red: Option<StyledColorDef>,
+    /// The embedded terminal's green (ANSI color 2)
+    #[serde(default)]
+    pub terminal_ansi_green: Option<StyledColorDef>,
+    /// The embedded terminal's yellow (ANSI color 3)
+    #[serde(default)]
+    pub terminal_ansi_yellow: Option<StyledColorDef>,
+    /// The embedded terminal's blue (ANSI color 4)
+    #[serde(default)]
+    pub terminal_ansi_blue: Option<StyledColorDef>,
+    /// The embedded terminal's magenta (ANSI color 5)
+    #[serde(default)]
+    pub terminal_ansi_magenta: Option<StyledColorDef>,
+    /// The embedded terminal's cyan (ANSI color 6)
+    #[serde(default)]
+    pub terminal_ansi_cyan: Option<StyledColorDef>,
+    /// The embedded terminal's white (ANSI color 7)
+    #[serde(default)]
+    pub terminal_ansi_white: Option<StyledColorDef>,
+    /// The embedded terminal's bright black (ANSI color 8)
+    #[serde(default)]
+    pub terminal_ansi_bright_black: Option<StyledColorDef>,
+    /// The embedded terminal's bright red (ANSI color 9)
+    #[serde(default)]
+    pub terminal_ansi_bright_red: Option<StyledColorDef>,
+    /// The embedded terminal's bright green (ANSI color 10)
+    #[serde(default)]
+    pub terminal_ansi_bright_green: Option<StyledColorDef>,
+    /// The embedded terminal's bright yellow (ANSI color 11)
+    #[serde(default)]
+    pub terminal_ansi_bright_yellow: Option<StyledColorDef>,
+    /// The embedded terminal's bright blue (ANSI color 12)
+    #[serde(default)]
+    pub terminal_ansi_bright_blue: Option<StyledColorDef>,
+    /// The embedded terminal's bright magenta (ANSI color 13)
+    #[serde(default)]
+    pub terminal_ansi_bright_magenta: Option<StyledColorDef>,
+    /// The embedded terminal's bright cyan (ANSI color 14)
+    #[serde(default)]
+    pub terminal_ansi_bright_cyan: Option<StyledColorDef>,
+    /// The embedded terminal's bright white (ANSI color 15)
+    #[serde(default)]
+    pub terminal_ansi_bright_white: Option<StyledColorDef>,
     /// Warning indicator background in status bar
     #[serde(default)]
     pub status_warning_indicator_bg: Option<StyledColorDef>,
@@ -1845,6 +1895,24 @@ pub struct Theme {
     // Terminal colors (for embedded terminal buffers)
     pub terminal_bg: Color,
     pub terminal_fg: Color,
+    /// The embedded terminal's 16 ANSI colors ([`Theme::terminal_ansi`]).
+    /// `None`: the one of the terminal the editor runs in.
+    pub terminal_ansi_black: Option<Color>,
+    pub terminal_ansi_red: Option<Color>,
+    pub terminal_ansi_green: Option<Color>,
+    pub terminal_ansi_yellow: Option<Color>,
+    pub terminal_ansi_blue: Option<Color>,
+    pub terminal_ansi_magenta: Option<Color>,
+    pub terminal_ansi_cyan: Option<Color>,
+    pub terminal_ansi_white: Option<Color>,
+    pub terminal_ansi_bright_black: Option<Color>,
+    pub terminal_ansi_bright_red: Option<Color>,
+    pub terminal_ansi_bright_green: Option<Color>,
+    pub terminal_ansi_bright_yellow: Option<Color>,
+    pub terminal_ansi_bright_blue: Option<Color>,
+    pub terminal_ansi_bright_magenta: Option<Color>,
+    pub terminal_ansi_bright_cyan: Option<Color>,
+    pub terminal_ansi_bright_white: Option<Color>,
 
     // Status bar warning/error indicator colors
     pub status_warning_indicator_bg: Color,
@@ -1968,6 +2036,11 @@ fn placeholder(def: Option<ColorDef>) -> Color {
 /// [`placeholder`]).
 fn styled_color(def: &Option<StyledColorDef>) -> Color {
     placeholder(def.as_ref().map(|d| d.color().clone()))
+}
+
+/// The color of an `opt` key: `None` when the theme file leaves it out.
+fn opt_color(def: &Option<StyledColorDef>) -> Option<Color> {
+    def.as_ref().map(|d| d.color().clone().into())
 }
 
 /// A resolved key in its serialized form: the color, bundled with the key's
@@ -2122,6 +2195,22 @@ impl From<ThemeFile> for Theme {
             tour_step_bg: styled_color(&file.ui.tour_step_bg),
             terminal_bg: styled_color(&file.ui.terminal_bg),
             terminal_fg: styled_color(&file.ui.terminal_fg),
+            terminal_ansi_black: opt_color(&file.ui.terminal_ansi_black),
+            terminal_ansi_red: opt_color(&file.ui.terminal_ansi_red),
+            terminal_ansi_green: opt_color(&file.ui.terminal_ansi_green),
+            terminal_ansi_yellow: opt_color(&file.ui.terminal_ansi_yellow),
+            terminal_ansi_blue: opt_color(&file.ui.terminal_ansi_blue),
+            terminal_ansi_magenta: opt_color(&file.ui.terminal_ansi_magenta),
+            terminal_ansi_cyan: opt_color(&file.ui.terminal_ansi_cyan),
+            terminal_ansi_white: opt_color(&file.ui.terminal_ansi_white),
+            terminal_ansi_bright_black: opt_color(&file.ui.terminal_ansi_bright_black),
+            terminal_ansi_bright_red: opt_color(&file.ui.terminal_ansi_bright_red),
+            terminal_ansi_bright_green: opt_color(&file.ui.terminal_ansi_bright_green),
+            terminal_ansi_bright_yellow: opt_color(&file.ui.terminal_ansi_bright_yellow),
+            terminal_ansi_bright_blue: opt_color(&file.ui.terminal_ansi_bright_blue),
+            terminal_ansi_bright_magenta: opt_color(&file.ui.terminal_ansi_bright_magenta),
+            terminal_ansi_bright_cyan: opt_color(&file.ui.terminal_ansi_bright_cyan),
+            terminal_ansi_bright_white: opt_color(&file.ui.terminal_ansi_bright_white),
             status_warning_indicator_bg: styled_color(&file.ui.status_warning_indicator_bg),
             status_warning_indicator_fg: styled_color(&file.ui.status_warning_indicator_fg),
             status_error_indicator_bg: styled_color(&file.ui.status_error_indicator_bg),
@@ -2335,6 +2424,22 @@ impl From<Theme> for ThemeFile {
                 tour_step_bg: styled(&theme, "ui.tour_step_bg"),
                 terminal_bg: styled(&theme, "ui.terminal_bg"),
                 terminal_fg: styled(&theme, "ui.terminal_fg"),
+                terminal_ansi_black: styled(&theme, "ui.terminal_ansi_black"),
+                terminal_ansi_red: styled(&theme, "ui.terminal_ansi_red"),
+                terminal_ansi_green: styled(&theme, "ui.terminal_ansi_green"),
+                terminal_ansi_yellow: styled(&theme, "ui.terminal_ansi_yellow"),
+                terminal_ansi_blue: styled(&theme, "ui.terminal_ansi_blue"),
+                terminal_ansi_magenta: styled(&theme, "ui.terminal_ansi_magenta"),
+                terminal_ansi_cyan: styled(&theme, "ui.terminal_ansi_cyan"),
+                terminal_ansi_white: styled(&theme, "ui.terminal_ansi_white"),
+                terminal_ansi_bright_black: styled(&theme, "ui.terminal_ansi_bright_black"),
+                terminal_ansi_bright_red: styled(&theme, "ui.terminal_ansi_bright_red"),
+                terminal_ansi_bright_green: styled(&theme, "ui.terminal_ansi_bright_green"),
+                terminal_ansi_bright_yellow: styled(&theme, "ui.terminal_ansi_bright_yellow"),
+                terminal_ansi_bright_blue: styled(&theme, "ui.terminal_ansi_bright_blue"),
+                terminal_ansi_bright_magenta: styled(&theme, "ui.terminal_ansi_bright_magenta"),
+                terminal_ansi_bright_cyan: styled(&theme, "ui.terminal_ansi_bright_cyan"),
+                terminal_ansi_bright_white: styled(&theme, "ui.terminal_ansi_bright_white"),
                 status_warning_indicator_bg: styled(&theme, "ui.status_warning_indicator_bg"),
                 status_warning_indicator_fg: styled(&theme, "ui.status_warning_indicator_fg"),
                 status_error_indicator_bg: styled(&theme, "ui.status_error_indicator_bg"),
@@ -3357,6 +3462,22 @@ theme_color_keys! {
         "tab_inactive_fg" => color tab_inactive_fg,
         "tab_separator_bg" => color tab_separator_bg,
         "tab_separator_fg" => color tab_separator_fg fallback "ui.tab_inactive_fg",
+        "terminal_ansi_black" => opt terminal_ansi_black,
+        "terminal_ansi_red" => opt terminal_ansi_red,
+        "terminal_ansi_green" => opt terminal_ansi_green,
+        "terminal_ansi_yellow" => opt terminal_ansi_yellow,
+        "terminal_ansi_blue" => opt terminal_ansi_blue,
+        "terminal_ansi_magenta" => opt terminal_ansi_magenta,
+        "terminal_ansi_cyan" => opt terminal_ansi_cyan,
+        "terminal_ansi_white" => opt terminal_ansi_white,
+        "terminal_ansi_bright_black" => opt terminal_ansi_bright_black,
+        "terminal_ansi_bright_red" => opt terminal_ansi_bright_red,
+        "terminal_ansi_bright_green" => opt terminal_ansi_bright_green,
+        "terminal_ansi_bright_yellow" => opt terminal_ansi_bright_yellow,
+        "terminal_ansi_bright_blue" => opt terminal_ansi_bright_blue,
+        "terminal_ansi_bright_magenta" => opt terminal_ansi_bright_magenta,
+        "terminal_ansi_bright_cyan" => opt terminal_ansi_bright_cyan,
+        "terminal_ansi_bright_white" => opt terminal_ansi_bright_white,
         "terminal_bg" => color terminal_bg fallback "editor.bg",
         "terminal_fg" => color terminal_fg fallback "editor.fg",
         "text_input_selection_bg" => color text_input_selection_bg fallback "ui.popup_selection_bg",
@@ -3410,6 +3531,29 @@ impl Theme {
             4 => self.indent_rainbow_5,
             _ => self.indent_rainbow_6,
         }
+    }
+
+    /// The embedded terminal's 16 ANSI colors, by number; `None` for each
+    /// the theme leaves unset.
+    pub fn terminal_ansi(&self) -> [Option<Color>; 16] {
+        [
+            self.terminal_ansi_black,
+            self.terminal_ansi_red,
+            self.terminal_ansi_green,
+            self.terminal_ansi_yellow,
+            self.terminal_ansi_blue,
+            self.terminal_ansi_magenta,
+            self.terminal_ansi_cyan,
+            self.terminal_ansi_white,
+            self.terminal_ansi_bright_black,
+            self.terminal_ansi_bright_red,
+            self.terminal_ansi_bright_green,
+            self.terminal_ansi_bright_yellow,
+            self.terminal_ansi_bright_blue,
+            self.terminal_ansi_bright_magenta,
+            self.terminal_ansi_bright_cyan,
+            self.terminal_ansi_bright_white,
+        ]
     }
 
     /// The theme key of [`Theme::indent_rainbow_color`]'s nesting depth.
@@ -3596,6 +3740,37 @@ mod tests {
             dracula.suggestion_fg, dracula.suggestion_bg,
             "suggestion_fg must contrast with suggestion_bg, not vanish into it"
         );
+    }
+
+    /// The embedded terminal's ANSI colors are read, kept through a save, and
+    /// known by key, each as itself; one a theme leaves out is unset.
+    #[test]
+    fn terminal_ansi_colors_are_theme_keys() {
+        let names = [
+            "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+        ];
+        let keys: Vec<String> = names
+            .iter()
+            .map(|n| format!("terminal_ansi_{n}"))
+            .chain(names.iter().map(|n| format!("terminal_ansi_bright_{n}")))
+            .collect();
+        let ui: serde_json::Map<_, _> = keys
+            .iter()
+            .enumerate()
+            .map(|(n, key)| (key.clone(), serde_json::json!([n, 1, 2])))
+            .collect();
+        let json = serde_json::json!({ "name": "ansi", "ui": ui }).to_string();
+        let theme = Theme::from_json(&json).unwrap();
+        let expected: [_; 16] = std::array::from_fn(|n| Some(Color::Rgb(n as u8, 1, 2)));
+        assert_eq!(theme.terminal_ansi(), expected);
+        for (key, color) in keys.iter().zip(expected) {
+            assert_eq!(theme.resolve_theme_key(&format!("ui.{key}")), color);
+        }
+        let saved = serde_json::to_string(&ThemeFile::from(theme)).unwrap();
+        assert_eq!(Theme::from_json(&saved).unwrap().terminal_ansi(), expected);
+
+        let unset = Theme::load_builtin(THEME_DARK).unwrap();
+        assert_eq!(unset.terminal_ansi(), [None; 16]);
     }
 
     #[test]

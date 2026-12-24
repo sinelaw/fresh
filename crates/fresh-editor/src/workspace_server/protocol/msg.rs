@@ -1147,13 +1147,26 @@ pub struct TermPaneColors {
 }
 
 impl TermPaneColors {
-    /// Its foreground and background.
+    /// Its foreground, its background and its 16 ANSI colors.
     pub fn pane(&self) -> crate::services::terminal::PaneColors {
-        let rgb = |[r, g, b]: [u8; 3]| (r, g, b);
-        crate::services::terminal::PaneColors {
-            foreground: rgb(self.foreground),
-            background: rgb(self.background),
-        }
+        let ansi = self.palette.first_chunk();
+        pane_colors(self.foreground, self.background, ansi)
+    }
+}
+
+fn pane_colors(
+    foreground: [u8; 3],
+    background: [u8; 3],
+    ansi: Option<&[[u8; 3]; 16]>,
+) -> crate::services::terminal::PaneColors {
+    use crate::services::terminal::{PaneAnsi, PaneColors};
+    PaneColors {
+        foreground: foreground.into(),
+        background: background.into(),
+        ansi: match ansi {
+            Some(ansi) => ansi.map(|[r, g, b]| PaneAnsi::Rgb(r, g, b)),
+            None => PaneColors::default().ansi,
+        },
     }
 }
 
@@ -1166,6 +1179,17 @@ impl TermPaneColors {
 pub struct TermColorsSet {
     pub foreground: [u8; 3],
     pub background: [u8; 3],
+    /// The 16 ANSI colors (black, red, green, yellow, blue, magenta, cyan,
+    /// white, then their bright forms). Left out, the standard ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Array<[number, number, number]>")]
+    pub ansi: Option<[[u8; 3]; 16]>,
+}
+
+impl TermColorsSet {
+    pub fn pane(&self) -> crate::services::terminal::PaneColors {
+        pane_colors(self.foreground, self.background, self.ansi.as_ref())
+    }
 }
 
 /// This client is the one in use now (its window has the focus): its

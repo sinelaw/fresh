@@ -1043,6 +1043,7 @@ stylesheet.
 | `--popup-bg`, `--popup-fg`, `--popup-border` | palette, popups, context menus, dialogs |
 | `--shadow` | shadows and the dialog backdrop |
 | `--terminal-bg`, `--terminal-fg` | the terminal |
+| `--terminal-ansi-black` … `-white`, `--terminal-ansi-bright-black` … `-bright-white` | the 16 ANSI colours its programs print; a theme that does not set one leaves the stylesheet's |
 | `--caret`, `--selection`, `--current-line`, `--occurrence` | the editor's cursor, selection, current line, occurrences |
 | `--selection-fg` | selected text in a buffer; no theme sets it (the text keeps its own colours), a skin may (inverse video) |
 | `--whitespace`, `--ruler` | whitespace indicators; rulers (indentation guides are `--fg`, faint) |

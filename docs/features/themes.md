@@ -196,6 +196,28 @@ The explorer panel has its own colors too: `ui.file_explorer_bg` and
 client's explorer names the active tab's file in
 `ui.file_explorer_current_fg` (default `editor.cursor`).
 
+### Terminal colors
+
+`ui.terminal_bg` and `ui.terminal_fg` are the integrated terminal's background
+and default text. Its 16 ANSI colors, the ones programs such as `ls --color`,
+`git` and shell prompts print in, have a key each: `ui.terminal_ansi_black`,
+`_red`, `_green`, `_yellow`, `_blue`, `_magenta`, `_cyan` and `_white`, and
+`ui.terminal_ansi_bright_black` … `ui.terminal_ansi_bright_white`:
+
+```json
+{
+  "name": "My theme",
+  "ui": {
+    "terminal_ansi_red": [220, 50, 47],
+    "terminal_ansi_bright_red": [203, 75, 22]
+  }
+}
+```
+
+One a theme leaves out is the color of the terminal Fresh runs in, so programs
+look the same inside Fresh and outside it. In the GUI and the web client,
+which run in no terminal, it is a default color. No built-in theme sets any.
+
 ### Gutter colors
 
 - `editor.line_number_bg` is the gutter's background. When it differs from
