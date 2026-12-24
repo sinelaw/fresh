@@ -259,3 +259,38 @@ fn a_row_wrapped_after_a_space_keeps_the_caret_on_it() {
     h.render().unwrap();
     assert_eq!(h.screen_cursor_position().1, y0, "{}", h.screen_to_string());
 }
+
+/// `Up` alone from the end of a run-wrapped row moves up, not sideways.
+///
+/// The row above the caret's row is off the rendered rows here, so the
+/// wrap-aware fallback runs and resolves the caret's row itself. Resolved by
+/// the byte alone that is the row *below* — the row that draws it — whose
+/// start is non-zero, so the start-of-buffer bail was skipped and the cursor
+/// stepped one column left instead of moving up.
+#[test]
+fn up_from_the_end_of_the_first_rendered_row_goes_up_not_sideways() {
+    let (mut h, (x0, y0), first, _) = typed(&token());
+    press(&mut h, KeyCode::End);
+    assert_caret_past_the_first_row(&mut h, (x0, y0), &first);
+    press(&mut h, KeyCode::Up);
+    h.render().unwrap();
+    assert_eq!(
+        h.screen_cursor_position(),
+        (x0, y0),
+        "Up from the first row's end did not reach the start of the buffer:\n{}",
+        h.screen_to_string()
+    );
+}
+
+/// A drag past a row's content leaves the caret where a click there does.
+/// The drag sets its goal column from the byte's drawn column, which for the
+/// contested end is the row below's column 0, so the caret was painted at the
+/// start of the row below while the selection still ended at this row's edge.
+#[test]
+fn a_drag_past_the_rows_content_draws_the_caret_where_a_click_does() {
+    let (mut h, origin, first, _) = typed(&token());
+    let width = h.buffer().area.width;
+    h.mouse_drag(origin.0, origin.1, width - 2, origin.1)
+        .unwrap();
+    assert_caret_past_the_first_row(&mut h, origin, &first);
+}

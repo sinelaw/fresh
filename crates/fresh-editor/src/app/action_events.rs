@@ -205,9 +205,13 @@ impl crate::app::window::Window {
                 .buffer_tab_state()
                 .cursors
                 .primary();
+            // By the cursor's goal column, not the byte alone: on the end of
+            // a row a wrap broke inside a run the byte is the row below's
+            // first character, so `find_visual_row` answers that row and the
+            // page landed one visual row lower than the caret the user sees.
             let row = self
                 .current_pane_view(split_id)
-                .and_then(|view| view.find_visual_row(primary.position));
+                .and_then(|view| view.row_for_goal(primary.position, primary.sticky_column));
             let col = primary
                 .sticky_column
                 .or_else(|| self.byte_to_visual_column(split_id, primary.position))
@@ -828,7 +832,10 @@ impl crate::app::window::Window {
             // renderer itself uses.
             let cur_row_line_end = {
                 let view = self.current_pane_view(active_split)?;
-                let row_idx = view.find_visual_row(from_pos)?;
+                // The goal column picks the row, so a cursor sitting on the
+                // end of a row a wrap broke inside a run steps from that row
+                // and not from the row below, which draws the byte.
+                let row_idx = view.row_for_goal(from_pos, Some(goal_visual_col))?;
                 view.rows.get(row_idx)?.line_end_byte
             };
 
@@ -920,7 +927,13 @@ impl crate::app::window::Window {
             // trailing newline — again the end of its last visual row.
             let (cur_row_anchor, row_is_empty) = {
                 let view = self.current_pane_view(active_split)?;
-                let row_idx = view.find_visual_row(from_pos)?;
+                // As in the Down branch: by the goal column, so the anchor is
+                // this row's start and not the start of the row below. Taking
+                // the row below's start here made `Up` from the end of a
+                // run-wrapped row step one column *left* instead of up,
+                // because that start is non-zero and so skipped the
+                // start-of-buffer bail below.
+                let row_idx = view.row_for_goal(from_pos, Some(goal_visual_col))?;
                 let row = view.rows.get(row_idx)?;
                 match row.first_source_byte() {
                     Some(start) => (start, false),
