@@ -1359,15 +1359,34 @@ impl Editor {
                 // (tabs at the buffer's tab stops, counted from the start of
                 // a wrapped row); a head off screen has no drawn row, and
                 // falls back to the line's character widths.
-                let new_sticky_column = view
-                    .as_deref()
-                    .and_then(|v| v.byte_to_visual_column(new_position))
-                    .or_else(|| {
-                        crate::primitives::display_width::visual_column_of(
-                            &state.buffer,
-                            new_position,
-                        )
-                    });
+                // The dragged-to text column, which is what keeps the caret on
+                // the row dragged over when the head lands on the end of a row
+                // a wrap broke inside a run: that byte is the row below's
+                // first character, so `byte_to_visual_column` reads as that
+                // row's column 0 and the caret jumped a row while the
+                // selection still ended at this row's right edge. A click at
+                // the same cell takes the clicked column for the same reason
+                // (see `click_handlers`); soft wrap rules out a horizontal
+                // scroll, so the screen column is the text column.
+                let dragged_text_col =
+                    (col as usize).saturating_sub(content_rect.x as usize + gutter_width as usize);
+                let drag_column_claims_row_end = view.as_deref().is_some_and(|v| {
+                    v.rows
+                        .iter()
+                        .any(|r| r.claims_contested_end(new_position, Some(dragged_text_col)))
+                });
+                let new_sticky_column = if drag_column_claims_row_end {
+                    Some(dragged_text_col)
+                } else {
+                    view.as_deref()
+                        .and_then(|v| v.byte_to_visual_column(new_position))
+                        .or_else(|| {
+                            crate::primitives::display_width::visual_column_of(
+                                &state.buffer,
+                                new_position,
+                            )
+                        })
+                };
                 Some((target_position, new_position, anchor_pos, new_sticky_column))
             })
         else {
