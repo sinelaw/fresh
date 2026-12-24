@@ -162,7 +162,13 @@ impl ViewLineMapping {
     /// click past the row's content leave it.
     pub fn claims_contested_end(&self, byte_pos: usize, goal_col: Option<usize>) -> bool {
         self.contested_end == Some(byte_pos)
-            && goal_col.is_some_and(|col| col >= self.content_end_col())
+            // Column 0 is where `Home`, a click on the row below and a `Left`
+            // step leave the cursor, so it never means "past this row's
+            // content" however the row measures. `contested_end` comes from
+            // `view_line` and `content_end_col` from `line_view_map`, so a row
+            // whose content map came out empty would otherwise hand the byte
+            // to the row above on a goal of 0.
+            && goal_col.is_some_and(|col| col > 0 && col >= self.content_end_col())
     }
 }
 
@@ -254,6 +260,25 @@ mod view_line_mapping_tests {
         assert!(!row.claims_contested_end(1, Some(2)));
         // A row that ends at its line ending has nothing to claim.
         assert!(!mapping(&[Some(0), Some(1)], 2).claims_contested_end(2, Some(9)));
+    }
+
+    /// Column 0 is where `Home`, a `Left` step and a click on the row below
+    /// leave the cursor, so it never claims the byte — not even on a row that
+    /// measures its own content end as 0. `contested_end` is derived from the
+    /// view line and `content_end_col` from the row's cells, so the two can
+    /// disagree; without a floor the comparison `0 >= 0` held and the row
+    /// above took a byte the cursor had walked onto from below.
+    #[test]
+    fn a_contested_end_is_never_claimed_by_column_zero() {
+        // A row whose cells carry no source byte at all: content end 0.
+        let no_content = ViewLineMapping {
+            contested_end: Some(2),
+            ..mapping(&[None, None], 1)
+        };
+        assert_eq!(no_content.content_end_col(), 0);
+        assert!(!no_content.claims_contested_end(2, Some(0)));
+        // A real column past the (empty) content still claims it.
+        assert!(no_content.claims_contested_end(2, Some(1)));
     }
 }
 
