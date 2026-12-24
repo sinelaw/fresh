@@ -120,6 +120,18 @@ pub(crate) fn resolve_gutter_layout(
     // if the paper already fills the area, drop the gutter instead of eating
     // into the text so table/wrap layout stays intact.
     if matches!(view_mode, ViewMode::PageView) && width > 0 {
+        // One blank column between the indicator and the text. Without line
+        // numbers the margin is the indicator slot alone, so the glyph landed
+        // hard against the paragraph's first character — and a marker wider
+        // than the thin default read as sitting on top of it. The separator
+        // is a space rather than the `│` of source view: the desk margin is
+        // whitespace, and a rule drawn down the middle of it would be a
+        // second, louder change.
+        if !margin.show_separator {
+            margin.show_separator = true;
+            margin.separator = " ".to_string();
+            width = margin.total_width();
+        }
         let g = width as u16;
         if compose.left_pad >= g {
             compose.left_pad -= g;
