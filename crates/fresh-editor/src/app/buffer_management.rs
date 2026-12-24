@@ -598,7 +598,15 @@ impl Editor {
                 old_anchor,
                 new_anchor,
                 old_sticky_column,
-                new_sticky_column: Some(target_col),
+                // `target_col` is a column *within the logical line*, and the
+                // goal column is a column within a visual row — on a wrapped
+                // line, a tab or a wide glyph the two are different numbers.
+                // A jump is a placement, not a walk, so it leaves no goal and
+                // the next vertical step takes the column the cursor actually
+                // landed on. Storing the logical column let it pass for a goal
+                // the cursor had walked to, which on a wrapped line drew the
+                // caret at the end of the row above the one asked for.
+                new_sticky_column: None,
             };
 
             // Through the editor-level applier, not the window's: the
