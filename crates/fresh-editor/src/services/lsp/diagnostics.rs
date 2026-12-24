@@ -4,7 +4,8 @@
 //! Diagnostics are displayed as colored underlines (red for errors, yellow for warnings, etc.)
 use crate::model::buffer::Buffer;
 use crate::state::EditorState;
-use crate::view::overlay::{Overlay, OverlayFace, OverlayNamespace};
+use crate::types::{DiagnosticClass, DiagnosticFace, DiagnosticLevel};
+use crate::view::overlay::{Overlay, OverlayFace, OverlayNamespace, UnderlineStyle};
 use crate::view::scrollbar_marker::ResolvedMarker;
 use fresh_core::api::OverlayColorSpec;
 use lsp_types::{Diagnostic, DiagnosticSeverity, Position};
@@ -100,12 +101,13 @@ pub fn apply_diagnostics_to_state_cached(
     state: &mut EditorState,
     diagnostics: &[Diagnostic],
     theme: &crate::view::theme::Theme,
+    classes: &DiagnosticClasses,
 ) -> bool {
     // Get cache key from buffer's file path
     let cache_key = match state.buffer.file_path() {
         Some(path) => path.to_string_lossy().to_string(),
         None => {
-            apply_diagnostics_to_state(state, diagnostics, theme);
+            apply_diagnostics_to_state(state, diagnostics, theme, classes);
             return true;
         }
     };
@@ -137,7 +139,7 @@ pub fn apply_diagnostics_to_state_cached(
     );
 
     // Diagnostics have changed, do the expensive update
-    apply_diagnostics_to_state(state, diagnostics, theme);
+    apply_diagnostics_to_state(state, diagnostics, theme, classes);
 
     // Update cache for this buffer
     if let Ok(mut cache) = DIAGNOSTIC_CACHE.lock() {
@@ -153,6 +155,7 @@ pub fn diagnostic_to_overlay(
     diagnostic: &Diagnostic,
     buffer: &Buffer,
     theme: &crate::view::theme::Theme,
+    classes: &DiagnosticClasses,
 ) -> Option<(Range<usize>, OverlayFace, i32, &'static str)> {
     // Convert LSP positions (line/character) to byte offsets
     // LSP uses 0-indexed lines and characters (UTF-16 code units)
@@ -179,6 +182,29 @@ pub fn diagnostic_to_overlay(
         diagnostic.severity,
         diagnostic.message,
     );
+
+    // A server can say more about its diagnostics than their severity does:
+    // a prose checker reports a misspelling and an Oxford-comma suggestion
+    // at the same severity, so severity alone cannot tell them apart. The
+    // server's own config entry declares the classes and how to draw each
+    // (#4078); nothing about any particular server is known here.
+    if let Some(class) = classes.classify(diagnostic) {
+        let theme_key = class.level.theme_key();
+        let color = match class.level {
+            DiagnosticLevel::Error => theme.diagnostic_error_fg,
+            DiagnosticLevel::Warning => theme.diagnostic_warning_fg,
+            DiagnosticLevel::Info => theme.diagnostic_info_fg,
+            DiagnosticLevel::Hint => theme.diagnostic_hint_fg,
+        };
+        let face = match class.face {
+            DiagnosticFace::Underline => OverlayFace::Underline {
+                color,
+                style: UnderlineStyle::Straight,
+            },
+            DiagnosticFace::Background => OverlayFace::Background { color },
+        };
+        return Some((start_byte..end_byte, face, 10, theme_key));
+    }
 
     // Determine overlay face based on diagnostic severity using theme colors
     let (face, priority, theme_key) = match diagnostic.severity {
@@ -216,6 +242,42 @@ pub fn diagnostic_to_overlay(
     Some((start_byte..end_byte, face, priority, theme_key))
 }
 
+/// The diagnostic classes a buffer's language servers declare, by the
+/// `source` their diagnostics carry.
+///
+/// Built from the config, so the editor knows nothing about any particular
+/// server: which codes mean what, and how each should be drawn, is the
+/// server entry's to say (`lsp.<language>[].diagnostic_classes`). A server
+/// that declares none is absent here and its diagnostics are drawn by
+/// severity as they always were.
+#[derive(Debug, Default, Clone)]
+pub struct DiagnosticClasses {
+    by_source: HashMap<String, Vec<DiagnosticClass>>,
+}
+
+impl DiagnosticClasses {
+    /// What the config declares, keyed by the `source` a diagnostic carries.
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        Self {
+            by_source: config.diagnostic_classes.clone(),
+        }
+    }
+
+    /// The class covering this diagnostic, if its server declared one.
+    ///
+    /// The first class whose codes match wins, so a class with no codes is a
+    /// catch-all and belongs last. A diagnostic with no code can only be
+    /// caught by such a class.
+    fn classify(&self, diagnostic: &Diagnostic) -> Option<&DiagnosticClass> {
+        let source = diagnostic.source.as_deref()?;
+        let code = match &diagnostic.code {
+            Some(lsp_types::NumberOrString::String(code)) => code.as_str(),
+            Some(lsp_types::NumberOrString::Number(_)) | None => "",
+        };
+        self.by_source.get(source)?.iter().find(|c| c.covers(code))
+    }
+}
+
 /// Namespace for the scrollbar markers mirroring the diagnostic overlays.
 pub const LSP_DIAGNOSTIC_SCROLLBAR_NS: &str = "lsp-diagnostics";
 
@@ -243,6 +305,7 @@ pub fn apply_diagnostics_to_state(
     state: &mut EditorState,
     diagnostics: &[Diagnostic],
     theme: &crate::view::theme::Theme,
+    classes: &DiagnosticClasses,
 ) {
     let ns = lsp_diagnostic_namespace();
 
@@ -259,7 +322,7 @@ pub fn apply_diagnostics_to_state(
     let mut scrollbar_markers: Vec<ResolvedMarker> = Vec::new();
     for diagnostic in diagnostics {
         if let Some((range, face, priority, theme_key)) =
-            diagnostic_to_overlay(diagnostic, &state.buffer, theme)
+            diagnostic_to_overlay(diagnostic, &state.buffer, theme, classes)
         {
             let message = diagnostic.message.clone();
 
@@ -415,7 +478,8 @@ mod tests {
         };
 
         let theme = crate::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap();
-        let result = diagnostic_to_overlay(&diagnostic, &buffer, &theme);
+        let result =
+            diagnostic_to_overlay(&diagnostic, &buffer, &theme, &DiagnosticClasses::default());
         assert!(result.is_some());
 
         let (range, face, priority, theme_key) = result.unwrap();
@@ -457,7 +521,8 @@ mod tests {
         };
 
         let theme = crate::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap();
-        let result = diagnostic_to_overlay(&diagnostic, &buffer, &theme);
+        let result =
+            diagnostic_to_overlay(&diagnostic, &buffer, &theme, &DiagnosticClasses::default());
         assert!(result.is_some());
 
         let (range, face, priority, theme_key) = result.unwrap();
@@ -499,7 +564,8 @@ mod tests {
         };
 
         let theme = crate::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap();
-        let result = diagnostic_to_overlay(&diagnostic, &buffer, &theme);
+        let result =
+            diagnostic_to_overlay(&diagnostic, &buffer, &theme, &DiagnosticClasses::default());
         assert!(result.is_some());
 
         let (range, _, _, _) = result.unwrap();

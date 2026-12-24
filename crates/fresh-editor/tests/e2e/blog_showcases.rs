@@ -1999,7 +1999,12 @@ fn blog_showcase_fresh_0_2_18_inline_diagnostics() {
         ];
         let state = h.editor_mut().active_state_mut();
         let theme = fresh::view::theme::Theme::load_builtin("dark").unwrap();
-        fresh::services::lsp::diagnostics::apply_diagnostics_to_state(state, &diagnostics, &theme);
+        fresh::services::lsp::diagnostics::apply_diagnostics_to_state(
+            state,
+            &diagnostics,
+            &theme,
+            &fresh::services::lsp::diagnostics::DiagnosticClasses::default(),
+        );
     }
 
     let mut s = BlogShowcase::new(

@@ -554,6 +554,19 @@ pub struct Config {
     #[schemars(extend("x-category" = "Syntax & Languages", "x-section" = "Language Servers", "x-order" = 4))]
     pub lsp: HashMap<String, LspLanguageConfig>,
 
+    /// What a language server's diagnostics mean, beyond what their severity
+    /// says, keyed by the `source` they carry — a server's display name.
+    ///
+    /// A prose checker reports a misspelling and an Oxford-comma suggestion
+    /// at the same severity, so severity alone cannot tell them apart. Each
+    /// class names the codes it covers and how to draw them; the first whose
+    /// codes match wins, and a class with no codes matches anything that
+    /// server reports, so it belongs last. A server with no entry here is
+    /// drawn by severity as usual.
+    #[serde(default)]
+    #[schemars(extend("x-category" = "Syntax & Languages", "x-section" = "Language Servers", "x-order" = 5))]
+    pub diagnostic_classes: HashMap<String, Vec<crate::types::DiagnosticClass>>,
+
     /// Language servers for all languages, run alongside those in `lsp`.
     /// Keyed by a unique server name (e.g. "quicklsp").
     #[serde(default)]
@@ -3414,6 +3427,7 @@ impl Default for Config {
             default_language: None,
             lsp_enabled: true,
             lsp: Self::default_lsp_config(),
+            diagnostic_classes: HashMap::new(),
             universal_lsp: Self::default_universal_lsp_config(),
             warnings: WarningsConfig::default(),
             plugins: HashMap::new(),

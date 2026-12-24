@@ -500,6 +500,10 @@ impl Editor {
             .iter()
             .map(|(uri, diags)| (uri.clone(), diags.clone()))
             .collect();
+        // Built once for the sweep: what each server says about its own
+        // diagnostics comes from the config, which does not change under us.
+        let classes =
+            crate::services::lsp::diagnostics::DiagnosticClasses::from_config(self.config());
         for (uri, diagnostics) in entries {
             if let Some(buffer_id) = self.find_buffer_by_uri(&uri) {
                 if let Some(state) = self
@@ -513,6 +517,7 @@ impl Editor {
                         state,
                         &diagnostics,
                         &self.theme.read().unwrap(),
+                        &classes,
                     );
                 }
             }

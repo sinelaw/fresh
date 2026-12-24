@@ -39,6 +39,19 @@ const HARPER: FreshConfig.LspServerConfig = {
   name: NAME,
   only_features: ["diagnostics", "code_action"],
 };
+
+/**
+ * What Harper's findings mean, for the editor to draw them by.
+ *
+ * It reports every rule it has at the same severity, so severity cannot tell
+ * a misspelling from a style suggestion. The editor knows nothing of Harper;
+ * this says which codes mean what and how each is drawn. The first class
+ * whose codes match wins, so the catch-all comes last.
+ */
+const HARPER_DIAGNOSTIC_CLASSES = [
+  { codes: ["SpellCheck"], level: "error", face: "underline" },
+  { level: "warning", face: "underline" },
+];
 /** The menu-context key the Edit menu's row is checked by. */
 const CONTEXT = "spell-check";
 const INSTALL_POPUP = "spell-check-install";
@@ -80,6 +93,12 @@ function setChecking(on: boolean): void {
   for (const language of LANGUAGES) {
     editor.saveSetting(`lsp.${language}`, withChecker(serversOf(language), HARPER, on));
   }
+  // Goes and comes back with the server, keyed by the `source` its
+  // diagnostics carry, which is its name among the language's servers.
+  editor.saveSetting(
+    `diagnostic_classes.${NAME}`,
+    on ? HARPER_DIAGNOSTIC_CLASSES : undefined,
+  );
   editor.setContext(CONTEXT, on);
   failed = false;
   restartForOpenFiles();

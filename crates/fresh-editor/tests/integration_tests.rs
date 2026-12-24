@@ -638,7 +638,7 @@ fn test_overlay_undo_redo() {
 fn test_lsp_diagnostic_to_overlay() {
     use fresh::{
         config::LARGE_FILE_THRESHOLD_BYTES, model::buffer::Buffer,
-        services::lsp::diagnostics::diagnostic_to_overlay,
+        services::lsp::diagnostics::{diagnostic_to_overlay, DiagnosticClasses},
     };
     use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
@@ -671,7 +671,7 @@ fn test_lsp_diagnostic_to_overlay() {
     };
 
     let theme = fresh::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap();
-    let result = diagnostic_to_overlay(&diagnostic, &buffer, &theme);
+    let result = diagnostic_to_overlay(&diagnostic, &buffer, &theme, &DiagnosticClasses::default());
     assert!(result.is_some());
 
     let (range, face, priority, theme_key) = result.unwrap();

@@ -95,6 +95,10 @@ impl Editor {
         diagnostics: &[Diagnostic],
     ) -> Option<(BufferId, bool)> {
         let buffer_id = self.find_buffer_by_uri(uri)?;
+        // Before the buffer is borrowed mutably: the classes come from the
+        // config, which the publish does not touch.
+        let classes =
+            crate::services::lsp::diagnostics::DiagnosticClasses::from_config(self.config());
         let state = self
             .windows
             .get_mut(&self.active_window)
@@ -105,6 +109,7 @@ impl Editor {
             state,
             diagnostics,
             &self.theme.read().unwrap(),
+            &classes,
         );
         Some((buffer_id, updated))
     }
