@@ -25,7 +25,7 @@
 
 use crate::config::VirtualSpaceMode;
 use crate::model::buffer::Buffer;
-use crate::model::cursor::{Cursor, SelectionMode};
+use crate::model::cursor::{Cursor, GoalColumn, SelectionMode};
 use crate::primitives::display_width::visual_column_at_byte;
 
 /// How far into virtual space the cursor sits: `(columns past its line's
@@ -63,7 +63,7 @@ pub fn cursor_virtual_columns(mode: VirtualSpaceMode, buffer: &Buffer, cursor: &
     let Some(width) = line_width_at_content_end(buffer, cursor.position) else {
         return 0;
     };
-    sticky.saturating_sub(width)
+    sticky.column().saturating_sub(width)
 }
 
 /// How many virtual lines below the end of the buffer the cursor sits on
@@ -99,7 +99,7 @@ pub fn virtual_gap_text(
     if vlines > 0 {
         // Virtual lines are empty, so the column padding is the full sticky
         // column (one space per column from the line start).
-        let cols = cursor.sticky_column.unwrap_or(0);
+        let cols = cursor.sticky_column.map_or(0, GoalColumn::column);
         format!("{}{}", line_ending.repeat(vlines), " ".repeat(cols))
     } else {
         " ".repeat(cursor_virtual_columns(mode, buffer, cursor))
@@ -144,7 +144,7 @@ mod tests {
         Buffer::from_str_test(s)
     }
 
-    fn cursor_at(position: usize, sticky: Option<usize>) -> Cursor {
+    fn cursor_at(position: usize, sticky: Option<GoalColumn>) -> Cursor {
         let mut c = Cursor::new(position);
         c.sticky_column = sticky;
         c

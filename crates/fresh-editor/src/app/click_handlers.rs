@@ -15,6 +15,7 @@
 use anyhow::Result as AnyhowResult;
 
 use crate::input::keybindings::Action;
+use crate::model::cursor::GoalColumn;
 use crate::model::event::BufferId;
 use crate::services::plugins::hooks::HookArgs;
 
@@ -592,13 +593,13 @@ impl Editor {
                 view.rows.iter().any(|row| {
                     row.claims_contested_end(
                         target_position,
-                        Some(left_col + click_target.text_col),
+                        Some(GoalColumn::walked(left_col + click_target.text_col)),
                     )
                 })
             });
         let new_sticky_column = self.buffers().get(&buffer_id).and_then(|state| {
             if virtual_lines_below > 0 {
-                return Some(left_col + click_target.text_col);
+                return Some(GoalColumn::walked(left_col + click_target.text_col));
             }
             if click_overshoot > 0
                 && !extend_selection
@@ -608,7 +609,7 @@ impl Editor {
                     &state.buffer,
                     target_position,
                 ) {
-                    return Some(width + click_overshoot);
+                    return Some(GoalColumn::walked(width + click_overshoot));
                 }
             }
             // A click past the content of a row a soft wrap broke inside a run
@@ -619,11 +620,16 @@ impl Editor {
             // `drawn_column` cannot say it: the byte's cell is the row below's,
             // so it reads as that row's first column.
             if clicked_column_claims_row_end {
-                return Some(left_col + click_target.text_col);
+                return Some(GoalColumn::walked(left_col + click_target.text_col));
             }
-            drawn_column.or_else(|| {
-                crate::primitives::display_width::visual_column_of(&state.buffer, target_position)
-            })
+            drawn_column
+                .or_else(|| {
+                    crate::primitives::display_width::visual_column_of(
+                        &state.buffer,
+                        target_position,
+                    )
+                })
+                .map(GoalColumn::walked)
         });
 
         // Everything above decides where the click puts a caret — byte,
@@ -775,7 +781,7 @@ impl Editor {
         &mut self,
         split_id: crate::model::event::LeafId,
         position: usize,
-        sticky_column: Option<usize>,
+        sticky_column: Option<GoalColumn>,
         virtual_lines_below: usize,
     ) -> AnyhowResult<()> {
         use crate::model::cursor::Cursor;

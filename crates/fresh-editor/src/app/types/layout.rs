@@ -1,4 +1,5 @@
 use super::theme::CellThemeInfo;
+use crate::model::cursor::GoalColumn;
 use crate::model::event::BufferId;
 use std::collections::HashSet;
 
@@ -160,15 +161,12 @@ impl ViewLineMapping {
     /// row below draws it as its first character — and the cursor is still
     /// aiming at or past this row's content end, which is where `End` and a
     /// click past the row's content leave it.
-    pub fn claims_contested_end(&self, byte_pos: usize, goal_col: Option<usize>) -> bool {
+    pub fn claims_contested_end(&self, byte_pos: usize, goal_col: Option<GoalColumn>) -> bool {
         self.contested_end == Some(byte_pos)
-            // Column 0 is where `Home`, a click on the row below and a `Left`
-            // step leave the cursor, so it never means "past this row's
-            // content" however the row measures. `contested_end` comes from
-            // `view_line` and `content_end_col` from `line_view_map`, so a row
-            // whose content map came out empty would otherwise hand the byte
-            // to the row above on a goal of 0.
-            && goal_col.is_some_and(|col| col > 0 && col >= self.content_end_col())
+            // `GoalColumn::is_past_content_end` keeps the rule, column-0
+            // floor and all, in one place: the question is asked from the
+            // caret gate and the click path too.
+            && goal_col.is_some_and(|col| col.is_past_content_end(self.content_end_col()))
     }
 }
 

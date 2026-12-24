@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::model::cursor::GoalColumn;
 use crate::model::event::{BufferId, Event, LeafId};
 use crate::state::EditorState;
 
@@ -705,7 +706,7 @@ impl Editor {
                 old_anchor,
                 new_anchor: Some(start_pos),
                 old_sticky_column,
-                new_sticky_column: Some(end_col_0),
+                new_sticky_column: Some(GoalColumn::walked(end_col_0)),
             };
 
             let split_id = self.effective_active_split();

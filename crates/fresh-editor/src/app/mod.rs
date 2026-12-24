@@ -337,6 +337,7 @@ use crate::input::quick_open::{
     BufferProvider, CommandProvider, FileProvider, GotoLineProvider, QuickOpenRegistry,
 };
 use crate::model::cursor::Cursors;
+use crate::model::cursor::GoalColumn;
 use crate::model::event::{Event, EventLog, LeafId};
 use crate::model::filesystem::Canonical;
 use crate::model::filesystem::FileSystem;
@@ -486,7 +487,7 @@ pub(crate) struct GotoLinePreviewSnapshot {
     pub cursor_id: crate::model::event::CursorId,
     pub position: usize,
     pub anchor: Option<usize>,
-    pub sticky_column: Option<usize>,
+    pub sticky_column: Option<GoalColumn>,
     pub viewport_top_byte: usize,
     pub viewport_top_view_line_offset: usize,
     pub viewport_left_column: usize,

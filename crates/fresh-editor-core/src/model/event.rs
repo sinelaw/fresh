@@ -1,4 +1,5 @@
 use crate::model::buffer::BufferSnapshot;
+use crate::model::cursor::GoalColumn;
 pub use fresh_core::api::{OverlayColorSpec, OverlayOptions};
 pub use fresh_core::overlay::{OverlayHandle, OverlayNamespace};
 pub use fresh_core::{BufferId, ContainerId, CursorId, LeafId, SplitDirection, SplitId};
@@ -171,8 +172,8 @@ pub enum Event {
         new_position: usize,
         old_anchor: Option<usize>,
         new_anchor: Option<usize>,
-        old_sticky_column: Option<usize>,
-        new_sticky_column: Option<usize>,
+        old_sticky_column: Option<GoalColumn>,
+        new_sticky_column: Option<GoalColumn>,
     },
 
     /// Add a new cursor
@@ -183,7 +184,7 @@ pub enum Event {
         /// The cursor's goal column. Past the end of its line, with virtual
         /// space on, this is what places it there.
         #[serde(default)]
-        sticky_column: Option<usize>,
+        sticky_column: Option<GoalColumn>,
     },
 
     /// Remove a cursor (stores cursor state for undo)
@@ -192,7 +193,7 @@ pub enum Event {
         position: usize,
         anchor: Option<usize>,
         #[serde(default)]
-        sticky_column: Option<usize>,
+        sticky_column: Option<GoalColumn>,
     },
 
     /// Scroll the viewport

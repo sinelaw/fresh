@@ -23,6 +23,7 @@
 //! pane's own view now, read by the leaf's `text_byte_at` and by the
 //! editor's keyboard motion alike.
 
+use crate::model::cursor::GoalColumn;
 use std::cell::{Ref, RefCell};
 use std::rc::Rc;
 
@@ -197,7 +198,7 @@ impl PaneView {
     /// row's end (`End`, a click past its content, a `Down` from a longer row),
     /// below it the cursor is on the row that draws the byte. Every other byte
     /// has one row, which [`Self::find_visual_row`] names.
-    pub fn row_for_goal(&self, byte_pos: usize, goal_col: Option<usize>) -> Option<usize> {
+    pub fn row_for_goal(&self, byte_pos: usize, goal_col: Option<GoalColumn>) -> Option<usize> {
         self.rows
             .iter()
             .position(|m| m.claims_contested_end(byte_pos, goal_col))
@@ -260,7 +261,8 @@ impl PaneView {
         // rows claim is on the row its column aims at, so a step from the end
         // of a row a wrap broke inside a run starts from that row and not from
         // the row below, which draws the byte.
-        let current_row = self.row_for_goal(current_pos, Some(goal_visual_col))?;
+        let current_row =
+            self.row_for_goal(current_pos, Some(GoalColumn::walked(goal_visual_col)))?;
 
         // Walk past purely-virtual rows (markdown_compose table borders and
         // separators, live-diff deletion lines). They are plugin-injected and
@@ -327,7 +329,7 @@ impl PaneView {
     pub fn visual_line_start(
         &self,
         byte_pos: usize,
-        goal_col: Option<usize>,
+        goal_col: Option<GoalColumn>,
         allow_advance: bool,
     ) -> Option<usize> {
         let row_idx = self.row_for_goal(byte_pos, goal_col)?;
@@ -351,7 +353,7 @@ impl PaneView {
     pub fn visual_line_end(
         &self,
         byte_pos: usize,
-        goal_col: Option<usize>,
+        goal_col: Option<GoalColumn>,
         allow_advance: bool,
     ) -> Option<(usize, usize)> {
         let row_idx = self.row_for_goal(byte_pos, goal_col)?;

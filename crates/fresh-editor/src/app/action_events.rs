@@ -10,6 +10,7 @@
 use crate::input::actions::action_to_events_with_edit_rules as convert_action_to_events;
 use crate::input::actions::clear_block_selection_if_active;
 use crate::input::keybindings::Action;
+use crate::model::cursor::GoalColumn;
 use crate::model::event::{Event, LeafId};
 
 impl crate::app::window::Window {
@@ -214,6 +215,7 @@ impl crate::app::window::Window {
                 .and_then(|view| view.row_for_goal(primary.position, primary.sticky_column));
             let col = primary
                 .sticky_column
+                .map(GoalColumn::column)
                 .or_else(|| self.byte_to_visual_column(split_id, primary.position))
                 .unwrap_or(0);
             (row, col)
@@ -343,7 +345,7 @@ impl crate::app::window::Window {
                     old_anchor: cursor.anchor,
                     new_anchor,
                     old_sticky_column: cursor.sticky_column,
-                    new_sticky_column: Some(goal_col),
+                    new_sticky_column: Some(GoalColumn::walked(goal_col)),
                 }
             })
             .collect();
@@ -534,11 +536,8 @@ impl crate::app::window::Window {
                     // Calculate current visual column from cached layout
                     let current_visual_col = self.byte_to_visual_column(split_id, from_pos)?;
 
-                    let goal_visual_col = if let Some(sticky) = sticky_column {
-                        sticky
-                    } else {
-                        current_visual_col
-                    };
+                    let goal_visual_col =
+                        sticky_column.map_or(current_visual_col, GoalColumn::column);
 
                     let moved = match self.move_visual_line(
                         split_id,
@@ -652,7 +651,7 @@ impl crate::app::window::Window {
                 old_anchor: anchor,
                 new_anchor,
                 old_sticky_column: sticky_column,
-                new_sticky_column: new_sticky,
+                new_sticky_column: new_sticky.map(GoalColumn::walked),
             });
         }
 
@@ -835,7 +834,8 @@ impl crate::app::window::Window {
                 // The goal column picks the row, so a cursor sitting on the
                 // end of a row a wrap broke inside a run steps from that row
                 // and not from the row below, which draws the byte.
-                let row_idx = view.row_for_goal(from_pos, Some(goal_visual_col))?;
+                let row_idx =
+                    view.row_for_goal(from_pos, Some(GoalColumn::walked(goal_visual_col)))?;
                 view.rows.get(row_idx)?.line_end_byte
             };
 
@@ -933,7 +933,8 @@ impl crate::app::window::Window {
                 // run-wrapped row step one column *left* instead of up,
                 // because that start is non-zero and so skipped the
                 // start-of-buffer bail below.
-                let row_idx = view.row_for_goal(from_pos, Some(goal_visual_col))?;
+                let row_idx =
+                    view.row_for_goal(from_pos, Some(GoalColumn::walked(goal_visual_col)))?;
                 let row = view.rows.get(row_idx)?;
                 match row.first_source_byte() {
                     Some(start) => (start, false),

@@ -18,6 +18,7 @@
 use crate::app::types::{HoverTarget, PointerDrag, SelectionDrag, TabContextMenu};
 use crate::app::BufferId;
 use crate::input::keybindings::Action;
+use crate::model::cursor::GoalColumn;
 use crate::model::event::{CursorId, LeafId, SplitDirection};
 use anyhow::Result as AnyhowResult;
 use fresh_i18n::t;
@@ -1371,12 +1372,15 @@ impl Editor {
                 let dragged_text_col =
                     (col as usize).saturating_sub(content_rect.x as usize + gutter_width as usize);
                 let drag_column_claims_row_end = view.as_deref().is_some_and(|v| {
-                    v.rows
-                        .iter()
-                        .any(|r| r.claims_contested_end(new_position, Some(dragged_text_col)))
+                    v.rows.iter().any(|r| {
+                        r.claims_contested_end(
+                            new_position,
+                            Some(GoalColumn::walked(dragged_text_col)),
+                        )
+                    })
                 });
                 let new_sticky_column = if drag_column_claims_row_end {
-                    Some(dragged_text_col)
+                    Some(GoalColumn::walked(dragged_text_col))
                 } else {
                     view.as_deref()
                         .and_then(|v| v.byte_to_visual_column(new_position))
@@ -1386,6 +1390,7 @@ impl Editor {
                                 new_position,
                             )
                         })
+                        .map(GoalColumn::walked)
                 };
                 Some((target_position, new_position, anchor_pos, new_sticky_column))
             })

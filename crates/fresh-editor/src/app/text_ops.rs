@@ -5,6 +5,7 @@
 //! events to the active buffer. Pure decision logic for smart-home lives
 //! in `super::smart_home`; these methods are the cross-cutting drivers.
 
+use crate::model::cursor::GoalColumn;
 use fresh_i18n::t;
 
 use crate::model::event::{Event, LeafId};
@@ -162,7 +163,7 @@ impl Editor {
         &mut self,
         split_id: LeafId,
         cursor_pos: usize,
-        goal_col: Option<usize>,
+        goal_col: Option<GoalColumn>,
         estimated_line_length: usize,
     ) -> Option<usize> {
         use super::smart_home::{smart_home_on_row, SmartHomeTarget};

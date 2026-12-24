@@ -18,6 +18,7 @@ use super::contexts::{DecorationContext, SelectionContext};
 use super::overlay_sweep::OverlayActiveSet;
 use super::selection_sweep::SelectionActiveSet;
 use super::tail_fill::{overlay_bg_style, resolve_tail_fill, TailFillInput};
+use crate::model::cursor::GoalColumn;
 use crate::view::theme::ThemeStyle;
 use cells::{render_line_cells, CellPassInput};
 use trailing::{
@@ -1594,7 +1595,7 @@ fn locate_cursor_in_view_map(
     // of the gutter the row was drawn after: together they say whether a
     // cursor on a contested end is still aiming past this row's last
     // character, and so whether the caret belongs here or on the row below.
-    goal_column: Option<usize>,
+    goal_column: Option<GoalColumn>,
     gutter_width: usize,
     is_on_cursor_line: bool,
     current_row: u16,
@@ -1656,7 +1657,7 @@ fn locate_cursor_in_view_map(
                 && (!end.contested
                     || last_visible_x.is_some_and(|x| {
                         let end_col = (x as usize + 1).saturating_sub(gutter_width);
-                        goal_column.is_some_and(|goal| goal >= end_col)
+                        goal_column.is_some_and(|goal| goal.is_past_content_end(end_col))
                     }))
         })
         && (is_on_cursor_line || row_draws_cursor_line)

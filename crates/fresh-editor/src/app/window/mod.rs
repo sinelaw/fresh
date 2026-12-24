@@ -45,6 +45,7 @@ pub use buffers::WindowBuffers;
 
 use crate::app::types::ChromeLayout;
 use crate::app::window_resources::WindowResources;
+use crate::model::cursor::GoalColumn;
 use crate::model::event::{Event, LeafId};
 use crate::model::filesystem::Canonical;
 use crate::services::lsp::diagnostics::AnchoredDiagnostic;
@@ -3554,7 +3555,7 @@ impl Window {
         &self,
         split_id: LeafId,
         byte_pos: usize,
-        goal_col: Option<usize>,
+        goal_col: Option<GoalColumn>,
         allow_advance: bool,
     ) -> Option<usize> {
         self.current_pane_view(split_id)?
@@ -3569,7 +3570,7 @@ impl Window {
         &self,
         split_id: LeafId,
         byte_pos: usize,
-        goal_col: Option<usize>,
+        goal_col: Option<GoalColumn>,
         allow_advance: bool,
     ) -> Option<(usize, usize)> {
         self.current_pane_view(split_id)?
@@ -4421,7 +4422,7 @@ impl Window {
             cursor: SerializedCursor {
                 position: primary_cursor.position,
                 anchor: primary_cursor.anchor,
-                sticky_column: primary_cursor.sticky_column.unwrap_or(0),
+                sticky_column: primary_cursor.sticky_column.map_or(0, GoalColumn::column),
             },
             additional_cursors: buf_state
                 .cursors
@@ -4430,7 +4431,7 @@ impl Window {
                 .map(|(_, cursor)| SerializedCursor {
                     position: cursor.position,
                     anchor: cursor.anchor,
-                    sticky_column: cursor.sticky_column.unwrap_or(0),
+                    sticky_column: cursor.sticky_column.map_or(0, GoalColumn::column),
                 })
                 .collect(),
             scroll: SerializedScroll {

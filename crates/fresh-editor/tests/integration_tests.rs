@@ -1,5 +1,6 @@
 // Integration tests - testing how modules work together
 
+use fresh::model::cursor::GoalColumn;
 use fresh::model::filesystem::StdFileSystem;
 use fresh::{
     model::cursor::Cursors,
@@ -958,8 +959,8 @@ mod event_inverse_tests {
             new_position: 20,
             old_anchor: None,
             new_anchor: Some(15),
-            old_sticky_column: Some(5),
-            new_sticky_column: Some(10),
+            old_sticky_column: Some(GoalColumn::walked(5)),
+            new_sticky_column: Some(GoalColumn::walked(10)),
         };
 
         let inverse = event.inverse().expect("MoveCursor should have inverse");
@@ -979,8 +980,8 @@ mod event_inverse_tests {
                 assert_eq!(new_position, 10); // Swapped
                 assert_eq!(old_anchor, Some(15)); // Swapped
                 assert_eq!(new_anchor, None); // Swapped
-                assert_eq!(old_sticky_column, Some(10)); // Swapped
-                assert_eq!(new_sticky_column, Some(5)); // Swapped
+                assert_eq!(old_sticky_column, Some(GoalColumn::walked(10))); // Swapped
+                assert_eq!(new_sticky_column, Some(GoalColumn::walked(5))); // Swapped
             }
             _ => panic!("MoveCursor inverse should be MoveCursor"),
         }
@@ -1224,8 +1225,8 @@ mod event_inverse_tests {
             new_position: 20,
             old_anchor: None,
             new_anchor: Some(15),
-            old_sticky_column: Some(5),
-            new_sticky_column: Some(10),
+            old_sticky_column: Some(GoalColumn::walked(5)),
+            new_sticky_column: Some(GoalColumn::walked(10)),
         };
 
         let inverse = original.inverse().expect("Should have inverse");
@@ -1247,8 +1248,8 @@ mod event_inverse_tests {
                 assert_eq!(new_position, 20);
                 assert_eq!(old_anchor, None);
                 assert_eq!(new_anchor, Some(15));
-                assert_eq!(old_sticky_column, Some(5));
-                assert_eq!(new_sticky_column, Some(10));
+                assert_eq!(old_sticky_column, Some(GoalColumn::walked(5)));
+                assert_eq!(new_sticky_column, Some(GoalColumn::walked(10)));
             }
             _ => panic!("Double inverse should be MoveCursor"),
         }
