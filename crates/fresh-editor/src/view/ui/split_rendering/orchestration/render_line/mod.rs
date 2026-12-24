@@ -18,6 +18,7 @@ use super::contexts::{DecorationContext, SelectionContext};
 use super::overlay_sweep::OverlayActiveSet;
 use super::selection_sweep::SelectionActiveSet;
 use super::tail_fill::{overlay_bg_style, resolve_tail_fill, TailFillInput};
+use crate::model::cursor::GoalColumn;
 use crate::view::theme::ThemeStyle;
 use cells::{render_line_cells, CellPassInput};
 use trailing::{
@@ -527,6 +528,9 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
     prefill_cell_theme_map(cell_theme_map, screen_width, render_area, gutter_width);
 
     let primary_cursor_position = selection.primary_cursor_position;
+    // The column the primary cursor is aiming for, which is what decides
+    // between two rows that each have a claim on one byte (see `RowEnd`).
+    let primary_goal_column = selection.primary_goal_column;
     // The line relative line numbers count from: this split's own primary
     // cursor, derived here rather than read from a per-buffer cache that
     // another split or window could have left behind.
@@ -1066,13 +1070,15 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
         // no text end of its own and must not inherit another row's.
         let mut row_text_end_x: Option<u16> = None;
         if !line_spans.is_empty() {
-            let row_end_exclusive = row_end_exclusive(current_view_line, &state.buffer);
+            let row_end = row_end(current_view_line, &state.buffer);
             if let Some(x) = locate_cursor_in_view_map(
                 &line_view_map,
                 primary_cursor_position,
                 cursor_line_start_byte,
                 cursor_line_end_byte,
-                row_end_exclusive,
+                row_end,
+                primary_goal_column,
+                gutter_width,
                 is_on_cursor_line,
                 current_row,
                 &mut cursor,
@@ -1583,8 +1589,15 @@ fn locate_cursor_in_view_map(
     cursor_line_end_byte: usize,
     // One byte past the last character this row drew, when the row ends on a
     // content character. That position is the row's own — it is where `End`
-    // goes — but no cell carries it, because the wrap consumed the separator.
-    row_end_exclusive: Option<usize>,
+    // goes — whether no cell carries it (the wrap consumed the separator) or
+    // the row below draws it as its first character (a `contested` end).
+    row_end: Option<RowEnd>,
+    // The primary cursor's goal column (`Cursor::sticky_column`) and the width
+    // of the gutter the row was drawn after: together they say whether a
+    // cursor on a contested end is still aiming past this row's last
+    // character, and so whether the caret belongs here or on the row below.
+    goal_column: Option<GoalColumn>,
+    gutter_width: usize,
     is_on_cursor_line: bool,
     current_row: u16,
     cursor: &mut CursorTracker,
@@ -1630,8 +1643,24 @@ fn locate_cursor_in_view_map(
     // The position just past this row's last character sits one cell to its
     // right. Claimed ahead of the nearest-visible fallback, which would hand it
     // to the row below — the caret jumping a line when `End` goes there.
+    //
+    // A contested end is the row below's first character too, so this row
+    // takes it only for a cursor whose goal column is at or past this row's
+    // own end column — the column `End` and a click past the row's content
+    // leave the cursor aiming at. The row's end column is one past its last
+    // cell, counted from the start of its content (the gutter is drawn before
+    // it, and a row with a contested end was soft-wrapped, which is never
+    // horizontally scrolled). Below that column the cursor walked onto the row
+    // below, which draws the byte: `Home`, a click, a `Left` step.
     if !cursor.found
-        && row_end_exclusive == Some(primary_cursor_position)
+        && row_end.is_some_and(|end| {
+            end.position == primary_cursor_position
+                && (!end.contested
+                    || last_visible_x.is_some_and(|x| {
+                        let end_col = (x as usize + 1).saturating_sub(gutter_width);
+                        goal_column.is_some_and(|goal| goal.is_past_content_end(end_col))
+                    }))
+        })
         && (is_on_cursor_line || row_draws_cursor_line)
     {
         if let Some(x) = last_visible_x {
@@ -1723,22 +1752,30 @@ fn append_inline_diagnostic(
     *rendered_cols += display_width;
 }
 
-/// Build the mouse-click/cursor-movement mapping for a rendered row.
-/// One byte past the last character a row drew, when that position belongs to
-/// the row and no cell carries it. `None` otherwise.
+/// One byte past the last character a row drew, when the row ends on a content
+/// character: the row's own end position, where `End` goes.
 ///
 /// A row ends on a content character whenever the wrap that ended it consumed a
 /// separator — which is what a compose-mode soft break does with the space it
 /// fell on. The position past that character is then the separator's own, drawn
-/// by nobody, and it is where `End` goes.
+/// by nobody.
 ///
 /// A wrap can also split a run with no whitespace in it at all — CJK text, a
 /// long URL, an unbreakable token — and there the byte past the last character
-/// is the first character of the NEXT row, which that row draws. Claiming it
-/// would paint the caret on the wrong row and send `End` off the row entirely.
-/// The two cases are told apart by the byte itself: a consumed separator is
-/// whitespace, the next row's first character is not.
-fn row_end_exclusive(view_line: &ViewLine, buffer: &crate::model::buffer::Buffer) -> Option<usize> {
+/// is the first character of the NEXT row, which that row draws. The position
+/// is still this row's end, but the two rows now claim one byte between them
+/// and only the cursor's goal column says which of them shows the caret: that
+/// end is `contested`. The two cases are told apart by the byte itself: a
+/// consumed separator is whitespace, the next row's first character is not.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RowEnd {
+    /// One byte past the row's last character.
+    position: usize,
+    /// Whether the row below draws that byte as its first character.
+    contested: bool,
+}
+
+fn row_end(view_line: &ViewLine, buffer: &crate::model::buffer::Buffer) -> Option<RowEnd> {
     // `char_source_bytes` is indexed by character of `text` (its length is
     // `text.chars().count()`), so the index of the last mapped byte is the
     // index of its character.
@@ -1753,12 +1790,11 @@ fn row_end_exclusive(view_line: &ViewLine, buffer: &crate::model::buffer::Buffer
         .chars()
         .nth(idx)
         .filter(|c| !c.is_whitespace())?;
-    let end = byte + ch.len_utf8();
-    if end >= buffer.len() || byte_at_is_whitespace(buffer, end) {
-        Some(end)
-    } else {
-        None
-    }
+    let position = byte + ch.len_utf8();
+    Some(RowEnd {
+        position,
+        contested: position < buffer.len() && !byte_at_is_whitespace(buffer, position),
+    })
 }
 
 /// Whether the buffer's character at `pos` is whitespace. `pos` must be a
@@ -1823,6 +1859,7 @@ fn row_line_end_byte(view_line: &ViewLine, prev_line_end_byte: usize, buffer_len
     }
 }
 
+/// Build the mouse-click/cursor-movement mapping for a rendered row.
 fn build_view_line_mapping(
     view_line: &ViewLine,
     line_view_map: &[Option<usize>],
@@ -1833,7 +1870,13 @@ fn build_view_line_mapping(
 ) -> ViewLineMapping {
     let line_end_byte = row_line_end_byte(view_line, prev_line_end_byte, buffer_len);
 
-    let end_exclusive = row_end_exclusive(view_line, buffer).filter(|end| *end != line_end_byte);
+    // Split by who draws the row's end position: nobody (`end_exclusive`) or
+    // the row below, as its first character (`contested_end`). Both are the
+    // row's own end; they differ only in whether another row has a claim on
+    // the byte, and so in what it takes for this row to show the caret there.
+    let row_end = row_end(view_line, buffer).filter(|end| end.position != line_end_byte);
+    let end_exclusive = row_end.filter(|end| !end.contested).map(|end| end.position);
+    let contested_end = row_end.filter(|end| end.contested).map(|end| end.position);
 
     // Content mapping starts after the gutter
     let content_map = if line_view_map.len() >= gutter_width {
@@ -1857,5 +1900,6 @@ fn build_view_line_mapping(
         is_plugin_virtual,
         virtual_text: view_line.virtual_text,
         end_exclusive,
+        contested_end,
     }
 }

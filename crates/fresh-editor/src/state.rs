@@ -1,5 +1,5 @@
 use crate::model::buffer::Buffer;
-use crate::model::cursor::{Cursor, Cursors};
+use crate::model::cursor::{Cursor, Cursors, GoalColumn};
 use crate::model::event::{
     EditText, Event, MarginContentData, MarginPositionData, OverlayFace as EventOverlayFace,
     PopupData, PopupPositionData,
@@ -1333,7 +1333,7 @@ impl EditorState {
         cursor_id: crate::model::event::CursorId,
         new_position: usize,
         new_anchor: Option<usize>,
-        new_sticky_column: Option<usize>,
+        new_sticky_column: Option<GoalColumn>,
     ) {
         if let Some(cursor) = cursors.get_mut(cursor_id) {
             // Vertical virtual space is only meaningful while the cursor
@@ -1381,7 +1381,7 @@ impl EditorState {
         cursor_id: crate::model::event::CursorId,
         position: usize,
         anchor: Option<usize>,
-        sticky_column: Option<usize>,
+        sticky_column: Option<GoalColumn>,
     ) {
         let mut cursor = match anchor {
             Some(anchor) => Cursor::with_selection(anchor, position),
@@ -2305,7 +2305,7 @@ mod tests {
         );
 
         // Simulate a vertical move that pinned a goal column.
-        cursors.primary_mut().sticky_column = Some(42);
+        cursors.primary_mut().sticky_column = Some(GoalColumn::walked(42));
         state.apply(
             &mut cursors,
             &Event::Insert {
@@ -2316,7 +2316,7 @@ mod tests {
         );
         assert_eq!(cursors.primary().sticky_column, None, "insert resets goal");
 
-        cursors.primary_mut().sticky_column = Some(42);
+        cursors.primary_mut().sticky_column = Some(GoalColumn::walked(42));
         state.apply(
             &mut cursors,
             &Event::Delete {

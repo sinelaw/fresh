@@ -5,6 +5,7 @@
 //! events to the active buffer. Pure decision logic for smart-home lives
 //! in `super::smart_home`; these methods are the cross-cutting drivers.
 
+use crate::model::cursor::GoalColumn;
 use fresh_i18n::t;
 
 use crate::model::event::{Event, LeafId};
@@ -57,7 +58,12 @@ impl Editor {
         for (cursor_id, cursor) in cursors {
             // Try the visual-line path first when line wrap is on.
             let visual_target = if let Some(split_id) = split_id {
-                self.smart_home_visual_line(split_id, cursor.position, estimated_line_length)
+                self.smart_home_visual_line(
+                    split_id,
+                    cursor.position,
+                    cursor.sticky_column,
+                    estimated_line_length,
+                )
             } else {
                 None
             };
@@ -157,13 +163,17 @@ impl Editor {
         &mut self,
         split_id: LeafId,
         cursor_pos: usize,
+        goal_col: Option<GoalColumn>,
         estimated_line_length: usize,
     ) -> Option<usize> {
         use super::smart_home::{smart_home_on_row, SmartHomeTarget};
 
+        // With the cursor's goal column, so a caret drawn on the end of a row
+        // a wrap broke inside a run gets that row's start and not the start of
+        // the row below, which draws the byte.
         let visual_start = self
             .active_window()
-            .visual_line_start(split_id, cursor_pos, false)?;
+            .visual_line_start(split_id, cursor_pos, goal_col, false)?;
 
         // Determine the physical line start to tell first-row from continuation.
         // The buffer the user is on, which `split_id`'s pane shows — not
@@ -188,7 +198,8 @@ impl Editor {
         let visual_len = if is_first_visual_row {
             let visual_end = self
                 .active_window()
-                .visual_line_end(split_id, cursor_pos, false)
+                .visual_line_end(split_id, cursor_pos, goal_col, false)
+                .map(|(end, _col)| end)
                 .unwrap_or(visual_start);
             visual_end.saturating_sub(visual_start)
         } else {
@@ -204,7 +215,7 @@ impl Editor {
             SmartHomeTarget::At(offset) => Some(visual_start + offset),
             SmartHomeTarget::PreviousVisualRowStart => self
                 .active_window()
-                .visual_line_start(split_id, cursor_pos, true),
+                .visual_line_start(split_id, cursor_pos, goal_col, true),
         }
     }
 

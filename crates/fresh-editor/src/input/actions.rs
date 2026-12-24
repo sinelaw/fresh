@@ -7,7 +7,7 @@ use crate::input::keybindings::Action;
 use crate::input::line_move::{move_lines, LineMoveDirection};
 use crate::model::buffer::{Buffer, LineEnding};
 use crate::model::buffer_position::{byte_to_2d, pos_2d_to_byte};
-use crate::model::cursor::{Cursor, Cursors, Position2D, SelectionMode};
+use crate::model::cursor::{Cursor, Cursors, GoalColumn, Position2D, SelectionMode};
 use crate::model::event::{CursorId, EditText, Event};
 use crate::model::virtual_space::{
     cursor_virtual_columns, cursor_virtual_lines, line_width_at_content_end,
@@ -499,7 +499,7 @@ pub(crate) fn add_move_cursor_event(
     new_position: usize,
     old_anchor: Option<usize>,
     new_anchor: Option<usize>,
-    old_sticky_column: Option<usize>,
+    old_sticky_column: Option<GoalColumn>,
 ) {
     events.push(Event::MoveCursor {
         cursor_id,
@@ -556,7 +556,7 @@ fn move_cursors(
 fn move_each_cursor_with_sticky(
     cursors: &Cursors,
     events: &mut Vec<Event>,
-    mut new_pos_fn: impl FnMut(&Cursor) -> (usize, Option<usize>),
+    mut new_pos_fn: impl FnMut(&Cursor) -> (usize, Option<GoalColumn>),
 ) {
     for (cursor_id, cursor) in cursors.iter() {
         let (new_pos, new_sticky) = new_pos_fn(cursor);
@@ -625,7 +625,7 @@ fn block_select_action(
                 // In block mode the sticky column carries the block column,
                 // which may exceed the (clipped) byte-derived column.
                 if let Some(sticky) = cursor.sticky_column {
-                    current_2d.column = current_2d.column.max(sticky);
+                    current_2d.column = current_2d.column.max(sticky.column());
                 }
             } else {
                 // Entering block mode from a virtual-space cursor keeps the
@@ -702,7 +702,14 @@ fn block_select_action(
             old_anchor: cursor.anchor,
             new_anchor: Some(byte_anchor),
             old_sticky_column: cursor.sticky_column,
-            new_sticky_column: Some(new_2d.column),
+            // A block selection's 2D column, which is a column within the
+            // logical line and not one walked within a visual row. Block mode
+            // never meets a byte two rows claim — that byte is strictly inside
+            // a soft-wrapped line, which block mode does not select across —
+            // so the goal is never asked the affinity question here. Named
+            // rather than implicit: this is the one writer whose column is in
+            // another coordinate space on purpose.
+            new_sticky_column: Some(GoalColumn::walked(new_2d.column)),
         });
 
         // Note: We need to set block selection mode after the event is processed
@@ -769,7 +776,7 @@ fn convert_block_selection_to_cursors(
             // column when virtual space is enabled for block selections.
             if block_virtual {
                 if let Some(sticky) = cursor.sticky_column {
-                    cursor_2d.column = cursor_2d.column.max(sticky);
+                    cursor_2d.column = cursor_2d.column.max(sticky.column());
                 }
             }
             Some((cursor_id, block_anchor, cursor_2d))
@@ -2218,7 +2225,9 @@ fn handle_vertical_up(
 
         let (current_visual_column, _) =
             calculate_visual_column(&mut state.buffer, from_pos, estimated_line_length);
-        let goal_visual_column = cursor.sticky_column.unwrap_or(current_visual_column);
+        let goal_visual_column = cursor
+            .sticky_column
+            .map_or(current_visual_column, GoalColumn::column);
 
         let new_anchor = vertical_move_anchor(
             cursor.position,
@@ -2269,7 +2278,7 @@ fn handle_vertical_up(
                 old_anchor: cursor.anchor,
                 new_anchor,
                 old_sticky_column: cursor.sticky_column,
-                new_sticky_column: Some(goal_visual_column),
+                new_sticky_column: Some(GoalColumn::walked(goal_visual_column)),
             });
         }
     }
@@ -2326,7 +2335,9 @@ fn handle_vertical_down(
 
         let (current_visual_column, _) =
             calculate_visual_column(&mut state.buffer, from_pos, estimated_line_length);
-        let goal_visual_column = cursor.sticky_column.unwrap_or(current_visual_column);
+        let goal_visual_column = cursor
+            .sticky_column
+            .map_or(current_visual_column, GoalColumn::column);
 
         // The next *logical* line, found by scanning for the line break rather
         // than by reading the line. `next_line` yields an over-long line in
@@ -2395,7 +2406,7 @@ fn handle_vertical_down(
                 old_anchor: cursor.anchor,
                 new_anchor,
                 old_sticky_column: cursor.sticky_column,
-                new_sticky_column: Some(goal_visual_column),
+                new_sticky_column: Some(GoalColumn::walked(goal_visual_column)),
             });
         }
     }
@@ -2416,7 +2427,9 @@ fn handle_page_up(
         let lines_to_move = viewport_height.saturating_sub(1) as usize;
         let (current_visual_column, _) =
             calculate_visual_column(&mut state.buffer, cursor.position, estimated_line_length);
-        let goal_column = cursor.sticky_column.unwrap_or(current_visual_column);
+        let goal_column = cursor
+            .sticky_column
+            .map_or(current_visual_column, GoalColumn::column);
 
         // The mirror of `handle_page_down`, and bounded for the same reason:
         // walking back through the reader's pieces measured a page in read
@@ -2467,7 +2480,7 @@ fn handle_page_up(
             old_anchor: cursor.anchor,
             new_anchor,
             old_sticky_column: cursor.sticky_column,
-            new_sticky_column: Some(goal_column),
+            new_sticky_column: Some(GoalColumn::walked(goal_column)),
         });
     }
 }
@@ -2487,7 +2500,9 @@ fn handle_page_down(
         let lines_to_move = viewport_height.saturating_sub(1) as usize;
         let (current_visual_column, _) =
             calculate_visual_column(&mut state.buffer, cursor.position, estimated_line_length);
-        let goal_column = cursor.sticky_column.unwrap_or(current_visual_column);
+        let goal_column = cursor
+            .sticky_column
+            .map_or(current_visual_column, GoalColumn::column);
 
         // Logical lines, not the reader's pieces. Asking the reader for "the
         // next line" hands back the next hundred-kilobyte piece of the line the
@@ -2541,7 +2556,7 @@ fn handle_page_down(
             old_anchor: cursor.anchor,
             new_anchor,
             old_sticky_column: cursor.sticky_column,
-            new_sticky_column: Some(goal_column),
+            new_sticky_column: Some(GoalColumn::walked(goal_column)),
         });
     }
 }
@@ -2591,7 +2606,7 @@ fn handle_delete_backward(
             // On a virtual line below the buffer end it stops at column 0
             // rather than eating the last real line's characters.
             if cursor_virtual_lines(vs_mode, &state.buffer, cursor) > 0 {
-                let col = cursor.sticky_column.unwrap_or(0);
+                let col = cursor.sticky_column.map_or(0, GoalColumn::column);
                 if col > 0 {
                     events.push(Event::MoveCursor {
                         cursor_id: *cursor_id,
@@ -2600,7 +2615,7 @@ fn handle_delete_backward(
                         old_anchor: cursor.anchor,
                         new_anchor: None,
                         old_sticky_column: cursor.sticky_column,
-                        new_sticky_column: Some(col - 1),
+                        new_sticky_column: Some(GoalColumn::walked(col - 1)),
                     });
                 }
                 return None;
@@ -2613,7 +2628,9 @@ fn handle_delete_backward(
                     old_anchor: cursor.anchor,
                     new_anchor: None,
                     old_sticky_column: cursor.sticky_column,
-                    new_sticky_column: cursor.sticky_column.map(|s| s - 1),
+                    new_sticky_column: cursor
+                        .sticky_column
+                        .map(|s| GoalColumn::walked(s.column() - 1)),
                 });
                 return None;
             }
@@ -3428,12 +3445,15 @@ pub fn action_to_events_with_edit_rules(
                 // that line's columns and stops at column 0 (leaving the
                 // virtual line vertically is a click/Up away).
                 if cursor_virtual_lines(vs_mode, &state.buffer, c) > 0 {
-                    let col = c.sticky_column.unwrap_or(0);
-                    return (c.position, Some(col.saturating_sub(1)));
+                    let col = c.sticky_column.map_or(0, GoalColumn::column);
+                    return (c.position, Some(GoalColumn::walked(col.saturating_sub(1))));
                 }
                 // In virtual space, step back one column before bytes move.
                 if cursor_virtual_columns(vs_mode, &state.buffer, c) > 0 {
-                    return (c.position, c.sticky_column.map(|s| s - 1));
+                    return (
+                        c.position,
+                        c.sticky_column.map(|s| GoalColumn::walked(s.column() - 1)),
+                    );
                 }
                 let p = state.buffer.prev_grapheme_boundary(c.position);
                 (adjust_position_for_crlf_left(&state.buffer, p), None)
@@ -3453,7 +3473,8 @@ pub fn action_to_events_with_edit_rules(
                 // On a virtual line below the buffer end, Right advances the
                 // column (measured from the empty virtual line's start).
                 if cursor_virtual_lines(vs_mode, &state.buffer, c) > 0 {
-                    return (c.position, Some(c.sticky_column.unwrap_or(0) + 1));
+                    let col = c.sticky_column.map_or(0, GoalColumn::column);
+                    return (c.position, Some(GoalColumn::walked(col + 1)));
                 }
                 // In virtual space, Right at a line's content end stays on
                 // the line and advances the goal column past the width.
@@ -3462,8 +3483,10 @@ pub fn action_to_events_with_edit_rules(
                     && c.selection_mode != SelectionMode::Block
                 {
                     if let Some(width) = line_width_at_content_end(&state.buffer, c.position) {
-                        let vcols = c.sticky_column.map_or(0, |s| s.saturating_sub(width));
-                        return (c.position, Some(width + vcols + 1));
+                        let vcols = c
+                            .sticky_column
+                            .map_or(0, |s| s.column().saturating_sub(width));
+                        return (c.position, Some(GoalColumn::walked(width + vcols + 1)));
                     }
                 }
                 (
@@ -4545,7 +4568,7 @@ mod tests {
     /// `content`, place the cursor at `position`, run `action` with a
     /// 3-row viewport, and return the resulting cursor position and sticky
     /// column.
-    fn page_move(content: &str, position: usize, action: Action) -> (usize, Option<usize>) {
+    fn page_move(content: &str, position: usize, action: Action) -> (usize, Option<GoalColumn>) {
         let mut state = EditorState::new(
             80,
             24,
@@ -4604,7 +4627,11 @@ mod tests {
         let content = "你a\n你好好def\n你好好def\n你好好def";
         let (pos, sticky) = page_move(content, 4, Action::MovePageDown);
         assert_eq!(pos, 18 + 6, "goal column 3 lands after the first 好");
-        assert_eq!(sticky, Some(3), "sticky column is the visual column");
+        assert_eq!(
+            sticky,
+            Some(GoalColumn::walked(3)),
+            "sticky column is the visual column"
+        );
     }
 
     /// Same as `test_page_down_uses_visual_goal_column` for PageUp.
@@ -4614,7 +4641,11 @@ mod tests {
         let content = "你好好def\n你好好def\n你a";
         let (pos, sticky) = page_move(content, 26 + 4, Action::MovePageUp);
         assert_eq!(pos, 6, "goal column 3 lands after the first 好");
-        assert_eq!(sticky, Some(3), "sticky column is the visual column");
+        assert_eq!(
+            sticky,
+            Some(GoalColumn::walked(3)),
+            "sticky column is the visual column"
+        );
     }
 
     /// Build a state with virtual space `mode`, `content`, and the cursor at
@@ -4675,7 +4706,7 @@ mod tests {
 
         run_action(&mut state, &mut cursors, Action::MoveRight);
         assert_eq!(cursors.primary().position, 2, "byte position stays at EOL");
-        assert_eq!(cursors.primary().sticky_column, Some(3));
+        assert_eq!(cursors.primary().sticky_column, Some(GoalColumn::walked(3)));
         assert_eq!(
             cursor_virtual_columns(VirtualSpaceMode::On, &state.buffer, cursors.primary()),
             1
@@ -4683,15 +4714,19 @@ mod tests {
 
         run_action(&mut state, &mut cursors, Action::MoveRight);
         assert_eq!(cursors.primary().position, 2);
-        assert_eq!(cursors.primary().sticky_column, Some(4));
+        assert_eq!(cursors.primary().sticky_column, Some(GoalColumn::walked(4)));
 
         run_action(&mut state, &mut cursors, Action::MoveLeft);
         assert_eq!(cursors.primary().position, 2);
-        assert_eq!(cursors.primary().sticky_column, Some(3));
+        assert_eq!(cursors.primary().sticky_column, Some(GoalColumn::walked(3)));
 
         run_action(&mut state, &mut cursors, Action::MoveLeft);
         assert_eq!(cursors.primary().position, 2);
-        assert_eq!(cursors.primary().sticky_column, Some(2), "back at the edge");
+        assert_eq!(
+            cursors.primary().sticky_column,
+            Some(GoalColumn::walked(2)),
+            "back at the edge"
+        );
 
         // One more Left is a normal byte move.
         run_action(&mut state, &mut cursors, Action::MoveLeft);
@@ -4728,7 +4763,7 @@ mod tests {
 
         run_action(&mut state, &mut cursors, Action::MoveDown);
         assert_eq!(cursors.primary().position, 9, "clipped to line content end");
-        assert_eq!(cursors.primary().sticky_column, Some(4));
+        assert_eq!(cursors.primary().sticky_column, Some(GoalColumn::walked(4)));
         assert_eq!(
             cursor_virtual_columns(VirtualSpaceMode::On, &state.buffer, cursors.primary()),
             2,
@@ -5305,7 +5340,7 @@ mod tests {
             );
             assert_eq!(
                 *new_sticky_column,
-                Some(3),
+                Some(GoalColumn::walked(3)),
                 "Sticky column should preserve original column"
             );
         } else {
@@ -5338,7 +5373,7 @@ mod tests {
             assert_eq!(*new_position, 13, "Cursor should move back to column 3");
             assert_eq!(
                 *new_sticky_column,
-                Some(3),
+                Some(GoalColumn::walked(3)),
                 "Sticky column should be preserved"
             );
         } else {
@@ -5409,7 +5444,7 @@ mod tests {
             );
             assert_eq!(
                 *new_sticky_column,
-                Some(3),
+                Some(GoalColumn::walked(3)),
                 "Sticky column should preserve original column"
             );
         } else {
@@ -5442,7 +5477,7 @@ mod tests {
             assert_eq!(*new_position, 3, "Cursor should move back to column 3");
             assert_eq!(
                 *new_sticky_column,
-                Some(3),
+                Some(GoalColumn::walked(3)),
                 "Sticky column should be preserved"
             );
         } else {

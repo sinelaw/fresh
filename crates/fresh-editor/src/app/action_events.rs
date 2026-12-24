@@ -10,6 +10,7 @@
 use crate::input::actions::action_to_events_with_edit_rules as convert_action_to_events;
 use crate::input::actions::clear_block_selection_if_active;
 use crate::input::keybindings::Action;
+use crate::model::cursor::GoalColumn;
 use crate::model::event::{Event, LeafId};
 
 impl crate::app::window::Window {
@@ -205,11 +206,16 @@ impl crate::app::window::Window {
                 .buffer_tab_state()
                 .cursors
                 .primary();
+            // By the cursor's goal column, not the byte alone: on the end of
+            // a row a wrap broke inside a run the byte is the row below's
+            // first character, so `find_visual_row` answers that row and the
+            // page landed one visual row lower than the caret the user sees.
             let row = self
                 .current_pane_view(split_id)
-                .and_then(|view| view.find_visual_row(primary.position));
+                .and_then(|view| view.row_for_goal(primary.position, primary.sticky_column));
             let col = primary
                 .sticky_column
+                .map(GoalColumn::column)
                 .or_else(|| self.byte_to_visual_column(split_id, primary.position))
                 .unwrap_or(0);
             (row, col)
@@ -339,7 +345,7 @@ impl crate::app::window::Window {
                     old_anchor: cursor.anchor,
                     new_anchor,
                     old_sticky_column: cursor.sticky_column,
-                    new_sticky_column: Some(goal_col),
+                    new_sticky_column: Some(GoalColumn::walked(goal_col)),
                 }
             })
             .collect();
@@ -530,11 +536,8 @@ impl crate::app::window::Window {
                     // Calculate current visual column from cached layout
                     let current_visual_col = self.byte_to_visual_column(split_id, from_pos)?;
 
-                    let goal_visual_col = if let Some(sticky) = sticky_column {
-                        sticky
-                    } else {
-                        current_visual_col
-                    };
+                    let goal_visual_col =
+                        sticky_column.map_or(current_visual_col, GoalColumn::column);
 
                     let moved = match self.move_visual_line(
                         split_id,
@@ -601,21 +604,25 @@ impl crate::app::window::Window {
                 VisualAction::LineEnd { .. } => {
                     // Allow advancing to next visual segment only if not at a physical line ending
                     let allow_advance = !at_line_ending;
-                    match self.visual_line_end(split_id, position, allow_advance) {
-                        // The row reports its end as the last source byte it
-                        // drew, which is one cell short when that byte is a
-                        // content character — every row a compose-mode soft
-                        // break wrapped, since the break consumes the space it
-                        // fell on. The row owns and draws the position past it
-                        // (`end_exclusive`), so the caret stays on the row.
-                        Some(end_pos) => (self.step_past_row_end_char(end_pos), None),
+                    match self.visual_line_end(split_id, position, sticky_column, allow_advance) {
+                        // The end column becomes the cursor's goal: `End` is a
+                        // walk to the end of a row, and on a row a wrap broke
+                        // inside a run that is the only thing that tells the
+                        // byte it lands on — the first byte of the row below —
+                        // from the same byte reached from below. The row draws
+                        // the caret past its last character for a cursor aiming
+                        // there (`ViewLineMapping::contested_end`), and the
+                        // next character typed goes after that character.
+                        Some((end_pos, end_col)) => (end_pos, Some(end_col)),
                         None => return None,
                     }
                 }
                 VisualAction::LineStart { .. } => {
                     // Allow advancing to previous visual segment only if not at a physical line start
                     let allow_advance = !at_line_start;
-                    match self.visual_line_start(split_id, position, allow_advance) {
+                    match self.visual_line_start(split_id, position, sticky_column, allow_advance) {
+                        // No goal column: `Home` walks to a row's first
+                        // character, which one row alone ever draws.
                         Some(start_pos) => (start_pos, None),
                         None => return None,
                     }
@@ -644,7 +651,7 @@ impl crate::app::window::Window {
                 old_anchor: anchor,
                 new_anchor,
                 old_sticky_column: sticky_column,
-                new_sticky_column: new_sticky,
+                new_sticky_column: new_sticky.map(GoalColumn::walked),
             });
         }
 
@@ -652,62 +659,6 @@ impl crate::app::window::Window {
             None // Let the default handler deal with it
         } else {
             Some(events)
-        }
-    }
-
-    /// Compute a wrap-aware target position when the cached view-line
-    /// mappings don't cover the requested direction.
-    ///
-    /// `move_visual_line` returns `None` when the target visual row is
-    /// past the currently-rendered viewport — typically because the
-    /// destination line wraps off-screen below (for Down) or above (for
-    /// Up).  The generic MoveDown/MoveUp fallback that normally kicks in
-    /// when the intercept returns None treats `goal_visual_col` as a
-    /// column on the whole next logical line, which is wrong for wrap
-    /// mode: if the next logical line is a long wrapped paragraph, the
-    /// cursor lands several visual rows deep (issue #1574, jump variant).
-    ///
-    /// This helper uses the current row's `line_end_byte` (which the
-    /// cached layout does know) to find the byte position just past the
-    /// current visual row, and lands the cursor at the *start* of the
-    /// next visual row.  That's conservative (the sticky visual column
-    /// from the previous row isn't preserved across an off-screen jump)
-    /// but it reliably places the cursor on the first visual row of
-    /// the next logical line / wrapped segment instead of somewhere
-    /// deep inside it.  Preserving sticky precisely when the target row
-    /// is off-screen would require re-running the full token-based
-    /// wrapping pipeline for the target line, which the editor doesn't
-    /// currently expose outside of the render pipeline.
-    ///
-    /// Returns `Some((new_position, new_sticky))` on success, or `None`
-    /// if wrap mode is off (delegate to caller default) or we're at a
-    /// genuine buffer boundary.
-    /// Where `End` stops, given the byte a visual row reports as its end.
-    ///
-    /// That byte is the last source byte the row drew. For a row ending at its
-    /// line ending, or at whitespace a wrap consumed, it already is the
-    /// position after the row's text. For a row ending on a content character
-    /// it is one cell short, so step past that character.
-    fn step_past_row_end_char(&mut self, end_pos: usize) -> usize {
-        let buffer = &mut self.active_state_mut().buffer;
-        if end_pos >= buffer.len() {
-            return end_pos;
-        }
-        let Some(ch) = char_at(buffer, end_pos) else {
-            return end_pos;
-        };
-        if ch.is_whitespace() {
-            return end_pos;
-        }
-        // Only when the byte past it is a separator the wrap consumed. A wrap
-        // can also split a run with no whitespace in it — CJK text, a long URL
-        // — and there the next byte is the first character of the row BELOW,
-        // which that row draws: stepping onto it would take `End` off the row.
-        let after = end_pos + ch.len_utf8();
-        match char_at(buffer, after) {
-            Some(next) if next.is_whitespace() => after,
-            None => after,
-            Some(_) => end_pos,
         }
     }
 
@@ -811,6 +762,33 @@ impl crate::app::window::Window {
             .unwrap_or(pos)
     }
 
+    /// Compute a wrap-aware target position when the cached view-line
+    /// mappings don't cover the requested direction.
+    ///
+    /// `move_visual_line` returns `None` when the target visual row is
+    /// past the currently-rendered viewport — typically because the
+    /// destination line wraps off-screen below (for Down) or above (for
+    /// Up).  The generic MoveDown/MoveUp fallback that normally kicks in
+    /// when the intercept returns None treats `goal_visual_col` as a
+    /// column on the whole next logical line, which is wrong for wrap
+    /// mode: if the next logical line is a long wrapped paragraph, the
+    /// cursor lands several visual rows deep (issue #1574, jump variant).
+    ///
+    /// This helper uses the current row's `line_end_byte` (which the
+    /// cached layout does know) to find the byte position just past the
+    /// current visual row, and lands the cursor at the *start* of the
+    /// next visual row.  That's conservative (the sticky visual column
+    /// from the previous row isn't preserved across an off-screen jump)
+    /// but it reliably places the cursor on the first visual row of
+    /// the next logical line / wrapped segment instead of somewhere
+    /// deep inside it.  Preserving sticky precisely when the target row
+    /// is off-screen would require re-running the full token-based
+    /// wrapping pipeline for the target line, which the editor doesn't
+    /// currently expose outside of the render pipeline.
+    ///
+    /// Returns `Some((new_position, new_sticky))` on success, or `None`
+    /// if wrap mode is off (delegate to caller default) or we're at a
+    /// genuine buffer boundary.
     fn compute_wrap_aware_visual_move_fallback(
         &mut self,
         from_pos: usize,
@@ -853,7 +831,11 @@ impl crate::app::window::Window {
             // renderer itself uses.
             let cur_row_line_end = {
                 let view = self.current_pane_view(active_split)?;
-                let row_idx = view.find_visual_row(from_pos)?;
+                // The goal column picks the row, so a cursor sitting on the
+                // end of a row a wrap broke inside a run steps from that row
+                // and not from the row below, which draws the byte.
+                let row_idx =
+                    view.row_for_goal(from_pos, Some(GoalColumn::walked(goal_visual_col)))?;
                 view.rows.get(row_idx)?.line_end_byte
             };
 
@@ -945,7 +927,14 @@ impl crate::app::window::Window {
             // trailing newline — again the end of its last visual row.
             let (cur_row_anchor, row_is_empty) = {
                 let view = self.current_pane_view(active_split)?;
-                let row_idx = view.find_visual_row(from_pos)?;
+                // As in the Down branch: by the goal column, so the anchor is
+                // this row's start and not the start of the row below. Taking
+                // the row below's start here made `Up` from the end of a
+                // run-wrapped row step one column *left* instead of up,
+                // because that start is non-zero and so skipped the
+                // start-of-buffer bail below.
+                let row_idx =
+                    view.row_for_goal(from_pos, Some(GoalColumn::walked(goal_visual_col)))?;
                 let row = view.rows.get(row_idx)?;
                 match row.first_source_byte() {
                     Some(start) => (start, false),

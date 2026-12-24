@@ -226,7 +226,10 @@ pub(crate) fn screen_to_buffer_position_with_overshoot(
                     return (*first_byte, overshoot);
                 }
             }
-            (line_mapping.line_end_byte, overshoot)
+            // The row's own end, which is past its last character when the row
+            // ends on one — where `End` goes, and where the next character
+            // typed belongs. `line_end_byte` is that character itself there.
+            (line_mapping.row_end(), overshoot)
         }
     };
 

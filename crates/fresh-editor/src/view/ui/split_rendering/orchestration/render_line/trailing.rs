@@ -156,6 +156,7 @@ fn render_implicit_line_into(
         is_plugin_virtual: false,
         virtual_text: None,
         end_exclusive: None,
+        contested_end: None,
     });
 
     // NOTE: We intentionally do NOT update last_line_end here; the
@@ -243,6 +244,7 @@ fn ensure_trailing_mapping(ctx: &PostRowContext<'_>, acc: &mut PostRowAccumulato
             is_plugin_virtual: false,
             virtual_text: None,
             end_exclusive: None,
+            contested_end: None,
         });
     }
 }

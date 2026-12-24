@@ -22,6 +22,7 @@
 //!
 //! Performance: O(1) ≈ 10ms (lazy load) vs O(n) ≈ 1000ms (log replay)
 
+use crate::model::cursor::GoalColumn;
 use fresh_editor_core::model::host_path::AsHostPath;
 use fresh_i18n::{t, tn};
 use std::collections::{HashMap, HashSet};
@@ -1900,8 +1901,11 @@ impl crate::app::window::Window {
                     buf_state.cursors.primary_mut().anchor =
                         file_state.cursor.anchor.map(|a| a.min(max_pos));
                     buf_state.cursors.primary_mut().sticky_column =
+                        // A goal saved from a previous session: it was a
+                        // column within a visual row when it was written, and
+                        // the session format spells "no goal" as 0.
                         (file_state.cursor.sticky_column != 0)
-                            .then_some(file_state.cursor.sticky_column);
+                            .then_some(GoalColumn::walked(file_state.cursor.sticky_column));
 
                     buf_state
                         .viewport
@@ -2457,7 +2461,7 @@ impl crate::app::window::Window {
             cursor: SerializedCursor {
                 position: primary_cursor.position,
                 anchor: primary_cursor.anchor,
-                sticky_column: primary_cursor.sticky_column.unwrap_or(0),
+                sticky_column: primary_cursor.sticky_column.map_or(0, GoalColumn::column),
             },
             additional_cursors: view_state
                 .buffer_tab_state()
@@ -2467,7 +2471,7 @@ impl crate::app::window::Window {
                 .map(|(_, cursor)| SerializedCursor {
                     position: cursor.position,
                     anchor: cursor.anchor,
-                    sticky_column: cursor.sticky_column.unwrap_or(0),
+                    sticky_column: cursor.sticky_column.map_or(0, GoalColumn::column),
                 })
                 .collect(),
             scroll: SerializedScroll {
@@ -3594,7 +3598,7 @@ fn serialize_split_view_state(
                 cursor: SerializedCursor {
                     position: primary_cursor.position,
                     anchor: primary_cursor.anchor,
-                    sticky_column: primary_cursor.sticky_column.unwrap_or(0),
+                    sticky_column: primary_cursor.sticky_column.map_or(0, GoalColumn::column),
                 },
                 additional_cursors: buf_state
                     .cursors
@@ -3603,7 +3607,7 @@ fn serialize_split_view_state(
                     .map(|(_, cursor)| SerializedCursor {
                         position: cursor.position,
                         anchor: cursor.anchor,
-                        sticky_column: cursor.sticky_column.unwrap_or(0),
+                        sticky_column: cursor.sticky_column.map_or(0, GoalColumn::column),
                     })
                     .collect(),
                 scroll: SerializedScroll {

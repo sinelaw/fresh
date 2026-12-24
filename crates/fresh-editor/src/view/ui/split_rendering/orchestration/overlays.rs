@@ -8,7 +8,7 @@ use super::super::folding::{
 };
 use super::super::style::inline_diagnostic_style;
 use super::contexts::{DecorationContext, SelectionContext};
-use crate::model::cursor::{Cursor, Cursors, SelectionMode};
+use crate::model::cursor::{Cursor, Cursors, GoalColumn, SelectionMode};
 use crate::state::{EditorState, ViewMode};
 use crate::view::bracket_highlight_overlay::BracketHighlightSettings;
 use crate::view::folding::FoldManager;
@@ -27,6 +27,7 @@ pub(crate) fn selection_context(state: &EditorState, cursors: &Cursors) -> Selec
             block_rects: Vec::new(),
             cursor_positions: Vec::new(),
             primary_cursor_position: cursors.primary().position,
+            primary_goal_column: cursors.primary().sticky_column,
             primary_selection: None,
             primary_virtual_cols: 0,
             primary_virtual_lines: 0,
@@ -64,7 +65,7 @@ pub(crate) fn selection_context(state: &EditorState, cursors: &Cursors) -> Selec
         // may extend past the clipped byte column.
         if block_virtual {
             if let Some(sticky) = cursor.sticky_column {
-                cur_col = cur_col.max(sticky);
+                cur_col = cur_col.max(sticky.column());
             }
         }
 
@@ -108,7 +109,10 @@ pub(crate) fn selection_context(state: &EditorState, cursors: &Cursors) -> Selec
         cursors.primary(),
     );
     let primary_virtual_line_col = if primary_virtual_lines > 0 {
-        cursors.primary().sticky_column.unwrap_or(0)
+        cursors
+            .primary()
+            .sticky_column
+            .map_or(0, GoalColumn::column)
     } else {
         0
     };
@@ -136,6 +140,7 @@ pub(crate) fn selection_context(state: &EditorState, cursors: &Cursors) -> Selec
         block_rects,
         cursor_positions,
         primary_cursor_position: cursors.primary().position,
+        primary_goal_column: cursors.primary().sticky_column,
         primary_selection,
         primary_virtual_cols,
         primary_virtual_lines,
