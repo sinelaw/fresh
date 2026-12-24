@@ -3151,6 +3151,7 @@ mod tests {
                 "/default_language",
                 "/lsp_enabled",
                 "/lsp",
+                "/diagnostic_classes",
                 "/universal_lsp"
             ]
         );
