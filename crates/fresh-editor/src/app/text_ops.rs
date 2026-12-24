@@ -303,8 +303,7 @@ impl Editor {
 
         // Each line's patch, the last line's first.
         for patch in toggle.patches.iter().rev() {
-            let line_start = line_starts[patch.line];
-            let at = line_start + patch.at;
+            let at = line_starts[patch.line] + patch.at;
             if patch.delete > 0 {
                 let deleted_text =
                     String::from_utf8_lossy(&state.buffer.slice_bytes(at..at + patch.delete))
@@ -314,7 +313,7 @@ impl Editor {
                     deleted_text: deleted_text.into(),
                     cursor_id,
                 });
-                position_deltas.push((line_start, -(patch.delete as isize)));
+                position_deltas.push((at, -(patch.delete as isize)));
             }
             if !patch.insert.is_empty() {
                 events.push(Event::Insert {
@@ -322,7 +321,7 @@ impl Editor {
                     text: patch.insert.clone().into(),
                     cursor_id,
                 });
-                position_deltas.push((line_start, patch.insert.len() as isize));
+                position_deltas.push((at, patch.insert.len() as isize));
             }
         }
 
@@ -338,15 +337,18 @@ impl Editor {
 
         // If there was a selection, add a MoveCursor event to restore it
         if had_selection {
-            // Sort deltas by position ascending for calculation
-            position_deltas.sort_by_key(|(pos, _)| *pos);
-
-            // Calculate cumulative shift for a position based on edits at or before that position
+            // Cumulative shift for a position from the edits before it. The
+            // selection's end moves with a comment prefix inserted right at
+            // it, so the prefix is inside the selection, as at its start.
             let calc_shift = |original_pos: usize| -> isize {
                 let mut shift: isize = 0;
-                for (edit_pos, delta) in &position_deltas {
-                    if *edit_pos < original_pos {
-                        shift += delta;
+                for &(edit_pos, delta) in &position_deltas {
+                    if edit_pos < original_pos {
+                        // A position inside a removed prefix goes to where
+                        // the prefix was, not past it.
+                        shift += delta.max(edit_pos as isize - original_pos as isize);
+                    } else if edit_pos == original_pos && original_pos == end_pos {
+                        shift += delta.max(0);
                     }
                 }
                 shift
