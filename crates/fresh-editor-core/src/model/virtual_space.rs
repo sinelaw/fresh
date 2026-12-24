@@ -144,9 +144,12 @@ mod tests {
         Buffer::from_str_test(s)
     }
 
-    fn cursor_at(position: usize, sticky: Option<GoalColumn>) -> Cursor {
+    /// `sticky` is given as a plain column so the cases below read as
+    /// columns; the goal column's coordinate space is asserted here, once,
+    /// rather than at every call.
+    fn cursor_at(position: usize, sticky: Option<usize>) -> Cursor {
         let mut c = Cursor::new(position);
-        c.sticky_column = sticky;
+        c.sticky_column = sticky.map(GoalColumn::walked);
         c
     }
 

@@ -1,6 +1,5 @@
 // Integration tests - testing how modules work together
 
-use fresh::model::cursor::GoalColumn;
 use fresh::model::filesystem::StdFileSystem;
 use fresh::{
     model::cursor::Cursors,
@@ -848,6 +847,7 @@ fn test_diagnostic_overlay_visual_rendering() {
 
 /// Comprehensive tests for Event::inverse()
 mod event_inverse_tests {
+    use fresh::model::cursor::GoalColumn;
     use fresh::model::event::{CursorId, Event, OverlayFace, UnderlineStyle};
     use fresh::view::overlay::{OverlayHandle, OverlayNamespace};
 

@@ -932,6 +932,11 @@ mod tests {
     use crate::model::event::SplitId;
     use fresh_ui::{col, Ui};
 
+    /// A goal column, as the cases below spell it: a plain column.
+    fn goal(col: usize) -> Option<GoalColumn> {
+        Some(GoalColumn::walked(col))
+    }
+
     fn leaf() -> LeafId {
         LeafId(SplitId(3))
     }
@@ -1350,16 +1355,16 @@ mod tests {
         // it: the goal column alone tells the two rows apart.
         assert_eq!(v.find_visual_row(5), Some(1));
         assert_eq!(v.row_for_goal(5, None), Some(1));
-        assert_eq!(v.row_for_goal(5, Some(0)), Some(1));
-        assert_eq!(v.row_for_goal(5, Some(5)), Some(0), "at the row's end");
-        assert_eq!(v.row_for_goal(5, Some(9)), Some(0), "past it");
+        assert_eq!(v.row_for_goal(5, goal(0)), Some(1));
+        assert_eq!(v.row_for_goal(5, goal(5)), Some(0), "at the row's end");
+        assert_eq!(v.row_for_goal(5, goal(9)), Some(0), "past it");
         // `End` on the first row lands past its last character and leaves the
         // cursor aiming at that column; a second `End` goes on to the next
         // row's end.
         assert_eq!(v.visual_line_end(0, None, true), Some((5, 5)));
-        assert_eq!(v.visual_line_end(5, Some(5), true), Some((10, 5)));
+        assert_eq!(v.visual_line_end(5, goal(5), true), Some((10, 5)));
         // From there `Home` is the first row's start, not the row below's.
-        assert_eq!(v.visual_line_start(5, Some(5), true), Some(0));
+        assert_eq!(v.visual_line_start(5, goal(5), true), Some(0));
         // And a step down starts from the first row, not from the row that
         // draws the byte.
         assert_eq!(v.move_visual_line(5, 5, 1), Some((10, 5)));

@@ -4568,7 +4568,7 @@ mod tests {
     /// `content`, place the cursor at `position`, run `action` with a
     /// 3-row viewport, and return the resulting cursor position and sticky
     /// column.
-    fn page_move(content: &str, position: usize, action: Action) -> (usize, Option<usize>) {
+    fn page_move(content: &str, position: usize, action: Action) -> (usize, Option<GoalColumn>) {
         let mut state = EditorState::new(
             80,
             24,
@@ -4627,7 +4627,11 @@ mod tests {
         let content = "你a\n你好好def\n你好好def\n你好好def";
         let (pos, sticky) = page_move(content, 4, Action::MovePageDown);
         assert_eq!(pos, 18 + 6, "goal column 3 lands after the first 好");
-        assert_eq!(sticky, Some(3), "sticky column is the visual column");
+        assert_eq!(
+            sticky,
+            Some(GoalColumn::walked(3)),
+            "sticky column is the visual column"
+        );
     }
 
     /// Same as `test_page_down_uses_visual_goal_column` for PageUp.
@@ -4637,7 +4641,11 @@ mod tests {
         let content = "你好好def\n你好好def\n你a";
         let (pos, sticky) = page_move(content, 26 + 4, Action::MovePageUp);
         assert_eq!(pos, 6, "goal column 3 lands after the first 好");
-        assert_eq!(sticky, Some(3), "sticky column is the visual column");
+        assert_eq!(
+            sticky,
+            Some(GoalColumn::walked(3)),
+            "sticky column is the visual column"
+        );
     }
 
     /// Build a state with virtual space `mode`, `content`, and the cursor at
@@ -5332,7 +5340,7 @@ mod tests {
             );
             assert_eq!(
                 *new_sticky_column,
-                Some(3),
+                Some(GoalColumn::walked(3)),
                 "Sticky column should preserve original column"
             );
         } else {
@@ -5365,7 +5373,7 @@ mod tests {
             assert_eq!(*new_position, 13, "Cursor should move back to column 3");
             assert_eq!(
                 *new_sticky_column,
-                Some(3),
+                Some(GoalColumn::walked(3)),
                 "Sticky column should be preserved"
             );
         } else {
@@ -5436,7 +5444,7 @@ mod tests {
             );
             assert_eq!(
                 *new_sticky_column,
-                Some(3),
+                Some(GoalColumn::walked(3)),
                 "Sticky column should preserve original column"
             );
         } else {
@@ -5469,7 +5477,7 @@ mod tests {
             assert_eq!(*new_position, 3, "Cursor should move back to column 3");
             assert_eq!(
                 *new_sticky_column,
-                Some(3),
+                Some(GoalColumn::walked(3)),
                 "Sticky column should be preserved"
             );
         } else {

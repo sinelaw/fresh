@@ -172,7 +172,7 @@ impl ViewLineMapping {
 
 #[cfg(test)]
 mod view_line_mapping_tests {
-    use super::ViewLineMapping;
+    use super::{GoalColumn, ViewLineMapping};
 
     fn mapping(cells: &[Option<usize>], line_end_byte: usize) -> ViewLineMapping {
         ViewLineMapping {
@@ -183,6 +183,11 @@ mod view_line_mapping_tests {
             end_exclusive: None,
             contested_end: None,
         }
+    }
+
+    /// A goal column, as the cases below spell it: a plain column.
+    fn goal(col: usize) -> Option<GoalColumn> {
+        Some(GoalColumn::walked(col))
     }
 
     /// A row a soft wrap broke inside a run: `line_end_byte` is its last
@@ -249,15 +254,15 @@ mod view_line_mapping_tests {
     #[test]
     fn a_contested_end_is_claimed_by_the_goal_column() {
         let row = wrapped_in_run(&[Some(0), Some(1)], 1);
-        assert!(row.claims_contested_end(2, Some(2)));
-        assert!(row.claims_contested_end(2, Some(9)));
-        assert!(!row.claims_contested_end(2, Some(1)));
-        assert!(!row.claims_contested_end(2, Some(0)));
+        assert!(row.claims_contested_end(2, goal(2)));
+        assert!(row.claims_contested_end(2, goal(9)));
+        assert!(!row.claims_contested_end(2, goal(1)));
+        assert!(!row.claims_contested_end(2, goal(0)));
         assert!(!row.claims_contested_end(2, None));
         // Another byte of the row is its own cell's, never contested.
-        assert!(!row.claims_contested_end(1, Some(2)));
+        assert!(!row.claims_contested_end(1, goal(2)));
         // A row that ends at its line ending has nothing to claim.
-        assert!(!mapping(&[Some(0), Some(1)], 2).claims_contested_end(2, Some(9)));
+        assert!(!mapping(&[Some(0), Some(1)], 2).claims_contested_end(2, goal(9)));
     }
 
     /// Column 0 is where `Home`, a `Left` step and a click on the row below
@@ -274,9 +279,9 @@ mod view_line_mapping_tests {
             ..mapping(&[None, None], 1)
         };
         assert_eq!(no_content.content_end_col(), 0);
-        assert!(!no_content.claims_contested_end(2, Some(0)));
+        assert!(!no_content.claims_contested_end(2, goal(0)));
         // A real column past the (empty) content still claims it.
-        assert!(no_content.claims_contested_end(2, Some(1)));
+        assert!(no_content.claims_contested_end(2, goal(1)));
     }
 }
 
