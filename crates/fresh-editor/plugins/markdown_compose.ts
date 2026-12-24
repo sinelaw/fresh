@@ -19,7 +19,7 @@ import { type HostPlatform, hostPlatform, installCommand } from "./markdown_comp
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import { type HtmlImage, loneImages, rawHtmlEnd } from "./markdown_compose/html_image.ts";
 import {
-  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, type FrontMatterLine, frontMatterLines, leftAsWritten, frontMatter, withoutRepeatedTitle, type Listing,
+  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, type FrontMatterLine, frontMatterLines, leftAsWritten, frontMatter, type Listing,
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
@@ -8211,9 +8211,7 @@ async function buildPage(
     ? { dir: "ltr" as const, joined: false, lang: undefined }
     : readingOrder(text, meta, editor.getCurrentLocale(), fileDir);
   // Straight quotes are set as the language's quotation marks.
-  // A first heading that repeats the front matter's title is left to the
-  // title block, so the page doesn't show the title twice.
-  const blocks: Block[] = listing ? [listing.block] : withoutRepeatedTitle(parseMarkdown(text, order.lang ?? ""), meta);
+  const blocks: Block[] = listing ? [listing.block] : parseMarkdown(text, order.lang ?? "");
   const wanted = exportWanted(blocks);
   const requests = options.draw && toolsMayRun(bufferId) ? wanted : [];
   const drawings = new Map<string, Drawing>();
@@ -8240,7 +8238,11 @@ async function buildPage(
   const headings = ["keyword", "function", "type", "type", "constant", "constant"]
     .map((k) => themeColorHex("syntax", k, ink.fg));
   const page: PageOptions = {
-    title: meta.title ?? title, drawings, images, meta,
+    // A Markdown file's front matter is the page's metadata: its title
+    // names the page (the PDF's title, the running head, the tab), its
+    // author is the PDF's. It is drawn as a title block only when asked
+    // (Pandoc's and Jekyll's way); every `#` is a heading, the first too.
+    title: meta.title ?? title, drawings, images, meta: listing || options.titleBlock ? meta : undefined, author: meta.author,
     lang: order.lang, dir: order.dir, joined: order.joined,
     // Set to one way, the file reads that way throughout, as the editor
     // shows it: not each paragraph by its own words.
@@ -8509,6 +8511,10 @@ async function markdownExport(): Promise<void> {
     trusted: toolsMayRun(bufferId),
     hasDrawn: markdown && exportWanted(parseMarkdown(text)).length > 0,
     listing: !markdown,
+    frontMatter: markdown && (() => {
+      const m = frontMatter(text);
+      return [m.title, m.subtitle, m.author, m.date].some((v) => v);
+    })(),
     typesetter: await hasTypesetter(),
     fonts: (mono) => fontFamilies(mono),
     preview: (options, room) => schedulePreview(options, room),

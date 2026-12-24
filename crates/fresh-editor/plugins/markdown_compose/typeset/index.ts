@@ -110,7 +110,7 @@ export async function typesetDocument(blocks: Block[], opts: PageOptions, measur
     outline: flowed.outline,
     images: c.images,
     title: runningTitle,
-    author: meta.author,
+    author: opts.author ?? meta.author,
     lang: opts.lang,
     pdf: true,
   };

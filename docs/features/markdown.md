@@ -304,6 +304,7 @@ Check Spelling adds Harper to the language servers of those languages in your se
 | Colors | **Light page**: dark ink on white. **Editor theme**: the theme's text and background colours, and its heading colours. |
 | Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too, except a formula, which is set as text: its letters in italic, its scripts raised and lowered (as in the compose view, below). |
 | Put images in the file | The document's images (`![…](…)`, and `<img>` in raw HTML) are put in the page, so the one file is the whole export. Off: an HTML page links to them. A PDF always has its images in it. |
+| Title block from the front matter | Shown for a document with front matter. Draws its title, subtitle, author and date over the text (below). Off: the front matter is the file's metadata only, and the text's `#` headings are its titles. |
 | Open the file when done | Opens the export in the program your system opens it with. |
 
 When the export is written, a notice names the file and its folder in full, and says what to know about it: how many pages a PDF has, that it replaced a file, that its folder was made, that a style's font isn't installed so the PDF is set in one this computer has, or that blocks are shown as written. Its **Open** and **Show folder** open the file or its folder; it doesn't take the keyboard, and Esc puts it away. A file that can't be opened says why there.
@@ -341,7 +342,7 @@ In every listing, indentation is kept and a line too long for the page wraps und
 
 The typeset styles share one stylesheet for the page's structure: spacing, lists, tables, pictures, page breaks and page numbers. Each adds only its type. A style uses the first of its fonts that is installed. A text font you choose replaces the style's text font. Headings in a face of the style's own (Modern's and Magazine's sans) keep it, with the chosen font behind it for any letter it lacks; the others are in the chosen font.
 
-A document that starts with YAML front matter gets a title block from it:
+A document can start with YAML front matter:
 
 ```yaml
 ---
@@ -354,7 +355,9 @@ dir: ltr                 # or rtl; usually left out
 ---
 ```
 
-In the rendered view the front matter reads as that title block: the title in the first heading's style, the subtitle, author and date under it, their keys and quotes hidden. With the cursor in it, it is the YAML as written. `title` names the page; without it, the document's first top-level heading does, or else its file name. `lang` is the language words are hyphenated by, and whose quotation marks straight quotes become; it is the editor's language when not given.
+In an export the front matter is the file's metadata: `title` names the page (the HTML page's title, the PDF's, and the head of each printed page) and `author` is the PDF's and the HTML page's author. It isn't drawn on the page. Every `#` heading is drawn as a heading, the first one too, so a post written for a site that shows its own `# Title` (VitePress, Docusaurus, GitHub) comes out as the site shows it. With **Title block from the front matter** in the export dialog, the title, subtitle, author and date are drawn as a title block over the text, as Pandoc and most Jekyll and Hugo themes do; the `#` headings are still all drawn, so a document that has both shows both.
+
+In the rendered view the front matter reads as a title block: the title in the first heading's style, the subtitle, author and date under it, their keys and quotes hidden. With the cursor in it, it is the YAML as written. `title` names the page; without it, the document's first top-level heading does, or else its file name. `lang` is the language words are hyphenated by, and whose quotation marks straight quotes become; it is the editor's language when not given.
 
 A document in Hebrew, Arabic or another language written right to left is exported as a right-to-left page. The page's direction comes from `dir` in the front matter, or else from the direction the file is set to in the editor (View ▸ Bidirectional Text ▸ Document Direction) when that isn't Automatic, or else from `lang`, or else from the way most of its words read; code, links' addresses and formulas are not counted. On a right-to-left page:
 - **Layout:** the page is mirrored. Lists, quotations, drop capitals, columns and page numbers move to the other side.

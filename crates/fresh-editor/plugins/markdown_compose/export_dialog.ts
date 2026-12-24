@@ -52,6 +52,11 @@ export type ExportOptions = {
   colors: "paper" | "theme";
   /** Put the document's images in the file, so it stands alone. */
   embedImages: boolean;
+  /** Draw the front matter's title, subtitle, author and date as a title
+   * block over the text, as Pandoc and most Jekyll and Hugo themes do.
+   * Off: the front matter is the file's metadata only, and the text's own
+   * `#` headings are its titles. */
+  titleBlock: boolean;
   /** Open the file once it is made. */
   open: boolean;
 };
@@ -62,7 +67,7 @@ type Kept = Omit<ExportOptions, "path">;
 const KEPT_STATE = "exportOptions";
 const DEFAULTS: Kept = {
   format: "html", style: "book", textFont: "", codeFont: "", fontSize: 16,
-  draw: true, colors: "paper", embedImages: true, open: false,
+  draw: true, colors: "paper", embedImages: true, titleBlock: false, open: false,
 };
 
 function kept(): Kept {
@@ -80,6 +85,7 @@ function kept(): Kept {
     draw: bool(v.draw, DEFAULTS.draw),
     colors: v.colors === "theme" ? "theme" : "paper",
     embedImages: bool(v.embedImages, DEFAULTS.embedImages),
+    titleBlock: bool(v.titleBlock, DEFAULTS.titleBlock),
     open: bool(v.open, DEFAULTS.open),
   };
 }
@@ -142,6 +148,9 @@ export type ExportDialogContext = {
   /** The buffer isn't Markdown: it is exported as a listing, which has
    * nothing to draw and no images. */
   listing: boolean;
+  /** The document's front matter has a title, subtitle, author or date: a
+   * title block can be drawn from it. */
+  frontMatter: boolean;
   /** This build of Fresh has the typesetter (a PDF and the preview can be
    * made). */
   typesetter: boolean;
@@ -370,6 +379,7 @@ function options(s: State): ExportOptions {
     draw: s.draw && s.ctx.trusted,
     colors: s.colors,
     embedImages: s.embedImages,
+    titleBlock: s.titleBlock && s.ctx.frontMatter,
     open: s.open,
   };
 }
@@ -498,6 +508,7 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   if (!s.ctx.listing) {
     flags.push([s.draw && s.ctx.trusted, t("export.draw"), "export-draw", !s.ctx.trusted]);
     flags.push([s.embedImages, t("export.embed_images"), "export-images", false]);
+    if (s.ctx.frontMatter) flags.push([s.titleBlock, t("export.title_block"), "export-title-block", false]);
   }
   flags.push([s.open, t("export.open"), "export-open", false]);
   const chip = 4;
@@ -719,12 +730,13 @@ function handle(e: WidgetEvt): void {
       const checked = typeof payload.checked === "boolean" ? payload.checked : null;
       if (e.widget_key === "export-draw") s.draw = checked ?? !s.draw;
       else if (e.widget_key === "export-images") s.embedImages = checked ?? !s.embedImages;
+      else if (e.widget_key === "export-title-block") s.titleBlock = checked ?? !s.titleBlock;
       else if (e.widget_key === "export-open") s.open = checked ?? !s.open;
       else return;
       // The spec says what is checked, so the box changes only when it is
       // drawn again.
       render();
-      if (e.widget_key === "export-draw" || e.widget_key === "export-images") changed();
+      if (e.widget_key !== "export-open") changed();
       return;
     }
     case "activate":

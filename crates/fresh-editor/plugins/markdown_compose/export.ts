@@ -1293,8 +1293,14 @@ export type PageOptions = {
   /** The page is in a script whose letters join (Arabic): no drop capital
    * and no letter spacing, which would break the letters apart. */
   joined?: boolean;
-  /** What the front matter says of the document: a title block. */
+  /** A title block over the text: a listing's name (a terminal's, a
+   * file's), or a Markdown file's front matter when the export asks for it
+   * (`ExportOptions.titleBlock`). Otherwise the front matter is not drawn:
+   * its `title` is the page's `title`, its `author` the `author`. Every `#`
+   * is a heading either way, the first one too. */
   meta?: FrontMatter;
+  /** Who wrote the document: the PDF's and the HTML page's metadata only. */
+  author?: string;
   /** A sheet of the user's own, after the page's. */
   extraCss?: string;
   /** The stylesheets of the fonts an HTML page links to (`font_links.ts`):
@@ -1393,25 +1399,8 @@ export function frontMatter(text: string): FrontMatter {
 
 /** What the text under a title block follows: the title, as a top-level
  * heading, so the paragraph opening the text opens a section (a design's
- * drop capital, a lead), as it would under the heading the title block
- * stands for. */
+ * drop capital, a lead), as it would under a heading. */
 export const TITLE_HEADING: Block = { t: "heading", level: 1, c: [] };
-
-/** `blocks` without a first heading that repeats the front matter's title,
- * which the title block already sets: a post often carries both, for a
- * site that shows only its heading. A first heading of other words stays.
- * The heading's quotes are curled (`curlQuotes`) and the title's are as
- * typed, so any quotation mark reads as the straight one, and spacing
- * (French sets its guillemets off) is not compared. */
-export function withoutRepeatedTitle(blocks: Block[], meta: FrontMatter): Block[] {
-  const first = blocks[0];
-  if (!meta.title || !first || first.t !== "heading" || first.level !== 1) return blocks;
-  const words = (s: string) => s.normalize("NFC")
-    .replace(/[\u2018\u2019\u201A\u201B\u2039\u203A]/g, "'")
-    .replace(/[\u201C\u201D\u201E\u201F\u00AB\u00BB\u300C\u300D\u300E\u300F]/g, '"')
-    .replace(/\s+/g, "").toLowerCase();
-  return words(plainText(first.c)) === words(meta.title) ? blocks.slice(1) : blocks;
-}
 
 /** Letters of the scripts written right to left: Hebrew, and Arabic and
  * the scripts that join their letters as it does (Syriac, Thaana, N'Ko). */
@@ -1824,7 +1813,7 @@ export function renderHtml(blocks: Block[], opts: PageOptions): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="Fresh">
-<title>${escapeHtml(opts.title)}</title>
+${opts.author ? `<meta name="author" content="${escapeHtml(opts.author)}">\n` : ""}<title>${escapeHtml(opts.title)}</title>
 ${linkTags(opts.fontLinks ?? [])}<style>
 ${pageStyle(opts, size, columns)}
 </style>
