@@ -19,7 +19,7 @@ import { type HostPlatform, hostPlatform, installCommand } from "./markdown_comp
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import { type HtmlImage, loneImages, rawHtmlEnd } from "./markdown_compose/html_image.ts";
 import {
-  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, type FrontMatterLine, frontMatterLines, leftAsWritten, frontMatter, withoutRepeatedTitle, type Listing,
+  type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, type FrontMatterLine, frontMatterLines, leftAsWritten, frontMatter, curledFrontMatter, withoutRepeatedTitle, type Listing,
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
   type PageOptions, readingOrder, renderHtml,
 } from "./markdown_compose/export.ts";
@@ -8210,10 +8210,11 @@ async function buildPage(
   const order = listing
     ? { dir: "ltr" as const, joined: false, lang: undefined }
     : readingOrder(text, meta, editor.getCurrentLocale(), fileDir);
-  // Straight quotes are set as the language's quotation marks.
-  // A first heading that repeats the front matter's title is left to the
-  // title block, so the page doesn't show the title twice.
-  const blocks: Block[] = listing ? [listing.block] : withoutRepeatedTitle(parseMarkdown(text, order.lang ?? ""), meta);
+  // Straight quotes are set as the language's quotation marks, the title
+  // block's as the text's. A first heading that repeats the front matter's
+  // title is left to the title block, so the page doesn't show the title twice.
+  const shown: FrontMatter = listing ? meta : curledFrontMatter(meta, order.lang ?? "");
+  const blocks: Block[] = listing ? [listing.block] : withoutRepeatedTitle(parseMarkdown(text, order.lang ?? ""), shown);
   const wanted = exportWanted(blocks);
   const requests = options.draw && toolsMayRun(bufferId) ? wanted : [];
   const drawings = new Map<string, Drawing>();
@@ -8240,7 +8241,7 @@ async function buildPage(
   const headings = ["keyword", "function", "type", "type", "constant", "constant"]
     .map((k) => themeColorHex("syntax", k, ink.fg));
   const page: PageOptions = {
-    title: meta.title ?? title, drawings, images, meta,
+    title: shown.title ?? title, drawings, images, meta: shown,
     lang: order.lang, dir: order.dir, joined: order.joined,
     // Set to one way, the file reads that way throughout, as the editor
     // shows it: not each paragraph by its own words.

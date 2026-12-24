@@ -1,6 +1,6 @@
 /** A Markdown document as HTML, for the export (`markdown_compose/export.ts`). */
 import {
-  displayWidth, drawKey, drawRequests, formulaLanguages, frontMatter, frontMatterLines, withoutRepeatedTitle, leftAsWritten, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
+  displayWidth, drawKey, drawRequests, formulaLanguages, frontMatter, frontMatterLines, curledFrontMatter, withoutRepeatedTitle, leftAsWritten, imageSourcePath, imageSources, mirrorCss, parseInline, parseMarkdown, pngInfo,
   ansiListing, plainText, printSize, readableOn, readingOrder, renderHtml, spansFromBytes, terminalExportName, textDirection,
   type Block, type Drawing, type Inline,
 } from "../markdown_compose/export.ts";
@@ -233,6 +233,10 @@ eq(frontMatter("# no front matter"), {}, "no front matter");
     eq(withoutRepeatedTitle(parseMarkdown(quoted, lang), frontMatter(quoted)).map((b) => b.t), ["para"],
       `a repeated title with quotes, curled for "${lang}", is still the title`);
   }
+  eq(curledFrontMatter({ title: "What's \"New\"", author: "O'Brien", date: "2026" }, ""),
+    { title: "What\u2019s \u201CNew\u201D", author: "O\u2019Brien", date: "2026" },
+    "the title block's quotes are curled as the text's");
+  eq(curledFrontMatter({ title: "What's" }, "he"), { title: "What's" }, "a language that keeps straight marks keeps the title's");
 }
 {
   // Each line of the front matter, and where its value reads once the key

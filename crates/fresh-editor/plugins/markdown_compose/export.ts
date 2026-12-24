@@ -1397,6 +1397,21 @@ export function frontMatter(text: string): FrontMatter {
  * stands for. */
 export const TITLE_HEADING: Block = { t: "heading", level: 1, c: [] };
 
+/** `meta` with its title, subtitle and author's straight quotes curled as
+ * `parseMarkdown` curls the text's for `lang` (`curlQuotes`), so the title
+ * block quotes as the page under it does: What’s, not What's. */
+export function curledFrontMatter(meta: FrontMatter, lang: string): FrontMatter {
+  const marks = quoteMarks(lang);
+  if (!marks) return meta;
+  const curl = (s: string) => plainText(curlQuotes([{ t: "text", v: s }], marks));
+  const out: FrontMatter = { ...meta };
+  for (const k of ["title", "subtitle", "author"] as const) {
+    const v = meta[k];
+    if (v !== undefined) out[k] = curl(v);
+  }
+  return out;
+}
+
 /** `blocks` without a first heading that repeats the front matter's title,
  * which the title block already sets: a post often carries both, for a
  * site that shows only its heading. A first heading of other words stays.
