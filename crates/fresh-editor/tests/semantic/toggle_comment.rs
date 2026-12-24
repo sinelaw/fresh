@@ -179,6 +179,112 @@ fn theorem_toggle_comment_roundtrip_with_selection_is_identity() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// Indented lines (issue #4014)
+// ─────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn theorem_toggle_comment_goes_in_at_the_indentation() {
+    assert_buffer_scenario(BufferScenario {
+        language: Some("x.py".into()),
+        description: "ToggleComment puts the prefix at the lines' indentation, not column 0".into(),
+        initial_text: "def example():\n    x = 1\n    y = 2\n".into(),
+        actions: vec![
+            Action::MoveDown,
+            Action::SelectDown,
+            Action::SelectLineEnd,
+            Action::ToggleComment,
+        ],
+        expected_text: "def example():\n    # x = 1\n    # y = 2\n".into(),
+        expected_primary: CursorExpect::range(15, 38),
+        expected_extra_cursors: vec![],
+        expected_selection_text: Some("    # x = 1\n    # y = 2".into()),
+        ..Default::default()
+    });
+}
+
+#[test]
+fn theorem_toggle_comment_nested_block_aligns_and_skips_blank_lines() {
+    assert_buffer_scenario(BufferScenario {
+        language: Some("x.rs".into()),
+        description: "The prefixes line up at the shallowest line; a blank line stays blank".into(),
+        initial_text: "            if a {\n\n                b();\n            }\n".into(),
+        actions: vec![Action::SelectAll, Action::ToggleComment],
+        expected_text: "            // if a {\n\n            //     b();\n            // }\n"
+            .into(),
+        expected_primary: CursorExpect::range(0, 64),
+        expected_extra_cursors: vec![],
+        expected_selection_text: Some(
+            "            // if a {\n\n            //     b();\n            // }\n".into(),
+        ),
+        ..Default::default()
+    });
+}
+
+#[test]
+fn theorem_toggle_comment_nested_block_roundtrip_is_identity() {
+    assert_buffer_scenario(BufferScenario {
+        language: Some("x.rs".into()),
+        description: "Toggling a deeply indented block twice is the identity".into(),
+        initial_text: "            if a {\n\n                b();\n            }\n".into(),
+        actions: vec![
+            Action::SelectAll,
+            Action::ToggleComment,
+            Action::ToggleComment,
+        ],
+        expected_text: "            if a {\n\n                b();\n            }\n".into(),
+        expected_primary: CursorExpect::range(0, 55),
+        expected_extra_cursors: vec![],
+        expected_selection_text: Some(
+            "            if a {\n\n                b();\n            }\n".into(),
+        ),
+        ..Default::default()
+    });
+}
+
+#[test]
+fn theorem_toggle_comment_keeps_a_selection_that_starts_in_the_indentation() {
+    // Columns 2..2 of two lines: the prefixes go in after both ends' columns.
+    assert_buffer_scenario(BufferScenario {
+        language: Some("x.rs".into()),
+        description: "Selection ends inside the indentation stay in their columns".into(),
+        initial_text: "    a();\n    b();\n".into(),
+        actions: vec![
+            Action::MoveRight,
+            Action::MoveRight,
+            Action::SelectDown,
+            Action::ToggleComment,
+        ],
+        expected_text: "    // a();\n    // b();\n".into(),
+        expected_primary: CursorExpect::range(2, 14),
+        expected_extra_cursors: vec![],
+        expected_selection_text: Some("  // a();\n  ".into()),
+        ..Default::default()
+    });
+}
+
+#[test]
+fn theorem_toggle_uncomment_keeps_the_selection_on_its_line() {
+    // Column 1 of the second line is before the prefix that goes, so the
+    // selection still starts there (it used to jump to the line above).
+    assert_buffer_scenario(BufferScenario {
+        language: Some("x.rs".into()),
+        description: "Uncommenting leaves a selection start in the indentation alone".into(),
+        initial_text: "x\n    // a();\n".into(),
+        actions: vec![
+            Action::MoveDown,
+            Action::MoveRight,
+            Action::SelectLineEnd,
+            Action::ToggleComment,
+        ],
+        expected_text: "x\n    a();\n".into(),
+        expected_primary: CursorExpect::range(3, 10),
+        expected_extra_cursors: vec![],
+        expected_selection_text: Some("   a();".into()),
+        ..Default::default()
+    });
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // Edge cases — buffer end / no trailing newline
 // ─────────────────────────────────────────────────────────────────────────
 

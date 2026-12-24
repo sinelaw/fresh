@@ -93,6 +93,9 @@ test("Toggle Comment comments every line unless all are, and uncomments them the
   const on = toggleComment("//", ["a\n", "  b\n"]);
   assert.equal(on.uncomment, false);
   assert.deepEqual(on.patches.map((p) => [p.line, p.at, p.delete, p.insert]), [[0, 0, 0, "// "], [1, 0, 0, "// "]]);
+  // At the indentation the lines share, blank ones left out.
+  const block = toggleComment("//", ["    a\n", "\n", "      b\n"]);
+  assert.deepEqual(block.patches.map((p) => [p.line, p.at]), [[0, 4], [2, 4]]);
   const off = toggleComment("//", ["// a\n", "  //b\n"]);
   assert.equal(off.uncomment, true);
   assert.deepEqual(off.patches.map((p) => [p.line, p.at, p.delete]), [[0, 0, 3], [1, 2, 2]]);
