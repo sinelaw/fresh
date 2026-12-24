@@ -152,9 +152,9 @@ fn ansi_colors_are_the_themes() {
     scroll_up_to(&mut h, "RED_1");
     assert_eq!(colors_of(&h, "RED_1"), second, "in the scrollback");
 
-    while h.find_text_on_screen("END_2").is_none() {
-        h.mouse_scroll_down(40, 12).unwrap();
-    }
+    // Back to the live screen.
+    h.send_key(KeyCode::Char(' '), KeyModifiers::CONTROL)
+        .unwrap();
     print_colors(&mut h, 3);
     assert_eq!(colors_of(&h, "RED_3"), second);
 }
