@@ -2246,6 +2246,9 @@ mod terminal_setup_on_resume_tests {
             report_all_keys_as_escape_codes: false,
         };
         let out = client_output(true, true, &none, bidi(), CursorStyle::Default, b"x");
-        assert!(!out.windows(3).any(|w| w == b"\x1b[>"), "got {out:?}");
+        // The setup also asks the terminal for its name, which starts the same
+        // way as a push but pushes nothing.
+        let out = String::from_utf8_lossy(&out).replace("\x1b[>q", "");
+        assert!(!out.contains("\x1b[>"), "got {out:?}");
     }
 }
