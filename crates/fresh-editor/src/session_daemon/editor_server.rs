@@ -433,7 +433,11 @@ impl EditorServer {
             }
             // A terminal owed a bidi switch (it said its name, or the
             // setting changed) gets it with a frame.
-            if self.clients.iter().any(ConnectedClient::owes_bidi_switch) {
+            if self
+                .clients
+                .iter()
+                .any(ConnectedClient::owes_deliverable_bidi_switch)
+            {
                 needs_render = true;
             }
             if !input_events.is_empty() {
@@ -656,7 +660,10 @@ impl EditorServer {
                 // A client whose setup frame did not fit in its output buffer
                 // still owes it; try again next frame rather than waiting for
                 // some unrelated event.
-                needs_render = self.clients.iter().any(|c| c.needs_terminal_setup);
+                needs_render = self
+                    .clients
+                    .iter()
+                    .any(|c| c.takes_frames() && c.needs_terminal_setup);
             }
 
             let mut wait = if last_activity.elapsed() < ACTIVE_WINDOW {
@@ -1622,14 +1629,17 @@ impl EditorServer {
         if output.is_empty()
             && pending_sequences.is_empty()
             && !any_needs_setup
-            && !self.clients.iter().any(ConnectedClient::owes_bidi_switch)
+            && !self
+                .clients
+                .iter()
+                .any(ConnectedClient::owes_deliverable_bidi_switch)
         {
             return Ok(true);
         }
 
         // Broadcast to all clients via non-blocking writer threads (skip waiting clients)
         for client in &mut self.clients {
-            if client.wait_id.is_some() || client.suspended {
+            if !client.takes_frames() {
                 continue;
             }
             // Its terminal's bidi handling, if the setting changed or the
@@ -1797,11 +1807,40 @@ fn claims_session_size(event: &Event) -> bool {
     }
 }
 
+/// Whether a frame the broadcast loop sends can reach a client in this
+/// state. The loop skips a client that is waiting (`--wait`) or suspended,
+/// so anything such a client owes is a debt no render can discharge.
+///
+/// This is the one definition of "the loop writes to this client". The loop's
+/// own skip and every scan that arms a render on a client's behalf go through
+/// it, because the two coming apart is a spin: `needs_render` is re-armed
+/// from the scan on every iteration and cleared only by a render, so a debt
+/// the render skips keeps the loop drawing a frame every `FRAME_DURATION`
+/// and polling at `ACTIVE_POLL` until the client comes back.
+fn frame_can_reach(wait_id: Option<u64>, suspended: bool) -> bool {
+    wait_id.is_none() && !suspended
+}
+
 impl ConnectedClient {
+    /// Whether the broadcast loop writes to this client at all.
+    fn takes_frames(&self) -> bool {
+        frame_can_reach(self.wait_id, self.suspended)
+    }
+
     /// Whether this client's terminal was told something about bidi other
     /// than what the setting and its terminal now call for.
     fn owes_bidi_switch(&self) -> bool {
         crate::services::terminal_modes::BidiSetup::current(self.bidi_terminal) != self.bidi_applied
+    }
+
+    /// Whether this client owes a bidi switch that a frame can deliver.
+    ///
+    /// Suspending deliberately marks `bidi_applied` as the terminal having
+    /// its bidi back, which leaves a suspended client owing a switch for as
+    /// long as it stays away — so the raw `owes_bidi_switch` must not arm a
+    /// render.
+    fn owes_deliverable_bidi_switch(&self) -> bool {
+        self.takes_frames() && self.owes_bidi_switch()
     }
 
     /// Get the client's TERM environment variable
@@ -2165,7 +2204,7 @@ mod terminal_setup_on_resume_tests {
     //! of that back on the client's next frame, or Ctrl+Shift+<letter> stops
     //! working after a Ctrl+Z / fg.
 
-    use super::client_output;
+    use super::{client_output, frame_can_reach};
     use crate::config::CursorStyle;
     use crate::services::terminal_modes::{sequences, BidiSetup, BidiTerminal, KeyboardConfig};
 
@@ -2250,5 +2289,36 @@ mod terminal_setup_on_resume_tests {
         // way as a push but pushes nothing.
         let out = String::from_utf8_lossy(&out).replace("\x1b[>q", "");
         assert!(!out.contains("\x1b[>"), "got {out:?}");
+    }
+
+    /// A frame reaches only a client the broadcast loop writes to.
+    ///
+    /// This is the rule the loop's skip and every render-arming scan share.
+    /// Letting them come apart is not a cosmetic slip: `needs_render` is
+    /// re-armed from those scans on every iteration and cleared only by a
+    /// render, so a debt the render skips keeps the daemon drawing a frame
+    /// every `FRAME_DURATION` and polling at `ACTIVE_POLL` for as long as the
+    /// client stays away. Suspending marks `bidi_applied` as the terminal
+    /// having its bidi back, so a suspended client owes a switch the whole
+    /// time it is gone — which is exactly such a debt.
+    ///
+    /// The spin itself cannot be seen from a test: it sends no bytes, because
+    /// the loop skips the client, and the idle timeout needs `clients` empty,
+    /// which a suspended client never leaves. The rule is what can be pinned.
+    #[test]
+    fn a_frame_reaches_only_a_client_the_loop_writes_to() {
+        assert!(
+            frame_can_reach(None, false),
+            "an attached client takes frames"
+        );
+        assert!(
+            !frame_can_reach(None, true),
+            "a suspended client takes no frame, so it must not arm a render"
+        );
+        assert!(
+            !frame_can_reach(Some(7), false),
+            "a waiting client takes no frame, so it must not arm a render"
+        );
+        assert!(!frame_can_reach(Some(7), true));
     }
 }
