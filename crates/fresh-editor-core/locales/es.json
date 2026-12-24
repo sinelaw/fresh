@@ -1363,6 +1363,7 @@
   "menu.view.settings": "Configuración...",
   "menu.view.split_horizontal": "División horizontal",
   "menu.view.split_vertical": "División vertical",
+  "menu.view.splits": "Divisiones",
   "menu.view.toggle_maximize_split": "Alternar maximizar división",
   "menu.view.vertical_scrollbar": "Barra de desplazamiento vertical",
   "prompt.buffer_modified": "'%{name}' modificado.",

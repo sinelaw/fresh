@@ -1408,6 +1408,7 @@
   "menu.view.calibrate_input": "כיול המקלדת...",
   "menu.view.split_horizontal": "פיצול אופקי",
   "menu.view.split_vertical": "פיצול אנכי",
+  "menu.view.splits": "פיצולים",
   "menu.view.toggle_maximize_split": "הגדלה/שחזור של החלונית",
   "prompt.buffer_modified": "החוצץ '%{name}' שונה.",
   "prompt.key.cancel": "C",

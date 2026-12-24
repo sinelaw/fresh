@@ -31,6 +31,53 @@ fn menu_item_matches(item: &crate::config::MenuItem, needle: &str) -> bool {
     }
 }
 
+/// Put `item` among `items` where `position` says, and return its index.
+/// `Before`/`After` name a neighbour as [`menu_item_matches`] reads one; an
+/// unmatched neighbour appends rather than dropping the row.
+fn insert_menu_item(
+    items: &mut Vec<crate::config::MenuItem>,
+    item: crate::config::MenuItem,
+    position: MenuPosition,
+) -> usize {
+    let find = |needle: &str| items.iter().position(|i| menu_item_matches(i, needle));
+    let idx = match position {
+        MenuPosition::Top => Some(0),
+        MenuPosition::Bottom => None,
+        MenuPosition::Before(name) => find(&name),
+        MenuPosition::After(name) => find(&name).map(|i| i + 1),
+    }
+    .unwrap_or(items.len());
+    items.insert(idx, item);
+    idx
+}
+
+/// Put `item` in the submenu of `items` labelled `label`, where `position`
+/// says among that submenu's rows. When there is none, make one holding
+/// `item`, and `position` places the submenu among `items`. Returns the
+/// item's index in whichever list `position` was read against.
+fn insert_submenu_item(
+    items: &mut Vec<crate::config::MenuItem>,
+    label: String,
+    item: crate::config::MenuItem,
+    position: MenuPosition,
+) -> usize {
+    use crate::config::MenuItem;
+    let existing = items.iter_mut().find_map(|i| match i {
+        MenuItem::Submenu { label: l, items } if *l == label => Some(items),
+        _ => None,
+    });
+    match existing {
+        Some(rows) => insert_menu_item(rows, item, position),
+        None => {
+            let submenu = MenuItem::Submenu {
+                label,
+                items: vec![item],
+            };
+            insert_menu_item(items, submenu, position)
+        }
+    }
+}
+
 /// Build `FileSearchOptions` from the common grep parameters.
 fn make_search_opts(
     fixed_string: bool,
@@ -1009,26 +1056,18 @@ impl Editor {
     /// `position`'s `Before`/`After` neighbour is resolved by
     /// [`menu_item_matches`] — action id or display label — so a plugin can
     /// say "after `toggle_file_explorer`" instead of guessing the
-    /// translated label of the row it wants to sit next to. An unmatched
-    /// neighbour appends rather than dropping the row.
+    /// translated label of the row it wants to sit next to. `submenu` puts
+    /// the row a level down ([`insert_submenu_item`]).
     pub(super) fn handle_add_menu_item(
         &mut self,
         menu_label: String,
+        submenu: Option<String>,
         item: crate::config::MenuItem,
         position: MenuPosition,
     ) {
-        let inserted = self.with_menu_by_label(&menu_label, |menu| {
-            let find = |needle: &str| menu.items.iter().position(|i| menu_item_matches(i, needle));
-            let insert_idx = match position {
-                MenuPosition::Top => 0,
-                MenuPosition::Bottom => menu.items.len(),
-                MenuPosition::Before(label) => find(&label).unwrap_or(menu.items.len()),
-                MenuPosition::After(label) => {
-                    find(&label).map(|i| i + 1).unwrap_or(menu.items.len())
-                }
-            };
-            menu.items.insert(insert_idx, item);
-            insert_idx
+        let inserted = self.with_menu_by_label(&menu_label, |menu| match submenu {
+            Some(label) => insert_submenu_item(&mut menu.items, label, item, position),
+            None => insert_menu_item(&mut menu.items, item, position),
         });
 
         match inserted {

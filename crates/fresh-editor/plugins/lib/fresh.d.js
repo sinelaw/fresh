@@ -35,6 +35,7 @@
 
 /** type AddMenuItemOptions = {
  *   menu: String,
+ *   submenu?: String,
  *   label: String,
  *   action: String,
  *   checkbox?: String,

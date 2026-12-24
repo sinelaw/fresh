@@ -553,8 +553,8 @@ function fieldOf(o, k) {
   return v === undefined ? { kind: "none" } : viewOf(v);
 }
 // `addMenuItem`'s options read as the editor reads them
-// (`AddMenuItemOptions::into_parts`): a row of menu `menu` labelled
-// `label`, running `action` (the plugin's handler of that name, else the
+// (`AddMenuItemOptions::into_command`): a row of menu `menu` (in its
+// submenu `submenu`, when it names one) labelled `label`, running `action` (the plugin's handler of that name, else the
 // editor's action: none when this client has no command for it). Placed
 // after the row `after` names (by its action or its label), or, with no
 // `after`, before the one `before` names; at the end when that names
@@ -565,7 +565,7 @@ function fieldOf(o, k) {
  *   opts: PluginValue,
  *   pluginActions: Map<String, String>,
  *   context: (String) => Boolean[],
- * ) => {menu: String, row: MenuRow, next: MenuPlace[]}[] */
+ * ) => {menu: String, submenu: String[], row: MenuRow, next: MenuPlace[]}[] */
 export function menuItemOf(opts, pluginActions, context) {
   const o = fieldsOf(opts, "addMenuItem: its options");
   const menu = fieldOf(o, "menu"), label = fieldOf(o, "label"), act = fieldOf(o, "action");
@@ -590,7 +590,8 @@ export function menuItemOf(opts, pluginActions, context) {
   /** const place: (String, Boolean) => MenuPlace[] */
   const place = (k, after) => optional(k).map((name) => ({ after, name, commands: commandsOf(name) }));
   const next = [...place("after", true), ...place("before", false)].slice(0, 1);
-  return commandsOf(act.value).slice(0, 1).map((id) => ({ menu: menu.value, row: pluginRow(id, label.value, checkbox, when), next }));
+  const inside = optional("submenu");
+  return commandsOf(act.value).slice(0, 1).map((id) => ({ menu: menu.value, submenu: inside, row: pluginRow(id, label.value, checkbox, when), next }));
 }
 
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
@@ -674,7 +675,7 @@ function commandHandle(started, as, id, done) {
  *   setPanelShown: (Group, Pane, Boolean) => Boolean,
  *   sections: Sections,
  *   floats: Floats,
- *   addMenuRow: (String, MenuRow, MenuPlace[]) => Boolean,
+ *   addMenuRow: (String, String[], MenuRow, MenuPlace[]) => Boolean,
  *   menuContext: (String) => Boolean[],
  *   unsavedRanges: (Number) => Range[],
  *   buffer: (Number) => Buffer?,
@@ -2779,7 +2780,7 @@ export class EditorPlugins {
       // A row in a menu of the menu bar (`menuItemOf`); a menu the bar
       // does not have takes none, as in the editor.
       addMenuItem: (opts) => {
-        for (const item of menuItemOf(opts, ed.pluginActions(), (name) => ed.menuContext(name))) return ed.addMenuRow(item.menu, item.row, item.next);
+        for (const item of menuItemOf(opts, ed.pluginActions(), (name) => ed.menuContext(name))) return ed.addMenuRow(item.menu, item.submenu, item.row, item.next);
         return false;
       },
       // The editor's confirmation dialog, as this client asks a question

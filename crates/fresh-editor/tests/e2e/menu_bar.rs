@@ -55,7 +55,7 @@ fn test_alt_v_opens_view_menu() {
 
     // View menu dropdown should be visible (menu item has checkbox prefix now)
     harness.assert_screen_contains("File Explorer");
-    harness.assert_screen_contains("Split Horizontal");
+    harness.assert_screen_contains("Splits");
 }
 
 /// Test that Alt+H opens the Help menu

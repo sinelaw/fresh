@@ -1363,6 +1363,7 @@
   "menu.view.settings": "Настройки...",
   "menu.view.split_horizontal": "Разделить горизонтально",
   "menu.view.split_vertical": "Разделить вертикально",
+  "menu.view.splits": "Разделения",
   "menu.view.toggle_maximize_split": "Развернуть разделение",
   "menu.view.vertical_scrollbar": "Вертикальная полоса прокрутки",
   "prompt.buffer_modified": "'%{name}' изменён.",

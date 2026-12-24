@@ -5842,6 +5842,9 @@ pub enum PluginCommand {
     /// Add a menu item to an existing menu
     AddMenuItem {
         menu_label: String,
+        /// The submenu of that menu the item goes in, by its label; made
+        /// when the menu has none. `None`: the menu itself.
+        submenu: Option<String>,
         item: MenuItem,
         position: MenuPosition,
     },
@@ -7971,6 +7974,13 @@ pub struct AddMenuItemOptions {
     /// "File", …) first and its display label second. A menu that matches
     /// neither is left alone and the call is a no-op.
     pub menu: String,
+    /// Submenu of that menu to put the row in, by its label (e.g.
+    /// `"Markdown"`). When the menu has no submenu of that name, one is made
+    /// holding this row, so plugins that name the same submenu share it.
+    /// Omit to put the row in the menu itself.
+    #[serde(default)]
+    #[ts(optional)]
+    pub submenu: Option<String>,
     /// Row label, already localised by the plugin (`editor.t(…)`).
     pub label: String,
     /// Action dispatched when the row is chosen. A name the editor doesn't
@@ -7991,21 +8001,24 @@ pub struct AddMenuItemOptions {
     pub when: Option<String>,
     /// Insert directly after the existing row whose action or label this
     /// names. Ignored when nothing matches (the row is appended instead).
+    /// With `submenu`, the rows looked at are the submenu's; when the row
+    /// makes the submenu, they are the menu's, and this places the submenu.
     #[serde(default)]
     #[ts(optional)]
     pub after: Option<String>,
     /// Insert directly before the existing row whose action or label this
-    /// names. Ignored when `after` is set, or when nothing matches.
+    /// names, of the same rows as `after`. Ignored when `after` is set, or
+    /// when nothing matches.
     #[serde(default)]
     #[ts(optional)]
     pub before: Option<String>,
 }
 
 impl AddMenuItemOptions {
-    /// Split into the `(menu_label, item, position)` triple
-    /// `PluginCommand::AddMenuItem` carries. `after` wins over `before`
-    /// when a plugin passes both; with neither, the row is appended.
-    pub fn into_parts(self) -> (String, MenuItem, MenuPosition) {
+    /// The `PluginCommand::AddMenuItem` this asks for. `after` wins over
+    /// `before` when a plugin passes both; with neither, the row is
+    /// appended.
+    pub fn into_command(self) -> PluginCommand {
         let position = match (self.after, self.before) {
             (Some(a), _) => MenuPosition::After(a),
             (None, Some(b)) => MenuPosition::Before(b),
@@ -8018,7 +8031,12 @@ impl AddMenuItemOptions {
             when: self.when,
             checkbox: self.checkbox,
         };
-        (self.menu, item, position)
+        PluginCommand::AddMenuItem {
+            menu_label: self.menu,
+            submenu: self.submenu,
+            item,
+            position,
+        }
     }
 }
 
@@ -9782,11 +9800,13 @@ impl PluginApi {
     pub fn add_menu_item(
         &self,
         menu_label: String,
+        submenu: Option<String>,
         item: MenuItem,
         position: MenuPosition,
     ) -> Result<(), String> {
         self.send_command(PluginCommand::AddMenuItem {
             menu_label,
+            submenu,
             item,
             position,
         })
@@ -11002,11 +11022,13 @@ mod tests {
         assert_dispatches!(
             |a: &PluginApi| a.add_menu_item(
                 "File".into(),
+                Some("More".into()),
                 MenuItem::Label { info: "info".into() },
                 MenuPosition::Bottom,
             ),
-            PluginCommand::AddMenuItem { menu_label, item, position }
+            PluginCommand::AddMenuItem { menu_label, submenu, item, position }
                 if menu_label == "File"
+                    && submenu.as_deref() == Some("More")
                     && matches!(item, MenuItem::Label { ref info } if info == "info")
                     && matches!(position, MenuPosition::Bottom)
         );

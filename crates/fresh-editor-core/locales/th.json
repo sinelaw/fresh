@@ -1363,6 +1363,7 @@
   "menu.view.settings": "การตั้งค่า...",
   "menu.view.split_horizontal": "แบ่งแนวนอน",
   "menu.view.split_vertical": "แบ่งแนวตั้ง",
+  "menu.view.splits": "การแบ่ง",
   "menu.view.toggle_maximize_split": "สลับการขยายการแบ่ง",
   "menu.view.vertical_scrollbar": "แถบเลื่อนแนวตั้ง",
   "prompt.buffer_modified": "'%{name}' ถูกแก้ไข.",

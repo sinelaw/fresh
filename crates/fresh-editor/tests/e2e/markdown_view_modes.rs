@@ -151,10 +151,18 @@ fn cycle_goes_through_rendered_and_dual_back_to_source() {
     h.wait_until(|h| source_panes(h, 1)).unwrap();
 }
 
-/// Open the View menu and wait for its Markdown rows to read `rows`
-/// (each with its checkbox, `☑` or `☐`).
-fn view_menu_shows(h: &mut EditorTestHarness, rows: &[&str]) {
+/// Open View ▸ Markdown and wait for its rows to read `rows` (each with its
+/// checkbox, `☑` or `☐`).
+fn markdown_menu_shows(h: &mut EditorTestHarness, rows: &[&str]) {
     h.send_key(KeyCode::Char('v'), KeyModifiers::ALT).unwrap();
+    // The submenu's row: its name, and an arrow at the end of the row.
+    h.wait_until(|h| {
+        h.screen_to_string()
+            .lines()
+            .any(|l| l.contains("Markdown  ") && l.contains(">  │"))
+    })
+    .unwrap();
+    choose(h, "Markdown  ");
     h.wait_until(|h| rows.iter().all(|row| h.screen_to_string().contains(row)))
         .unwrap();
 }
@@ -167,7 +175,7 @@ fn choose(h: &mut EditorTestHarness, label: &str) {
     h.mouse_click(col, row).unwrap();
 }
 
-/// The View menu has the three views of a Markdown document, the one it is
+/// View ▸ Markdown has the three views of a Markdown document, the one it is
 /// in checked, and Contents. Choosing a view switches to it; choosing the
 /// checked one goes back to the source. In a file that isn't Markdown none
 /// is checked.
@@ -176,41 +184,34 @@ fn the_view_menu_shows_and_switches_the_markdown_views() {
     let (mut h, tmp) = setup_with(&["markdown_toc"]);
     h.wait_until(|h| source_panes(h, 1)).unwrap();
 
-    view_menu_shows(
+    markdown_menu_shows(
         &mut h,
         &[
-            "☑ Markdown: Source View",
-            "☐ Markdown: Rendered View",
-            "☐ Markdown: Source and Rendered Side by Side",
-            "Markdown: Contents",
+            "☑ Source View",
+            "☐ Rendered View",
+            "☐ Side by Side",
+            "Contents",
         ],
     );
-    choose(&mut h, "Markdown: Rendered View");
+    choose(&mut h, "Rendered View");
     h.wait_until(rendered).unwrap();
 
-    view_menu_shows(
-        &mut h,
-        &["☐ Markdown: Source View", "☑ Markdown: Rendered View"],
-    );
-    choose(&mut h, "Markdown: Rendered View");
+    markdown_menu_shows(&mut h, &["☐ Source View", "☑ Rendered View"]);
+    choose(&mut h, "Rendered View");
     h.wait_until(|h| source_panes(h, 1)).unwrap();
 
-    view_menu_shows(&mut h, &["☐ Markdown: Source and Rendered Side by Side"]);
-    choose(&mut h, "Markdown: Source and Rendered Side by Side");
+    markdown_menu_shows(&mut h, &["☐ Side by Side"]);
+    choose(&mut h, "Side by Side");
     h.wait_until(dual).unwrap();
-    view_menu_shows(&mut h, &["☑ Markdown: Source and Rendered Side by Side"]);
+    markdown_menu_shows(&mut h, &["☑ Side by Side"]);
     h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
 
     run(&mut h, SOURCE);
     h.wait_until(|h| source_panes(h, 1)).unwrap();
     open_other(&mut h, &tmp);
-    view_menu_shows(
+    markdown_menu_shows(
         &mut h,
-        &[
-            "☐ Markdown: Source View",
-            "☐ Markdown: Rendered View",
-            "☐ Markdown: Source and Rendered Side by Side",
-        ],
+        &["☐ Source View", "☐ Rendered View", "☐ Side by Side"],
     );
 }
 

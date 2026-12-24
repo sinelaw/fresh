@@ -33,7 +33,7 @@ const ACTIONS = new Map([["dock_toggle", "p.dock_toggle"]]);
 // `addMenuItem` as editor_plugins.js answers it, on `bar`.
 function addMenuItem(bar, opts) {
   for (const item of menuItemOf(opts, ACTIONS, (k) => bar.editor.menuContext(k))) {
-    bar.insert(item.menu, item.row, item.next);
+    bar.insert(item.menu, item.submenu, item.row, item.next);
     return true;
   }
   return false;
@@ -68,6 +68,22 @@ test("a row goes before the row its `before` names; `after` wins over it; a name
   addMenuItem(bar, { menu: "View", label: "Ruled", action: "dock_toggle", before: "Rulers" });
   const all = rowsOf(bar, "View");
   assert.equal(all[all.findIndex((r) => r.kind === "submenu" && r.label === "Rulers") - 1].label, "Ruled");
+});
+
+test("rows that name the same `submenu` share it, made where the first asks to be", () => {
+  const bar = menuBar({});
+  const add = (label, place) => addMenuItem(bar, { menu: "View", submenu: "Markdown", label, action: "dock_toggle", ...place });
+  add("Source", { after: "Line Wrap" });
+  add("Contents", { after: "no_such_row" });
+  add("Rendered", { after: "Source" });
+  const rows = rowsOf(bar, "View");
+  const at = rows.findIndex((r) => r.label === "Line Wrap") + 1;
+  assert.equal(rows[at].kind, "submenu");
+  assert.equal(rows[at].label, "Markdown");
+  assert.deepEqual(rows[at].items.map((r) => r.label), ["Source", "Rendered", "Contents"]);
+  // One submenu, and none of its rows in the menu itself.
+  assert.equal(rows.filter((r) => r.label === "Markdown").length, 1);
+  assert.equal(labels(bar, "View").includes("Source"), false);
 });
 
 test("a row's `checkbox` and `when` are the editor's menu context keys, read as the menu opens", () => {
