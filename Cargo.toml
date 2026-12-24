@@ -52,7 +52,7 @@ default-members = [
 # it is set with RUSTFLAGS="--cfg fresh_js_system", not a cargo feature, so
 # `--all-features` builds never require libquickjs.
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fresh_js_system)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fresh_js_system)", "cfg(chardetng_0_1)"] }
 
 [workspace.lints.clippy]
 disallowed_types = "deny"

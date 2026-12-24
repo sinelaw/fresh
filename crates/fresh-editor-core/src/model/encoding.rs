@@ -389,15 +389,7 @@ fn detect_legacy_encoding(sample: &[u8]) -> (Encoding, bool) {
     // Bytes in 0x81-0x9F can only be CJK lead bytes.
     let has_cjk_only_bytes = sample.iter().any(|&b| (0x81..0xA0).contains(&b));
 
-    let mut detector = chardetng::EncodingDetector::new();
-    detector.feed(sample, true);
-    let (detected_encoding, confident) = detector.guess_assess(None, true);
-
-    if !confident {
-        // No binary indicators (checked above), so this is valid legacy text.
-        return (windows_125x_fallback(sample), false);
-    }
-
+    let detected_encoding = guess_encoding(sample);
     let is_cjk_encoding = detected_encoding == encoding_rs::GB18030
         || detected_encoding == encoding_rs::GBK
         || detected_encoding == encoding_rs::SHIFT_JIS
@@ -428,6 +420,26 @@ fn detect_legacy_encoding(sample: &[u8]) -> (Encoding, bool) {
             windows_125x_fallback(sample)
         };
     (encoding, false)
+}
+
+/// chardetng's guess for the whole of `sample`: any encoding it knows, UTF-8
+/// and ISO-2022-JP included.
+fn guess_encoding(sample: &[u8]) -> &'static encoding_rs::Encoding {
+    #[cfg(not(chardetng_0_1))]
+    {
+        use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
+        let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
+        detector.feed(sample, true);
+        detector.guess(None, Utf8Detection::Allow)
+    }
+    // chardetng 0.1, which Debian testing ships: the same detector, always
+    // considering ISO-2022-JP.
+    #[cfg(chardetng_0_1)]
+    {
+        let mut detector = chardetng::EncodingDetector::new();
+        detector.feed(sample, true);
+        detector.guess(None, true)
+    }
 }
 
 /// Disambiguate an ambiguous Windows code page from the sample's byte patterns,
