@@ -54,6 +54,8 @@ export type ExportOptions = {
   embedImages: boolean;
   /** Open the file once it is made. */
   open: boolean;
+  /** Open the folder it is in once it is made. */
+  openFolder: boolean;
 };
 
 /** The choices kept between exports (not the path: each document's own). */
@@ -62,7 +64,7 @@ type Kept = Omit<ExportOptions, "path">;
 const KEPT_STATE = "exportOptions";
 const DEFAULTS: Kept = {
   format: "html", style: "book", textFont: "", codeFont: "", fontSize: 16,
-  draw: true, colors: "paper", embedImages: true, open: false,
+  draw: true, colors: "paper", embedImages: true, open: false, openFolder: false,
 };
 
 function kept(): Kept {
@@ -81,6 +83,7 @@ function kept(): Kept {
     colors: v.colors === "theme" ? "theme" : "paper",
     embedImages: bool(v.embedImages, DEFAULTS.embedImages),
     open: bool(v.open, DEFAULTS.open),
+    openFolder: bool(v.openFolder, DEFAULTS.openFolder),
   };
 }
 
@@ -371,6 +374,7 @@ function options(s: State): ExportOptions {
     colors: s.colors,
     embedImages: s.embedImages,
     open: s.open,
+    openFolder: s.openFolder,
   };
 }
 
@@ -500,6 +504,7 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
     flags.push([s.embedImages, t("export.embed_images"), "export-images", false]);
   }
   flags.push([s.open, t("export.open"), "export-open", false]);
+  flags.push([s.openFolder, t("export.open_folder"), "export-open-folder", false]);
   const chip = 4;
   const indent = flags.every(([, text]) => GUTTER + lw + 2 + chip + width(text) <= f.formCols - SLACK) ? lw : 0;
   const head = GUTTER + (indent ? indent + 2 : 0) + chip;
@@ -720,6 +725,7 @@ function handle(e: WidgetEvt): void {
       if (e.widget_key === "export-draw") s.draw = checked ?? !s.draw;
       else if (e.widget_key === "export-images") s.embedImages = checked ?? !s.embedImages;
       else if (e.widget_key === "export-open") s.open = checked ?? !s.open;
+      else if (e.widget_key === "export-open-folder") s.openFolder = checked ?? !s.openFolder;
       else return;
       // The spec says what is checked, so the box changes only when it is
       // drawn again.

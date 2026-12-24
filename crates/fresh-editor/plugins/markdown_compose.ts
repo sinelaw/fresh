@@ -8528,27 +8528,12 @@ async function freeStem(stem: string): Promise<string> {
   return stem;
 }
 
-/** The notice an export ends with: where the file went and what to know
- * about it, with Open and Show folder. */
-const EXPORT_DONE_POPUP = "markdown-export-done";
-let exportedLast: { bufferId: number; path: string } | null = null;
-
 /** Opens `path` (a file or a folder) in the program the system opens it
  * with: null once it has, else why not. */
 async function openExported(path: string): Promise<string | null> {
   const opened = await editor.openInSystemApp(editor.windowPath(editor.activeWindow(), path));
   return opened.kind === "failed" ? opened.error : null;
 }
-
-editor.on("action_popup_result", (data) => {
-  if (data.popup_id !== EXPORT_DONE_POPUP || !exportedLast) return;
-  const target = data.action_id === "open" ? exportedLast.path
-    : data.action_id === "folder" ? editor.pathDirname(exportedLast.path) : null;
-  if (target === null) return;
-  void openExported(target).then((failed) => {
-    if (failed !== null) editor.setStatus(editor.t("export_done.open_failed", { reason: failed }));
-  });
-});
 
 /** Exports `bufferId`'s document as `options` say. */
 async function exportDocument(bufferId: number, options: ExportOptions): Promise<void> {
@@ -8560,8 +8545,8 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
   const dir = editor.pathDirname(out);
   exporting = true;
   try {
-    // What the notice says it did: put a file in place of one, or made
-    // the folder for it.
+    // What the status line says it did: put a file in place of one, or
+    // made the folder for it.
     const replaced = await editor.fileExistsAsync(out);
     const madeFolder = dir !== "" && !(await editor.fileExistsAsync(dir));
     // A PDF's pages, once it is written.
@@ -8587,7 +8572,9 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
       }
       pages = set.pages;
     }
-    const notes: string[] = [editor.t("export_done.where", { dir })];
+    // The export ends with a line in the status bar, its file's name first
+    // so a narrow bar keeps it, and, as asked, the file or its folder open.
+    const notes: string[] = [editor.t("export_done.title", { name: editor.pathBasename(out) })];
     if (pages !== null) notes.push(editor.t("export_done.pages", { count: pages.toLocaleString() }));
     if (replaced) notes.push(editor.t("export_done.replaced"));
     if (madeFolder) notes.push(editor.t("export_done.made_folder"));
@@ -8603,25 +8590,12 @@ async function exportDocument(bufferId: number, options: ExportOptions): Promise
         ? editor.t("export_done.as_written", { count: String(asWritten) })
         : editor.t("export_done.untrusted"));
     }
-    if (options.open) {
-      const opened = await openExported(out);
+    for (const [asked, target] of [[options.open, out], [options.openFolder, dir]] as const) {
+      if (!asked || target === "") continue;
+      const opened = await openExported(target);
       if (opened !== null) notes.push(editor.t("export_done.open_failed", { reason: opened }));
     }
-    const title = editor.t("export_done.title", { name: editor.pathBasename(out) });
-    editor.setStatus(title);
-    exportedLast = { bufferId, path: out };
-    editor.showActionPopup({
-      id: EXPORT_DONE_POPUP,
-      title,
-      message: notes.join("\n"),
-      actions: [
-        { id: "open", label: editor.t("export_done.open") },
-        { id: "folder", label: editor.t("export_done.show_folder") },
-        { id: "dismiss", label: editor.t("export_done.close") },
-      ],
-      buffer_id: bufferId,
-      focus: false,
-    });
+    editor.setStatus(notes.join(" · "));
   } catch (e) {
     editor.setStatus(editor.t("status.export_failed", { reason: String(e) }));
   } finally {
