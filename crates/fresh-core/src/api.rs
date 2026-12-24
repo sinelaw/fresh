@@ -8461,18 +8461,20 @@ pub struct JsTextPropertyEntry {
     #[serde(default)]
     #[ts(optional)]
     pub inline_overlays: Option<Vec<crate::text_property::InlineOverlay>>,
-    /// Pad this entry's text with spaces to this many columns (Unicode
-    /// codepoints). No-op when the text already has at least this many
-    /// codepoints. Applied before overlays are resolved, when the entry is
+    /// Pad this entry's text with spaces to this many display columns (a
+    /// CJK character or a wide emoji is two). No-op when the text is already
+    /// at least this wide. Applied before overlays are resolved, when the entry is
     /// laid into the buffer: the padding is part of the buffer's text, and
     /// `getBufferText()` returns it.
     #[serde(default)]
     #[ts(optional)]
     pub pad_to_chars: Option<u32>,
-    /// Truncate this entry's text to at most this many columns (Unicode
-    /// codepoints). When the budget is greater than 3 the truncated tail
-    /// is replaced with `...`; when it is 3 or less the text is cut at
-    /// exactly the budget. Applied before `padToChars` and before overlays
+    /// Truncate this entry's text to at most this many display columns (a
+    /// CJK character or a wide emoji is two). When the budget is greater
+    /// than 3 the truncated tail is replaced with `...`; when it is 3 or less
+    /// the text is cut to fit the budget. A character is never split from
+    /// the marks or selector drawn in its cell, so a wide character that
+    /// would straddle the edge is left out whole. Applied before `padToChars` and before overlays
     /// are resolved, when the entry is laid into the buffer: `getBufferText()`
     /// returns the truncated text.
     #[serde(default)]
