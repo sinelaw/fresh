@@ -4,7 +4,7 @@
 //! Diagnostics are displayed as colored underlines (red for errors, yellow for warnings, etc.)
 use crate::model::buffer::Buffer;
 use crate::state::EditorState;
-use crate::view::overlay::{Overlay, OverlayFace, OverlayNamespace};
+use crate::view::overlay::{Overlay, OverlayFace, OverlayNamespace, UnderlineStyle};
 use crate::view::scrollbar_marker::ResolvedMarker;
 use fresh_core::api::OverlayColorSpec;
 use lsp_types::{Diagnostic, DiagnosticSeverity, Position};
@@ -180,6 +180,30 @@ pub fn diagnostic_to_overlay(
         diagnostic.message,
     );
 
+    // A prose checker's findings are drawn as a coloured underline rather
+    // than a background wash, and a misspelling is told apart from a grammar
+    // or style suggestion by the rule that raised it: a prose checker reports
+    // both at severity Hint, so severity alone cannot separate them (#4078).
+    //
+    // The two take the error and warning keys — two levels of the same thing,
+    // and the only diagnostic colours a theme already defines. A misspelling
+    // is the harder finding, so it takes the error colour.
+    if let Some(rule) = prose_rule(diagnostic) {
+        let (color, theme_key) = match rule {
+            ProseRule::Spelling => (theme.diagnostic_error_fg, "diagnostic.error_fg"),
+            ProseRule::Grammar => (theme.diagnostic_warning_fg, "diagnostic.warning_fg"),
+        };
+        return Some((
+            start_byte..end_byte,
+            OverlayFace::Underline {
+                color,
+                style: UnderlineStyle::Straight,
+            },
+            10,
+            theme_key,
+        ));
+    }
+
     // Determine overlay face based on diagnostic severity using theme colors
     let (face, priority, theme_key) = match diagnostic.severity {
         Some(DiagnosticSeverity::ERROR) => (
@@ -214,6 +238,49 @@ pub fn diagnostic_to_overlay(
     };
 
     Some((start_byte..end_byte, face, priority, theme_key))
+}
+
+/// What a prose checker found: the two kinds worth telling apart on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProseRule {
+    /// A word the checker does not know.
+    Spelling,
+    /// Anything else it has an opinion about: grammar, style, punctuation.
+    Grammar,
+}
+
+/// Whether this diagnostic came from a prose checker, and which kind it is.
+///
+/// A prose checker is a language server that reads English rather than code,
+/// and its findings want a different treatment from a compiler's: they are
+/// dense, they are advisory, and a misspelling is a different thing from an
+/// Oxford comma. Severity cannot be used to separate them — Harper reports
+/// every one of its rules at `Hint` — so the rule's own code decides.
+///
+/// Each entry is (the server's `source`, the code that means "misspelled").
+/// Anything else from a listed source counts as grammar.
+const PROSE_CHECKERS: &[(&str, &str)] = &[
+    ("Harper", "SpellCheck"),
+    // LanguageTool and its LSP wrapper spell their spelling rule this way.
+    ("ltex", "MORFOLOGIK_RULE"),
+    ("LTeX", "MORFOLOGIK_RULE"),
+    ("vale", "Vale.Spelling"),
+];
+
+fn prose_rule(diagnostic: &Diagnostic) -> Option<ProseRule> {
+    let source = diagnostic.source.as_deref()?;
+    let (_, spelling_code) = PROSE_CHECKERS.iter().find(|(name, _)| *name == source)?;
+    let code = match &diagnostic.code {
+        Some(lsp_types::NumberOrString::String(code)) => code.as_str(),
+        _ => "",
+    };
+    // `starts_with` because LanguageTool suffixes its spelling rule per
+    // language (`MORFOLOGIK_RULE_EN_GB` and so on).
+    Some(if code.starts_with(spelling_code) {
+        ProseRule::Spelling
+    } else {
+        ProseRule::Grammar
+    })
 }
 
 /// Namespace for the scrollbar markers mirroring the diagnostic overlays.
