@@ -435,13 +435,14 @@ impl MenuState {
         self.highlighted_item = Some(prev);
     }
 
-    /// Whether the arrow keys pass over `item`. Only separators: a disabled
-    /// item is stepped onto like any other (and does nothing when chosen),
-    /// so the same keys always reach the same item. Skipping them made a
-    /// count of presses land somewhere else whenever an item's state
-    /// changed — in the usability study, on Quit.
+    /// Whether the arrow keys pass over `item`: a separator, or a disabled
+    /// item, which has nothing to choose.
     fn should_skip_item(&self, item: &MenuItem) -> bool {
-        matches!(item, MenuItem::Separator { .. })
+        match item {
+            MenuItem::Separator { .. } => true,
+            MenuItem::Action { .. } => !is_menu_item_enabled(item, &self.context),
+            _ => false,
+        }
     }
 
     /// Get the currently highlighted action (if any)

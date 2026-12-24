@@ -92,13 +92,12 @@ fn test_explorer_menu_checkbox_updates_on_toggle() {
     harness.render().unwrap();
 
     // Navigate to Show Hidden Files and select it. The arrows pass over
-    // separators only, so the disabled Paste (the clipboard is empty) is
-    // one of the steps:
-    //   New File, New Directory, Open, Rename, Delete, Cut, Copy, Paste,
+    // separators and the disabled Paste (the clipboard is empty):
+    //   New File, New Directory, Open, Rename, Delete, Cut, Copy,
     //   Refresh, Show Hidden Files
-    // That's 9 Down presses to land on "Show Hidden Files" from the
+    // That's 8 Down presses to land on "Show Hidden Files" from the
     // initial highlight on "New File".
-    for _ in 0..9 {
+    for _ in 0..8 {
         harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
     }
     harness
@@ -434,12 +433,12 @@ fn test_explorer_menu_toggle_hidden_via_menu() {
         .unwrap();
     harness.render().unwrap();
 
-    // Navigate to "Show Hidden Files". The arrows pass over separators
-    // only, so the disabled Paste (the clipboard is empty) is a step:
+    // Navigate to "Show Hidden Files". The arrows pass over separators and
+    // the disabled Paste (the clipboard is empty):
     //   New File -> New Directory -> Open -> Rename -> Delete -> Cut
-    //   -> Copy -> Paste -> Refresh -> Show Hidden Files
-    // That's 9 Down presses from New File to Show Hidden Files.
-    for _ in 0..9 {
+    //   -> Copy -> Refresh -> Show Hidden Files
+    // That's 8 Down presses from New File to Show Hidden Files.
+    for _ in 0..8 {
         harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
     }
     harness.render().unwrap();

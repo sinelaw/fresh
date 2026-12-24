@@ -57,10 +57,8 @@ function cells(it) {
 }
 /** function checkedOf(it: MenuItem) => Boolean | Null */
 function checkedOf(it) { return it.kind === "action" ? it.checked : null; }
-// The next row from `from` in direction `d` (round the ends) that `ok`
-// accepts; null when none is. Only separators are passed over: a disabled
-// row is stepped onto (and does nothing when chosen), so the same keys
-// always reach the same row whatever is enabled at the time.
+// The next row from `from` in direction `d` (round the ends) that can be
+// chosen and that `ok` accepts; null when none is.
 /** function nextRow(
  *   items: MenuItem[],
  *   from: Number | Null,
@@ -72,7 +70,7 @@ function nextRow(items, from, d, ok) {
   const start = from === null ? (d > 0 ? -1 : n) : from;
   for (let k = 1; k <= n; k++) {
     const i = (((start + d * k) % n) + n) % n;
-    if (items[i].kind !== "separator" && ok(items[i])) return i;
+    if (enabled(items[i]) && ok(items[i])) return i;
   }
   return null;
 }

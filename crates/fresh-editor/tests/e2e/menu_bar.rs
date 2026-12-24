@@ -474,10 +474,10 @@ fn test_copy_with_formatting_submenu_shows_themes() {
 
     // Navigate down to "Copy with Formatting" submenu
     // Edit menu items: Undo(0), Redo(1), [separator], Cut, Copy, Copy with Formatting, ...
-    // Separators are skipped during navigation; disabled items are not
-    // (without a selection Cut and Copy are disabled, and still steps), so
-    // it is four Downs: Redo, Cut, Copy, Copy with Formatting.
-    for _ in 0..4 {
+    // Separators and disabled items are skipped during navigation (without a
+    // selection Cut and Copy are disabled), so it is two Downs: Redo, Copy
+    // with Formatting.
+    for _ in 0..2 {
         harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
     }
     harness.render().unwrap();
@@ -656,21 +656,12 @@ fn test_cut_copy_disabled_without_selection() {
         .unwrap();
     harness.render().unwrap();
 
-    // Navigate to Cut (after Undo, Redo, separator)
-    // Down 1: Undo -> Redo
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    // Down 2: Redo -> Cut (skips separator)
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    harness.render().unwrap();
-
-    // Verify we're at Cut (menu is open)
-    let screen = harness.screen_to_string();
-    assert!(screen.contains("Cut"), "Cut should be visible");
-
-    // Press Enter on Cut - should NOT execute because no selection
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
+    // Click Cut - should NOT execute because no selection. (The arrow keys
+    // pass over it.)
+    let (col, row) = harness
+        .find_text_on_screen("Cut")
+        .expect("Cut should be visible");
+    harness.mouse_click(col, row).unwrap();
     harness.render().unwrap();
 
     // Menu should still be open because the action didn't execute
@@ -1071,12 +1062,11 @@ fn hovering_a_menu_label_asks_for_the_frame_it_changed() {
     );
 }
 
-/// The arrow keys step onto a disabled item rather than over it, so a count
-/// of presses always reaches the same item. They used to skip it, and in the
-/// usability study nine Downs meant for Close Buffer landed on Quit, because
-/// Save and Save All were disabled on an unmodified file.
+/// The arrow keys pass over a disabled item, as over a separator: there is
+/// nothing to choose there. On an unmodified file Save is disabled, so the
+/// Down past Recent Files... lands on Save As....
 #[test]
-fn the_same_downs_reach_the_same_item_whether_or_not_it_is_enabled() {
+fn the_arrow_keys_skip_a_disabled_item() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("note.txt");
     std::fs::write(&path, "hello\n").unwrap();
@@ -1084,36 +1074,19 @@ fn the_same_downs_reach_the_same_item_whether_or_not_it_is_enabled() {
     harness.open_file(&path).unwrap();
     harness.render().unwrap();
 
-    // File: New File, Open File..., Recent Files..., [separator], Save.
-    let to_save = |harness: &mut EditorTestHarness| {
-        harness
-            .send_key(KeyCode::Char('f'), KeyModifiers::ALT)
-            .unwrap();
-        for _ in 0..3 {
-            harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-        }
-        harness
-            .send_key(KeyCode::Enter, KeyModifiers::NONE)
-            .unwrap();
-        harness.render().unwrap();
-    };
-
-    // Unmodified: Save is disabled, and choosing it does nothing — the menu
-    // stays open, and no Save As prompt asks for a name.
-    to_save(&mut harness);
-    let screen = harness.screen_to_string();
-    assert!(
-        screen.contains("Save As...") && screen.contains("Recent Files..."),
-        "the menu stays open on a disabled item:\n{screen}"
-    );
-    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    harness.render().unwrap();
-
-    // Modified: the same keys reach Save, now enabled, and it saves.
-    harness.type_text("X").unwrap();
-    to_save(&mut harness);
+    // File: New File, Open File..., Recent Files..., [separator], Save
+    // (disabled), Save As....
     harness
-        .wait_until(|_| std::fs::read_to_string(&path).unwrap() == "Xhello\n")
+        .send_key(KeyCode::Char('f'), KeyModifiers::ALT)
+        .unwrap();
+    for _ in 0..3 {
+        harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Save as:"))
         .unwrap();
 }
 
