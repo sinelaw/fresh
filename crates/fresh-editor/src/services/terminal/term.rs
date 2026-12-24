@@ -37,10 +37,11 @@
 //! `backing_file_history_end` tracks the byte offset where scrollback ends in the
 //! backing file, used for truncation when re-entering terminal mode.
 
-use super::colors::TerminalColors;
+use super::colors::{CellColor, PaneAnsi, TerminalColors};
 use super::graphics::scrollback::{ScrollbackImages, WrittenRow};
 use super::graphics::{self, GraphicsHost, ImageDraw, TerminalGraphics, ViewRow};
 use crate::model::filesystem::FileSystem;
+use crate::view::color_support::AnsiColor;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Line};
@@ -837,17 +838,31 @@ impl TerminalState {
     }
 
     /// The colors the pane is drawn in, and answers with: those the program
-    /// set itself (OSC 10/11), else the pane's.
+    /// set itself (OSC 4/10/11), else the pane's.
     pub fn pane_colors(&self) -> super::colors::PaneColors {
         use alacritty_terminal::vte::ansi::NamedColor;
         super::colors::PaneColors {
             foreground: self.color(NamedColor::Foreground as usize),
             background: self.color(NamedColor::Background as usize),
+            ansi: self.ansi(),
         }
     }
 
+    /// The pane's 16 ANSI colors: those the program set itself, else the
+    /// pane's.
+    fn ansi(&self) -> [PaneAnsi; 16] {
+        let mut ansi = self.colors.get().ansi;
+        for (n, color) in ansi.iter_mut().enumerate() {
+            if let Some(rgb) = self.term.colors()[n] {
+                *color = PaneAnsi::Rgb(rgb.r, rgb.g, rgb.b);
+            }
+        }
+        ansi
+    }
+
     /// The 256-color palette the pane is drawn in: the colors the program
-    /// set itself (OSC 4), else the standard ones.
+    /// set itself (OSC 4), else the pane's 16 ANSI colors and the standard
+    /// cube and grays.
     pub fn palette(&self) -> [(u8, u8, u8); 256] {
         std::array::from_fn(|i| self.color(i))
     }
@@ -861,22 +876,30 @@ impl TerminalState {
             return (rgb.r, rgb.g, rgb.b);
         }
         match index {
-            0..=255 => standard_color(index as u8),
+            0..=15 => self.colors.get().ansi[index].rgb(),
+            16..=255 => standard_color(index - 16),
             i if i == NamedColor::Background as usize => self.colors.get().background,
             _ => self.colors.get().foreground,
         }
     }
 
-    /// The RGB a cell's color is drawn in; `None` for the pane's own
-    /// foreground and background, which the pane is painted in.
-    fn rgb_of(&self, color: &alacritty_terminal::vte::ansi::Color) -> Option<(u8, u8, u8)> {
+    /// A cell's color; `None` for the pane's own foreground and background,
+    /// which the pane is painted in.
+    fn cell_color(&self, color: &alacritty_terminal::vte::ansi::Color) -> Option<CellColor> {
         use alacritty_terminal::vte::ansi::Color;
-        match color {
-            Color::Spec(rgb) => Some((rgb.r, rgb.g, rgb.b)),
-            Color::Named(named) if (*named as usize) < 256 => Some(self.color(*named as usize)),
-            Color::Named(_) => None,
-            Color::Indexed(idx) => Some(self.color(*idx as usize)),
-        }
+        let n = match *color {
+            Color::Spec(rgb) => return Some(CellColor::Rgb(rgb.r, rgb.g, rgb.b)),
+            // The palette's first 16; the names past it are the pane's own.
+            Color::Named(named) => u8::try_from(named as usize).ok()?,
+            Color::Indexed(n) => n,
+        };
+        Some(AnsiColor::new(n).map_or_else(
+            || {
+                let (r, g, b) = self.color(usize::from(n));
+                CellColor::Rgb(r, g, b)
+            },
+            CellColor::Ansi,
+        ))
     }
 
     /// The pane's colors changed: a program that asked to be told
@@ -1019,16 +1042,20 @@ impl TerminalState {
         // Graphics commands are run in order with the rest of the output,
         // their replies queued among the emulator's own.
         let replies = &self.pty_write_queue;
-        let colors_before = self.pane_colors();
+        let look = |t: &Self| {
+            let pane = t.pane_colors();
+            (pane.foreground, pane.background)
+        };
+        let look_before = look(self);
         self.graphics
             .feed(data, &mut self.term, &mut self.parser, &mut |reply| {
                 if let Ok(mut queue) = replies.lock() {
                     queue.push(Reply::Text(reply));
                 }
             });
-        // The program set its own colors: one that asked is told, as when
-        // the pane's change.
-        if self.pane_colors() != colors_before {
+        // The program set its own foreground or background: one that asked
+        // is told, as when the pane's change.
+        if look(self) != look_before {
             self.colors_changed();
         }
 
@@ -1266,8 +1293,7 @@ impl TerminalState {
 
     /// Get a line of content for rendering
     ///
-    /// Returns cells as (char, foreground_color, background_color, flags) tuples.
-    /// Colors are ANSI color indices (0-255) or None for default.
+    /// Returns one [`TerminalCell`] per column.
     /// Accounts for scroll offset (display_offset) when accessing lines.
     pub fn get_line(&self, row: u16) -> Vec<TerminalCell> {
         use alacritty_terminal::index::{Column, Line};
@@ -1295,15 +1321,15 @@ impl TerminalState {
             if graphics::is_image_cell(c) {
                 // A piece of an image, drawn over the cell by the frame.
                 cells.push(TerminalCell {
-                    bg: self.rgb_of(&cell.bg),
+                    bg: self.cell_color(&cell.bg),
                     ..TerminalCell::default()
                 });
                 continue;
             }
 
             // Convert colors
-            let fg = self.rgb_of(&cell.fg);
-            let bg = self.rgb_of(&cell.bg);
+            let fg = self.cell_color(&cell.fg);
+            let bg = self.cell_color(&cell.bg);
 
             // Check flags
             let flags = cell.flags;
@@ -1779,8 +1805,10 @@ impl TerminalState {
 
     /// Append all cells of one grid row to `out`, threading the SGR state so a
     /// joined logical line carries continuous colors across wrapped rows and
-    /// only resets once at the end. Color codes are emitted as truecolor; the
-    /// buffer renderer interprets these (see `src/primitives/ansi.rs`).
+    /// only resets once at the end. The 16 ANSI colors are written by number
+    /// (`38;5;n`), so the scrollback follows the pane's palette as the live
+    /// screen does; any other color as truecolor. The buffer renderer
+    /// interprets these (see `src/primitives/ansi.rs`).
     fn append_row_cells(&self, line: Line, sgr: &mut SgrState, out: &mut String) {
         use alacritty_terminal::term::cell::Flags;
 
@@ -1800,8 +1828,8 @@ impl TerminalState {
             {
                 continue;
             }
-            let fg = self.rgb_of(&cell.fg);
-            let bg = self.rgb_of(&cell.bg);
+            let fg = self.cell_color(&cell.fg);
+            let bg = self.cell_color(&cell.bg);
             let flags = cell.flags;
             let bold = flags.contains(Flags::BOLD);
             let dim = flags.contains(Flags::DIM);
@@ -1843,11 +1871,11 @@ impl TerminalState {
                     if underline {
                         codes.push("4".to_string());
                     }
-                    if let Some((r, g, b)) = fg {
-                        codes.push(format!("38;2;{};{};{}", r, g, b));
+                    if let Some(color) = fg {
+                        codes.push(sgr_code(38, color));
                     }
-                    if let Some((r, g, b)) = bg {
-                        codes.push(format!("48;2;{};{};{}", r, g, b));
+                    if let Some(color) = bg {
+                        codes.push(sgr_code(48, color));
                     }
                 } else {
                     if bold_changed && bold {
@@ -1863,15 +1891,15 @@ impl TerminalState {
                         codes.push("4".to_string());
                     }
                     if fg_changed {
-                        if let Some((r, g, b)) = fg {
-                            codes.push(format!("38;2;{};{};{}", r, g, b));
+                        if let Some(color) = fg {
+                            codes.push(sgr_code(38, color));
                         } else {
                             codes.push("39".to_string());
                         }
                     }
                     if bg_changed {
-                        if let Some((r, g, b)) = bg {
-                            codes.push(format!("48;2;{};{};{}", r, g, b));
+                        if let Some(color) = bg {
+                            codes.push(sgr_code(48, color));
                         } else {
                             codes.push("49".to_string());
                         }
@@ -1993,10 +2021,10 @@ pub struct TerminalCell {
     /// Zero-width characters riding on it: combining marks such as Hebrew
     /// vowel points (niqqud) and Arabic harakat. Empty for most cells.
     pub marks: String,
-    /// Foreground color as RGB
-    pub fg: Option<(u8, u8, u8)>,
-    /// Background color as RGB
-    pub bg: Option<(u8, u8, u8)>,
+    /// Foreground color; `None` for the pane's
+    pub fg: Option<CellColor>,
+    /// Background color; `None` for the pane's
+    pub bg: Option<CellColor>,
     /// Bold flag
     pub bold: bool,
     /// Dim (faint) flag — SGR 2
@@ -2029,8 +2057,8 @@ impl Default for TerminalCell {
 /// joined line carries continuous styling across wrapped rows and resets once.
 #[derive(Default)]
 struct SgrState {
-    fg: Option<(u8, u8, u8)>,
-    bg: Option<(u8, u8, u8)>,
+    fg: Option<CellColor>,
+    bg: Option<CellColor>,
     bold: bool,
     dim: bool,
     italic: bool,
@@ -2048,21 +2076,25 @@ impl SgrState {
     }
 }
 
-/// The standard 256-color palette: the 16 ANSI colors every client draws
-/// them in, the 6x6x6 cube and the 24 grays.
-fn standard_color(idx: u8) -> (u8, u8, u8) {
-    let idx = idx as usize;
-    if idx < 16 {
-        super::colors::ANSI_PALETTE[idx]
-    } else if idx < 232 {
-        let idx = idx - 16;
-        let r = (idx / 36) * 51;
-        let g = ((idx / 6) % 6) * 51;
-        let b = (idx % 6) * 51;
-        (r as u8, g as u8, b as u8)
-    } else {
-        let gray = (idx - 232) * 10 + 8;
-        (gray as u8, gray as u8, gray as u8)
+/// The SGR parameters setting `color` as the foreground (`target` 38) or the
+/// background (48).
+fn sgr_code(target: u8, color: CellColor) -> String {
+    match color {
+        CellColor::Ansi(ansi) => format!("{target};5;{}", u8::from(ansi)),
+        CellColor::Rgb(r, g, b) => format!("{target};2;{r};{g};{b}"),
+    }
+}
+
+/// The standard 256-color palette after its 16 ANSI colors, which are the
+/// pane's ([`super::colors`]): the 6x6x6 cube, then the 24 grays.
+fn standard_color(past_ansi: usize) -> (u8, u8, u8) {
+    let level = |n: usize| (n * 51) as u8;
+    match past_ansi {
+        i @ 0..=215 => (level(i / 36), level((i / 6) % 6), level(i % 6)),
+        i => {
+            let gray = ((i - 216) * 10 + 8) as u8;
+            (gray, gray, gray)
+        }
     }
 }
 
@@ -3237,6 +3269,7 @@ mod color_query_tests {
         colors.set(PaneColors {
             foreground: (0x11, 0x22, 0x33),
             background: (0xfe, 0xfd, 0xfc),
+            ..PaneColors::default()
         });
         t.set_colors(colors.clone());
         t.process_output(b"\x1b]11;?\x1b\\\x1b]10;?\x07\x1b]4;1;?\x07\x1b[c");
@@ -3258,6 +3291,45 @@ mod color_query_tests {
         );
     }
 
+    /// An ANSI color is the pane's: what a program that asks is told, unless
+    /// it set the color itself, and what its cells are drawn in, those in the
+    /// scrollback too, whenever they were printed.
+    #[test]
+    fn ansi_colors_are_the_panes_when_drawn() {
+        use ratatui::style::Color;
+        let mut t = TerminalState::new(20, 5);
+        let colors = TerminalColors::new();
+        t.set_colors(colors.clone());
+        // Red, by either way to name it, on the program's own bright green.
+        t.process_output(b"\x1b]4;10;rgb:01/01/01\x07\x1b[31;102mA\x1b[38;5;1mB\x1b[38;5;16mC");
+        let mut pane = PaneColors::default();
+        pane.ansi[1] = PaneAnsi::Rgb(7, 8, 9);
+        pane.ansi[10] = PaneAnsi::Rgb(9, 9, 9);
+        colors.set(pane);
+        let (pane, row) = (t.pane_colors(), t.get_line(0));
+        let drawn = |c: Option<CellColor>| pane.drawn(c.unwrap());
+        assert_eq!(drawn(row[0].fg), Color::Rgb(7, 8, 9));
+        assert_eq!(drawn(row[1].fg), Color::Rgb(7, 8, 9));
+        assert_eq!(drawn(row[2].fg), Color::Rgb(0, 0, 0));
+        assert_eq!(drawn(row[0].bg), Color::Rgb(1, 1, 1));
+
+        t.process_output(b"\x1b]4;1;?\x07\x1b]4;10;?\x07");
+        assert_eq!(
+            t.drain_pty_write_queue(),
+            vec![
+                "\x1b]4;1;rgb:0707/0808/0909\x07".to_string(),
+                "\x1b]4;10;rgb:0101/0101/0101\x07".to_string(),
+            ]
+        );
+
+        let mut line = String::new();
+        t.append_row_cells(Line(0), &mut SgrState::default(), &mut line);
+        assert!(
+            line.starts_with("\x1b[38;5;1;48;5;10mAB\x1b[38;2;0;0;0mC"),
+            "{line:?}"
+        );
+    }
+
     /// A program that follows the terminal's light or dark look asks it
     /// (`CSI ? 996 n`) and asks to be told of changes (mode 2031, among
     /// others in one list); the requests may come split anywhere, and a
@@ -3276,6 +3348,7 @@ mod color_query_tests {
         let light = PaneColors {
             foreground: (0, 0, 0),
             background: (255, 255, 250),
+            ..PaneColors::default()
         };
         colors.set(light);
         t.colors_changed();

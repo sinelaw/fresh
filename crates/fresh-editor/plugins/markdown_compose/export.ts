@@ -2018,15 +2018,16 @@ export function spansFromBytes<T extends { start: number; end: number }>(text: s
   return spans.map((x) => ({ ...x, start: index.get(x.start) ?? text.length, end: index.get(x.end) ?? text.length }));
 }
 
-/** The 16 colors a terminal names, as most draw them. */
+/** The 16 colors a terminal names, as most draw them: six hex digits each. */
 const ANSI_16 = [
   "000000", "CD3131", "0DBC79", "E5E510", "2472C8", "BC3FBC", "11A8CD", "E5E5E5",
   "666666", "F14C4C", "23D18B", "F5F543", "3B8EEA", "D670D6", "29B8DB", "FFFFFF",
 ];
 
-/** Color `n` of a terminal's 256, as six hex digits. */
-function ansi256(n: number): string {
-  if (n < 16) return ANSI_16[n];
+/** Color `n` of a terminal's 256, its first 16 being `ansi16`, as six hex
+ * digits. */
+function ansi256(n: number, ansi16: string[]): string {
+  if (n < 16) return ansi16[n];
   const hex = (v: number) => v.toString(16).padStart(2, "0");
   if (n >= 232) return hex(8 + 10 * (n - 232)).repeat(3).toUpperCase();
   const steps = [0, 95, 135, 175, 215, 255];
@@ -2035,9 +2036,10 @@ function ansi256(n: number): string {
 }
 
 /** A terminal's text, its escape sequences read: the text as it shows, and
- * the runs its SGR codes color (the foreground, bold, italic). Other
- * sequences (cursor moves, titles) and control characters are dropped. */
-export function ansiListing(text: string): { source: string; spans: ListingSpan[] } {
+ * the runs its SGR codes color (the foreground, bold, italic), the 16 colors
+ * they name being `ansi16`. Other sequences (cursor moves, titles) and
+ * control characters are dropped. */
+export function ansiListing(text: string, ansi16: string[] = ANSI_16): { source: string; spans: ListingSpan[] } {
   let source = "";
   const spans: ListingSpan[] = [];
   let color: string | null = null;
@@ -2066,11 +2068,11 @@ export function ansiListing(text: string): { source: string; spans: ListingSpan[
       else if (c === 3) italic = true;
       else if (c === 22) bold = false;
       else if (c === 23) italic = false;
-      else if (c >= 30 && c <= 37) color = ANSI_16[c - 30];
-      else if (c >= 90 && c <= 97) color = ANSI_16[c - 90 + 8];
+      else if (c >= 30 && c <= 37) color = ansi16[c - 30];
+      else if (c >= 90 && c <= 97) color = ansi16[c - 90 + 8];
       else if (c === 39) color = null;
       else if ((c === 38 || c === 48) && codes[i + 1] === 5) {
-        if (c === 38) color = ansi256(Math.min(255, codes[i + 2] ?? 0));
+        if (c === 38) color = ansi256(Math.min(255, codes[i + 2] ?? 0), ansi16);
         i += 2;
       } else if ((c === 38 || c === 48) && codes[i + 1] === 2) {
         const rgb = codes.slice(i + 2, i + 5).map((v) => Math.min(255, v).toString(16).padStart(2, "0")).join("");

@@ -88,6 +88,14 @@ export const NAMED = {
   lightcyan: "#29b8db", white: "#e5e5e5",
 };
 
+// The 16 ANSI colours by number, as a theme's keys name them
+// ("ui.terminal_ansi_bright_red"), and the variable that holds each.
+const HUES = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+/** const ANSI_NAMES: String[] */
+export const ANSI_NAMES = [...HUES, ...HUES.map((h) => `bright_${h}`)];
+/** function ansiVar(name: String) => String */
+export const ansiVar = (name) => `--terminal-ansi-${name.replace("_", "-")}`;
+
 // ANSI 256-colour palette entry as CSS.
 /** function ansi(i: Number) => String */
 export function ansi(i) {

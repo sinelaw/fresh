@@ -5386,9 +5386,16 @@ type TerminalScreen = {
   lines: Array<string>;
   /**
   * The same lines in their colors: styles as SGR escape codes, as the
-  * backing file holds its lines
+  * backing file holds its lines. The 16 ANSI colors are by number
+  * (`38;5;n`): see `palette`
   */
   styled: Array<string>;
+  /**
+  * The 16 ANSI colors as the terminal is drawn now, each `[r, g, b]`:
+  * black, red, green, yellow, blue, magenta, cyan, white, then their
+  * bright forms
+  */
+  palette: Array<[number, number, number]>;
   /**
   * The terminal's backing file (in `getTerminalDir()`), or "" when it
   * has none. A checkpoint leaves the screen there too, after the

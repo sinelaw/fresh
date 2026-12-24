@@ -62,7 +62,13 @@ fn parse_schema_i18n_keys(
                     .map(|_| "indent_rainbow")
                     .unwrap_or(field_name);
                 let field_i18n_name = format!("field.{}", i18n_field);
-                let field_i18n_desc = format!("field.{}_desc", i18n_field);
+                // The 16 ANSI colors each have a name, and share a description.
+                let i18n_desc = if i18n_field.starts_with("terminal_ansi_") {
+                    "terminal_ansi"
+                } else {
+                    i18n_field
+                };
+                let field_i18n_desc = format!("field.{}_desc", i18n_desc);
                 fields.push((field_name.clone(), field_i18n_name, field_i18n_desc));
             }
         }

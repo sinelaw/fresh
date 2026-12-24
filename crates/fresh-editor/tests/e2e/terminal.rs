@@ -847,13 +847,13 @@ fn test_terminal_ansi_colors() {
     // Find the 'R' cell and verify it has red foreground
     let r_cell = &row[0];
     assert_eq!(r_cell.c, 'R');
-    assert!(r_cell.fg.is_some(), "Cell should have foreground color");
+    let fg = r_cell.fg.expect("Cell should have foreground color");
 
-    // Red color should be roughly (205, 49, 49) based on the ANSI palette
-    let (r, g, b) = r_cell.fg.unwrap();
-    assert!(r > 150, "Red component should be high");
-    assert!(g < 100, "Green component should be low");
-    assert!(b < 100, "Blue component should be low");
+    // With no theme or outer terminal to say otherwise, the default palette's.
+    assert_eq!(
+        state.pane_colors().drawn(fg),
+        ratatui::style::Color::Rgb(205, 49, 49)
+    );
 }
 
 /// Test terminal mode key forwarding via handle_key

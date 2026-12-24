@@ -702,6 +702,7 @@
  *   bufferId: Number,
  *   lines: String[],
  *   styled: String[],
+ *   palette: [Number, Number, Number][],
  *   file: String,
  *   name: String,
  * } */

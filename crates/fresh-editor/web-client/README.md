@@ -549,8 +549,9 @@ Operations:
   rows, px_width, px_height}`: in pixels where the client knows them, which
   a program laying out images is told), `term.attach` (the replay, and
   `{name, command, agent, title, state, colors}`), `term.colors`
-  (`{foreground, background}`: the client's theme's colours for terminals,
-  which are the workspace's while it is the client in use), `term.focus`
+  (`{foreground, background, ansi}`: the client's theme's colours for
+  terminals, `ansi` its 16 ANSI ones — left out, the standard ones — which
+  are the workspace's while it is the client in use), `term.focus`
   (this client is the one in use: its page or window took the focus).
   Each terminal is drawn in the workspace's colours, with any its program
   set itself (OSC 4/10/11) over them; when they change, its clients get a
@@ -1043,6 +1044,7 @@ stylesheet.
 | `--popup-bg`, `--popup-fg`, `--popup-border` | palette, popups, context menus, dialogs |
 | `--shadow` | shadows and the dialog backdrop |
 | `--terminal-bg`, `--terminal-fg` | the terminal |
+| `--terminal-ansi-black` … `-white`, `--terminal-ansi-bright-black` … `-bright-white` | the 16 ANSI colours its programs print; a theme that does not set one leaves the stylesheet's |
 | `--caret`, `--selection`, `--current-line`, `--occurrence` | the editor's cursor, selection, current line, occurrences |
 | `--selection-fg` | selected text in a buffer; no theme sets it (the text keeps its own colours), a skin may (inverse video) |
 | `--whitespace`, `--ruler` | whitespace indicators; rulers (indentation guides are `--fg`, faint) |

@@ -8267,8 +8267,10 @@ async function listingOf(bufferId: number, bg: string, light: boolean): Promise<
   const info = editor.getBufferInfo(bufferId);
   const path = editor.getBufferPath(bufferId);
   const paper = light ? bg : null;
+  const hex = (c: [number, number, number]) => c.map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
   if (info?.is_terminal) {
-    const { source, spans } = ansiListing(await terminalText(bufferId));
+    const { text, palette } = await terminalText(bufferId);
+    const { source, spans } = ansiListing(text, palette?.map(hex));
     const read = spans.map((x) => (x.color ? { ...x, color: readableOn(x.color, bg) } : x));
     const named = terminalExportName(info.name);
     return { block: { t: "listing", source, spans: read, numbered: false }, title: named.title, subtitle: named.subtitle };
@@ -8281,7 +8283,6 @@ async function listingOf(bufferId: number, bg: string, light: boolean): Promise<
   const code = !/^(?:|text|plaintext|plain_text|log)$/i.test(lang);
   let spans: ListingSpan[] = [];
   if (code && utf8Length(source) <= LISTING_COLOR_LIMIT) {
-    const hex = (c: [number, number, number]) => c.map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
     const found = await editor.getHighlights(bufferId, 0, utf8Length(source));
     spans = spansFromBytes(source, found.map((h) => ({
       start: h.start, end: h.end, bold: h.bold, italic: h.italic,
@@ -8293,10 +8294,11 @@ async function listingOf(bufferId: number, bg: string, light: boolean): Promise<
 
 /** A terminal's text: the lines that scrolled off it (its backing file),
  * then its screen, its blank rows at the foot left out; all in their
- * colors. */
-async function terminalText(bufferId: number): Promise<string> {
+ * colors, and what the 16 they name look like in it. */
+async function terminalText(bufferId: number): Promise<{ text: string; palette?: [number, number, number][] }> {
   const screen = (await editor.getTerminalScreens()).find((t) => t.bufferId === bufferId);
   const plain = screen?.lines ?? [];
+  const palette = screen?.palette;
   const rows = screen && screen.styled.length === plain.length ? [...screen.styled] : [...plain];
   while (rows.length > 0 && ansiListing(rows[rows.length - 1]).source.trim() === "") rows.pop();
   const file = screen?.file ? await editor.readFileAsync(screen.file) : null;
@@ -8309,9 +8311,9 @@ async function terminalText(bufferId: number): Promise<string> {
   const flat = (ls: string[]) => ls.map((l) => ansiListing(l).source).join("").replace(/\s+/g, "");
   const shown = flat(rows);
   for (let k = Math.max(0, lines.length - 4 * rows.length - 60); shown !== "" && k < lines.length; k++) {
-    if (flat(lines.slice(k)) === shown) return lines.join("\n");
+    if (flat(lines.slice(k)) === shown) return { text: lines.join("\n"), palette };
   }
-  return [...lines, ...rows].join("\n");
+  return { text: [...lines, ...rows].join("\n"), palette };
 }
 
 /** Whether `bufferId` holds a Markdown document (else it is exported as a

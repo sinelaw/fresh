@@ -528,7 +528,14 @@ fn shade_pane_edges(
             (false, false) => continue,
         };
         let level = (distance + 1) as f32 / (EDGE_FADE_ROWS + 1) as f32;
-        crate::view::animation::shade_row_toward_background(buf, rect, row, level, editor_bg);
+        crate::view::animation::shade_row_toward_background(
+            buf,
+            rect,
+            row,
+            level,
+            editor_bg,
+            &editor.host_colors,
+        );
     }
 }
 

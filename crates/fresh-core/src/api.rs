@@ -164,8 +164,14 @@ pub struct TerminalScreen {
     /// continues are joined into one
     pub lines: Vec<String>,
     /// The same lines in their colors: styles as SGR escape codes, as the
-    /// backing file holds its lines
+    /// backing file holds its lines. The 16 ANSI colors are by number
+    /// (`38;5;n`): see `palette`
     pub styled: Vec<String>,
+    /// The 16 ANSI colors as the terminal is drawn now, each `[r, g, b]`:
+    /// black, red, green, yellow, blue, magenta, cyan, white, then their
+    /// bright forms
+    #[ts(type = "Array<[number, number, number]>")]
+    pub palette: [(u8, u8, u8); 16],
     /// The terminal's backing file (in `getTerminalDir()`), or "" when it
     /// has none. A checkpoint leaves the screen there too, after the
     /// scrollback, until the next one replaces it.

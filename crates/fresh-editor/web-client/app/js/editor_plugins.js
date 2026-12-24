@@ -703,7 +703,7 @@ function commandHandle(started, as, id, done) {
  *   syntaxOf: (Buffer) => LineSyntax,
  *   highlightsOf: (Buffer, Number, Number) => Promise<SyntaxRuns>,
  *   themeKey: () => String,
- *   terminalText: (Number) => {lines: String[], styled: String[]}[],
+ *   terminalText: (Number) => {lines: String[], styled: String[], palette: [Number, Number, Number][]}[],
  *   wantColours: (Buffer, Number, Number) => Undefined,
  *   setSyntaxRegions: (Buffer, SyntaxRegion[]) => Promise<RegionStatus[]>,
  *   loadFile: (WindowId, String) => Promise<Buffer>,
@@ -3834,7 +3834,7 @@ export class EditorPlugins {
       // (Unlike the editor's, `lines` hold the scrollback too, as `file`
       // would.) Another window's: none, as its terminals are not here.
       getTerminalScreens: async (windowId) => (windowId !== undefined && windowId !== windowOf(ed) ? [] : ed.buffers().flatMap((b) => terminalOf(b.source).flatMap((term) =>
-        ed.terminalText(term).map((t) => ({ bufferId: b.id, lines: t.lines, styled: t.styled, file: "", name: b.name }))))),
+        ed.terminalText(term).map((t) => ({ bufferId: b.id, lines: t.lines, styled: t.styled, palette: t.palette, file: "", name: b.name }))))),
       getThemeData: (name) => {
         // (One not read yet is asked for, and is there the next time.)
         const had = this.themes.get(name);

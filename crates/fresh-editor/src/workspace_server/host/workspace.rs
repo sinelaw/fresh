@@ -1584,15 +1584,7 @@ impl Workspace {
             }
             msg::TermColorsSet::OP => {
                 let r: msg::TermColorsSet = args(op, m)?;
-                let rgb = |[r, g, b]: [u8; 3]| (r, g, b);
-                self.terms.set_colors(
-                    &self.room,
-                    client,
-                    crate::services::terminal::PaneColors {
-                        foreground: rgb(r.foreground),
-                        background: rgb(r.background),
-                    },
-                );
+                self.terms.set_colors(&self.room, client, r.pane());
                 json!(msg::Empty {})
             }
             msg::TermFocus::OP => {

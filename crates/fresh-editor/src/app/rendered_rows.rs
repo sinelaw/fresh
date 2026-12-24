@@ -29,7 +29,7 @@ use std::collections::HashMap;
 
 use super::Editor;
 use crate::primitives::display_width::str_width;
-use crate::view::color_support::color_to_rgb;
+use crate::services::terminal::HostColors;
 
 /// What `getRenderedRows` needs of one pane the frame's own text pass drew.
 #[derive(Debug, Clone)]
@@ -125,7 +125,7 @@ impl Editor {
         let gutter_start = rows_at.x.saturating_sub(rect.x).min(rect.width);
         let rows = (0..rect.height)
             .map(|dy| RenderedRow {
-                cells: row_cells(frame, rect, rect.y + dy),
+                cells: row_cells(frame, rect, rect.y + dy, &self.host_colors),
                 source_byte: pane.source_bytes.get(dy as usize).copied().flatten(),
             })
             .collect();
@@ -149,7 +149,10 @@ impl Editor {
 /// is applied, so `fg` and `bg` are the colours on screen (an
 /// editor-painted cursor block, a reversed selection, reverse video in a
 /// terminal), and a hidden cell reads as blank.
-fn row_cells(frame: &Buffer, rect: Rect, y: u16) -> Vec<RenderedCell> {
+///
+/// An ANSI color is left to the terminal the editor runs in (`host`): it is
+/// reported as that says it is.
+fn row_cells(frame: &Buffer, rect: Rect, y: u16, host: &HostColors) -> Vec<RenderedCell> {
     let mut cells = Vec::with_capacity(rect.width as usize);
     let mut covered = 0usize; // columns still covered by a wide character
     for x in rect.x..rect.x + rect.width {
@@ -174,8 +177,8 @@ fn row_cells(frame: &Buffer, rect: Rect, y: u16) -> Vec<RenderedCell> {
         };
         cells.push(RenderedCell {
             ch,
-            fg: color_to_rgb(fg),
-            bg: color_to_rgb(bg),
+            fg: host.rgb(fg),
+            bg: host.rgb(bg),
             bold: modifier.contains(Modifier::BOLD),
             italic: modifier.contains(Modifier::ITALIC),
             underline: modifier.contains(Modifier::UNDERLINED),
@@ -203,7 +206,7 @@ mod tests {
                 .bg(Color::Rgb(4, 5, 6))
                 .add_modifier(Modifier::BOLD | Modifier::ITALIC),
         );
-        let cells = row_cells(&buf, Rect::new(1, 0, 3, 1), 0);
+        let cells = row_cells(&buf, Rect::new(1, 0, 3, 1), 0, &HostColors::default());
         let chars: Vec<&str> = cells.iter().map(|c| c.ch.as_str()).collect();
         assert_eq!(chars, ["b", "c", " "]);
         assert_eq!(cells[0].fg, Some((1, 2, 3)));
@@ -227,7 +230,7 @@ mod tests {
                 .bg(Color::Rgb(200, 210, 220))
                 .add_modifier(Modifier::REVERSED),
         );
-        let cells = row_cells(&buf, Rect::new(0, 0, 1, 1), 0);
+        let cells = row_cells(&buf, Rect::new(0, 0, 1, 1), 0, &HostColors::default());
         assert_eq!(
             cells[0].fg,
             Some((200, 210, 220)),
@@ -247,7 +250,7 @@ mod tests {
             Style::default().add_modifier(Modifier::CROSSED_OUT),
         );
         buf.set_string(2, 0, "h", Style::default().add_modifier(Modifier::HIDDEN));
-        let cells = row_cells(&buf, Rect::new(0, 0, 3, 1), 0);
+        let cells = row_cells(&buf, Rect::new(0, 0, 3, 1), 0, &HostColors::default());
         assert!(cells[0].dim && !cells[0].strikethrough);
         assert!(cells[1].strikethrough && !cells[1].dim);
         assert_eq!(cells[2].ch, " ", "hidden text shows as blank");
@@ -258,7 +261,7 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
         buf.set_string(0, 0, "i", Style::default().fg(Color::Indexed(196)));
         buf.set_string(1, 0, "n", Style::default().fg(Color::Blue));
-        let cells = row_cells(&buf, Rect::new(0, 0, 2, 1), 0);
+        let cells = row_cells(&buf, Rect::new(0, 0, 2, 1), 0, &HostColors::default());
         assert_eq!(cells[0].fg, Some((255, 0, 0)), "xterm 196 is pure red");
         assert!(cells[1].fg.is_some(), "a named colour is not the default");
     }
@@ -267,7 +270,7 @@ mod tests {
     fn row_cells_reports_a_wide_character_once() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
         buf.set_string(0, 0, "世x", Style::default());
-        let cells = row_cells(&buf, Rect::new(0, 0, 4, 1), 0);
+        let cells = row_cells(&buf, Rect::new(0, 0, 4, 1), 0, &HostColors::default());
         let chars: Vec<&str> = cells.iter().map(|c| c.ch.as_str()).collect();
         assert_eq!(chars, ["世", "", "x", " "]);
         assert_eq!(cells.len(), 4, "one entry per screen column");

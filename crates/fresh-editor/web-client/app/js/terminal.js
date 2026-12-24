@@ -17,6 +17,7 @@ import { rpcIn } from "./rpc.js";
 import { found } from "./maybe.js";
 import { cellHtml } from "./clusters.js";
 import { tabTitle } from "./term_title.js";
+import { ANSI_NAMES, ansiVar } from "./highlight.js";
 
 /** function cssRgb(c: [Number, Number, Number]) => String */
 const cssRgb = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
@@ -383,8 +384,8 @@ class Term {
   }
 
   // Its text: the scrollback's lines, then the screen's, plain and in
-  // their colours (`screenText`).
-  /** method text() => {lines: String[], styled: String[]} */
+  // their colours (`screenText`); and what the 16 ANSI colours are in it.
+  /** method text() => {lines: String[], styled: String[], palette: [Number, Number, Number][]} */
   text() {
     const buf = this.xt.buffer.active;
     /** const rows: {wrapped: Boolean, cells: {text: String, sgr: String}[]}[] */
@@ -405,7 +406,8 @@ class Term {
       }
       rows.push({ wrapped: line.isWrapped, cells });
     }
-    return screenText(rows);
+    const { lines, styled } = screenText(rows);
+    return { lines, styled, palette: this.colors.palette.slice(0, 16) };
   }
 
   // What its tab says: the agent's state or that it exited, then the
@@ -478,12 +480,12 @@ export class Terminals {
   // workspace's while this client is the one in use.
   say() {
     const css = getComputedStyle(document.documentElement);
-    const foreground = rgbOf(css.getPropertyValue("--terminal-fg").trim());
-    const background = rgbOf(css.getPropertyValue("--terminal-bg").trim());
-    const key = JSON.stringify([foreground, background]);
+    const colour = (name) => rgbOf(css.getPropertyValue(name).trim());
+    const said = { foreground: colour("--terminal-fg"), background: colour("--terminal-bg"), ansi: ANSI_NAMES.map((n) => colour(ansiVar(n))) };
+    const key = JSON.stringify(said);
     if (key === this.said) return;
     this.said = key;
-    rpcIn(this.workspace, "term.colors", { foreground, background })
+    rpcIn(this.workspace, "term.colors", said)
       .catch((e) => { console.warn(`terminals: their colours were not said: ${String(e)}`); });
   }
 
@@ -522,7 +524,11 @@ export class Terminals {
   label(id) { return found(this.terms.get(id)).map((t) => t.label).at(0) ?? `Terminal ${id}`; }
   // Terminal `id`'s text, plain and in its colours (none: it is not one
   // of these).
-  /** method text(id: Number) => {lines: String[], styled: String[]}[] */
+  /** method text(id: Number) => {
+   *   lines: String[],
+   *   styled: String[],
+   *   palette: [Number, Number, Number][],
+   * }[] */
   text(id) { return found(this.terms.get(id)).map((t) => t.text()); }
 
   // The terminals' states from the workspace's status: an agent session's
