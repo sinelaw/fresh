@@ -47,12 +47,12 @@ package() {
 schema = 1
 channel = "aur"
 version = "$pkgver"
-package_name = "fresh-editor"
+package_name = "fresh-editor-git-master"
 managed = true
 self_update = false
 
 [hints]
-aur_pkg = "fresh-editor"
+aur_pkg = "fresh-editor-git-master"
 EOF
 
     # Plugins
