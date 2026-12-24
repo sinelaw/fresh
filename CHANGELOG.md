@@ -1,5 +1,62 @@
 # Release Notes
 
+## 0.5.14
+
+For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
+
+> Most config options below can be changed in the **Settings UI** - run **Open Settings** from the command palette (`Ctrl+P`).
+
+### Features
+
+* **Workspace Trust asks only when something needs it** - no folder is trusted, or asked about, just for being opened (#4028, #4054)
+  * One decision covers a whole repository, instead of one per directory (#4046, #4049, reported by @dmitryzan)
+  * A global default can trust or restrict every folder without asking (#3831, requested by @mxp231)
+  * Git, formatters and on-save commands now need trust too; remote folders keep their own decisions; a smaller dialog
+  * Folders that earlier versions trusted automatically ask again
+* **Terminal colours match your theme or outer terminal** - the 16 ANSI colours are no longer hardcoded, and themes can set them. See [Terminal colors](https://getfresh.dev/docs/features/themes#terminal-colors) (#3210, reported by @Carlosgrr; #4071)
+* **Check Spelling** - Edit → Check Spelling underlines mistakes in Markdown, text and Typst files, using [Harper](https://writewithharper.com) (#4052)
+* **Word count in the status bar** for Markdown, text, LaTeX and Typst files, and for the selection (#4052)
+* **Markdown views are in the View menu** - Source, Rendered, and Side by Side; the palette commands are renamed to match (#4052)
+* **Markdown compose shows more of the document** - HTML images, front matter as a title block, footnote marks, raised and lowered text, table column alignment, and readable formulas without a math program (#4052, #4067)
+* **Export improvements** (#4052)
+  * Footnotes, figure captions, HTML images, and curly quotes (#4067)
+  * The dialog counts PDF pages and warns before replacing a file; a notice at the end opens the file or its folder
+* **Undo takes back typing a word at a time** (#4052)
+* **A notice when a second terminal joins the same editor**, and clearer wording in the quit prompt (#4052)
+* **Workboard cards slide into place** when moved from the keyboard (#4045)
+* **Plugin API additions** - async file calls, a storage key for paths, and requesting workspace trust; the synchronous file calls are deprecated (#4027, #4028, #4065)
+
+### Bug Fixes
+
+* **Security hardening** (#4028)
+  * Links in popups open only web pages and mail addresses
+  * The status bar says when a terminal program sets the clipboard, and a setting can block it
+  * The npm installer verifies its download
+  * The bundled QuickJS engine is updated for RUSTSEC-2026-0709 (#4058)
+* **Orchestrator worktrees on Windows** are created in the data directory, not inside the project (#3811, reported by @callumh-1990; #3848 by @lyn1dev; #4065)
+* **End on a wrapped row goes past its last character** in text without spaces, such as Japanese, Chinese or a long URL (#3895 by @neatsorg; #4068)
+* **Wide characters fit their space** in inline diagnostics, form labels and right-aligned card rows (#3945 by @neatsorg)
+* **Markdown compose fixes** (#4051, #4052)
+  * Styles stay on the right words after an edit
+  * Side by Side no longer shows blank gaps inside paragraphs, and short table columns keep their width
+  * Selecting down to a heading no longer takes its hidden `#` marks
+  * Pictures at the start or end of a document are drawn, and stay put while scrolling (#4067)
+* **Pictures no longer show through dialogs** opened over them (#4042)
+* **Export fixes** (#4051, #4052)
+  * Text no longer comes out in Greek letters, and downloading fonts no longer fails for some families (#4041)
+  * A front matter title isn't repeated as the first heading (#4062)
+  * Fewer half-empty pages and needless hyphens, and no drop capital on a byline
+* **Right-to-left fixes** - a new list item starts on the same side as the line above, and exported paragraphs follow the document's direction (#4051, #4052)
+* **Arrow keys in menus stop on disabled items**, so an item is always the same number of presses away (#4052)
+* **Ctrl+H explains itself** the first time it deletes a word, and offers Undo and Replace (#4052)
+* **Go to Line centres the target** in rendered Markdown (#4052)
+* **LSP status fixes** - "LSP (off)" is highlighted only when the server is installed, and a failed server is reported by its own name (#4052)
+
+### Internals
+
+* **`cargo install fresh-editor` gets new releases again**, and CI now checks that every crate can be published (#4047, reported by @danslapman; #4035, #4050)
+* Debian packaging builds on both testing and unstable (#4070)
+
 ## 0.5.13
 
 For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
