@@ -83,6 +83,14 @@ pub(crate) fn dim_buffer(buf: &mut ratatui::buffer::Buffer, area: Rect, exclude:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ansi_colors_dim_by_number_as_by_name() {
+        for ansi in AnsiColor::ALL {
+            let dimmed = dim_color(Color::Indexed(ansi.into()));
+            assert_eq!(dimmed, dim_color(ansi.name()), "{ansi:?}");
+        }
+    }
     use crate::view::color_support::{convert_buffer_colors, ColorCapability};
     use ratatui::buffer::Buffer;
 

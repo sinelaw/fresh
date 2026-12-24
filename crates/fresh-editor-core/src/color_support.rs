@@ -433,14 +433,15 @@ const ANSI_COLORS: [(u8, u8, u8); 16] = [
 
 /// The RGB a terminal actually paints for `color` at a given capability.
 ///
-/// `None` for named and default colors: those resolve against the terminal's
-/// own palette, so no fixed RGB describes them. This is the palette inverse of
+/// `None` for the default color and the 16 ANSI colors, by name or by number:
+/// those resolve against the terminal's own palette, so no fixed RGB describes
+/// them. This is the palette inverse of
 /// `convert_color`, and the only supported way to ask "what will actually be
 /// on screen" — don't re-derive the cube/gray-ramp constants elsewhere.
 pub fn painted_rgb(color: Color, capability: ColorCapability) -> Option<(u8, u8, u8)> {
     match convert_color(color, capability) {
         Color::Rgb(r, g, b) => Some((r, g, b)),
-        Color::Indexed(idx) => Some(idx_to_rgb(idx)),
+        Color::Indexed(idx @ 16..) => Some(idx_to_rgb(idx)),
         _ => None,
     }
 }
@@ -1034,6 +1035,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An ANSI color is the terminal's own by number as by name: what it looks
+    /// like is not known, so it is not "repaired" against an overlay either.
+    #[test]
+    fn an_ansi_color_by_number_has_no_known_rgb() {
+        let blue = Color::Indexed(4);
+        assert_eq!(painted_rgb(blue, ColorCapability::TrueColor), None);
+        assert_eq!(repaired_fg(blue, Color::Rgb(0, 0, 60)), None);
+        assert_eq!(repaired_fg(Color::Rgb(0, 0, 60), blue), None);
     }
 
     /// The named ANSI colors are palette entries 0-15, so routing them through

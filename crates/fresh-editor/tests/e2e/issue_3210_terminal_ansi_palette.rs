@@ -52,10 +52,12 @@ fn terminal_on(theme: &str) -> Option<(EditorTestHarness, tempfile::TempDir)> {
     }
     let root = temp_dir.path().join("project_root");
     std::fs::create_dir_all(&root).unwrap();
-    let config = Config {
+    let mut config = Config {
         theme: theme.into(),
         ..Config::default()
     };
+    // The colors a theme switch settles on, not its cross-fade.
+    config.editor.animations = false;
     let mut h = EditorTestHarness::create(
         80,
         24,
@@ -155,6 +157,27 @@ fn ansi_colors_are_the_themes() {
     }
     print_colors(&mut h, 3);
     assert_eq!(colors_of(&h, "RED_3"), second);
+}
+
+/// What a terminal printed keeps its colors when its process exits, and
+/// follows the theme from then on too.
+#[test]
+fn an_exited_terminals_ansi_colors_are_the_themes() {
+    let _sh = pin_posix_shell();
+    let Some((mut h, _dir)) = terminal_on("ansi-first") else {
+        return;
+    };
+    print_colors(&mut h, 1);
+    let live = colors_of(&h, "RED_1");
+    type_into_shell(&mut h, "exit\n");
+    h.wait_for_screen_contains("(exited)").unwrap();
+    assert_eq!(colors_of(&h, "RED_1"), live);
+
+    select_theme(&mut h, "ansi-second");
+    assert_eq!(
+        colors_of(&h, "RED_1"),
+        (Color::Rgb(70, 80, 90), Color::Indexed(10))
+    );
 }
 
 /// Colors the theme leaves unset are the outer terminal's own, by number,

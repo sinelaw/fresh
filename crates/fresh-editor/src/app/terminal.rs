@@ -960,18 +960,22 @@ impl Window {
 
     /// Give each terminal buffer its pane's colours, so its scrollback is
     /// drawn in the colours its live screen is (see
-    /// [`crate::state::EditorState::base_colors`]).
+    /// [`crate::state::EditorState::base_colors`]). One with no terminal
+    /// behind it any more (its process exited, or its host is away) is drawn
+    /// as a new terminal would be.
     pub fn sync_terminal_colors(&mut self) {
         let own = self.resources.terminal_colors.get();
-        for (buffer_id, tb) in self.terminal_buffers.iter() {
-            let Some(colors) = self.terminal_manager.get(tb.terminal_id).and_then(|h| {
+        let live = self.terminal_buffers.iter().map(|(buffer_id, tb)| {
+            let colors = self.terminal_manager.get(tb.terminal_id).and_then(|h| {
                 h.state
                     .lock()
                     .ok()
                     .map(|s| s.pane_colors().matched_to(&own))
-            }) else {
-                continue;
-            };
+            });
+            (buffer_id, colors.unwrap_or(own))
+        });
+        let exited = self.exited_terminals.keys().map(|id| (id, own));
+        for (buffer_id, colors) in live.chain(exited) {
             if let Some(state) = self.buffers.get_mut(buffer_id) {
                 state.base_colors = Some(colors);
             }

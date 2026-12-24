@@ -807,6 +807,17 @@ mod tests {
         );
     }
 
+    /// Each of the terminal's colors is asked for once: its foreground, its
+    /// background and the 16 ANSI colors.
+    #[test]
+    fn every_host_color_is_asked_once() {
+        let mut expected = String::from("\x1b]10;?\x1b\\\x1b]11;?\x1b\\");
+        for n in 0..16 {
+            expected += &format!("\x1b]4;{n};?\x1b\\");
+        }
+        assert_eq!(sequences::QUERY_COLORS, expected.as_bytes());
+    }
+
     /// Inside a multiplexer the variables are the outer terminal's, but the
     /// multiplexer draws the screen: nothing it would not pass on is sent.
     #[test]

@@ -549,8 +549,9 @@ Operations:
   rows, px_width, px_height}`: in pixels where the client knows them, which
   a program laying out images is told), `term.attach` (the replay, and
   `{name, command, agent, title, state, colors}`), `term.colors`
-  (`{foreground, background}`: the client's theme's colours for terminals,
-  which are the workspace's while it is the client in use), `term.focus`
+  (`{foreground, background, ansi}`: the client's theme's colours for
+  terminals, `ansi` its 16 ANSI ones — left out, the standard ones — which
+  are the workspace's while it is the client in use), `term.focus`
   (this client is the one in use: its page or window took the focus).
   Each terminal is drawn in the workspace's colours, with any its program
   set itself (OSC 4/10/11) over them; when they change, its clients get a

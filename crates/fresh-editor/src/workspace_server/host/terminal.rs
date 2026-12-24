@@ -907,6 +907,36 @@ mod tests {
         assert_eq!(o.recolor(), None);
     }
 
+    /// The ANSI colors a client says are what programs are told and what the
+    /// other clients draw; a client that says none has the standard ones.
+    #[test]
+    fn a_clients_ansi_colors_are_the_terminals() {
+        let colors = TerminalColors::new();
+        let mut screen = TerminalState::screen_only(40, 6);
+        screen.set_colors(colors.clone());
+        let mut o = Output {
+            replay: VecDeque::new(),
+            end: 0,
+            exited: false,
+            colors: colors_of(&screen),
+            screen,
+            activity: Activity::new(Instant::now()),
+        };
+        let ansi: Vec<[u8; 3]> = (0..16).map(|n| [n, 2, 3]).collect();
+        let said = json!({"foreground": [9, 9, 9], "background": [0, 0, 0], "ansi": ansi});
+        let set: msg::TermColorsSet = serde_json::from_value(said).unwrap();
+        colors.set(set.pane());
+        let told = o.recolor().expect("its clients are told");
+        assert_eq!(told.palette[..16], ansi[..]);
+        assert_eq!(told.pane(), set.pane());
+        let answers = o.scan(b"\x1b]4;5;?\x07", Instant::now(), &Rules::builtin());
+        assert_eq!(answers, vec!["\x1b]4;5;rgb:0505/0202/0303\x07"]);
+
+        let said = json!({"foreground": [9, 9, 9], "background": [0, 0, 0]});
+        let set: msg::TermColorsSet = serde_json::from_value(said).unwrap();
+        assert_eq!(set.pane().ansi, PaneColors::default().ansi);
+    }
+
     /// Colors a program sets for its own terminal are what it is drawn in
     /// and what it is told, over the workspace's, until it resets them; it
     /// is told when they turn it light or dark, and its clients are told

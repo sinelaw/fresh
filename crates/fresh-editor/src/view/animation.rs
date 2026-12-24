@@ -1352,10 +1352,6 @@ impl AnimationRunner {
 
 #[cfg(test)]
 mod tests {
-    /// The frame an effect finishes on is its own composite, so the runner
-    /// owes one more frame to paint the content underneath. `is_active` is
-    /// already false by the time the loop asks; this is the signal that
-    /// carries the debt across, and it is paid exactly once.
     /// Text in an ANSI color left to the terminal the editor runs in fades
     /// as its neighbours do, from what that color is there.
     #[test]
@@ -1371,6 +1367,10 @@ mod tests {
         assert_eq!(buf[(0, 0)].fg, Color::Rgb(100, 50, 25));
     }
 
+    /// The frame an effect finishes on is its own composite, so the runner
+    /// owes one more frame to paint the content underneath. `is_active` is
+    /// already false by the time the loop asks; this is the signal that
+    /// carries the debt across, and it is paid exactly once.
     #[test]
     fn a_finished_effect_owes_exactly_one_settle_frame() {
         use ratatui::buffer::Buffer;
