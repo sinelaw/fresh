@@ -1665,15 +1665,28 @@ fn append_inline_diagnostic(
         return;
     }
 
-    // Truncate message to fit
-    let max_chars = available - gap;
-    let display: String = if message.chars().count() > max_chars {
-        let truncated: String = message.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{}…", truncated)
+    // Truncate message to fit, by display columns: a CJK message takes two
+    // columns a char, so counting chars pushed it past the edge.
+    use crate::primitives::display_width::{prefix_within_cols, str_width};
+    let max_cols = available - gap;
+    let display: String = if str_width(message) > max_cols {
+        // Cut per *cluster*, the unit the gate above and the renderer both
+        // measure in. Summing `char_width` over `chars()` instead counts a
+        // cluster at what its codepoints add up to, which is a different
+        // number for every glyph built from several of them: `⚠️` is
+        // `U+26A0` (1) + `U+FE0F` (0) by codepoint and two cells on the
+        // screen, so a message of them came back at half its width and ran
+        // past the edge it was being cut to fit inside (issue #3956). It
+        // could also stop between a base character and the selector or marks
+        // sharing its cell, cutting a glyph in half. `prefix_within_cols`
+        // leaves a straddling cluster out whole; the `…` is inside the
+        // budget, so the result is never wider than `max_cols`.
+        let budget = max_cols.saturating_sub(1);
+        format!("{}…", prefix_within_cols(message, budget).0)
     } else {
         message.to_string()
     };
-    let display_width = display.chars().count();
+    let display_width = str_width(&display);
 
     // Right-align: fill gap between code and diagnostic text
     let padding = available.saturating_sub(display_width);
