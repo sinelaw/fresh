@@ -81,6 +81,9 @@ test("rows that name the same `submenu` share it, made where the first asks to b
   assert.equal(rows[at].kind, "submenu");
   assert.equal(rows[at].label, "Markdown");
   assert.deepEqual(rows[at].items.map((r) => r.label), ["Source", "Rendered", "Contents"]);
+  // A row next to one in a submenu goes next to the submenu.
+  addMenuItem(bar, { menu: "View", label: "Beside", action: "dock_toggle", after: "Rendered" });
+  assert.equal(rowsOf(bar, "View")[at + 1].label, "Beside");
   // One submenu, and none of its rows in the menu itself.
   assert.equal(rows.filter((r) => r.label === "Markdown").length, 1);
   assert.equal(labels(bar, "View").includes("Source"), false);

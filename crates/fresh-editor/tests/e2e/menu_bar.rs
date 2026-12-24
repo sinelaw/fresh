@@ -1156,3 +1156,22 @@ fn the_next_menu_opens_at_its_top_after_a_scrolled_one() {
     harness.render().unwrap();
     harness.assert_screen_contains("File Explorer");
 }
+
+/// The highlighted item stays in sight when the terminal gets shorter.
+#[test]
+fn the_highlight_stays_in_sight_when_the_terminal_shrinks() {
+    let mut harness = EditorTestHarness::new(80, 40).unwrap();
+    harness.render().unwrap();
+    harness
+        .send_key(KeyCode::Char('v'), KeyModifiers::ALT)
+        .unwrap();
+    harness.send_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("File Explorer");
+    harness.assert_screen_contains("Keybinding Style");
+
+    harness.resize(80, 16).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("Keybinding Style");
+    harness.assert_screen_not_contains("File Explorer");
+}

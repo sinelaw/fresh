@@ -212,8 +212,8 @@ pub struct DropdownLevel {
 /// A menu's rows in a window of their own: as tall as they are while there is
 /// room, and past that a scrolled window onto them with a scrollbar.
 ///
-/// The highlight is revealed as it *moves* and not on every build, so the
-/// wheel can look past it. Shared by the menu bar's dropdowns and the
+/// The highlight is kept in sight, through a resize too, until the wheel or
+/// the bar looks past it; its next move brings it back. Shared by the menu bar's dropdowns and the
 /// right-click menus. `highlighted` counts rows, each one cell tall.
 pub(super) fn scrolling_rows(rows: Vec<Node<UiMsg>>, highlighted: Option<usize>) -> Node<UiMsg> {
     fresh_ui::ComponentExt::node(MenuRows { rows, highlighted })
@@ -227,7 +227,7 @@ struct MenuRows {
 #[derive(Default)]
 struct MenuRowsState {
     anchor: Option<Rc<behavior::Anchor>>,
-    revealed: behavior::Cache<usize, ()>,
+    followed: behavior::Cache<usize, ()>,
 }
 
 impl fresh_ui::Component<UiMsg> for MenuRows {
@@ -242,7 +242,7 @@ impl fresh_ui::Component<UiMsg> for MenuRows {
 
     fn build(&self, s: &MenuRowsState, _: &mut fresh_ui::BuildCx<'_, UiMsg>) -> Node<UiMsg> {
         if let (Some(anchor), Some(i)) = (s.anchor.clone(), self.highlighted) {
-            s.revealed.get_or(i, move || anchor.reveal(i as u32));
+            s.followed.get_or(i, move || anchor.follow(i as u32));
         }
         let window = fresh_ui::viewport(col().children(self.rows.iter().cloned()))
             .scrollbar()
@@ -492,7 +492,10 @@ fn dropdown(
         // its first item aligns with it — the rise `render_dropdown_chain`
         // computed as `dropdown_rect.y + submenu_idx`. Its left border lands
         // on the parent's right border column, because the row ends one
-        // column inside it. Off the right edge it flips to the left, where
+        // column inside it. (In a menu that scrolls the row ends before the
+        // scrollbar, which the submenu's border then covers beside it: the
+        // price of anchoring to the row, and the wheel still scrolls.) Off
+        // the right edge it flips to the left, where
         // its right border shares the parent's left one for the same reason.
         d => l
             .anchor(Anchor::Node(dropdown_item_key(d - 1, level.from)))

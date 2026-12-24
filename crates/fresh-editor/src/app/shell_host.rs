@@ -2975,7 +2975,7 @@ impl Editor {
                     self.close_menu_with_auto_hide();
                 } else {
                     self.active_window_mut().on_editor_focus_lost();
-                    self.menu_state.open_menu(index);
+                    self.open_menu(index);
                 }
             }
             // -- file explorer ---------------------------------------------

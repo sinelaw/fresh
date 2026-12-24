@@ -128,7 +128,8 @@ type AddMenuItemOptions = {
   when?: string;
   /**
   * Insert directly after the existing row whose action or label this
-  * names. Ignored when nothing matches (the row is appended instead).
+  * names, or after the submenu holding that row. Ignored when nothing
+  * matches (the row is appended instead).
   * With `submenu`, the rows looked at are the submenu's; when the row
   * makes the submenu, they are the menu's, and this places the submenu.
   */

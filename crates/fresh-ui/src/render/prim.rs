@@ -1951,13 +1951,12 @@ impl RenderObject for ViewportRender {
                         && (self.props.stable_gutter || (!self.props.overlay && content.h > own.h)),
                 );
                 if gutter > 0 {
-                    // A window as wide as its content is wider by the bar's
-                    // column, room permitting: the bar must not cost the
-                    // widest line its last cell.
+                    // As wide as its content *and* the bar's column, room
+                    // permitting: the bar must not cost the widest line its
+                    // last cell.
                     if c.min_w != c.max_w {
-                        own.w = c
-                            .constrain(Size::new(own.w.saturating_add(gutter), own.h))
-                            .w;
+                        let w = own.w.max(content.w.saturating_add(gutter));
+                        own.w = c.constrain(Size::new(w, own.h)).w;
                     }
                     let inner_w = own.w.saturating_sub(gutter);
                     let narrow = if c.min_w == c.max_w {

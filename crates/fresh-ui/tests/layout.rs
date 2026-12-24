@@ -669,6 +669,8 @@ fn a_box_around_a_loose_viewport_follows_its_content() {
     assert_eq!(size(&["one", "two"]), Size::new(5, 4));
     assert_eq!(size(&["one", "two", "a longer row"]), Size::new(14, 5));
     assert_eq!(size(&["x"]), Size::new(3, 3));
+    // Taller than the frame: the bar gets a column of its own.
+    assert_eq!(size(&["four"; 30]), Size::new(7, 24));
 }
 
 /// **Priority decides who yields, declaration order decides who is placed
