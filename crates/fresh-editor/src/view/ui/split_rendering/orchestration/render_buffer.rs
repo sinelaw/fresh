@@ -151,11 +151,17 @@ pub(crate) fn resolve_gutter_layout(
             compose.left_pad -= g;
             let ra = compose.render_area;
             compose.render_area = Rect::new(ra.x - g, ra.y, ra.width + g, ra.height);
-        } else {
-            margin.enabled = false;
-            margin.width = 0;
-            width = 0;
         }
+        // With no desk margin to take it from, the gutter stays and the text
+        // is that much narrower — the same bargain every source pane makes.
+        // Dropping it instead left a pane with no indicators at all, which is
+        // what the side-by-side view showed: its halves fill their area, so
+        // there is no margin to reclaim and every diagnostic, git and fold
+        // marker went unshown.
+        //
+        // The width is `resolve_gutter_layout`'s answer either way, and the
+        // wrap geometry is keyed by it, so the reconcile and the render agree
+        // on the narrower text as readily as on the wider.
     }
     GutterLayout {
         margin,
