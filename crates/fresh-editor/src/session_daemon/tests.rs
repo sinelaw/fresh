@@ -1973,7 +1973,8 @@ mod integration_tests {
             );
             assert_eq!(
                 before_paint.matches(PUSH).count(),
-                usize::from(!keyboard_disabled),
+                // The setup pushes none on Windows.
+                usize::from(cfg!(not(windows)) && !keyboard_disabled),
                 "round {round}: push only the configured flags: {before_paint:?}"
             );
 
