@@ -202,6 +202,17 @@ struct ConnectedClient {
     /// a client that stays behind doesn't make every frame a full one for
     /// everybody.
     lost_frame: bool,
+    /// Whether the next frame owed to this client must be preceded by the
+    /// terminal setup sequences (alternate screen, mouse, kitty keyboard
+    /// flags) and the cursor shape — set when a suspended client is about to
+    /// resume, since its own teardown undid them.
+    needs_terminal_setup: bool,
+    /// SuspendClient was sent; withhold output until this client says Resumed.
+    suspended: bool,
+    /// The client's Hello said it stops on SuspendClient and says Resumed
+    /// when back (`ClientHello::can_suspend`). Only such a client is marked
+    /// `suspended`, since nothing else ever clears the mark.
+    can_suspend: bool,
     /// If set, this client is waiting for a --wait completion signal
     wait_id: Option<u64>,
     /// Control-socket bytes not yet ending in a newline.
@@ -422,7 +433,11 @@ impl EditorServer {
             }
             // A terminal owed a bidi switch (it said its name, or the
             // setting changed) gets it with a frame.
-            if self.clients.iter().any(ConnectedClient::owes_bidi_switch) {
+            if self
+                .clients
+                .iter()
+                .any(ConnectedClient::owes_deliverable_bidi_switch)
+            {
                 needs_render = true;
             }
             if !input_events.is_empty() {
@@ -477,11 +492,9 @@ impl EditorServer {
                 continue;
             }
 
-            // Check if the client should suspend itself (SIGTSTP). The server
-            // keeps running — only the client drops back to the shell. On
-            // resume, the client sends a Resize to nudge a full redraw; we
-            // pre-mark `needs_full_render` so the next rendered frame after
-            // resume re-emits setup sequences and a complete paint.
+            // Only this client's explicit Resumed message may re-arm its
+            // terminal. Other clients and queued Resize messages can cause
+            // renders before it has processed SuspendClient.
             let suspend_requested = self
                 .editor
                 .as_mut()
@@ -497,14 +510,20 @@ impl EditorServer {
                         // Best-effort: client may already be disconnected
                         #[allow(clippy::let_underscore_must_use)]
                         let _ = self.clients[idx].conn.write_control(&suspend_msg);
-                        // Mark so the next render re-emits setup sequences and a
-                        // full paint once the client resumes and reconnects its
-                        // terminal.
-                        self.clients[idx].needs_full_render = true;
-                        // Its teardown handed the terminal its bidi back:
-                        // nothing of the setup holds on resume.
-                        self.clients[idx].bidi_applied.reordering =
-                            crate::config::BidiReordering::Terminal;
+                        // A client that cannot suspend (the Windows relay)
+                        // logs the request and keeps its terminal as it is,
+                        // so it is neither withheld from nor set up again,
+                        // and its bidi setup still stands.
+                        if self.clients[idx].can_suspend {
+                            self.clients[idx].suspended = true;
+                            self.clients[idx].needs_terminal_setup = false;
+                            // Its teardown handed the terminal its bidi back:
+                            // nothing of the setup holds on resume. The setup
+                            // sent once it says Resumed carries `bidi.enter()`
+                            // itself, so no separate switch is queued for it.
+                            self.clients[idx].bidi_applied.reordering =
+                                crate::config::BidiReordering::Terminal;
+                        }
                     }
                 } else {
                     tracing::warn!("Suspend requested but no input source; ignoring");
@@ -638,7 +657,13 @@ impl EditorServer {
                 // FRAME_DURATION plus the time one takes.
                 last_render = Instant::now();
                 self.render_and_broadcast()?;
-                needs_render = false;
+                // A client whose setup frame did not fit in its output buffer
+                // still owes it; try again next frame rather than waiting for
+                // some unrelated event.
+                needs_render = self
+                    .clients
+                    .iter()
+                    .any(|c| c.takes_frames() && c.needs_terminal_setup);
             }
 
             let mut wait = if last_activity.elapsed() < ACTIVE_WINDOW {
@@ -934,12 +959,7 @@ impl EditorServer {
 
         // Send terminal setup sequences
         let mouse_hover_enabled = self.config.editor_config.editor.mouse_hover_enabled;
-        let keyboard = crate::services::terminal_modes::KeyboardConfig::from_editor_config(
-            self.editor
-                .as_ref()
-                .map(|e| &e.config().editor)
-                .unwrap_or(&self.config.editor_config.editor),
-        );
+        let keyboard = self.keyboard_config();
         let bidi_terminal = crate::services::terminal_modes::BidiTerminal::detect(|name| {
             hello.env.get(name).cloned().flatten()
         });
@@ -978,6 +998,10 @@ impl EditorServer {
             input_parser: ClientInputParser::new(),
             needs_full_render: true,
             lost_frame: false,
+            // The setup sequences were just written above.
+            needs_terminal_setup: false,
+            suspended: false,
+            can_suspend: hello.can_suspend,
             wait_id: None,
             gpm_pointer: false,
             cell_px: None,
@@ -1136,6 +1160,18 @@ impl EditorServer {
             match msg {
                 ClientControl::Hello(_) => {
                     tracing::warn!("Unexpected Hello from client");
+                }
+                ClientControl::Resumed => {
+                    if let Some(client) = self.clients.get_mut(idx) {
+                        // Ignore duplicates: another setup would push kitty
+                        // flags twice for just one suspend teardown.
+                        if client.suspended {
+                            client.suspended = false;
+                            client.needs_terminal_setup = true;
+                            client.needs_full_render = true;
+                            resize_occurred = true; // force a fresh full paint
+                        }
+                    }
                 }
                 ClientControl::Resize { cols, rows } => {
                     if let Some(client) = self.clients.get_mut(idx) {
@@ -1495,6 +1531,16 @@ impl EditorServer {
         let graphics = self
             .sizing_client()
             .map(|c| (c.env.clone(), c.cell_px, c.graphics_probe));
+        // A client that comes back from a suspend has to be handed the same
+        // setup a new connection gets: its teardown left the alternate screen,
+        // stopped the mouse and popped the kitty keyboard flags.
+        let keyboard = self.keyboard_config();
+        let mouse_hover_enabled = self.config.editor_config.editor.mouse_hover_enabled;
+        let cursor_style = self
+            .editor
+            .as_ref()
+            .map(|e| e.config().editor.cursor_style)
+            .unwrap_or(self.config.editor_config.editor.cursor_style);
         let Some(ref mut editor) = self.editor else {
             return Ok(false);
         };
@@ -1515,7 +1561,10 @@ impl EditorServer {
         };
 
         // Check if any client needs a full render (e.g., newly connected)
-        let any_needs_full = self.clients.iter().any(|c| c.needs_full_render);
+        let any_needs_full = self
+            .clients
+            .iter()
+            .any(|c| !c.suspended && c.needs_full_render);
         if any_needs_full {
             tracing::info!(
                 "Full render requested for {} client(s)",
@@ -1556,6 +1605,9 @@ impl EditorServer {
                 .or_else(|| needs_full.then(|| editor.current_window_title()).flatten())
         };
         for client in &mut self.clients {
+            if client.suspended {
+                continue;
+            }
             if let Some(title) = title_for(client.needs_full_render) {
                 let msg = serde_json::to_string(&ServerControl::SetTitle {
                     title: title.to_string(),
@@ -1571,25 +1623,50 @@ impl EditorServer {
         let mut output = terminal.backend_mut().take_buffer();
         output.extend(editor.take_graphics_output());
 
+        // A client waiting to be given its terminal back has to hear from us
+        // even when the frame itself is empty.
+        let any_needs_setup = self.clients.iter().any(|c| c.needs_terminal_setup);
         if output.is_empty()
             && pending_sequences.is_empty()
-            && !self.clients.iter().any(ConnectedClient::owes_bidi_switch)
+            && !any_needs_setup
+            && !self
+                .clients
+                .iter()
+                .any(ConnectedClient::owes_deliverable_bidi_switch)
         {
             return Ok(true);
         }
 
         // Broadcast to all clients via non-blocking writer threads (skip waiting clients)
         for client in &mut self.clients {
-            if client.wait_id.is_some() {
+            if !client.takes_frames() {
                 continue;
             }
             // Its terminal's bidi handling, if the setting changed or the
-            // terminal said its name since the last frame.
+            // terminal said its name since the last frame. A client owed its
+            // whole setup is handed `bidi.enter()` inside that setup, so it
+            // takes no switch of its own here.
             let bidi = crate::services::terminal_modes::BidiSetup::current(client.bidi_terminal);
-            let bidi_switch = client.bidi_applied.switch_to(bidi);
+            let bidi_switch = if client.needs_terminal_setup {
+                Vec::new()
+            } else {
+                client.bidi_applied.switch_to(bidi)
+            };
             client.bidi_applied = bidi;
             // Combine pending sequences and output into a single frame
             let frame = [bidi_switch.as_slice(), &pending_sequences, &output].concat();
+
+            // Re-arm this client's terminal before drawing into it. The
+            // sequences go first, on the client's own stream, so the paint
+            // lands on the alternate screen it has just re-entered.
+            let frame = client_output(
+                client.needs_terminal_setup,
+                mouse_hover_enabled,
+                &keyboard,
+                bidi,
+                cursor_style,
+                &frame,
+            );
 
             // Clear full render flag after sending
             client.needs_full_render = false;
@@ -1597,6 +1674,7 @@ impl EditorServer {
                 continue;
             }
             if client.data_writer.try_write(&frame) {
+                client.needs_terminal_setup = false;
                 // Through again after a lost frame, whose cells and images
                 // it never got: the next frame repaints everything.
                 if std::mem::take(&mut client.lost_frame) {
@@ -1605,10 +1683,24 @@ impl EditorServer {
             } else {
                 tracing::warn!("Client {} output buffer full, dropping frame", client.id);
                 client.lost_frame = true;
+                // `needs_terminal_setup` stays set: the next frame has to
+                // carry the setup.
             }
         }
 
         Ok(true)
+    }
+
+    /// The kitty keyboard flags a client's terminal is set up with: the
+    /// `editor.keyboard_*` settings, from the editor if running, otherwise
+    /// from config.
+    fn keyboard_config(&self) -> crate::services::terminal_modes::KeyboardConfig {
+        crate::services::terminal_modes::KeyboardConfig::from_editor_config(
+            self.editor
+                .as_ref()
+                .map(|e| &e.config().editor)
+                .unwrap_or(&self.config.editor_config.editor),
+        )
     }
 
     /// Disconnect all clients
@@ -1629,6 +1721,31 @@ impl EditorServer {
         self.clients.clear();
         Ok(())
     }
+}
+
+/// The bytes to write to one client now: the terminal setup and cursor shape
+/// first when that client is coming back from a suspend, then the frame that
+/// was just rendered.
+///
+/// A suspended client runs the teardown itself (it is the only side with a
+/// real terminal in the foreground), which leaves the alternate screen, stops
+/// mouse reporting and pops the kitty keyboard flags. None of that comes back
+/// on its own, so the daemon re-sends exactly what a new connection gets.
+fn client_output(
+    needs_terminal_setup: bool,
+    mouse_hover_enabled: bool,
+    keyboard: &crate::services::terminal_modes::KeyboardConfig,
+    bidi: crate::services::terminal_modes::BidiSetup,
+    cursor_style: crate::config::CursorStyle,
+    frame: &[u8],
+) -> Vec<u8> {
+    if !needs_terminal_setup {
+        return frame.to_vec();
+    }
+    let mut out = terminal_setup_sequences(mouse_hover_enabled, keyboard, bidi);
+    out.extend_from_slice(cursor_style.to_escape_sequence());
+    out.extend_from_slice(frame);
+    out
 }
 
 /// Whether an input event means its terminal is the one in use, and so takes
@@ -1690,11 +1807,40 @@ fn claims_session_size(event: &Event) -> bool {
     }
 }
 
+/// Whether a frame the broadcast loop sends can reach a client in this
+/// state. The loop skips a client that is waiting (`--wait`) or suspended,
+/// so anything such a client owes is a debt no render can discharge.
+///
+/// This is the one definition of "the loop writes to this client". The loop's
+/// own skip and every scan that arms a render on a client's behalf go through
+/// it, because the two coming apart is a spin: `needs_render` is re-armed
+/// from the scan on every iteration and cleared only by a render, so a debt
+/// the render skips keeps the loop drawing a frame every `FRAME_DURATION`
+/// and polling at `ACTIVE_POLL` until the client comes back.
+fn frame_can_reach(wait_id: Option<u64>, suspended: bool) -> bool {
+    wait_id.is_none() && !suspended
+}
+
 impl ConnectedClient {
+    /// Whether the broadcast loop writes to this client at all.
+    fn takes_frames(&self) -> bool {
+        frame_can_reach(self.wait_id, self.suspended)
+    }
+
     /// Whether this client's terminal was told something about bidi other
     /// than what the setting and its terminal now call for.
     fn owes_bidi_switch(&self) -> bool {
         crate::services::terminal_modes::BidiSetup::current(self.bidi_terminal) != self.bidi_applied
+    }
+
+    /// Whether this client owes a bidi switch that a frame can deliver.
+    ///
+    /// Suspending deliberately marks `bidi_applied` as the terminal having
+    /// its bidi back, which leaves a suspended client owing a switch for as
+    /// long as it stays away — so the raw `owes_bidi_switch` must not arm a
+    /// render.
+    fn owes_deliverable_bidi_switch(&self) -> bool {
+        self.takes_frames() && self.owes_bidi_switch()
     }
 
     /// Get the client's TERM environment variable
@@ -2048,5 +2194,131 @@ mod editor_tick_tests {
                 .take_full_redraw_request(),
             "the tick must have consumed the full-redraw request"
         );
+    }
+}
+
+#[cfg(test)]
+mod terminal_setup_on_resume_tests {
+    //! A client's suspend teardown leaves the alternate screen, stops mouse
+    //! reporting and pops the kitty keyboard flags. The daemon has to put all
+    //! of that back on the client's next frame, or Ctrl+Shift+<letter> stops
+    //! working after a Ctrl+Z / fg.
+
+    use super::{client_output, frame_can_reach};
+    use crate::config::CursorStyle;
+    use crate::services::terminal_modes::{sequences, BidiSetup, BidiTerminal, KeyboardConfig};
+
+    /// The bidi setup a client's terminal is in, as the broadcast loop reads
+    /// it off the client.
+    fn bidi() -> BidiSetup {
+        BidiSetup::current(BidiTerminal::default())
+    }
+
+    #[test]
+    fn a_resumed_client_gets_the_setup_its_teardown_undid() {
+        let keyboard = KeyboardConfig::default();
+        let paint = b"painted frame";
+        let out = client_output(true, true, &keyboard, bidi(), CursorStyle::Default, paint);
+
+        assert!(out.ends_with(paint), "the paint has to come last");
+        assert!(
+            out.starts_with(sequences::ENTER_ALTERNATE_SCREEN),
+            "the alternate screen has to be back before anything is drawn into it"
+        );
+        assert!(
+            keyboard.any_enabled(),
+            "the default config asks for kitty flags"
+        );
+        let push = sequences::push_keyboard_enhancement(keyboard.to_flags());
+        assert!(
+            out.windows(push.len()).any(|w| w == push.as_slice()),
+            "the kitty flags have to be pushed again, got {out:?}"
+        );
+        let cursor = CursorStyle::Default.to_escape_sequence();
+        assert!(
+            out.windows(cursor.len()).any(|w| w == cursor),
+            "the cursor shape has to be restored too"
+        );
+    }
+
+    #[test]
+    fn a_client_that_did_not_suspend_gets_only_the_frame() {
+        let keyboard = KeyboardConfig::default();
+        assert_eq!(
+            client_output(false, true, &keyboard, bidi(), CursorStyle::Default, b"x"),
+            b"x",
+            "an ordinary frame must not carry setup sequences"
+        );
+    }
+
+    /// The per-frame bidi switch is skipped for a client owed its whole
+    /// setup (`render_and_broadcast`), because the setup carries
+    /// `bidi.enter()` itself. Pin that, so the skip cannot quietly leave a
+    /// resumed client's terminal reordering right-to-left text again.
+    #[test]
+    fn the_resume_setup_carries_the_clients_bidi() {
+        let keyboard = KeyboardConfig::default();
+        let bidi = BidiSetup {
+            reordering: crate::config::BidiReordering::Editor,
+            terminal: BidiTerminal::Plain,
+        };
+        let enter = bidi.enter();
+        assert!(
+            !enter.is_empty(),
+            "this setup does tell the terminal something"
+        );
+        let out = client_output(true, true, &keyboard, bidi, CursorStyle::Default, b"x");
+        assert!(
+            out.windows(enter.len()).any(|w| w == enter.as_slice()),
+            "the setup has to carry the bidi the per-frame switch no longer sends, got {out:?}"
+        );
+    }
+
+    /// With every keyboard setting off the server pushed nothing, so the setup
+    /// it re-sends must not push anything either.
+    #[test]
+    fn a_setup_with_no_keyboard_flags_pushes_nothing() {
+        let none = KeyboardConfig {
+            disambiguate_escape_codes: false,
+            report_event_types: false,
+            report_alternate_keys: false,
+            report_all_keys_as_escape_codes: false,
+        };
+        let out = client_output(true, true, &none, bidi(), CursorStyle::Default, b"x");
+        // The setup also asks the terminal for its name, which starts the same
+        // way as a push but pushes nothing.
+        let out = String::from_utf8_lossy(&out).replace("\x1b[>q", "");
+        assert!(!out.contains("\x1b[>"), "got {out:?}");
+    }
+
+    /// A frame reaches only a client the broadcast loop writes to.
+    ///
+    /// This is the rule the loop's skip and every render-arming scan share.
+    /// Letting them come apart is not a cosmetic slip: `needs_render` is
+    /// re-armed from those scans on every iteration and cleared only by a
+    /// render, so a debt the render skips keeps the daemon drawing a frame
+    /// every `FRAME_DURATION` and polling at `ACTIVE_POLL` for as long as the
+    /// client stays away. Suspending marks `bidi_applied` as the terminal
+    /// having its bidi back, so a suspended client owes a switch the whole
+    /// time it is gone — which is exactly such a debt.
+    ///
+    /// The spin itself cannot be seen from a test: it sends no bytes, because
+    /// the loop skips the client, and the idle timeout needs `clients` empty,
+    /// which a suspended client never leaves. The rule is what can be pinned.
+    #[test]
+    fn a_frame_reaches_only_a_client_the_loop_writes_to() {
+        assert!(
+            frame_can_reach(None, false),
+            "an attached client takes frames"
+        );
+        assert!(
+            !frame_can_reach(None, true),
+            "a suspended client takes no frame, so it must not arm a render"
+        );
+        assert!(
+            !frame_can_reach(Some(7), false),
+            "a waiting client takes no frame, so it must not arm a render"
+        );
+        assert!(!frame_can_reach(Some(7), true));
     }
 }
