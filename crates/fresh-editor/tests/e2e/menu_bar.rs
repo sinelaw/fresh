@@ -1116,3 +1116,70 @@ fn the_same_downs_reach_the_same_item_whether_or_not_it_is_enabled() {
         .wait_until(|_| std::fs::read_to_string(&path).unwrap() == "Xhello\n")
         .unwrap();
 }
+
+/// A menu taller than the terminal scrolls: the highlight brings its item
+/// into sight, and so does the wheel, which does not move the highlight.
+/// It used to be cut off, its last items out of reach of the eye and mouse.
+#[test]
+fn a_menu_taller_than_the_terminal_scrolls() {
+    let mut harness = EditorTestHarness::new(80, 16).unwrap();
+    harness.render().unwrap();
+    let open = |harness: &mut EditorTestHarness| {
+        harness
+            .send_key(KeyCode::Char('v'), KeyModifiers::ALT)
+            .unwrap();
+        harness.render().unwrap();
+        harness.assert_screen_contains("File Explorer");
+        harness.assert_screen_not_contains("Keybinding Style");
+    };
+
+    // Up from the first item is the last one, and Down from there the first.
+    open(&mut harness);
+    harness.send_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("Keybinding Style");
+    harness.assert_screen_not_contains("File Explorer");
+    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("File Explorer");
+    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+
+    // The wheel over the menu, then a submenu opened from the end of it.
+    open(&mut harness);
+    let (col, row) = harness.find_text_on_screen("Line Numbers").unwrap();
+    for _ in 0..20 {
+        harness.mouse_scroll_down(col, row).unwrap();
+    }
+    harness.render().unwrap();
+    let (col, row) = harness
+        .find_text_on_screen("Keybinding Style")
+        .unwrap_or_else(|| panic!("{}", harness.screen_to_string()));
+    harness.mouse_click(col, row).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("Emacs");
+}
+
+/// Stepping to the next menu opens it at its own size and at its top, however
+/// far the one before it was scrolled.
+#[test]
+fn the_next_menu_opens_at_its_top_after_a_scrolled_one() {
+    let mut harness = EditorTestHarness::new(80, 10).unwrap();
+    harness.render().unwrap();
+    harness
+        .send_key(KeyCode::Char('e'), KeyModifiers::ALT)
+        .unwrap();
+    harness.render().unwrap();
+    let (col, row) = harness.find_text_on_screen("Undo").unwrap();
+    for _ in 0..20 {
+        harness.mouse_scroll_down(col, row).unwrap();
+    }
+    harness.render().unwrap();
+    harness.assert_screen_not_contains("Undo");
+
+    harness
+        .send_key(KeyCode::Right, KeyModifiers::NONE)
+        .unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("File Explorer");
+}

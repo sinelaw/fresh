@@ -1091,6 +1091,7 @@ mod band_tests {
         DropdownLevel {
             from: 0,
             rows: vec![DropdownRow::plain(" New")],
+            highlighted: None,
         }
     }
 
@@ -1189,6 +1190,7 @@ mod band_tests {
                 dropdowns: vec![DropdownLevel {
                     from: 0,
                     rows: vec![DropdownRow::plain("0123456789")],
+                    highlighted: None,
                 }],
                 ..Frame::default()
             },

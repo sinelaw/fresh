@@ -26,8 +26,8 @@
 use std::rc::Rc;
 
 use fresh_ui::{
-    col, gesture, layer, row, text, text_runs, Anchor, Dismiss, Event, GestureKind, Modality, Node,
-    Run, Sizing,
+    behavior, col, gesture, layer, row, text, text_runs, Anchor, Dismiss, Event, GestureKind,
+    Modality, Node, Run, Sizing,
 };
 
 use crate::app::types::HoverTarget;
@@ -204,6 +204,57 @@ impl DropdownRow {
 pub struct DropdownLevel {
     pub from: usize,
     pub rows: Vec<DropdownRow>,
+    /// The row under the highlight, kept in sight as it moves when the rows
+    /// are taller than the screen ([`scrolling_rows`]).
+    pub highlighted: Option<usize>,
+}
+
+/// A menu's rows in a window of their own: as tall as they are while there is
+/// room, and past that a scrolled window onto them with a scrollbar.
+///
+/// The highlight is revealed as it *moves* and not on every build, so the
+/// wheel can look past it. Shared by the menu bar's dropdowns and the
+/// right-click menus. `highlighted` counts rows, each one cell tall.
+pub(super) fn scrolling_rows(rows: Vec<Node<UiMsg>>, highlighted: Option<usize>) -> Node<UiMsg> {
+    fresh_ui::ComponentExt::node(MenuRows { rows, highlighted })
+}
+
+struct MenuRows {
+    rows: Vec<Node<UiMsg>>,
+    highlighted: Option<usize>,
+}
+
+#[derive(Default)]
+struct MenuRowsState {
+    anchor: Option<Rc<behavior::Anchor>>,
+    revealed: behavior::Cache<usize, ()>,
+}
+
+impl fresh_ui::Component<UiMsg> for MenuRows {
+    type State = MenuRowsState;
+
+    fn init(&self, cx: &mut fresh_ui::InitCx<'_, UiMsg>) -> MenuRowsState {
+        MenuRowsState {
+            anchor: Some(cx.register(behavior::Anchor::default())),
+            ..MenuRowsState::default()
+        }
+    }
+
+    fn build(&self, s: &MenuRowsState, _: &mut fresh_ui::BuildCx<'_, UiMsg>) -> Node<UiMsg> {
+        if let (Some(anchor), Some(i)) = (s.anchor.clone(), self.highlighted) {
+            s.revealed.get_or(i, move || anchor.reveal(i as u32));
+        }
+        let window = fresh_ui::viewport(col().children(self.rows.iter().cloned()))
+            .scrollbar()
+            .scrollbar_theme(crate::app::shell_host::shell_theme::pair(
+                "ui.scrollbar_thumb_fg",
+                "ui.scrollbar_track_fg",
+            ));
+        match s.anchor.clone() {
+            Some(anchor) => window.anchor_to(anchor),
+            None => window,
+        }
+    }
 }
 
 /// A bar label's identity: what a top-level dropdown anchors to, and what the
@@ -366,8 +417,9 @@ fn dropdown(
             ))
             // As wide as the widest row, as tall as the rows — and no taller
             // than the room it is placed in: a menu longer than the screen
-            // shows what fits, which is what the old walk's `items_to_show`
-            // did. **The width is the box's own answer now** (rule L15): a
+            // scrolls (`scrolling_rows`).
+            //
+            // **The width is the box's own answer now** (rule L15): a
             // row's slack is a flex spacer, and flex contributes nothing but
             // its floor to an intrinsic measure, so `Auto` is the widest row's
             // text and its trail — which is what `content_width` computed by
@@ -375,7 +427,12 @@ fn dropdown(
             // deletion says.
             .w(Sizing::Auto)
             .clip(true)
-            .children(rows);
+            // Keyed by what the level hangs off, so stepping to the next menu
+            // starts that menu at its top, not where the last one was scrolled.
+            .child(
+                scrolling_rows(rows, level.highlighted)
+                    .key(fresh_ui::Key::Pair("menu_rows".into(), level.from as u64)),
+            );
         // The level this one opened, inside it. A layer is out of flow, so it
         // takes none of this box's space — it is here for ancestry, which is
         // what dismissal tests.
@@ -418,7 +475,7 @@ fn dropdown(
 
     // Where the box may go: the frame below the bar. The top level cannot be
     // pushed up over the bar by the clamp, and a box is measured against that
-    // room, so a long menu is clipped to it rather than spilling off the
+    // room, so a long menu scrolls inside it rather than spilling off the
     // bottom.
     let mut l = layer()
         .key(dropdown_key(depth))
@@ -686,7 +743,11 @@ pub fn describe(m: &MenuModel<'_>) -> (MenuBar, Vec<DropdownLevel>) {
                 }
             })
             .collect();
-        levels.push(DropdownLevel { from, rows });
+        levels.push(DropdownLevel {
+            from,
+            rows,
+            highlighted,
+        });
         if is_deepest {
             break;
         }
@@ -790,6 +851,7 @@ mod tests {
             dropdowns: vec![DropdownLevel {
                 from: 0,
                 rows: vec![row_of(" New"), row_of(" Open")],
+                highlighted: None,
             }],
             ..Frame::default()
         };
@@ -826,6 +888,7 @@ mod tests {
             vec![DropdownLevel {
                 from: 0,
                 rows: vec![row_of(" New"), row_of(" Open")],
+                highlighted: None,
             }],
             20,
             8,
@@ -860,6 +923,7 @@ mod tests {
                         theme: crate::view::ui::MenuRowStyle::Separator.shell_theme(),
                     },
                 ],
+                highlighted: None,
             }],
             40,
             8,
@@ -977,6 +1041,7 @@ mod tests {
                     dropdowns: vec![DropdownLevel {
                         from: 0,
                         rows: vec![row_of(" New")],
+                        highlighted: None,
                     }],
                     ..Frame::default()
                 }),
@@ -1104,10 +1169,12 @@ mod tests {
                 DropdownLevel {
                     from: 0,
                     rows: vec![row_of(" File"), more],
+                    highlighted: None,
                 },
                 DropdownLevel {
                     from: 1,
                     rows: vec![row_of(" Deep")],
+                    highlighted: None,
                 },
             ],
             22,
@@ -1155,10 +1222,12 @@ mod tests {
                 DropdownLevel {
                     from: 1,
                     rows: vec![row_of(" File"), more],
+                    highlighted: None,
                 },
                 DropdownLevel {
                     from: 1,
                     rows: vec![row_of(" Deep")],
+                    highlighted: None,
                 },
             ],
             ..Frame::default()
@@ -1187,6 +1256,7 @@ mod tests {
                 dropdowns: vec![DropdownLevel {
                     from: 0,
                     rows: vec![row_of(" New")],
+                    highlighted: None,
                 }],
                 ..Frame::default()
             },
@@ -1233,6 +1303,7 @@ mod input_tests {
                         vec![DropdownLevel {
                             from: 0,
                             rows: vec![DropdownRow::plain(" New"), DropdownRow::plain(" Open")],
+                            highlighted: None,
                         }]
                     })
                     .unwrap_or_default(),
@@ -1614,10 +1685,12 @@ mod submenu_regression {
                     DropdownLevel {
                         from: 0,
                         rows: vec![row(" New"), more],
+                        highlighted: None,
                     },
                     DropdownLevel {
                         from: 1,
                         rows: vec![row(" Deep")],
+                        highlighted: None,
                     },
                 ],
                 ..Frame::default()
@@ -1706,6 +1779,7 @@ mod intent_tests {
         DropdownLevel {
             from: 0,
             rows: vec![DropdownRow::plain("New")],
+            highlighted: None,
         }
     }
 

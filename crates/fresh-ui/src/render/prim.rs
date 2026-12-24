@@ -1688,6 +1688,10 @@ pub struct ViewportRender {
     /// measurement is paid where the answer can actually differ: the width, and
     /// (through [`ViewportRender::set_props`]) a new description of the items.
     band: Option<(u16, u32, u16)>,
+    /// Whether the last layout was given a definite extent on both axes. Loose
+    /// on either, the window takes its content's size there, so what is below
+    /// it can resize what is above.
+    fixed: bool,
 }
 
 /// How many items a window at `y` is asked to pin: the owner's function of
@@ -1731,6 +1735,7 @@ impl ViewportRender {
             placed: false,
             gutter: false,
             band: None,
+            fixed: false,
         }
     }
 
@@ -1807,8 +1812,9 @@ impl RenderObject for ViewportRender {
         use crate::render::object::ScrollInfo;
 
         let c = self.bound(c);
-        // A viewport takes the space it is given; its content does not affect
-        // it, which is what makes it a relayout boundary.
+        // Given a definite extent, a viewport takes it whatever its content,
+        // which is what makes it a relayout boundary.
+        self.fixed = c.is_tight();
         let own = c.constrain(c.max());
         // Whose the offset is — see `Scroll`. Framework-owned: the
         // description states where the window starts, once, and from then on
@@ -1945,6 +1951,14 @@ impl RenderObject for ViewportRender {
                         && (self.props.stable_gutter || (!self.props.overlay && content.h > own.h)),
                 );
                 if gutter > 0 {
+                    // A window as wide as its content is wider by the bar's
+                    // column, room permitting: the bar must not cost the
+                    // widest line its last cell.
+                    if c.min_w != c.max_w {
+                        own.w = c
+                            .constrain(Size::new(own.w.saturating_add(gutter), own.h))
+                            .w;
+                    }
                     let inner_w = own.w.saturating_sub(gutter);
                     let narrow = if c.min_w == c.max_w {
                         Constraints::new(inner_w, inner_w, 0, u16::MAX)
@@ -2233,7 +2247,7 @@ impl RenderObject for ViewportRender {
     }
 
     fn relayout_boundary(&self) -> bool {
-        true
+        self.fixed
     }
 
     fn clips(&self) -> bool {
