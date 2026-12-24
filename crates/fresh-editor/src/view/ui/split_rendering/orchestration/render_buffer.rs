@@ -77,6 +77,15 @@ pub(crate) struct BufferLayoutOutput {
 pub(crate) struct GutterLayout {
     /// The left margin as the row renderer should draw it.
     pub margin: crate::view::margin::MarginConfig,
+    /// The same, without the page-view gap below — what the readers between
+    /// frames keep (`MarginManager::left_config`).
+    ///
+    /// That config is shared: the reconcile writes the last pane's gutter
+    /// back to it, and `resolved_left_config` clones it for the next pane.
+    /// The gap is one pane's answer to its own view mode, so leaving it
+    /// there would have the next pane measure its text by this one's
+    /// gutter — two geometries for one wrap index.
+    pub shared: crate::view::margin::MarginConfig,
     /// `margin.total_width()`, after the compose-mode reclaim below.
     pub width: usize,
     /// The compose layout, with the desk margin narrowed by the gutter when
@@ -112,6 +121,8 @@ pub(crate) fn resolve_gutter_layout(
         margin.width = 0;
     }
     let mut width = margin.total_width();
+    // Before the page-view gap: this is what the next pane inherits.
+    let shared = margin.clone();
 
     let mut compose = calculate_compose_layout(area, view_mode, compose_width);
     // In compose mode the gutter (diagnostic / indicator slot) is drawn in the
@@ -120,6 +131,21 @@ pub(crate) fn resolve_gutter_layout(
     // if the paper already fills the area, drop the gutter instead of eating
     // into the text so table/wrap layout stays intact.
     if matches!(view_mode, ViewMode::PageView) && width > 0 {
+        // One blank column between the indicator and the text. Without line
+        // numbers the margin is the indicator slot alone, so the glyph landed
+        // hard against the paragraph's first character — and a marker wider
+        // than the thin default read as sitting on top of it.
+        //
+        // Decided from this call's own inputs, never from what the config
+        // arrived carrying: it is shared state the reconcile writes the last
+        // pane's gutter back to, and a separator inherited across panes would
+        // measure one pane's text by another's gutter — two geometries for
+        // one wrap index.
+        if !show_line_numbers && diff_gutter_width.is_none() {
+            margin.show_separator = true;
+            margin.separator = " ".to_string();
+            width = margin.total_width();
+        }
         let g = width as u16;
         if compose.left_pad >= g {
             compose.left_pad -= g;
@@ -133,6 +159,7 @@ pub(crate) fn resolve_gutter_layout(
     }
     GutterLayout {
         margin,
+        shared,
         width,
         compose,
     }
@@ -264,6 +291,7 @@ pub(crate) fn compute_buffer_layout(
     );
     let GutterLayout {
         margin,
+        shared: _,
         width: gutter_width,
         compose: compose_layout,
     } = gutter;

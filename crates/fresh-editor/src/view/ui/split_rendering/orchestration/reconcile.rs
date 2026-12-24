@@ -175,7 +175,7 @@ pub(crate) fn place_pane(
         gutter_estimated_lines(state),
         state.diff_gutter.as_ref().map(|g| g.width()),
     );
-    state.margins.left_config = gutter.margin;
+    state.margins.left_config = gutter.shared;
 
     // This split's cursor byte positions, for cursor-dependent conceal /
     // soft-break activation (evaluated per frame, per split — cursor
