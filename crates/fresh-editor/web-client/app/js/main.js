@@ -478,9 +478,9 @@ async function main() {
     floats,
     // A plugin's row in a menu bar menu the bar has, where `next` places
     // it (none: at the end).
-    addMenuRow: (menu, row, next) => {
+    addMenuRow: (menu, submenu, row, next) => {
       if (!app.menubar.menus.some((m) => m.label === menu)) return false;
-      app.menubar.insert(menu, row, next);
+      app.menubar.insert(menu, submenu, row, next);
       return true;
     },
     menuContext: (name) => menuContext(name),

@@ -413,7 +413,7 @@ test("a context menu is drawn hidden where it was asked for, then placed in the 
   assert.ok(rows.length === 3);
 });
 
-test("a menu's arrows step onto a disabled row and over a separator", () => {
+test("a menu's arrows pass over disabled rows and separators", () => {
   const { mem, chrome, kit } = page();
   const ran = [];
   kit.menu([action("One", null, () => {}), SEPARATOR, actionOf("Off", null, null, true, () => { ran.push("off"); }), action("Two", null, () => {})], { x: 10, y: 10 });
@@ -424,12 +424,10 @@ test("a menu's arrows step onto a disabled row and over a separator", () => {
   const key = (k) => { mem.fire("ctxmenu", "keydown", { ...blankEvent(), key: k }); chrome.flush(); };
   key("ArrowDown");
   key("ArrowDown");
-  // The disabled row holds the highlight, and still reads as disabled.
-  assert.deepEqual(byClass(mem, "menu-item").map((n) => n.cls), ["menu-item", "menu-item disabled hi", "menu-item"]);
-  // Choosing it does nothing, and leaves the menu open.
-  key("Enter");
+  assert.deepEqual(byClass(mem, "menu-item").map((n) => n.cls), ["menu-item", "menu-item disabled", "menu-item hi"]);
+  key("ArrowUp");
+  assert.deepEqual(byClass(mem, "menu-item").map((n) => n.cls), ["menu-item hi", "menu-item disabled", "menu-item"]);
   assert.deepEqual(ran, []);
-  assert.equal(byClass(mem, "ctxmenu").length, 1);
 });
 
 test("a menu's keys move its highlight, open a submenu and close it", () => {

@@ -1408,6 +1408,7 @@
   "menu.view.calibrate_input": "معايرة لوحة المفاتيح...",
   "menu.view.split_horizontal": "تقسيم أفقي",
   "menu.view.split_vertical": "تقسيم رأسي",
+  "menu.view.splits": "التقسيمات",
   "menu.view.toggle_maximize_split": "تبديل تكبير الجزء إلى الحد الأقصى",
   "prompt.buffer_modified": "تم تعديل '%{name}'.",
   "prompt.key.cancel": "C",

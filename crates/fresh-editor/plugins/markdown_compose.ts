@@ -8696,11 +8696,13 @@ editor.registerCommand(
   null
 );
 
-// View ▸ the document's views, after the line-wrap toggle: enabled in a
-// Markdown document, the view it is in checked. Choosing the checked one
-// goes back to the source, as its command does. Each row follows the one
-// before it, so they keep this order. The contexts are set first: a row's
-// keys are the plugin's own once it has set them.
+// View ▸ Markdown ▸ the document's views: enabled in a Markdown document,
+// the view it is in checked. Choosing the checked one goes back to the
+// source, as its command does. The first row makes the submenu, after the
+// line-wrap toggle; the others follow it there, in this order. The submenu's
+// name is the format's, the same in every locale, so markdown_toc's row
+// shares it. The contexts are set first: a row's keys are the plugin's own
+// once it has set them.
 updateViewContexts();
 {
   let after = "toggle_line_wrap";
@@ -8709,7 +8711,8 @@ updateViewContexts();
   ] as Array<[ViewMode, string]>) {
     editor.addMenuItem({
       menu: "View",
-      label: editor.t(`cmd.mode_${mode}`),
+      submenu: "Markdown",
+      label: editor.t(`menu.view_${mode}`),
       action,
       when: DOCUMENT_CONTEXT,
       checkbox: VIEW_CONTEXTS[mode],

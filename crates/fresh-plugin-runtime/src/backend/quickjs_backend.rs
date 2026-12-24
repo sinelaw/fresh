@@ -8099,17 +8099,13 @@ impl JsEditorApi {
     /// `action`) as well as by display label, so the placement survives a
     /// locale change. Naming a menu that doesn't exist is a no-op.
     ///
+    /// `submenu` groups related rows: the row goes in the menu's submenu of
+    /// that label, which is made when there is none.
+    ///
     /// The options are checked when the call is made; options that don't match
     /// the type (for example a misspelled field name) make the call throw.
     pub fn add_menu_item(&self, opts: fresh_core::api::AddMenuItemOptions) -> bool {
-        let (menu_label, item, position) = opts.into_parts();
-        self.command_sender
-            .send(PluginCommand::AddMenuItem {
-                menu_label,
-                item,
-                position,
-            })
-            .is_ok()
+        self.command_sender.send(opts.into_command()).is_ok()
     }
 
     #[plugin_api(section = "Popups & Menus")]

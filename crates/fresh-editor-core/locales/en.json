@@ -1408,6 +1408,7 @@
   "menu.view.calibrate_input": "Calibrate Keyboard...",
   "menu.view.split_horizontal": "Split Horizontal",
   "menu.view.split_vertical": "Split Vertical",
+  "menu.view.splits": "Splits",
   "menu.view.toggle_maximize_split": "Toggle Maximize Split",
   "prompt.buffer_modified": "'%{name}' modified.",
   "prompt.key.cancel": "C",

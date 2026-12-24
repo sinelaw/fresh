@@ -971,10 +971,11 @@ impl Editor {
             // ==================== Menu Commands ====================
             PluginCommand::AddMenuItem {
                 menu_label,
+                submenu,
                 item,
                 position,
             } => {
-                self.handle_add_menu_item(menu_label, item, position);
+                self.handle_add_menu_item(menu_label, submenu, item, position);
             }
             PluginCommand::AddMenu { menu, position } => {
                 self.handle_add_menu(menu, position);

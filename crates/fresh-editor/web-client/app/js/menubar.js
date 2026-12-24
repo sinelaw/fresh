@@ -394,24 +394,45 @@ export class MenuBar {
   }
   // A plugin's row in menu `label` (which the bar has), placed as the
   // editor places one (`handle_add_menu_item`): next to the first of the
-  // menu's rows `next` names (after it or before it), else at the end. A
-  // row is named by its command (`commands`: those of the editor's action
-  // the name is) or its label, a submenu by its label.
-  /** method insert(label: String, row: MenuRow, next: MenuPlace[]) => Undefined */
-  insert(label, row, next) {
+  // menu's rows `next` names (after it or before it), else to the submenu
+  // holding the row it names, else at the end. A row is named by its command (`commands`: those of the editor's action
+  // the name is) or its label, a submenu by its label. With a `submenu`
+  // (its label, at most one), the row goes in that submenu of the menu,
+  // among whose rows `next` is then looked for; a menu without it gets one
+  // holding the row, placed as a row is.
+  /** method insert(
+   *   label: String,
+   *   submenu: String[],
+   *   row: MenuRow,
+   *   next: MenuPlace[],
+   * ) => Undefined */
+  insert(label, submenu, row, next) {
     const ed /*: MenuEditor */ = this.editor;
     /** const named: (MenuRow, MenuPlace) => Boolean */
     const named = (r, a) => {
       for (const c of listOf(commandRow(r))) return a.commands.includes(c.command) || (c.label ?? ed.title(c.command)) === a.name;
       return subRows(r) !== null && subLabel(r) === a.name;
     };
+    /** const holds: (MenuRow, MenuPlace) => Boolean */
+    const holds = (r, a) => (subRows(r) ?? []).some((x) => named(x, a) || holds(x, a));
+    /** const placed: (MenuRow[], MenuRow) => MenuRow[] */
+    const placed = (items, r) => {
+      const at = next.flatMap((a) => {
+        const own = items.findIndex((x) => named(x, a));
+        const i = own < 0 ? items.findIndex((x) => holds(x, a)) : own;
+        return i < 0 ? [] : [a.after ? i + 1 : i];
+      }).at(0) ?? items.length;
+      return [...items.slice(0, at), r, ...items.slice(at)];
+    };
+    /** const inSubmenu: (MenuRow[], String) => MenuRow[] */
+    const inSubmenu = (items, name) => {
+      const at = items.findIndex((r) => subRows(r) !== null && subLabel(r) === name);
+      if (at < 0) return placed(items, sub(name, [row]));
+      return items.map((r, i) => (i === at ? sub(name, placed(subRows(r) ?? [], row)) : r));
+    };
     this.menus = this.menus.map((m) => {
       if (m.label !== label) return m;
-      const at = next.flatMap((a) => {
-        const i = m.items.findIndex((r) => named(r, a));
-        return i < 0 ? [] : [a.after ? i + 1 : i];
-      }).at(0) ?? m.items.length;
-      return menuOf(m.label, [...m.items.slice(0, at), row, ...m.items.slice(at)]);
+      return menuOf(m.label, submenu.map((name) => inSubmenu(m.items, name)).at(0) ?? placed(m.items, row));
     });
     this.render();
   }

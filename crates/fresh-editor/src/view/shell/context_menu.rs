@@ -138,7 +138,9 @@ pub fn context_menu(menu: &Menu) -> Node<UiMsg> {
                             "ui.menu_dropdown_bg",
                         ))
                         .w(Sizing::Cells(menu.width))
-                        .children(rows),
+                        // A menu taller than the screen scrolls, as the
+                        // menu bar's do.
+                        .child(super::menu::scrolling_rows(rows, Some(highlighted))),
                 )
                 // A right-click inside an open menu is swallowed so the menu stays
                 // put rather than being re-opened or re-targeted. Stopping is the

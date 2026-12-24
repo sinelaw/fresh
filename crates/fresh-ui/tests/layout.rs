@@ -640,6 +640,39 @@ fn a_stale_boundary_is_re_measured_even_when_the_root_is_too() {
     );
 }
 
+/// A viewport given a loose extent is as big as its content, so new content
+/// has to reach the box around it: a menu that swaps its rows for a longer,
+/// wider menu's is that menu's size, not the last one's.
+#[test]
+fn a_box_around_a_loose_viewport_follows_its_content() {
+    let tree = |lines: &[&str]| {
+        let rows: Vec<Node<()>> = lines.iter().map(|l| text(*l)).collect();
+        text("under").child(
+            fresh_ui::layer()
+                .anchor(fresh_ui::Anchor::Screen(Align::Start))
+                .child(
+                    col()
+                        .border()
+                        .key("box")
+                        .child(fresh_ui::viewport(col().children(rows)).scrollbar()),
+                ),
+        )
+    };
+    let mut ui = ui();
+    let mut size = |lines: &[&str]| {
+        ui.frame(tree(lines), FRAME);
+        let e = ui
+            .find_by_key(&fresh_ui::Key::from("box"))
+            .expect("the box");
+        ui.rect(e).size()
+    };
+    assert_eq!(size(&["one", "two"]), Size::new(5, 4));
+    assert_eq!(size(&["one", "two", "a longer row"]), Size::new(14, 5));
+    assert_eq!(size(&["x"]), Size::new(3, 3));
+    // Taller than the frame: the bar gets a column of its own.
+    assert_eq!(size(&["four"; 30]), Size::new(7, 24));
+}
+
 /// **Priority decides who yields, declaration order decides who is placed
 /// where.** The two were the same thing before: a row sizes its children
 /// against the space that is left, in the order they were declared, so the

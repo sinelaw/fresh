@@ -1363,6 +1363,7 @@
   "menu.view.settings": "Cài đặt...",
   "menu.view.split_horizontal": "Chia màn hình ngang",
   "menu.view.split_vertical": "Chia màn hình dọc",
+  "menu.view.splits": "Chia màn hình",
   "menu.view.toggle_maximize_split": "Bật/tắt phóng to chia màn hình",
   "menu.view.vertical_scrollbar": "Thanh cuộn dọc",
   "prompt.buffer_modified": "'%{name}' đã sửa đổi.",

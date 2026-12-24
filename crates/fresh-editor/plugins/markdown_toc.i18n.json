@@ -1,5 +1,6 @@
 {
   "ar": {
+    "menu.contents": "المحتويات",
     "cmd.toggle_toc": "Markdown: المحتويات",
     "cmd.toggle_toc_desc": "إظهار أو إخفاء مخطط عناوين المستند في الشريط الجانبي للانتقال إلى قسم",
     "cmd.toggle_follow": "Markdown: المحتويات — تتبُّع المؤشر/التمرير",
@@ -15,6 +16,7 @@
     "cmd.focus_toc_desc": "إظهار قسم المحتويات ونقل تركيز لوحة المفاتيح إليه"
   },
   "bg": {
+    "menu.contents": "Съдържание",
     "cmd.toggle_toc": "Markdown: Съдържание",
     "cmd.toggle_toc_desc": "Показва или скрива плана на заглавията на документа в страничната лента, за да преминете към раздел",
     "cmd.toggle_follow": "Markdown: Съдържание — следване на курсора/превъртането",
@@ -30,6 +32,7 @@
     "cmd.focus_toc_desc": "Показване на секцията „Съдържание“ и преместване на клавиатурата в нея"
   },
   "cs": {
+    "menu.contents": "Obsah",
     "cmd.toggle_toc": "Markdown: Obsah",
     "cmd.toggle_toc_desc": "Zobrazí nebo skryje osnovu nadpisů dokumentu v postranním panelu, pro skok na oddíl",
     "cmd.toggle_follow": "Markdown: Obsah — sledovat kurzor/posun",
@@ -45,6 +48,7 @@
     "cmd.focus_toc_desc": "Zobrazit sekci Obsah a přesunout do ní klávesnici"
   },
   "de": {
+    "menu.contents": "Inhalt",
     "cmd.toggle_toc": "Markdown: Inhalt",
     "cmd.toggle_toc_desc": "Zeigt oder verbirgt die Gliederung der Überschriften in der Seitenleiste, um zu einem Abschnitt zu springen",
     "cmd.toggle_follow": "Markdown: Inhalt — Cursor/Scrollen folgen",
@@ -60,6 +64,7 @@
     "cmd.focus_toc_desc": "Den Abschnitt „Inhalt“ anzeigen und die Tastatur hineinbewegen"
   },
   "en": {
+    "menu.contents": "Contents",
     "cmd.toggle_toc": "Markdown: Contents",
     "cmd.toggle_toc_desc": "Show or hide the outline of the document's headings in the sidebar, to jump to a section",
     "cmd.toggle_follow": "Markdown: Contents — Follow Cursor/Scroll",
@@ -75,6 +80,7 @@
     "cmd.focus_toc_desc": "Show the Contents section and move the keyboard into it"
   },
   "es": {
+    "menu.contents": "Contenido",
     "cmd.toggle_toc": "Markdown: Contenido",
     "cmd.toggle_toc_desc": "Muestra u oculta el esquema de los títulos del documento en la barra lateral, para ir a una sección",
     "cmd.toggle_follow": "Markdown: Contenido — Seguir cursor/desplazamiento",
@@ -90,6 +96,7 @@
     "cmd.focus_toc_desc": "Mostrar la sección Contenido y llevar el teclado a ella"
   },
   "fr": {
+    "menu.contents": "Sommaire",
     "cmd.toggle_toc": "Markdown : Sommaire",
     "cmd.toggle_toc_desc": "Affiche ou masque le plan des titres du document dans la barre latérale, pour aller à une section",
     "cmd.toggle_follow": "Markdown : Sommaire — Suivre le curseur/le défilement",
@@ -105,6 +112,7 @@
     "cmd.focus_toc_desc": "Afficher la section Sommaire et y placer le clavier"
   },
   "he": {
+    "menu.contents": "תוכן עניינים",
     "cmd.toggle_toc": "Markdown: תוכן עניינים",
     "cmd.toggle_toc_desc": "הצגה או הסתרה של מתאר הכותרות של המסמך בסרגל הצד, כדי לקפוץ לפרק",
     "cmd.toggle_follow": "Markdown: תוכן העניינים — מעקב אחר הסמן/הגלילה",
@@ -120,6 +128,7 @@
     "cmd.focus_toc_desc": "הצגת מקטע תוכן העניינים והעברת המקלדת אליו"
   },
   "it": {
+    "menu.contents": "Indice",
     "cmd.toggle_toc": "Markdown: Indice",
     "cmd.toggle_toc_desc": "Mostra o nasconde la struttura dei titoli del documento nella barra laterale, per passare a una sezione",
     "cmd.toggle_follow": "Markdown: Indice — Segui cursore/scorrimento",
@@ -135,6 +144,7 @@
     "cmd.focus_toc_desc": "Mostra la sezione Indice e sposta la tastiera al suo interno"
   },
   "ja": {
+    "menu.contents": "目次",
     "cmd.toggle_toc": "Markdown: 目次",
     "cmd.toggle_toc_desc": "文書の見出しのアウトラインをサイドバーに表示または非表示にし、節へ移動できます",
     "cmd.toggle_follow": "Markdown: 目次 — カーソル/スクロールに追従",
@@ -150,6 +160,7 @@
     "cmd.focus_toc_desc": "目次セクションを表示してキーボードフォーカスを移動します"
   },
   "ko": {
+    "menu.contents": "목차",
     "cmd.toggle_toc": "Markdown: 목차",
     "cmd.toggle_toc_desc": "사이드바에 문서 제목의 개요를 표시하거나 숨겨 섹션으로 이동할 수 있습니다",
     "cmd.toggle_follow": "Markdown: 목차 — 커서/스크롤 따라가기",
@@ -165,6 +176,7 @@
     "cmd.focus_toc_desc": "목차 섹션을 표시하고 키보드 포커스를 이동합니다"
   },
   "pt-BR": {
+    "menu.contents": "Sumário",
     "cmd.toggle_toc": "Markdown: Sumário",
     "cmd.toggle_toc_desc": "Mostra ou oculta o esquema dos títulos do documento na barra lateral, para ir a uma seção",
     "cmd.toggle_follow": "Markdown: Sumário — Seguir cursor/rolagem",
@@ -180,6 +192,7 @@
     "cmd.focus_toc_desc": "Mostrar a seção Sumário e mover o teclado para ela"
   },
   "ru": {
+    "menu.contents": "Оглавление",
     "cmd.toggle_toc": "Markdown: Оглавление",
     "cmd.toggle_toc_desc": "Показать или скрыть структуру заголовков документа на боковой панели, чтобы перейти к разделу",
     "cmd.toggle_follow": "Markdown: Оглавление — следовать за курсором/прокруткой",
@@ -195,6 +208,7 @@
     "cmd.focus_toc_desc": "Показать секцию «Содержание» и перевести в неё фокус клавиатуры"
   },
   "th": {
+    "menu.contents": "สารบัญ",
     "cmd.toggle_toc": "Markdown: สารบัญ",
     "cmd.toggle_toc_desc": "แสดงหรือซ่อนเค้าโครงหัวข้อของเอกสารในแถบด้านข้าง เพื่อข้ามไปยังส่วนต่าง ๆ",
     "cmd.toggle_follow": "Markdown: สารบัญ — ตามเคอร์เซอร์/การเลื่อน",
@@ -210,6 +224,7 @@
     "cmd.focus_toc_desc": "แสดงส่วนสารบัญและย้ายโฟกัสแป้นพิมพ์ไปที่นั่น"
   },
   "uk": {
+    "menu.contents": "Зміст",
     "cmd.toggle_toc": "Markdown: Зміст",
     "cmd.toggle_toc_desc": "Показати або сховати структуру заголовків документа на бічній панелі, щоб перейти до розділу",
     "cmd.toggle_follow": "Markdown: Зміст — слідувати за курсором/прокруткою",
@@ -225,6 +240,7 @@
     "cmd.focus_toc_desc": "Показати секцію «Зміст» і перевести в неї фокус клавіатури"
   },
   "vi": {
+    "menu.contents": "Mục lục",
     "cmd.toggle_toc": "Markdown: Mục lục",
     "cmd.toggle_toc_desc": "Hiện hoặc ẩn dàn ý các tiêu đề của tài liệu ở thanh bên, để chuyển đến một phần",
     "cmd.toggle_follow": "Markdown: Mục lục — Theo con trỏ/cuộn",
@@ -240,6 +256,7 @@
     "cmd.focus_toc_desc": "Hiện phần Mục lục và chuyển bàn phím vào đó"
   },
   "zh-CN": {
+    "menu.contents": "目录",
     "cmd.toggle_toc": "Markdown: 目录",
     "cmd.toggle_toc_desc": "在侧边栏显示或隐藏文档标题大纲，以便跳转到某一节",
     "cmd.toggle_follow": "Markdown: 目录 — 跟随光标/滚动",

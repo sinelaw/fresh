@@ -948,11 +948,13 @@ editor.registerCommand(
   null,
 );
 
-// View ▸ Contents, under the Markdown views (the end of the menu if they
-// aren't there). It says so when the file isn't Markdown.
+// View ▸ Markdown ▸ Contents, under the views markdown_compose puts there
+// (in a submenu of its own if they aren't there). It says so when the file
+// isn't Markdown.
 editor.addMenuItem({
   menu: "View",
-  label: editor.t("cmd.toggle_toc"),
+  submenu: "Markdown",
+  label: editor.t("menu.contents"),
   action: "markdownTocToggle",
   after: "markdownModeDual",
 });

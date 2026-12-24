@@ -1513,6 +1513,13 @@ type AddMenuItemOptions = {
 	*/
 	menu: string;
 	/**
+	* Submenu of that menu to put the row in, by its label (e.g.
+	* `"Markdown"`). When the menu has no submenu of that name, one is made
+	* holding this row, so plugins that name the same submenu share it.
+	* Omit to put the row in the menu itself.
+	*/
+	submenu?: string;
+	/**
 	* Row label, already localised by the plugin (`editor.t(…)`).
 	*/
 	label: string;
@@ -1536,12 +1543,16 @@ type AddMenuItemOptions = {
 	when?: string;
 	/**
 	* Insert directly after the existing row whose action or label this
-	* names. Ignored when nothing matches (the row is appended instead).
+	* names, or after the submenu holding that row. Ignored when nothing
+	* matches (the row is appended instead).
+	* With `submenu`, the rows looked at are the submenu's; when the row
+	* makes the submenu, they are the menu's, and this places the submenu.
 	*/
 	after?: string;
 	/**
 	* Insert directly before the existing row whose action or label this
-	* names. Ignored when `after` is set, or when nothing matches.
+	* names, of the same rows as `after`. Ignored when `after` is set, or
+	* when nothing matches.
 	*/
 	before?: string;
 };
@@ -9727,6 +9738,9 @@ interface EditorAPI {
 	* `after` / `before` are matched by stable id (a menu `id`, an item's
 	* `action`) as well as by display label, so the placement survives a
 	* locale change. Naming a menu that doesn't exist is a no-op.
+	* 
+	* `submenu` groups related rows: the row goes in the menu's submenu of
+	* that label, which is made when there is none.
 	* 
 	* The options are checked when the call is made; options that don't match
 	* the type (for example a misspelled field name) make the call throw.

@@ -850,6 +850,9 @@ toggle under "View"). The target menu and the neighbour named by
 `action`) as well as by display label, so the placement survives a
 locale change. Naming a menu that doesn't exist is a no-op.
 
+`submenu` groups related rows: the row goes in the menu's submenu of
+that label, which is made when there is none.
+
 The options are checked when the call is made; options that don't match
 the type (for example a misspelled field name) make the call throw.
 

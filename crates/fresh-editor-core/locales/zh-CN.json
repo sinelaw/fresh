@@ -1363,6 +1363,7 @@
   "menu.view.settings": "设置...",
   "menu.view.split_horizontal": "水平分割",
   "menu.view.split_vertical": "垂直分割",
+  "menu.view.splits": "分割",
   "menu.view.toggle_maximize_split": "切换分割最大化",
   "menu.view.vertical_scrollbar": "垂直滚动条",
   "prompt.buffer_modified": "'%{name}' 已修改。",

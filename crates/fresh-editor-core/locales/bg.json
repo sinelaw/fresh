@@ -1417,6 +1417,7 @@
   "menu.view.settings": "Настройки...",
   "menu.view.split_horizontal": "Хоризонтално разделяне",
   "menu.view.split_vertical": "Вертикално разделяне",
+  "menu.view.splits": "Разделяния",
   "menu.view.toggle_maximize_split": "Превключване максимизирането на панела",
   "menu.view.vertical_scrollbar": "Вертикална лента за превъртане",
   "prompt.buffer_modified": "'%{name}' е променен.",

@@ -1363,6 +1363,7 @@
   "menu.view.settings": "설정...",
   "menu.view.split_horizontal": "가로 분할",
   "menu.view.split_vertical": "세로 분할",
+  "menu.view.splits": "분할",
   "menu.view.toggle_maximize_split": "분할 최대화 전환",
   "menu.view.vertical_scrollbar": "세로 스크롤바",
   "prompt.buffer_modified": "'%{name}'이(가) 수정되었습니다.",
