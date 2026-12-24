@@ -1960,6 +1960,18 @@ interface FreshConfig {
   */
   lsp?: Record<string, FreshConfig.LspLanguageConfig>;
   /**
+  * What a language server's diagnostics mean, beyond what their severity
+  * says, keyed by the `source` they carry — a server's display name.
+  *
+  * A prose checker reports a misspelling and an Oxford-comma suggestion
+  * at the same severity, so severity alone cannot tell them apart. Each
+  * class names the codes it covers and how to draw them; the first whose
+  * codes match wins, and a class with no codes matches anything that
+  * server reports, so it belongs last. A server with no entry here is
+  * drawn by severity as usual.
+  */
+  diagnostic_classes?: Record<string, FreshConfig.DiagnosticClass[]>;
+  /**
   * Language servers for all languages, run alongside those in `lsp`.
   * Keyed by a unique server name (e.g. "quicklsp").
   */
@@ -3405,16 +3417,6 @@ interface LspServerConfig {
     * Memory and CPU limits for the server.
     */
     process_limits?: ProcessLimits;
-    /**
-    * How this server's diagnostics are drawn, beyond what their severity
-    * says. A prose checker reports a misspelling and an Oxford-comma
-    * suggestion at the same severity, so severity alone cannot tell them
-    * apart; each class here names the codes it covers and how to draw them.
-    * The first class whose codes match a diagnostic wins, and a class with
-    * no codes matches anything this server reports, so it belongs last.
-    * Left empty, the server's diagnostics are drawn by severity as usual.
-    */
-    diagnostic_classes?: DiagnosticClass[];
   }
 ```
 

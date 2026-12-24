@@ -256,22 +256,11 @@ pub struct DiagnosticClasses {
 }
 
 impl DiagnosticClasses {
-    /// Collect what every configured server declares. A server's diagnostics
-    /// arrive carrying its `source`, which is its display name.
+    /// What the config declares, keyed by the `source` a diagnostic carries.
     pub fn from_config(config: &crate::config::Config) -> Self {
-        let mut by_source: HashMap<String, Vec<DiagnosticClass>> = HashMap::new();
-        for language in config.lsp.values().chain(config.universal_lsp.values()) {
-            for server in language.as_slice() {
-                if server.diagnostic_classes.is_empty() {
-                    continue;
-                }
-                by_source
-                    .entry(server.display_name())
-                    .or_default()
-                    .extend(server.diagnostic_classes.iter().cloned());
-            }
+        Self {
+            by_source: config.diagnostic_classes.clone(),
         }
-        Self { by_source }
     }
 
     /// The class covering this diagnostic, if its server declared one.
@@ -489,7 +478,8 @@ mod tests {
         };
 
         let theme = crate::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap();
-        let result = diagnostic_to_overlay(&diagnostic, &buffer, &theme);
+        let result =
+            diagnostic_to_overlay(&diagnostic, &buffer, &theme, &DiagnosticClasses::default());
         assert!(result.is_some());
 
         let (range, face, priority, theme_key) = result.unwrap();
@@ -531,7 +521,8 @@ mod tests {
         };
 
         let theme = crate::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap();
-        let result = diagnostic_to_overlay(&diagnostic, &buffer, &theme);
+        let result =
+            diagnostic_to_overlay(&diagnostic, &buffer, &theme, &DiagnosticClasses::default());
         assert!(result.is_some());
 
         let (range, face, priority, theme_key) = result.unwrap();
@@ -573,7 +564,8 @@ mod tests {
         };
 
         let theme = crate::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap();
-        let result = diagnostic_to_overlay(&diagnostic, &buffer, &theme);
+        let result =
+            diagnostic_to_overlay(&diagnostic, &buffer, &theme, &DiagnosticClasses::default());
         assert!(result.is_some());
 
         let (range, _, _, _) = result.unwrap();

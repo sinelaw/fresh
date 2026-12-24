@@ -359,17 +359,6 @@ pub struct LspServerConfig {
         extend("x-section" = "Advanced", "x-order" = 15)
     )]
     pub process_limits: ProcessLimits,
-
-    /// How this server's diagnostics are drawn, beyond what their severity
-    /// says. A prose checker reports a misspelling and an Oxford-comma
-    /// suggestion at the same severity, so severity alone cannot tell them
-    /// apart; each class here names the codes it covers and how to draw them.
-    /// The first class whose codes match a diagnostic wins, and a class with
-    /// no codes matches anything this server reports, so it belongs last.
-    /// Left empty, the server's diagnostics are drawn by severity as usual.
-    #[serde(default)]
-    #[schemars(extend("x-section" = "Advanced", "x-order" = 16))]
-    pub diagnostic_classes: Vec<DiagnosticClass>,
 }
 
 /// One kind of diagnostic a server reports, and how it should be drawn.
@@ -513,11 +502,6 @@ impl LspServerConfig {
                 defaults.root_markers.clone()
             } else {
                 self.root_markers
-            },
-            diagnostic_classes: if self.diagnostic_classes.is_empty() {
-                defaults.diagnostic_classes.clone()
-            } else {
-                self.diagnostic_classes
             },
         }
     }

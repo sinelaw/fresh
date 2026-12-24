@@ -886,7 +886,12 @@ fn apply_test_diagnostics(
 ) {
     let state = harness.editor_mut().active_state_mut();
     let theme = fresh::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap();
-    fresh::services::lsp::diagnostics::apply_diagnostics_to_state(state, &diagnostics, &theme);
+    fresh::services::lsp::diagnostics::apply_diagnostics_to_state(
+        state,
+        &diagnostics,
+        &theme,
+        &fresh::services::lsp::diagnostics::DiagnosticClasses::default(),
+    );
 }
 
 /// Create a simple diagnostic at a given position

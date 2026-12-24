@@ -2011,6 +2011,7 @@ fn test_lsp_typing_performance_with_many_diagnostics() -> anyhow::Result<()> {
         state,
         &diag_params.diagnostics,
         &fresh::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap(),
+        &fresh::services::lsp::diagnostics::DiagnosticClasses::default(),
     );
 
     let apply_duration = start.elapsed();
@@ -2047,6 +2048,7 @@ fn test_lsp_typing_performance_with_many_diagnostics() -> anyhow::Result<()> {
             state,
             &diag_params.diagnostics,
             &fresh::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap(),
+            &fresh::services::lsp::diagnostics::DiagnosticClasses::default(),
         );
         let reapply_duration = start.elapsed();
         total_reapply_time += reapply_duration;

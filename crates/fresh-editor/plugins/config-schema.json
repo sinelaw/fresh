@@ -303,6 +303,20 @@
       "x-section": "Language Servers",
       "x-order": 4
     },
+    "diagnostic_classes": {
+      "description": "What a language server's diagnostics mean, beyond what their severity\nsays, keyed by the `source` they carry — a server's display name.\n\nA prose checker reports a misspelling and an Oxford-comma suggestion\nat the same severity, so severity alone cannot tell them apart. Each\nclass names the codes it covers and how to draw them; the first whose\ncodes match wins, and a class with no codes matches anything that\nserver reports, so it belongs last. A server with no entry here is\ndrawn by severity as usual.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/DiagnosticClass"
+        }
+      },
+      "default": {},
+      "x-category": "Syntax & Languages",
+      "x-section": "Language Servers",
+      "x-order": 5
+    },
     "universal_lsp": {
       "description": "Language servers for all languages, run alongside those in `lsp`.\nKeyed by a unique server name (e.g. \"quicklsp\").",
       "type": "object",
@@ -2197,16 +2211,6 @@
           },
           "x-section": "Advanced",
           "x-order": 15
-        },
-        "diagnostic_classes": {
-          "description": "How this server's diagnostics are drawn, beyond what their severity\nsays. A prose checker reports a misspelling and an Oxford-comma\nsuggestion at the same severity, so severity alone cannot tell them\napart; each class here names the codes it covers and how to draw them.\nThe first class whose codes match a diagnostic wins, and a class with\nno codes matches anything this server reports, so it belongs last.\nLeft empty, the server's diagnostics are drawn by severity as usual.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/DiagnosticClass"
-          },
-          "default": [],
-          "x-section": "Advanced",
-          "x-order": 16
         }
       },
       "x-display-field": "/command"
