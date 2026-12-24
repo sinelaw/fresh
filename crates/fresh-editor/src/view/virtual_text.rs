@@ -158,6 +158,14 @@ pub struct VirtualText {
 }
 
 impl VirtualText {
+    /// The id adding it returned.
+    pub fn id(&self) -> VirtualTextId {
+        VirtualTextId {
+            class: Class::of(self.position, self.compose_only),
+            marker: self.marker_id,
+        }
+    }
+
     /// Resolve the on-screen `Style` for this entry against a live theme.
     ///
     /// Theme keys take precedence over the fallback `style`'s fg/bg.  If a

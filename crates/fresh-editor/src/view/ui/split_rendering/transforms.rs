@@ -234,6 +234,11 @@ pub(crate) fn apply_soft_breaks(
 /// walking the buffer.
 const JOIN_ESTIMATE_PASSES: usize = 2;
 
+/// How many more it is allowed while the window ends on a line hidden whole
+/// (a long block compose draws as a picture), which fills no row at all. Each
+/// at least doubles the window.
+const HIDDEN_ESTIMATE_PASSES: usize = 8;
+
 /// Grow the visible-line estimate by the line breaks the viewport's conceals
 /// swallow.
 ///
@@ -262,15 +267,28 @@ pub(crate) fn join_adjusted_visible_count(
     }
     let start_line = buffer.get_line_number(top_byte);
     let mut total = visible_count;
-    for _ in 0..JOIN_ESTIMATE_PASSES {
+    let mut ends_hidden = false;
+    for pass in 0..JOIN_ESTIMATE_PASSES + HIDDEN_ESTIMATE_PASSES {
+        let was_hidden = ends_hidden;
         let end_byte = buffer
             .line_start_offset(start_line + total)
             .unwrap_or_else(|| buffer.len());
         if end_byte <= top_byte {
             return total;
         }
-        let swallowed: usize = conceals
-            .query_viewport(top_byte, end_byte, marker_list, cursor_positions)
+        let found = conceals.query_viewport(top_byte, end_byte, marker_list, cursor_positions);
+        let last_line = buffer.line_start_offset(start_line + total - 1);
+        ends_hidden = end_byte < buffer.len()
+            && last_line.is_some_and(|last| {
+                found.iter().any(|(range, shown)| {
+                    shown.is_none() && range.start <= last && range.end >= end_byte
+                })
+            });
+        // Once past the hidden lines, one more pass counts the rows after.
+        if pass >= JOIN_ESTIMATE_PASSES && !ends_hidden && !was_hidden {
+            return total;
+        }
+        let swallowed: usize = found
             .iter()
             .map(|(range, _)| {
                 let from = buffer.get_line_number(range.start.max(top_byte));
@@ -282,7 +300,11 @@ pub(crate) fn join_adjusted_visible_count(
         if grown <= total {
             return total;
         }
-        total = grown;
+        total = if ends_hidden && pass >= JOIN_ESTIMATE_PASSES {
+            grown.max(total.saturating_mul(2))
+        } else {
+            grown
+        };
     }
     total
 }
@@ -665,13 +687,17 @@ pub(super) fn inject_virtual_lines(
                     vtext.gutter_color.unwrap_or(theme.line_number_fg),
                 )
             });
-            result.extend(create_wrapped_virtual_lines(
+            let rows = create_wrapped_virtual_lines(
                 &vtext.text,
                 vtext.resolved_style(theme),
                 wrap_width,
                 glyph,
                 &vtext.text_overlays,
-            ));
+            );
+            result.extend(rows.into_iter().map(|row| ViewLine {
+                virtual_text: Some(vtext.id()),
+                ..row
+            }));
         }
         true
     };

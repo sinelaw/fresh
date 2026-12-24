@@ -664,6 +664,7 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
                 ends_with_newline: false,
                 virtual_gutter_glyph: None,
                 virtual_line_style: None,
+                virtual_text: None,
             })
         } else {
             break;
@@ -1829,19 +1830,19 @@ fn build_view_line_mapping(
     };
 
     // Mark plugin-injected virtual rows so `move_visual_line` can
-    // skip them: its first row (AfterInjectedNewline) and any wrap
-    // continuations (AfterBreak). A row holding a source byte is the
-    // buffer's own, even a blank line after an injected newline.
-    let is_plugin_virtual = matches!(
-        view_line.line_start,
-        LineStart::AfterInjectedNewline | LineStart::AfterBreak
-    ) && view_line.char_source_bytes.iter().all(|b| b.is_none());
+    // skip them.  Both the first row (AfterInjectedNewline) and any
+    // wrap continuations (AfterBreak whose content has no source
+    // bytes) belong to the virtual line.
+    let is_plugin_virtual = matches!(view_line.line_start, LineStart::AfterInjectedNewline)
+        || (matches!(view_line.line_start, LineStart::AfterBreak)
+            && !view_line.char_source_bytes.iter().any(|b| b.is_some()));
 
     ViewLineMapping {
         visual_to_char: (0..content_map.len()).collect(),
         char_source_bytes: content_map,
         line_end_byte,
         is_plugin_virtual,
+        virtual_text: view_line.virtual_text,
         end_exclusive,
     }
 }

@@ -71,6 +71,8 @@ pub struct ViewLine {
     /// (it can't recover the bg from `char_styles.first()` when there
     /// are no chars). `None` for source lines.
     pub virtual_line_style: Option<ViewTokenStyle>,
+    /// The virtual line this row draws. `None` on source lines.
+    pub virtual_text: Option<crate::view::virtual_text::VirtualTextId>,
 }
 
 impl ViewLine {
@@ -587,6 +589,7 @@ impl LineAccumulator {
             ends_with_newline,
             virtual_gutter_glyph: None,
             virtual_line_style: None,
+            virtual_text: None,
         }
     }
 }
@@ -621,6 +624,7 @@ impl<'a> Iterator for ViewLineIterator<'a> {
                     ends_with_newline: false,
                     virtual_gutter_glyph: None,
                     virtual_line_style: None,
+                    virtual_text: None,
                 });
             }
             return None;

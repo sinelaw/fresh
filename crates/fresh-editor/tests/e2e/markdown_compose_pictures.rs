@@ -457,6 +457,47 @@ fn a_picture_below_the_pane_leaves_the_text_at_its_end() {
     }
 }
 
+/// Blocks hidden whole, one right after the other: each picture on rows of
+/// its own, whichever is taller, and also once scrolled past the first.
+#[test]
+fn pictures_of_blocks_in_a_row_are_all_drawn() {
+    let short = "<div>\n<img src=\"tall.png\" height=\"40\">\n</div>";
+    let tail: String = (0..60).map(|n| format!("line {n}\n\n")).collect();
+    for (blocks, rows) in [
+        ([TALL[2], short], 12),
+        ([short, TALL[2]], 12),
+        ([TALL[3], TALL[2]], 20),
+    ] {
+        let doc = format!("Before.\n\n{}\n\n{tail}", blocks.join("\n"));
+        let (mut h, _tmp) = composed_doc(&doc, serde_json::json!({}));
+        h.wait_until(|h| picture_rows(h) == rows).unwrap();
+        // Scrolled, they fill the pane from its top to the blank line above
+        // the text: below the menu and the tabs.
+        for _ in 0..3 {
+            h.mouse_scroll_down(40, 10).unwrap();
+            h.wait_until(|h| {
+                let screen = h.screen_to_string();
+                let text = screen.lines().position(|l| l.contains("line 0 "));
+                text.is_some_and(|text| picture_rows(h) == text - 3)
+            })
+            .unwrap();
+        }
+    }
+}
+
+/// A drawn block whose source is much longer than the pane: its picture shows
+/// whether it ends the document or not, and so does the text after it.
+#[test]
+fn a_picture_block_with_a_long_source_is_drawn() {
+    let source = "a -> b\n".repeat(150);
+    for after in ["", "\nAfter.\n"] {
+        let doc = format!("Before.\n\n```tall\n{source}```\n{after}");
+        let (mut h, _tmp) = composed_doc(&doc, serde_json::json!({}));
+        h.wait_until(|h| picture_rows(h) == 10 && screen_has(h, after.trim()))
+            .unwrap();
+    }
+}
+
 /// An image that HTML doesn't show, or that is part of a paragraph, stays as
 /// written.
 #[test]

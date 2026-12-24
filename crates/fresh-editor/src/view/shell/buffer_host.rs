@@ -894,6 +894,7 @@ mod tests {
             visual_to_char: (0..n).collect(),
             line_end_byte: start + n,
             is_plugin_virtual: false,
+            virtual_text: None,
             end_exclusive: None,
         }
     }
