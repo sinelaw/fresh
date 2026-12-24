@@ -82,9 +82,6 @@ fn the_export_dialog_keeps_its_choices_and_the_name() {
     let out = root.join("summary.html");
     h.wait_until(|_| std::fs::read_to_string(&out).is_ok_and(|s| s.contains("</html>")))
         .unwrap();
-    h.wait_for_screen_contains("Exported summary.html").unwrap();
-    h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-    h.process_async_and_render().unwrap();
     open_dialog(&mut h);
     h.wait_for_screen_contains("[summary.html").unwrap();
 }

@@ -59,6 +59,8 @@ export type ExportOptions = {
   titleBlock: boolean;
   /** Open the file once it is made. */
   open: boolean;
+  /** Open the folder it is in once it is made. */
+  openFolder: boolean;
 };
 
 /** The choices kept between exports (not the path: each document's own). */
@@ -67,7 +69,7 @@ type Kept = Omit<ExportOptions, "path">;
 const KEPT_STATE = "exportOptions";
 const DEFAULTS: Kept = {
   format: "html", style: "book", textFont: "", codeFont: "", fontSize: 16,
-  draw: true, colors: "paper", embedImages: true, titleBlock: false, open: false,
+  draw: true, colors: "paper", embedImages: true, titleBlock: false, open: false, openFolder: false,
 };
 
 function kept(): Kept {
@@ -87,6 +89,7 @@ function kept(): Kept {
     embedImages: bool(v.embedImages, DEFAULTS.embedImages),
     titleBlock: bool(v.titleBlock, DEFAULTS.titleBlock),
     open: bool(v.open, DEFAULTS.open),
+    openFolder: bool(v.openFolder, DEFAULTS.openFolder),
   };
 }
 
@@ -381,6 +384,7 @@ function options(s: State): ExportOptions {
     embedImages: s.embedImages,
     titleBlock: s.titleBlock && s.ctx.frontMatter,
     open: s.open,
+    openFolder: s.openFolder,
   };
 }
 
@@ -511,6 +515,7 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
     if (s.ctx.frontMatter) flags.push([s.titleBlock, t("export.title_block"), "export-title-block", false]);
   }
   flags.push([s.open, t("export.open"), "export-open", false]);
+  flags.push([s.openFolder, t("export.open_folder"), "export-open-folder", false]);
   const chip = 4;
   const indent = flags.every(([, text]) => GUTTER + lw + 2 + chip + width(text) <= f.formCols - SLACK) ? lw : 0;
   const head = GUTTER + (indent ? indent + 2 : 0) + chip;
@@ -732,6 +737,7 @@ function handle(e: WidgetEvt): void {
       else if (e.widget_key === "export-images") s.embedImages = checked ?? !s.embedImages;
       else if (e.widget_key === "export-title-block") s.titleBlock = checked ?? !s.titleBlock;
       else if (e.widget_key === "export-open") s.open = checked ?? !s.open;
+      else if (e.widget_key === "export-open-folder") s.openFolder = checked ?? !s.openFolder;
       else return;
       // The spec says what is checked, so the box changes only when it is
       // drawn again.

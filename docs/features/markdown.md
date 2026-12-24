@@ -306,8 +306,9 @@ Check Spelling adds Harper to the language servers of those languages in your se
 | Put images in the file | The document's images (`![…](…)`, and `<img>` in raw HTML) are put in the page, so the one file is the whole export. Off: an HTML page links to them. A PDF always has its images in it. |
 | Title block from the front matter | Shown for a document with front matter. Draws its title, subtitle, author and date over the text (below). Off: the front matter is the file's metadata only, and the text's `#` headings are its titles. |
 | Open the file when done | Opens the export in the program your system opens it with. |
+| Open the folder when done | Opens the folder the export went to, in your system's file manager. Off by default. |
 
-When the export is written, a notice names the file and its folder in full, and says what to know about it: how many pages a PDF has, that it replaced a file, that its folder was made, that a style's font isn't installed so the PDF is set in one this computer has, or that blocks are shown as written. Its **Open** and **Show folder** open the file or its folder; it doesn't take the keyboard, and Esc puts it away. A file that can't be opened says why there.
+When the export is written, the status bar says so, the file's name first, and what to know about it: how many pages a PDF has, that it replaced a file, that its folder was made, that a style's font isn't installed so the PDF is set in one this computer has, or that blocks are shown as written. A file or folder that can't be opened says why there.
 
 The page has what a paper needs beyond the text:
 
