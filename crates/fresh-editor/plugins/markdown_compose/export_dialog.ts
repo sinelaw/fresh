@@ -151,8 +151,8 @@ export type ExportDialogContext = {
   /** The buffer isn't Markdown: it is exported as a listing, which has
    * nothing to draw and no images. */
   listing: boolean;
-  /** The document's front matter has a title, subtitle, author or date: a
-   * title block can be drawn from it. */
+  /** The document's front matter has a title: a title block can be drawn
+   * from it (with its subtitle, author and date). */
   frontMatter: boolean;
   /** This build of Fresh has the typesetter (a PDF and the preview can be
    * made). */
@@ -593,9 +593,10 @@ function changed(): void {
 
 /** Keeps the dialog's choices for the next export, cancelled or not. */
 function keep(s: State): void {
-  // The folder's trust is not a choice: Draw is kept as the user left it.
+  // The folder's trust is not a choice, nor is a document without a title
+  // to set: Draw and the title block are kept as the user left them.
   const o = options(s);
-  const k: Kept = { ...o, draw: s.draw };
+  const k: Kept = { ...o, draw: s.draw, titleBlock: s.titleBlock };
   delete (k as Partial<ExportOptions>).path;
   editor.setGlobalState(KEPT_STATE, k);
 }
@@ -742,7 +743,8 @@ function handle(e: WidgetEvt): void {
       // The spec says what is checked, so the box changes only when it is
       // drawn again.
       render();
-      if (e.widget_key !== "export-open") changed();
+      // Opening the file or its folder doesn't change the page.
+      if (e.widget_key !== "export-open" && e.widget_key !== "export-open-folder") changed();
       return;
     }
     case "activate":

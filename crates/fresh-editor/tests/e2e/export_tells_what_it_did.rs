@@ -86,10 +86,31 @@ fn export_says_what_it_replaced_and_made() {
         .unwrap();
 }
 
+/// Tabs through the dialog to the toggle shown as `shown` (`[ ] label` or
+/// `[v] label`), and flips it.
+fn flip(h: &mut EditorTestHarness, shown: &str) {
+    let focused = format!("▸ {shown}");
+    for _ in 0..30 {
+        if h.screen_to_string().contains(&focused) {
+            break;
+        }
+        h.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        h.process_async_and_render().unwrap();
+    }
+    h.wait_for_screen_contains(&focused).unwrap();
+    h.send_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+    let flipped = if let Some(label) = shown.strip_prefix("[ ] ") {
+        format!("[v] {label}")
+    } else {
+        format!("[ ] {}", shown.trim_start_matches("[v] "))
+    };
+    h.wait_for_screen_contains(&flipped).unwrap();
+}
+
 /// **Open the folder when done** opens the folder the export went to, and
-/// only that: the file itself isn't opened unless that is asked too.
+/// **Open the file when done** the file: each only what it says.
 #[test]
-fn export_opens_its_folder_when_asked() {
+fn export_opens_its_file_or_folder_when_asked() {
     let temp_dir = tempfile::TempDir::new().unwrap();
     let root = temp_dir.path().join("project");
     let plugins_dir = root.join("plugins");
@@ -116,33 +137,43 @@ fn export_opens_its_folder_when_asked() {
         }));
     h.open_file(&path).unwrap();
     h.wait_for_screen_contains("Northwind").unwrap();
+    let canonical = |p: &Path| p.canonicalize().ok();
+    let folder = canonical(&root);
+    let out = root.join("doc.html");
 
     h.editor_mut()
         .dispatch_action_for_tests(Action::PluginAction("markdownExport".to_string()));
     h.wait_for_screen_contains("Export doc.md").unwrap();
-    let unchecked = "[ ] Open the folder when done";
-    for _ in 0..30 {
-        if h.screen_to_string().contains(&format!("▸ {unchecked}")) {
-            break;
-        }
-        h.send_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
-        h.process_async_and_render().unwrap();
-    }
-    h.wait_for_screen_contains(&format!("▸ {unchecked}"))
-        .unwrap();
-    h.send_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
-    h.wait_for_screen_contains("[v] Open the folder when done")
-        .unwrap();
+    flip(&mut h, "[ ] Open the folder when done");
     h.send_key(KeyCode::Enter, KeyModifiers::ALT).unwrap();
     h.wait_until(|_| !opened.lock().unwrap().is_empty())
         .unwrap();
+    {
+        let opened = opened.lock().unwrap();
+        assert_eq!(opened.len(), 1, "only the folder is opened: {opened:?}");
+        assert_eq!(
+            canonical(&opened[0]),
+            folder,
+            "the export's folder is opened: {opened:?}"
+        );
+    }
+    h.wait_until(|_| std::fs::read_to_string(&out).is_ok_and(|s| s.contains("</html>")))
+        .unwrap();
+
+    // The file, and not its folder: the dialog kept the folder's box ticked.
+    h.editor_mut()
+        .dispatch_action_for_tests(Action::PluginAction("markdownExport".to_string()));
+    h.wait_for_screen_contains("Export doc.md").unwrap();
+    flip(&mut h, "[v] Open the folder when done");
+    flip(&mut h, "[ ] Open the file when done");
+    h.send_key(KeyCode::Enter, KeyModifiers::ALT).unwrap();
+    h.wait_until(|_| opened.lock().unwrap().len() > 1).unwrap();
     let opened = opened.lock().unwrap().clone();
-    let folder = root.canonicalize().unwrap();
-    assert_eq!(opened.len(), 1, "only the folder is opened: {opened:?}");
+    assert_eq!(opened.len(), 2, "only the file is opened: {opened:?}");
     assert_eq!(
-        opened[0].canonicalize().ok().as_deref(),
-        Some(folder.as_path()),
-        "the export's folder is opened: {opened:?}"
+        canonical(&opened[1]),
+        canonical(&out),
+        "the export is opened: {opened:?}"
     );
 }
 
@@ -217,6 +248,7 @@ fn export_counts_the_pages() {
     let pdf = std::fs::read(&out).unwrap();
     let occurs = |needle: &[u8]| pdf.windows(needle.len()).filter(|w| *w == needle).count();
     let pages = occurs(b"/Type /Page") - occurs(b"/Type /Pages");
+    assert!(pages >= 1, "the PDF's pages are counted");
     assert!(
         pages < count,
         "set at 6, the {count} pages at 16 are fewer, not {pages}"

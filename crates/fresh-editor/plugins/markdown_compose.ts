@@ -8511,10 +8511,8 @@ async function markdownExport(): Promise<void> {
     trusted: toolsMayRun(bufferId),
     hasDrawn: markdown && exportWanted(parseMarkdown(text)).length > 0,
     listing: !markdown,
-    frontMatter: markdown && (() => {
-      const m = frontMatter(text);
-      return [m.title, m.subtitle, m.author, m.date].some((v) => v);
-    })(),
+    // A title block is drawn only with a title (`prepareTitleBlock`).
+    frontMatter: markdown && !!frontMatter(text).title,
     typesetter: await hasTypesetter(),
     fonts: (mono) => fontFamilies(mono),
     preview: (options, room) => schedulePreview(options, room),

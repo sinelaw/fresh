@@ -304,7 +304,7 @@ Check Spelling adds Harper to the language servers of those languages in your se
 | Colors | **Light page**: dark ink on white. **Editor theme**: the theme's text and background colours, and its heading colours. |
 | Draw diagrams, formulas and music | Draws each block a [renderer](#diagrams-and-math) draws, and the document's formulas (`$…$`, `$$…$$`), with its program, as a picture on the page. Off, or in a folder that isn't [trusted](#trusted-folders-only), every block is exported as written. A block whose program is missing or fails is exported as written too, except a formula, which is set as text: its letters in italic, its scripts raised and lowered (as in the compose view, below). |
 | Put images in the file | The document's images (`![…](…)`, and `<img>` in raw HTML) are put in the page, so the one file is the whole export. Off: an HTML page links to them. A PDF always has its images in it. |
-| Title block from the front matter | Shown for a document with front matter. Draws its title, subtitle, author and date over the text (below). Off: the front matter is the file's metadata only, and the text's `#` headings are its titles. |
+| Title block from the front matter | Shown for a document whose front matter has a `title`. Draws the title, and the subtitle, author and date it has, over the text (below). Off: the front matter is the file's metadata only, and the text's `#` headings are its titles. |
 | Open the file when done | Opens the export in the program your system opens it with. |
 | Open the folder when done | Opens the folder the export went to, in your system's file manager. Off by default. |
 
