@@ -185,6 +185,7 @@ fn layout_for_plain_text_under(
             ends_with_newline: false,
             virtual_gutter_glyph: None,
             virtual_line_style: None,
+            virtual_text: None,
         });
     }
     lines

@@ -83,7 +83,8 @@ async function fakeMeasure(req: TypesetMeasureRequest): Promise<TypesetMeasureRe
   return {
     paragraphs,
     fonts: [{ name: "Fake", ascent: 0.8, descent: -0.2, capHeight: 0.7, xHeight: 0.5, monospace: true }],
-    images: (req.images ?? []).map(() => ({ width: 200, height: 100 })),
+    // An SVG is not read.
+    images: (req.images ?? []).map((src) => (src.startsWith("data:image/svg") ? null : { width: 200, height: 100 })),
   };
 }
 
@@ -348,6 +349,27 @@ const run = async () => {
     ok(rows.some((r) => r.startsWith("┌") && r.endsWith("┐")), "code is framed in box-drawing lines");
     ok(rows.some((r) => r.startsWith("─")), "the title block is ruled off");
     ok(rows.some((r) => r.includes("┬")), "a table is drawn in box-drawing lines");
+  }
+
+  // Images of raw HTML: drawn at the size asked for, else named.
+  {
+    const images = new Map([["pic.png", "data:image/png;base64,BB"], ["logo.svg", "data:image/svg+xml;base64,BB"]]);
+    const set = async (md: string) => {
+      const page = (await typesetDocument(parseMarkdown(md), opts({ style: "article", images }), fakeMeasure)).pages[0];
+      const pics = page.items.filter((i): i is Extract<TypesetItem, { t: "image" }> => i.t === "image");
+      return { sizes: pics.map((i) => [Math.round(i.w), Math.round(i.h)]), text: linesOf(page) };
+    };
+    eq(await set('<div class="x">\n  <img src="pic.png" alt="A" />\n</div>'), { sizes: [[150, 75]], text: [] }, "in a wrapper, no caption");
+    eq((await set('<img src="pic.png" width="100">')).sizes, [[75, 38]], "a width, the shape kept");
+    eq((await set('<img src="pic.png" height="50">')).sizes, [[75, 38]], "a height, the shape kept");
+    const [[full], [half]] = [(await set('<img src="pic.png" width="100%">')).sizes[0], (await set('<img src="pic.png" width="50%">')).sizes[0]];
+    ok(full > 150 && Math.abs(full - 2 * half) <= 1, "a share of the column");
+    eq(await set('Text <img src="pic.png" width="20"> here.'), { sizes: [[15, 8]], text: ["Text here."] }, "in a line of text");
+    eq((await set('<p>\n<img src="pic.png" width="20">\n<img src="pic.png" width="40">\n</p>')).sizes, [[15, 8], [30, 15]], "two side by side");
+    eq((await set('<a href="x">\n<img src="pic.png">\n</a>')).sizes, [[150, 75]], "in a link on lines of its own");
+    eq(await set('<div>\n<img src="gone.png" alt="Gone &amp; lost">\n<p>Under it</p></div>'), { sizes: [], text: ["[Gone & lost]", "Under it"] },
+      "one that isn't there is its alt text");
+    eq((await set('<img src="logo.svg" alt="Logo">\n\n![Mark](logo.svg)')).text, ["[Logo]", "[Mark]"], "and so is one of a type not read");
   }
 
   // Pictures: images and drawings, scaled to the column.

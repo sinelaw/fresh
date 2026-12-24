@@ -17,6 +17,7 @@ import { createTrustNotice } from "./markdown_compose/trust.ts";
 import { installRows, type Needed, programSite } from "./markdown_compose/install.ts";
 import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
+import { type HtmlImage, loneImages, rawHtmlEnd } from "./markdown_compose/html_image.ts";
 import {
   type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, type FrontMatterLine, frontMatterLines, leftAsWritten, frontMatter, withoutRepeatedTitle, type Listing,
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
@@ -32,7 +33,7 @@ import {
   showExportProgress,
 } from "./markdown_compose/export_dialog.ts";
 import type {
-  Dialect, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine, TextRange,
+  Dialect, HtmlImageBlock, InlineSpan, LineInfoLike, ListLineInfo, ParsedBlock, QuoteRun, RegionLine, TableLine, TextRange,
 } from "./markdown_compose/types.ts";
 
 const editor = getEditor();
@@ -307,7 +308,7 @@ const MARKDOWN: Dialect = {
   // Two trailing spaces or a trailing backslash: markdown's one line ending
   // that is not read as a space.
   endsWithHardBreak: (text) => /(?:  |\\)$/.test(text),
-  verbatimStates: (lines) => markdownVerbatimStates(lines),
+  verbatimStates: (lines, images) => markdownVerbatimStates(lines, images),
   singleLineDisplayMath: (trimmed) => markdownSingleLineDisplayMath(trimmed),
   displayMathBlocks: (lines) => markdownDisplayMathBlocks(lines),
   displayMathEdges: (openTrimmed, closeTrimmed) => {
@@ -400,8 +401,8 @@ function isRuleLine(text: string): boolean {
 function isTableRowContent(content: string): boolean {
   return syntax.isTableRow(content);
 }
-function verbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
-  return syntax.verbatimStates(lines);
+function verbatimStates(lines: LineInfoLike[], images?: HtmlImageBlock[]): Array<boolean | null> {
+  return syntax.verbatimStates(lines, images);
 }
 function singleLineDisplayMath(trimmed: string): string | null {
   return syntax.singleLineDisplayMath(trimmed);
@@ -2715,10 +2716,22 @@ editor.on("config_changed", () => {
  * (Whether it is there is for whoever reads it to find.) */
 function imageFilePath(bufferId: number, target: string): string | null {
   // `![alt](path "title")` and `![alt](<path with spaces>)`.
-  let path = target.trim();
-  const angled = path.match(/^<([^>]+)>/);
-  path = angled ? angled[1] : path.split(/\s+/)[0];
+  const written = target.trim();
+  const angled = written.match(/^<([^>]+)>/);
+  const path = angled ? angled[1] : written.split(/\s+/)[0];
   if (!path || /^[a-z][a-z0-9+.-]*:/i.test(path)) return null;
+  return imageFileAt(bufferId, path);
+}
+
+/** As `imageFilePath`, for the file an HTML `src` names. */
+function htmlImageFilePath(bufferId: number, src: string): string | null {
+  const path = imageSourcePath(src);
+  return path === null ? null : imageFileAt(bufferId, path);
+}
+
+/** `path`, from the document's folder when relative; null for one not of an
+ * image type. */
+function imageFileAt(bufferId: number, path: string): string | null {
   const ext = editor.pathExtname(path).toLowerCase().replace(/^\./, "");
   if (!IMAGE_EXTENSIONS.has(ext)) return null;
   if (!editor.pathIsAbsolute(path)) {
@@ -2735,18 +2748,18 @@ function localImagePath(bufferId: number, target: string): string | null {
   return filesAreLocal() ? imageFilePath(bufferId, target) : null;
 }
 
-/** The picture of the image at `path`, at most `width` columns wide, or
- * null while there is none: no file there, not a format read here and no
- * program for it, it failed, or it is still being read (then `bufferId`'s
- * lines are redrawn when it is done). */
-function picture(bufferId: number, path: string, width: number): Picture | null {
+/** The picture of the image at `path`, at most `width` columns wide and
+ * `rows` rows tall, or null while there is none: no file there, not a format
+ * read here and no program for it, it failed, or it is still being read
+ * (then `bufferId`'s lines are redrawn when it is done). */
+function picture(bufferId: number, path: string, width: number, rows = IMAGE_MAX_ROWS): Picture | null {
   const ext = editor.pathExtname(path).toLowerCase().replace(/^\./, "");
   const inProcess = READ_IN_PROCESS.has(ext);
   const tool = externalImageProgramsOn() ? (toolsFor(bufferId, IMAGE_RENDERER)[0]?.tool ?? null) : null;
   if (!inProcess && !tool) return null;
-  const args = tool ? fillArgs(tool.args, path, width, IMAGE_MAX_ROWS) : [];
+  const args = tool ? fillArgs(tool.args, path, width, rows) : [];
   // The path is the key's third field (`forgetPicturesOf`).
-  const key = [tool?.command ?? "", inProcess ? "in-process" : args.join("\u0001"), path, String(width)].join("\u0000");
+  const key = [tool?.command ?? "", inProcess ? "in-process" : args.join("\u0001"), path, String(width), String(rows)].join("\u0000");
   const hit = pictureCache.get(key);
   if (hit !== undefined) return hit instanceof Pending ? null : hit;
   makeRoomForPicture();
@@ -2757,14 +2770,14 @@ function picture(bufferId: number, path: string, width: number): Picture | null 
     if (!(await editor.fileExistsAsync(path))) return null;
     if (inProcess) {
       try {
-        return await editor.loadImageFile(path, width, IMAGE_MAX_ROWS);
+        return await editor.loadImageFile(path, width, rows);
       } catch (e) {
         // A build that reads only PNG, a file that isn't what its name
         // says: the program may still draw it, where it is allowed to.
         if (!tool) throw e;
       }
     }
-    return await editor.captureProgramImage(tool!.command, args, width, IMAGE_MAX_ROWS);
+    return await editor.captureProgramImage(tool!.command, args, width, rows);
   };
   queuePicture(key, request, () => draw().then(
     (drawn) => {
@@ -5750,23 +5763,11 @@ function processLineConceals(
   const imageMatch = syntax.imageLine(trimmed);
   if (imageMatch) {
     const [alt, url] = imageMatch;
-    // The picture takes the line's place when a program draws it, as an
-    // image does in a rendered document. The cursor on the line shows its
-    // markup instead, to edit (the conceal steps aside, and so does a
-    // picture over its line); without a picture the line names the image.
     const path = picturesIn(bufferId) ? localImagePath(bufferId, url) : null;
     const drawn = path === null ? null : picture(bufferId, path, Math.max(4, measure - leadingIndent(lineContent)));
-    if (drawn !== null) {
-      // A space, not nothing: a line hidden whole takes no row, and the
-      // picture's top row is the line's.
-      addComposeConceal(bufferId, "md-syntax", byteStart, byteEnd, " ", "unless-cursor-in", byteStart, lineScope);
-      editor.placeProgramImage(bufferId, byteStart, drawn.handle, IMAGE_NS, true, true);
-    } else {
-      addComposeConceal(
-        bufferId, "md-syntax", byteStart, byteEnd, `Image: ${alt} — ${url}`,
-        "unless-cursor-in", byteStart, lineScope,
-      );
-    }
+    // Its line ending stays: the row below is the next line's, not its own.
+    const end = lineContentEndByte(lineContent, byteStart);
+    drawImageLine(bufferId, byteStart, end, drawn, `Image: ${alt} — ${url}`, byteStart, lineScope);
     return;
   }
 
@@ -5975,6 +5976,68 @@ function isImageLine(text: string): boolean {
   return syntax.imageLine(text.trim()) !== null;
 }
 
+/** The picture `drawn` in the place of the line [start, end), or without one
+ * `name` naming it; its markup while a cursor is in [scopeStart, scopeEnd). */
+function drawImageLine(
+  bufferId: number, start: number, end: number, drawn: Picture | null, name: string,
+  scopeStart: number, scopeEnd: number,
+): void {
+  // With a picture a space, not nothing: a line hidden whole takes no row,
+  // and the picture's top row is the line's.
+  addComposeConceal(
+    bufferId, "md-syntax", start, end, drawn === null ? name : " ", "unless-cursor-in", scopeStart, scopeEnd,
+  );
+  if (drawn !== null) editor.placeProgramImage(bufferId, start, drawn.handle, IMAGE_NS, true, true);
+}
+
+/** CSS pixels a cell is taken to be, for an image's `width` and `height`. */
+const CELL_CSS_PX = { width: 10, height: 20 };
+
+/** The picture of an HTML image, no larger than its `width` and `height`
+ * ask or `room` columns; null as for `picture`. */
+function htmlImagePicture(bufferId: number, image: HtmlImage, room: number): Picture | null {
+  const path = picturesIn(bufferId) && filesAreLocal() ? htmlImageFilePath(bufferId, image.src) : null;
+  if (path === null) return null;
+  const { width: w, height: h } = image;
+  const cells = (n: number, px: number) => Math.max(1, Math.round(n / px));
+  const cols = !w ? room : w.unit === "%" ? cells(room * w.n, 100) : cells(w.n, CELL_CSS_PX.width);
+  const rows = h?.unit === "px" ? cells(h.n, CELL_CSS_PX.height) : IMAGE_MAX_ROWS;
+  return picture(bufferId, path, Math.min(cols, room), Math.min(rows, IMAGE_MAX_ROWS));
+}
+
+/** Draw raw HTML that is one image: on one line as an image line is drawn, on
+ * several as a drawn block, the picture under them while a cursor is in it. */
+function drawHtmlImage(bufferId: number, lines: LineInfoLike[], block: HtmlImageBlock, measure: number): void {
+  const { image } = block;
+  const own = lines.slice(block.open, block.close + 1);
+  const last = own[own.length - 1];
+  const scopeStart = own[0].byte_start;
+  const scopeEnd = blockScopeEnd(last);
+  const line = lines[block.line];
+  const drawn = htmlImagePicture(bufferId, image, Math.max(4, measure - leadingIndent(line.content)));
+  const name = `Image: ${image.alt} — ${image.src}`;
+  for (const l of own) {
+    const end = lineContentEndByte(l.content, l.byte_start);
+    editor.clearDocumentLinesInRange(bufferId, DOC_NS, l.byte_start, Math.max(l.byte_end, l.byte_start + 1));
+    // For a client drawing the document: a block whose place the picture
+    // takes, or with none, its name.
+    const markup: DocumentMarkup[] = drawn !== null || end <= l.byte_start ? [] : [
+      { start: l.byte_start, end, ...(l === line ? { text: name } : {}) },
+    ];
+    editor.addDocumentLine(bufferId, DOC_NS, l.byte_start, { kind: "code", ...(l === own[0] ? {} : { continues: true }), markup });
+    if (own.length === 1 || (l === line && drawn === null)) {
+      drawImageLine(bufferId, l.byte_start, end, drawn, name, scopeStart, scopeEnd);
+    } else {
+      addComposeConceal(
+        bufferId, "md-syntax", l.byte_start, Math.max(end, l.byte_end), null, "unless-cursor-in", scopeStart, scopeEnd,
+      );
+    }
+  }
+  if (own.length > 1 && drawn !== null) editor.placeProgramImage(bufferId, last.byte_start, drawn.handle, IMAGE_NS, true);
+  const path = filesAreLocal() ? htmlImageFilePath(bufferId, image.src) : null;
+  if (path !== null) followImage(bufferId, path);
+}
+
 /** A line that is raw HTML rather than prose: an open or close tag, or a
  * comment, that makes up the whole line.
  *
@@ -6031,8 +6094,10 @@ const FRONT_MATTER_FENCE = /^(?:---|\+\+\+)\s*$/;
  * falls back to reading the line as prose, which is what every other per-line
  * pass in this plugin already does with an unresolved region, while the
  * heading marks stand down rather than replace a correct pre-scan mark with a
- * guess. */
-function markdownVerbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
+ * guess.
+ *
+ * The raw HTML that is only images is added to `images`. */
+function markdownVerbatimStates(lines: LineInfoLike[], images: HtmlImageBlock[] = []): Array<boolean | null> {
   const out: Array<boolean | null> = [];
   // A batch showing no sign of a fence anywhere starts outside one.
   //
@@ -6058,6 +6123,11 @@ function markdownVerbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
   let inHtml = false;
   let inIndentedCode = false;
   let inFrontMatter = false;
+  // The last line of the HTML images found, and of the HTML read for them.
+  let imagesEnd = -1;
+  let imagesRead = -1;
+  // What ends the comment or `<pre>` the lines are in, blank ones included.
+  let rawEnd: RegExp | null = null;
   const mathLines = new Set<number>();
   for (const [open, close] of displayMathBlocks(lines)) {
     for (let k = open; k <= close; k++) mathLines.add(k);
@@ -6076,6 +6146,7 @@ function markdownVerbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
       inIndentedCode = false;
       inFrontMatter = false;
       atRunStart = true;
+      rawEnd = null;
     }
     prevLineNumber = line.line_number;
     const text = lineText(line);
@@ -6144,7 +6215,21 @@ function markdownVerbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
       out.push(true);
       continue;
     }
-    if (inHtml || isHtmlBlockLine(text)) {
+    const inRaw = rawEnd !== null;
+    if (rawEnd === null) rawEnd = rawHtmlEnd(text);
+    else if (rawEnd.test(text)) rawEnd = null;
+    if (!inHtml && !inRaw && out.length > imagesRead) {
+      const above = openingRun || out[out.length - 1] === true ? "" : lineText(lines[out.length - 1]);
+      const inParagraph = above !== "" && !atxHeading(above) && !isRuleLine(above) && !isImageLine(above);
+      // Of the tags an image may start with, these end a paragraph.
+      if (inParagraph ? /^\s*<(?:div|p|center|figure)[\s>]/i.test(text) : text.trimStart().startsWith("<")) {
+        const read = htmlImagesAt(lines, out.length);
+        imagesRead = read.end;
+        if (read.images.length > 0) imagesEnd = read.images[read.images.length - 1].close;
+        images.push(...read.images);
+      }
+    }
+    if (inHtml || out.length <= imagesEnd || isHtmlBlockLine(text)) {
       inHtml = true;
       out.push(true);
       continue;
@@ -6152,6 +6237,23 @@ function markdownVerbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
     out.push(inFence);
   }
   return out;
+}
+
+/** The images of the raw HTML from line `at` to the next blank line (`end` is
+ * its last), when it holds nothing else: each with the wrappers around it. */
+function htmlImagesAt(lines: LineInfoLike[], at: number): { images: HtmlImageBlock[]; end: number } {
+  let end = at;
+  const texts: string[] = [];
+  for (let i = at; i < lines.length && lineText(lines[i]).trim() !== ""; i++) {
+    if (isCodeRegion(lines[i].region) || lines[i].line_number !== lines[at].line_number + i - at) return { images: [], end };
+    texts.push(lineText(lines[i]));
+    end = i;
+  }
+  const html = texts.join("\n");
+  if (!/<img/i.test(html)) return { images: [], end };
+  const lineOf = (offset: number) => at + html.slice(0, offset).split("\n").length - 1;
+  const images = loneImages(html).map((f) => ({ open: lineOf(f.start), close: lineOf(f.end), line: lineOf(f.at), image: f.image }));
+  return { images, end };
 }
 
 /** The kind of flow block this line opens, or null when it opens none —
@@ -6392,16 +6494,6 @@ function processFlowBlock(
                  parsed.type === 'code-content' || parsed.type === 'hr' ||
                  parsed.type === 'heading' || parsed.type === 'image' ||
                  parsed.type === 'empty';
-
-  // Image blocks: add a trailing blank line for visual separation when
-  // concealed. Deactivates while the cursor is on the line (same scope as
-  // the image conceal), where the raw markup shows instead.
-  if (parsed.type === 'image') {
-    editor.addSoftBreak(
-      bufferId, "md-wrap", byteEnd - 1, 0,
-      "unless-cursor-in", byteStart, lineScopeEnd(lineContent, byteEnd),
-    );
-  }
 
   // Table row wrapping: add soft breaks for multi-line cells. Computed from
   // concealed cell widths — the cursor-OFF rendering. The breaks deactivate
@@ -6930,7 +7022,8 @@ editor.on("lines_changed", (data) => {
   // conceal pass needs to know which lines are continuations: their leading
   // indent and `>` run are inside a join conceal, so the per-line decorations
   // that would otherwise render them must stand down.
-  const verbatim = verbatimStates(data.lines);
+  const htmlImages: HtmlImageBlock[] = [];
+  const verbatim = verbatimStates(data.lines, htmlImages);
   // Lines shown as written: no list spacing, table frame or prose wrap.
   const asWritten = data.lines.map((line, i) => syntax.asWritten(line, verbatim[i]));
   const asWrittenStarts = new Set(data.lines.filter((_, i) => asWritten[i]).map((l) => l.byte_start));
@@ -7211,7 +7304,8 @@ editor.on("lines_changed", (data) => {
         specialBlockLineStarts.add(bl.byte_start);
       }
     }
-    for (const { line } of strays) {
+    const imageLines = htmlImages.flatMap((b) => data.lines.slice(b.open, b.close + 1));
+    for (const line of [...strays.map((stray) => stray.line), ...imageLines]) {
       specialBodyLineStarts.add(line.byte_start);
       specialBlockLineStarts.add(line.byte_start);
     }
@@ -7402,6 +7496,8 @@ editor.on("lines_changed", (data) => {
       rangesForBuf.push({ start: line.byte_start, end: lineScopeEnd(line.content, line.byte_end) });
     }
   }
+
+  for (const block of htmlImages) drawHtmlImage(data.buffer_id, data.lines, block, measure);
 
   // As the full pass below hides a picture's lines, and puts the picture
   // under the last.
@@ -8130,7 +8226,7 @@ async function buildPage(
   });
   const images = new Map<string, string>();
   if (options.embedImages || allImages) {
-    for (const src of imageSources(blocks)) {
+    for (const src of imageSources(blocks, !allImages)) {
       const url = await exportImage(bufferId, src);
       if (url) images.set(src, url);
     }

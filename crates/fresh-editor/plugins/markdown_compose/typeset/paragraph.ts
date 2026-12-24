@@ -176,9 +176,12 @@ function fragments(m: Measured, seg: TypesetSegment, attrs: Attrs[], maxObject: 
 export function objectSize(m: Measured, a: Attrs, max: number): { w: number; h: number } {
   const o = a.object!;
   const px = m.image(o.image);
-  let w = o.w ?? (px ? px.width * 0.75 : a.size);
+  const asked = o.w ?? (o.share !== undefined && Number.isFinite(max) ? max * o.share : undefined);
+  let w = asked ?? (px ? px.width * 0.75 : a.size);
   let h = o.h ?? (px ? px.height * 0.75 : a.size);
-  if (o.w !== undefined && o.h === undefined && px) h = w * px.height / Math.max(1, px.width);
+  // One side asked for: the other keeps the picture's shape.
+  if (asked !== undefined && o.h === undefined && px) h = w * px.height / Math.max(1, px.width);
+  if (asked === undefined && o.h !== undefined && px) w = h * px.width / Math.max(1, px.height);
   if (w > max) {
     h = h * max / w;
     w = max;

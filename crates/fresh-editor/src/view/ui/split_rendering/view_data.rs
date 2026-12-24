@@ -11,7 +11,7 @@ use super::style::fold_placeholder_style;
 use super::transforms::{
     apply_conceal_ranges, apply_grid_wrapping_transform, apply_soft_breaks,
     apply_wrapping_transform_from, inject_virtual_lines, join_adjusted_visible_count,
-    resolve_inline_hints, splice_inline_virtual_text, RowWindow,
+    resolve_inline_hints, splice_inline_virtual_text, Covered, RowWindow,
 };
 use super::MAX_SAFE_LINE_WIDTH;
 use crate::state::{EditorState, ViewMode};
@@ -161,6 +161,18 @@ fn base_char_budget(
     }
 
     Some(budget)
+}
+
+/// The end of the source bytes `tokens` cover, or `None` when they have none.
+fn tokens_end(tokens: &[fresh_core::api::ViewTokenWire]) -> Option<usize> {
+    let end = |t: &fresh_core::api::ViewTokenWire| {
+        let len = match &t.kind {
+            fresh_core::api::ViewTokenWireKind::Text(s) => s.len(),
+            _ => 1,
+        };
+        Some(t.source_offset? + len)
+    };
+    tokens.iter().filter_map(end).max()
 }
 
 /// Run the entire view pipeline for the current viewport:
@@ -356,6 +368,9 @@ pub(super) fn build_view_data(
         }
     }
 
+    // Read before the conceals, which can hide the last lines whole.
+    let tokens_reach_end = tokens_end(&tokens).is_some_and(|end| end + 1 >= state.buffer.len());
+
     // Apply conceal ranges — filter or replace tokens that fall within
     // concealed byte ranges. A blanket `is_compose` gate used to live here but
     // was removed because other plugins (flash) legitimately conceal in source
@@ -399,18 +414,7 @@ pub(super) fn build_view_data(
         // byte length — otherwise a hint anchored inside the last (often
         // coalesced) token would fall outside the query range and never be
         // spliced.
-        let viewport_end = tokens
-            .iter()
-            .filter_map(|t| {
-                let start = t.source_offset?;
-                let len = match &t.kind {
-                    fresh_core::api::ViewTokenWireKind::Text(s) => s.len(),
-                    _ => 1,
-                };
-                Some(start + len)
-            })
-            .max()
-            .unwrap_or(viewport.top_byte());
+        let viewport_end = tokens_end(&tokens).unwrap_or(viewport.top_byte());
         tokens = splice_inline_virtual_text(
             tokens,
             &resolve_inline_hints(
@@ -510,6 +514,10 @@ pub(super) fn build_view_data(
         virtual_line_wrap_width,
         is_compose,
         window,
+        Covered {
+            start: viewport.top_byte(),
+            buffer_end: (tokens_reach_end && !tail_folded).then(|| state.buffer.len()),
+        },
     );
     let rows_before_window = rows_before_window - left_out;
     let placeholder_style = fold_placeholder_style(theme);

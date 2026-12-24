@@ -823,7 +823,7 @@ purpose. Screenshots are in [`rtl-bidi-poc/`](rtl-bidi-poc/).
   - The same applies to word moves and selection.
   - The prompt and menus swap the same way.
 - **Commands.**
-  - `Bidi: Cycle Paragraph Direction` (the current document): auto → rtl →
+  - `Bidi: Cycle Document Direction` (the current document): auto → rtl →
     ltr. View > Bidirectional Text > Document Direction has one checked item
     per value.
   - `Bidi: Toggle UI Direction`.

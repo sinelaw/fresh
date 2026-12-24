@@ -154,6 +154,7 @@ fn render_implicit_line_into(
         visual_to_char: Vec::new(),
         line_end_byte: ctx.state.buffer.len(),
         is_plugin_virtual: false,
+        virtual_text: None,
         end_exclusive: None,
     });
 
@@ -240,6 +241,7 @@ fn ensure_trailing_mapping(ctx: &PostRowContext<'_>, acc: &mut PostRowAccumulato
             visual_to_char: Vec::new(),
             line_end_byte: ctx.state.buffer.len(),
             is_plugin_virtual: false,
+            virtual_text: None,
             end_exclusive: None,
         });
     }

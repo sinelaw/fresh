@@ -9,11 +9,12 @@
  */
 
 import { figureOf, plainText, slug, type Block, type FrontMatter, type Inline } from "../export.ts";
+import { decodeEntities, htmlContent, htmlImageSources } from "../html_image.ts";
 import type { HeadStyle } from "./design.ts";
 import { drawLine, textLines, type FlowLine } from "./draw.ts";
 import { type Ctx, type Doc, paraDir } from "./context.ts";
 import { padTop, sequence, type Box, type Env, type Prep } from "./env.ts";
-import { inlineSpans, inlineText } from "./inline.ts";
+import { askedSize, inlineSpans, inlineText } from "./inline.ts";
 import { oneLine, setParagraph, type Line } from "./paragraph.ts";
 import type { Look, Span } from "./text.ts";
 import { prepareCode, prepareDrawing, prepareListing, prepareMath } from "./code.ts";
@@ -53,12 +54,35 @@ function prepareBlock(b: Block, doc: Doc, ctx: Ctx): Prep {
     case "listing": return prepareListing(b, doc, ctx);
     case "notes": return prepareNotes(b.items, doc, ctx);
     case "html": {
+      if (htmlImageSources(b.v, false).length > 0) return prepareHtmlImages(b.v, doc, ctx);
       // Raw HTML: its text, without the tags and comments.
       const text = b.v.replace(/<!--[\s\S]*?-->/g, "").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(?:p|div|li|h\d)>/gi, "\n")
         .replace(/<[^>]*>/g, "").replace(/\n{2,}/g, "\n").trim();
       return text === "" ? () => ({ lines: [], before: 0, after: 0 }) : prepareParagraph([{ t: "text", v: text }], doc, ctx);
     }
   }
+}
+
+/** Raw HTML with images in it: each of its lines a paragraph, one of an
+ * image alone the picture. An image that isn't there is its alt text. */
+function prepareHtmlImages(html: string, doc: Doc, ctx: Ctx): Prep {
+  const paras: Inline[][] = [[]];
+  for (const p of htmlContent(html)) {
+    if (p.t === "break") paras.push([]);
+    else if (p.t === "image") paras[paras.length - 1].push({ t: "img", ...p.image });
+    else paras[paras.length - 1].push({ t: "text", v: decodeEntities(p.v.replace(/\s+/g, " ")) });
+  }
+  const blank = (n: Inline | undefined) => n?.t === "text" && n.v.trim() === "";
+  const preps = paras.flatMap((c) => {
+    while (blank(c[0])) c.shift();
+    while (blank(c[c.length - 1])) c.pop();
+    if (c.length === 0) return [];
+    const img = c.length === 1 && c[0].t === "img" ? c[0] : null;
+    const src = img ? doc.images.get(img.src) : undefined;
+    if (img && src) return [prepareDrawing({ image: doc.c.image(src), ...askedSize(img) }, doc, ctx)];
+    return [prepareParagraph(c, doc, ctx)];
+  });
+  return (env, box) => sequence(preps.map((prep) => ({ laid: prep(env, box) })));
 }
 
 /** Whether `c` breaks its line where written (two spaces or a backslash

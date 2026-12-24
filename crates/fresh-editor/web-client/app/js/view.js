@@ -1331,7 +1331,7 @@ export class Pane {
       const li = L.indexOf(shown.pos);
       if ((p.compose && !composing) || li < 0) continue;
       const ls = L.starts[li], next = li + 1 < L.count ? L.starts[li + 1] : Infinity;
-      if (p.overLine && v.cursors.some((c) => c.pos >= ls && c.pos <= next)) continue;
+      if (p.overLine && v.cursors.some((c) => c.pos >= ls && c.pos < next)) continue;
       const first = rows.findIndex((r) => r.kind === "text" && r.lineIdx === li);
       if (first < 0) continue;
       let i = first + 1;

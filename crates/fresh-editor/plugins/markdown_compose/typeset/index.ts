@@ -27,6 +27,14 @@ export type MeasureFn = (request: TypesetMeasureRequest) => Promise<TypesetMeasu
 
 export { specFor };
 
+/** The images that can be drawn: one of a type not read here (SVG), or
+ * damaged, is shown as its alt text, as one that isn't there. */
+async function readable(images: Map<string, string>, measure: MeasureFn): Promise<Map<string, string>> {
+  if (images.size === 0) return images;
+  const sizes = (await measure({ styles: {}, paragraphs: [], images: [...images.values()] })).images;
+  return new Map([...images].filter((_, k) => sizes[k]));
+}
+
 /** `blocks` as pages, ready for `typesetRender`. */
 export async function typesetDocument(blocks: Block[], opts: PageOptions, measure: MeasureFn): Promise<TypesetRenderRequest> {
   let spec: Spec = specFor(opts);
@@ -36,7 +44,7 @@ export async function typesetDocument(blocks: Block[], opts: PageOptions, measur
   const dir = opts.dir === "rtl" ? "rtl" : "ltr";
   const c = new Collector(spec.families);
   const doc: Doc = {
-    spec, c, drawings: opts.drawings, images: opts.images, lang: opts.lang, dir, fixedDir: opts.fixedDir, anchors: new Map(),
+    spec, c, drawings: opts.drawings, images: await readable(opts.images, measure), lang: opts.lang, dir, fixedDir: opts.fixedDir, anchors: new Map(),
     prepare: (bs, ctx) => prepareBlocks(bs, doc, ctx),
     // A drawing's size is as it shows beside 16px text: here, beside the body's.
     drawingScale: spec.body / 16,

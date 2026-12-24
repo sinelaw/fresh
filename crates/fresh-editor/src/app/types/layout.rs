@@ -20,6 +20,8 @@ pub struct ViewLineMapping {
     /// the cursor on a position whose `line_end_byte` was inherited
     /// from the previous source row.
     pub is_plugin_virtual: bool,
+    /// The virtual line this row draws, when it draws one.
+    pub virtual_text: Option<crate::view::virtual_text::VirtualTextId>,
     /// One byte past the last character this row drew, when the row ends on a
     /// content character rather than on a separator. `None` when
     /// `line_end_byte` is already the row's end position — a row ending at its
@@ -134,6 +136,7 @@ mod view_line_mapping_tests {
             visual_to_char: (0..cells.len()).collect(),
             line_end_byte,
             is_plugin_virtual: false,
+            virtual_text: None,
             end_exclusive: None,
         }
     }

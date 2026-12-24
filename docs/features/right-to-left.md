@@ -52,14 +52,14 @@ again, from any project or with `fresh FILE`. In a side-by-side diff (such as
 Review Diff) it sets both sides at once; Review Diff's sides are copies of the
 file, so they start out automatic and the choice is not kept. The actions are
 `bidi_paragraph_auto`, `bidi_paragraph_rtl` and `bidi_paragraph_ltr`;
-**Bidi: Cycle Paragraph Direction** steps through them.
+**Bidi: Cycle Document Direction** steps through them.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | **Bidi: Toggle Bidirectional Text** | Hand reordering to the terminal, or take it back, for this session only (not saved). |
-| **Bidi: Cycle Paragraph Direction** | Step the current document's direction: automatic → right to left → left to right. |
+| **Bidi: Cycle Document Direction** | Step the current document's direction: automatic → right to left → left to right. |
 | **Bidi: Toggle Right-to-Left UI** | Mirror the interface, or stop mirroring it. |
 | **Bidi: Toggle Control Character Markers** | Show bidi control characters (RLO, LRI, ...) as visible markers. |
 

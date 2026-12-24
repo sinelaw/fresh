@@ -4,6 +4,8 @@
  * from a line, and a `Dialect`, the syntax a document is read in.
  */
 
+import type { HtmlImage } from "./html_image.ts";
+
 export type LineInfoLike = {
   line_number: number;
   byte_start: number;
@@ -172,8 +174,9 @@ export interface Dialect {
   /** Whether a line ends in a hard line break, which a reflow keeps. */
   endsWithHardBreak(text: string): boolean;
   /** Each line of a batch: verbatim (`true`), prose (`false`), or unknown
-   * (`null`). See `markdownVerbatimStates`. */
-  verbatimStates(lines: LineInfoLike[]): Array<boolean | null>;
+   * (`null`). The raw HTML that is only images, in a language with raw HTML,
+   * is added to `images`. See `markdownVerbatimStates`. */
+  verbatimStates(lines: LineInfoLike[], images?: HtmlImageBlock[]): Array<boolean | null>;
   /** Display math on one line: its formula, or null. */
   singleLineDisplayMath(trimmed: string): string | null;
   /** The display-math blocks of a batch, as `[opener, closer]` indices. */
@@ -202,6 +205,10 @@ export interface Dialect {
    * for a client that draws the compose view as a document. */
   declareLine(bufferId: number, line: LineInfoLike, verbatim: boolean | null): void;
 }
+
+/** An image written as raw HTML: its first and last lines' indices in the
+ * batch, and the one its `<img>` starts on. */
+export type HtmlImageBlock = { open: number; close: number; line: number; image: HtmlImage };
 
 /** What a dialect keeps of each composed buffer's whole text, read outside
  * the decoration pass (which sees one batch and must not wait). */

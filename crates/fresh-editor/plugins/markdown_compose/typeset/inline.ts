@@ -6,9 +6,10 @@
  */
 
 import { drawKey, plainText, safeHref, type Drawing, type Inline } from "../export.ts";
+import { decodeEntities, htmlContent, type HtmlLength } from "../html_image.ts";
 import { formulaPieces } from "../math_text.ts";
 import type { Spec } from "./design.ts";
-import { OBJECT, type Attrs, type Collector, type Look, type Span } from "./text.ts";
+import { OBJECT, type Attrs, type Collector, type InlineObject, type Look, type Span } from "./text.ts";
 
 /** What inline content is turned into spans with. */
 export type InlineContext = {
@@ -26,6 +27,13 @@ export function linkTarget(href: string): string | undefined {
   const h = safeHref(href.trim());
   if (h.startsWith("#")) return h.length > 1 ? h : undefined;
   return /^(?:https?|mailto|ftp|file|tel):/i.test(h) ? h : undefined;
+}
+
+/** The size an image's `width` and `height` ask for: a CSS pixel is ¾ of a
+ * point, a `%` width a share of the room's. */
+export function askedSize(img: { width?: HtmlLength; height?: HtmlLength }): Pick<InlineObject, "w" | "h" | "share"> {
+  const pt = (l: HtmlLength | undefined) => (l?.unit === "px" ? l.n * 0.75 : undefined);
+  return { w: pt(img.width), h: pt(img.height), share: img.width?.unit === "%" ? img.width.n / 100 : undefined };
 }
 
 /** `nodes` as spans, starting from `look`. */
@@ -55,9 +63,12 @@ export function inlineSpans(nodes: Inline[], look: Look, ctx: InlineContext): Sp
         case "soft": text(" ", l); break;
         case "br": text("\n", l); break;
         case "html": {
-          // Raw HTML: its `<br>`s, and its text without the tags.
-          const v = n.v.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]*>/g, "");
-          if (v !== "") text(decodeEntities(v), l);
+          // Raw HTML: its `<br>`s and images, and its text without the tags.
+          for (const p of htmlContent(n.v)) {
+            if (p.t === "image") walk([{ t: "img", ...p.image }], l);
+            else if (p.t === "text") text(decodeEntities(p.v), l);
+            else if (/^<br/i.test(n.v)) text("\n", l);
+          }
           break;
         }
         case "code": code(n.v, l); break;
@@ -75,7 +86,7 @@ export function inlineSpans(nodes: Inline[], look: Look, ctx: InlineContext): Sp
         case "img": {
           const src = ctx.images.get(n.src);
           if (src) {
-            out.push({ text: OBJECT, attrs: { ...l, object: { image: ctx.c.image(src), align: "bottom" } } });
+            out.push({ text: OBJECT, attrs: { ...l, object: { image: ctx.c.image(src), ...askedSize(n), align: "bottom" } } });
           } else if (n.alt !== "") {
             text(`[${n.alt}]`, { ...l, color: s.ink.muted });
           }
@@ -126,15 +137,4 @@ export function scriptLook(look: Look, up: boolean): Look {
 /** `nodes` as one plain string (a heading's outline entry). */
 export function inlineText(nodes: Inline[]): string {
   return plainText(nodes).replace(/\s+/g, " ").trim();
-}
-
-function decodeEntities(s: string): string {
-  const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: "\u00A0", mdash: "—", ndash: "–", hellip: "…" };
-  return s.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (m, e: string) => {
-    if (e[0] === "#") {
-      const n = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-      return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
-    }
-    return named[e.toLowerCase()] ?? m;
-  });
 }

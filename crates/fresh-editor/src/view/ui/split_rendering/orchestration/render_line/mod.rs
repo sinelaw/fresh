@@ -664,6 +664,7 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
                 ends_with_newline: false,
                 virtual_gutter_glyph: None,
                 virtual_line_style: None,
+                virtual_text: None,
             })
         } else {
             break;
@@ -1854,6 +1855,7 @@ fn build_view_line_mapping(
         char_source_bytes: content_map,
         line_end_byte,
         is_plugin_virtual,
+        virtual_text: view_line.virtual_text,
         end_exclusive,
     }
 }

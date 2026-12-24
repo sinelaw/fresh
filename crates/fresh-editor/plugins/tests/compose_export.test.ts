@@ -94,6 +94,19 @@ eq(leftAsWritten(reqs, (key) => key === reqs[2].key), 1, "a drawn diagram is not
 eq(leftAsWritten(drawRequests(parseMarkdown("$$\\begin{aligned} a \\end{aligned}$$"), () => true), () => false), 1,
   "a formula that can't be set as text is");
 eq(imageSources(blocks), ["cat.png"], "images");
+{
+  const html = '<p><img src="a.png" srcset="b.png 2x"></p>\n\ntext <img src=\'c.png\' alt="c">\n\n![d](d.png)';
+  eq(imageSources(parseMarkdown(html)), ["a.png", "c.png", "d.png"], "raw HTML's images");
+  eq(imageSources(parseMarkdown(html), true), ["a.png", "b.png", "c.png", "d.png"], "with those a browser may choose");
+  const raw = "<!-- one\n\n<img src=no.png>\n\n-->\nText\n\n<pre>\n\n# x\n\n</pre>\n";
+  eq(parseMarkdown(raw).map((b) => b.t), ["html", "para", "html"], "a comment and a <pre> go past blank lines");
+  eq(imageSources(parseMarkdown(raw)), [], "and a comment shows no image");
+  const page = body(html, new Map(), new Map([["a.png", "data:a"], ["b.png", "data:b"], ["c.png", "data:c"]]));
+  has(page, '<p><img src="data:a" srcset="data:b 2x"></p>', "raw HTML's images in the page");
+  has(page, 'text <img src="data:c" alt="c">', "and one in a line of text");
+  eq(parseMarkdown('<a href="x">\n<img src="a.png">\n</a>').map((b) => b.t), ["html"], "a tag alone on its line opens HTML");
+  eq(parseMarkdown('text\n<b>\nmore').map((b) => b.t), ["para"], "but not in a paragraph");
+}
 // A document's formulas are drawn by a program as its fences are: its
 // install help and trust notice must know of them.
 eq(formulaLanguages("Energy: $E = mc^2$, as Einstein had it."), ["math"], "an inline formula is drawn");
