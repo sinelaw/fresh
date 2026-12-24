@@ -226,6 +226,13 @@ eq(frontMatter("# no front matter"), {}, "no front matter");
     "without front matter, the first heading is the title and stays");
   eq(withoutRepeatedTitle(parseMarkdown("---\ntitle: Notes\n---\n## Notes"), { title: "Notes" }).map((b) => b.t), ["heading"],
     "a second-level heading is not the title");
+  // The heading's quotes are curled as the page's language curls them; the
+  // title's are as typed.
+  const quoted = "---\ntitle: What's New in \"Fresh\"\n---\n# What's New in \"Fresh\"\n\ntext";
+  for (const lang of ["", "en", "de", "fr", "ja"]) {
+    eq(withoutRepeatedTitle(parseMarkdown(quoted, lang), frontMatter(quoted)).map((b) => b.t), ["para"],
+      `a repeated title with quotes, curled for "${lang}", is still the title`);
+  }
 }
 {
   // Each line of the front matter, and where its value reads once the key

@@ -1399,11 +1399,17 @@ export const TITLE_HEADING: Block = { t: "heading", level: 1, c: [] };
 
 /** `blocks` without a first heading that repeats the front matter's title,
  * which the title block already sets: a post often carries both, for a
- * site that shows only its heading. A first heading of other words stays. */
+ * site that shows only its heading. A first heading of other words stays.
+ * The heading's quotes are curled (`curlQuotes`) and the title's are as
+ * typed, so any quotation mark reads as the straight one, and spacing
+ * (French sets its guillemets off) is not compared. */
 export function withoutRepeatedTitle(blocks: Block[], meta: FrontMatter): Block[] {
   const first = blocks[0];
   if (!meta.title || !first || first.t !== "heading" || first.level !== 1) return blocks;
-  const words = (s: string) => s.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+  const words = (s: string) => s.normalize("NFC")
+    .replace(/[\u2018\u2019\u201A\u201B\u2039\u203A]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F\u00AB\u00BB\u300C\u300D\u300E\u300F]/g, '"')
+    .replace(/\s+/g, "").toLowerCase();
   return words(plainText(first.c)) === words(meta.title) ? blocks.slice(1) : blocks;
 }
 
