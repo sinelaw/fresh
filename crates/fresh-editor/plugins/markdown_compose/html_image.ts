@@ -70,27 +70,42 @@ function tagAt(html: string, at: number): Extract<Piece, { t: "tag" }> | null {
   return null;
 }
 
+/** What is no tag and shows nothing: how it opens, and closes. */
+const COMMENTS: Array<[RegExp, string]> = [
+  [/^<!--/, "-->"], [/^<!\[CDATA\[/, "]]>"], [/^<\?/, "?>"], [/^<![A-Za-z]/, ">"],
+];
+
+/** The end of the comment or declaration that opens at `at`, or -1. */
+function commentEnd(html: string, at: number): number {
+  const head = html.slice(at, at + 9);
+  const kind = COMMENTS.find(([open]) => open.test(head));
+  if (!kind) return -1;
+  const close = html.indexOf(kind[1], at + (head.startsWith("<!--") ? 4 : 2));
+  if (close >= 0) return close + kind[1].length;
+  return head.startsWith("<!--") ? html.length : -1;
+}
+
 /** `html` as its tags and what is between them, in order. */
 function pieces(html: string): Piece[] {
   const out: Piece[] = [];
+  // No tag opens past the last `>`: one there is never closed.
+  const lastClose = html.lastIndexOf(">");
   let i = 0;
   let text = 0;
   const flush = () => { if (i > text) out.push({ t: "text", start: text, end: i }); };
   while (i < html.length) {
     if (html[i] !== "<") { i++; continue; }
-    let piece: Piece | null = null;
-    if (html.startsWith("<!--", i)) {
-      const close = html.indexOf("-->", i + 4);
-      piece = { t: "comment", start: i, end: close < 0 ? html.length : close + 3 };
-    } else piece = tagAt(html, i);
+    const comment = commentEnd(html, i);
+    const piece: Piece | null = comment >= 0 ? { t: "comment", start: i, end: comment } : i < lastClose ? tagAt(html, i) : null;
     if (piece === null) { i++; continue; }
     flush();
     out.push(piece);
     i = text = piece.end;
     // What a script or a style sheet holds is not markup.
     if (piece.t === "tag" && !piece.closing && (piece.name === "script" || piece.name === "style")) {
-      const close = html.toLowerCase().indexOf(`</${piece.name}`, i);
-      i = close < 0 ? html.length : close;
+      const close = piece.name === "script" ? /<\/script/gi : /<\/style/gi;
+      close.lastIndex = i;
+      i = close.exec(html)?.index ?? html.length;
     }
   }
   flush();
@@ -122,30 +137,57 @@ function imageOf(piece: Piece): HtmlImage | null {
 /** What an image may be wrapped in and still stand alone. */
 const WRAPPERS = new Set(["div", "p", "a", "picture", "figure", "center"]);
 
-/** The image that is all `html` shows, bare or in simple wrappers each
- * closed, and where its tag starts; null for any other HTML. */
-export function loneImage(html: string): { image: HtmlImage; at: number } | null {
-  if (!/<img/i.test(html)) return null;
+/** An image and its wrappers, at `[start, end)`; its own tag is at `at`. */
+export type LoneImage = { image: HtmlImage; start: number; at: number; end: number };
+
+/** The images that are all `html` shows, each starting a line and bare or in
+ * simple wrappers each closed; none for any other HTML. */
+export function loneImages(html: string): LoneImage[] {
+  const out: LoneImage[] = [];
   const open: string[] = [];
+  let start = -1;
   let found: { image: HtmlImage; at: number } | null = null;
-  for (const p of pieces(html)) {
-    if (p.t === "text" && html.slice(p.start, p.end).trim() === "") continue;
-    if (p.t !== "tag") return null;
-    const image = imageOf(p);
+  let i = 0;
+  // Read only as far as the first thing that rules images out.
+  while (true) {
+    const from = i;
+    while (i < html.length && isSpace(html[i])) i++;
+    if (i === html.length) return start < 0 ? out : [];
+    if (start < 0) {
+      if (out.length > 0 && !html.slice(from, i).includes("\n")) return [];
+      start = i;
+    }
+    const tag = html[i] === "<" ? tagAt(html, i) : null;
+    if (tag === null) return [];
+    i = tag.end;
+    const image = imageOf(tag);
     if (image) {
-      if (found) return null;
-      found = { image, at: p.start };
-    } else if (p.name === "source" && !p.closing && open.includes("picture")) {
+      if (found) return [];
+      found = { image, at: tag.start };
+    } else if (tag.name === "source" && !tag.closing && open.includes("picture")) {
       continue;
-    } else if (!WRAPPERS.has(p.name)) {
-      return null;
-    } else if (!p.closing) {
-      open.push(p.name);
-    } else if (open.pop() !== p.name) {
-      return null;
+    } else if (!WRAPPERS.has(tag.name)) {
+      return [];
+    } else if (!tag.closing) {
+      open.push(tag.name);
+    } else if (open.pop() !== tag.name) {
+      return [];
+    }
+    if (open.length === 0 && found) {
+      out.push({ ...found, start, end: i });
+      start = -1;
+      found = null;
     }
   }
-  return open.length === 0 ? found : null;
+}
+
+/** What ends the raw HTML `line` opens when a blank line does not: a comment,
+ * `<pre>`, a script or a style sheet; null for other HTML, or one closed on
+ * the line. */
+export function rawHtmlEnd(line: string): RegExp | null {
+  const t = line.trimStart();
+  const end = t.startsWith("<!--") ? /-->/ : /^<(?:pre|script|style)(?:[\s>]|$)/i.test(t) ? /<\/(?:pre|script|style)>/i : null;
+  return end === null || end.test(t) ? null : end;
 }
 
 /** What raw HTML shows as text and images: a run of text, an image, or a
@@ -171,10 +213,16 @@ export function htmlContent(html: string): HtmlContent[] {
 
 /** A `srcset`'s candidates: each URL, and its size as written after it. */
 function candidates(srcset: string): Array<{ url: string; size: string }> {
-  return srcset.split(/,\s+|,$/).map((c) => c.trim()).filter((c) => c !== "").map((c) => {
-    const m = /^(\S+)([\s\S]*)$/.exec(c)!;
-    return { url: m[1], size: m[2] };
-  });
+  const out: Array<{ url: string; size: string }> = [];
+  // A URL runs to a space (it may hold commas), its size to a comma.
+  const next = /[\s,]*(\S+)/g;
+  for (let m = next.exec(srcset); m; m = next.exec(srcset)) {
+    const url = m[1].replace(/,+$/, "");
+    const size = url === m[1] ? /^[^,]*/.exec(srcset.slice(next.lastIndex))![0] : "";
+    next.lastIndex += size.length;
+    out.push({ url, size: size.trimEnd() });
+  }
+  return out;
 }
 
 /** The files `html`'s images name: every `src`, and with `sets` the

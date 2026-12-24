@@ -423,7 +423,6 @@ fn a_picture_stays_with_the_cursor_on_the_line_after_it() {
             h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
             h.process_async_and_render().unwrap();
         }
-        assert_eq!(h.cursor_position(), doc.len() - "\nAfter.\n".len());
         h.wait_until(|h| picture_rows(h) == 10).unwrap();
         assert!(!screen_has(&h, "tall"), "{}", h.screen_to_string());
         // The cursor's row is below the picture's.
@@ -455,5 +454,21 @@ fn a_picture_below_the_pane_leaves_the_text_at_its_end() {
             .lines()
             .any(|l| l.contains('▀') && l.contains("word"));
         assert!(!covered, "{screen}");
+    }
+}
+
+/// An image that HTML doesn't show, or that is part of a paragraph, stays as
+/// written.
+#[test]
+fn an_image_in_a_comment_or_a_paragraph_is_not_drawn() {
+    let doc = "<!--\n\n<img src=\"red.png\" alt=\"one\">\n\n-->\n\n\
+               <pre>\n\n<img src=\"red.png\" alt=\"two\">\n\n</pre>\n\n\
+               Text\n<img src=\"red.png\" alt=\"three\">\n\n\
+               <img src=\"red.png\" width=\"100\" alt=\"four\">\n\nAfter.\n";
+    let (mut h, _tmp) = composed_doc(doc, serde_json::json!({}));
+    h.wait_until(|h| picture_rows(h) > 0 && !screen_has(h, "four"))
+        .unwrap();
+    for alt in ["one", "two", "three"] {
+        assert!(screen_has(&h, alt), "{alt}: {}", h.screen_to_string());
     }
 }

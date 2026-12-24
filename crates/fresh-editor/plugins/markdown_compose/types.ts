@@ -166,9 +166,6 @@ export interface Dialect {
   isRuleLine(text: string): boolean;
   /** An image on a line of its own: `[alt, target]`. */
   imageLine(trimmed: string): [string, string] | null;
-  /** The raw HTML of a batch that is one image each, drawn as an image line
-   * is; absent in a language without raw HTML. */
-  htmlImages?(lines: LineInfoLike[]): HtmlImageBlock[];
   /** A table row. */
   isTableRow(text: string): boolean;
   /** A line of prose that opens a block of its own (a Markdown footnote's
@@ -177,8 +174,9 @@ export interface Dialect {
   /** Whether a line ends in a hard line break, which a reflow keeps. */
   endsWithHardBreak(text: string): boolean;
   /** Each line of a batch: verbatim (`true`), prose (`false`), or unknown
-   * (`null`). See `markdownVerbatimStates`. */
-  verbatimStates(lines: LineInfoLike[]): Array<boolean | null>;
+   * (`null`). The raw HTML that is only images, in a language with raw HTML,
+   * is added to `images`. See `markdownVerbatimStates`. */
+  verbatimStates(lines: LineInfoLike[], images?: HtmlImageBlock[]): Array<boolean | null>;
   /** Display math on one line: its formula, or null. */
   singleLineDisplayMath(trimmed: string): string | null;
   /** The display-math blocks of a batch, as `[opener, closer]` indices. */

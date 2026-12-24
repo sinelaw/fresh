@@ -18,7 +18,7 @@
 import { formulaHtml, formulaPieces, formulaUnicode } from "./math_text.ts";
 import { BASE_CSS, designFor } from "./page_designs.ts";
 import { readableMarkdown, WORD } from "../lib/prose.ts";
-import { type HtmlLength, htmlImageSources, withImageUrls } from "./html_image.ts";
+import { type HtmlLength, htmlImageSources, rawHtmlEnd, withImageUrls } from "./html_image.ts";
 
 /** What a program drew of a block: a picture (`src` a `data:` URL, its size
  * in CSS pixels), or text (a diagram drawn in characters). */
@@ -418,10 +418,14 @@ function parseRawBlocks(input: string[], refs: Map<string, LinkRef>, notes: Note
       }
     }
 
-    // HTML, as written, up to a blank line.
+    // HTML, as written, up to a blank line, or to a comment's or `<pre>`'s end.
     if (htmlBlockStart(s) || tagAlone(s)) {
       const body: string[] = [];
-      while (i < n && !isBlank(lines[i])) body.push(lines[i++]);
+      const end = rawHtmlEnd(s);
+      while (i < n && (end !== null || !isBlank(lines[i]))) {
+        body.push(lines[i++]);
+        if (end?.test(body[body.length - 1])) break;
+      }
       out.push({ t: "html", v: body.join("\n") });
       continue;
     }

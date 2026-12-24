@@ -17,7 +17,7 @@ import { createTrustNotice } from "./markdown_compose/trust.ts";
 import { installRows, type Needed, programSite } from "./markdown_compose/install.ts";
 import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
-import { type HtmlImage, loneImage } from "./markdown_compose/html_image.ts";
+import { type HtmlImage, loneImages, rawHtmlEnd } from "./markdown_compose/html_image.ts";
 import {
   type Block, type Drawing, type DrawRequest, drawRequests, formulaLanguages, type FrontMatter, type FrontMatterLine, frontMatterLines, leftAsWritten, frontMatter, withoutRepeatedTitle, type Listing,
   type ListingSpan, ansiListing, terminalExportName, readableOn, spansFromBytes, imageSourcePath, imageSources, parseMarkdown, plainText, pngInfo,
@@ -303,13 +303,12 @@ const MARKDOWN: Dialect = {
     const m = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(trimmed);
     return m ? [m[1], m[2]] : null;
   },
-  htmlImages: (lines) => markdownHtmlImages(lines),
   isTableRow: (text) => markdownIsTableRow(text),
   opensBlock: (text) => MARKDOWN_NOTE_DEF.test(text),
   // Two trailing spaces or a trailing backslash: markdown's one line ending
   // that is not read as a space.
   endsWithHardBreak: (text) => /(?:  |\\)$/.test(text),
-  verbatimStates: (lines) => markdownVerbatimStates(lines),
+  verbatimStates: (lines, images) => markdownVerbatimStates(lines, images),
   singleLineDisplayMath: (trimmed) => markdownSingleLineDisplayMath(trimmed),
   displayMathBlocks: (lines) => markdownDisplayMathBlocks(lines),
   displayMathEdges: (openTrimmed, closeTrimmed) => {
@@ -402,8 +401,8 @@ function isRuleLine(text: string): boolean {
 function isTableRowContent(content: string): boolean {
   return syntax.isTableRow(content);
 }
-function verbatimStates(lines: LineInfoLike[]): Array<boolean | null> {
-  return syntax.verbatimStates(lines);
+function verbatimStates(lines: LineInfoLike[], images?: HtmlImageBlock[]): Array<boolean | null> {
+  return syntax.verbatimStates(lines, images);
 }
 function singleLineDisplayMath(trimmed: string): string | null {
   return syntax.singleLineDisplayMath(trimmed);
@@ -6124,8 +6123,11 @@ function markdownVerbatimStates(lines: LineInfoLike[], images: HtmlImageBlock[] 
   let inHtml = false;
   let inIndentedCode = false;
   let inFrontMatter = false;
-  // The last line of the HTML images found.
+  // The last line of the HTML images found, and of the HTML read for them.
   let imagesEnd = -1;
+  let imagesRead = -1;
+  // What ends the comment or `<pre>` the lines are in, blank ones included.
+  let rawEnd: RegExp | null = null;
   const mathLines = new Set<number>();
   for (const [open, close] of displayMathBlocks(lines)) {
     for (let k = open; k <= close; k++) mathLines.add(k);
@@ -6144,6 +6146,7 @@ function markdownVerbatimStates(lines: LineInfoLike[], images: HtmlImageBlock[] 
       inIndentedCode = false;
       inFrontMatter = false;
       atRunStart = true;
+      rawEnd = null;
     }
     prevLineNumber = line.line_number;
     const text = lineText(line);
@@ -6212,10 +6215,19 @@ function markdownVerbatimStates(lines: LineInfoLike[], images: HtmlImageBlock[] 
       out.push(true);
       continue;
     }
-    if (!inHtml && out.length > imagesEnd) {
-      const found = htmlImagesAt(lines, out.length);
-      if (found.length > 0) imagesEnd = found[found.length - 1].close;
-      images.push(...found);
+    const inRaw = rawEnd !== null;
+    if (rawEnd === null) rawEnd = rawHtmlEnd(text);
+    else if (rawEnd.test(text)) rawEnd = null;
+    if (!inHtml && !inRaw && out.length > imagesRead) {
+      const above = openingRun || out[out.length - 1] === true ? "" : lineText(lines[out.length - 1]);
+      const inParagraph = above !== "" && !atxHeading(above) && !isRuleLine(above) && !isImageLine(above);
+      // Of the tags an image may start with, these end a paragraph.
+      if (inParagraph ? /^\s*<(?:div|p|center|figure)[\s>]/i.test(text) : text.trimStart().startsWith("<")) {
+        const read = htmlImagesAt(lines, out.length);
+        imagesRead = read.end;
+        if (read.images.length > 0) imagesEnd = read.images[read.images.length - 1].close;
+        images.push(...read.images);
+      }
     }
     if (inHtml || out.length <= imagesEnd || isHtmlBlockLine(text)) {
       inHtml = true;
@@ -6227,30 +6239,21 @@ function markdownVerbatimStates(lines: LineInfoLike[], images: HtmlImageBlock[] 
   return out;
 }
 
-/** The images of the raw HTML from line `at` to the next blank line, when it
- * holds nothing else: each with the wrappers around it, on lines of its own. */
-function htmlImagesAt(lines: LineInfoLike[], at: number): HtmlImageBlock[] {
-  const out: HtmlImageBlock[] = [];
-  if (!lineText(lines[at]).trimStart().startsWith("<")) return out;
-  let open = at;
-  let html = "";
+/** The images of the raw HTML from line `at` to the next blank line (`end` is
+ * its last), when it holds nothing else: each with the wrappers around it. */
+function htmlImagesAt(lines: LineInfoLike[], at: number): { images: HtmlImageBlock[]; end: number } {
+  let end = at;
+  const texts: string[] = [];
   for (let i = at; i < lines.length && lineText(lines[i]).trim() !== ""; i++) {
-    if (isCodeRegion(lines[i].region) || lines[i].line_number !== lines[at].line_number + i - at) return [];
-    html += lineText(lines[i]) + "\n";
-    const found = loneImage(html);
-    if (!found) continue;
-    const line = open + html.slice(0, found.at).split("\n").length - 1;
-    out.push({ open, close: i, line, image: found.image });
-    open = i + 1;
-    html = "";
+    if (isCodeRegion(lines[i].region) || lines[i].line_number !== lines[at].line_number + i - at) return { images: [], end };
+    texts.push(lineText(lines[i]));
+    end = i;
   }
-  return html === "" ? out : [];
-}
-
-function markdownHtmlImages(lines: LineInfoLike[]): HtmlImageBlock[] {
-  const images: HtmlImageBlock[] = [];
-  if (lines.some((line) => /<img/i.test(line.content))) markdownVerbatimStates(lines, images);
-  return images;
+  const html = texts.join("\n");
+  if (!/<img/i.test(html)) return { images: [], end };
+  const lineOf = (offset: number) => at + html.slice(0, offset).split("\n").length - 1;
+  const images = loneImages(html).map((f) => ({ open: lineOf(f.start), close: lineOf(f.end), line: lineOf(f.at), image: f.image }));
+  return { images, end };
 }
 
 /** The kind of flow block this line opens, or null when it opens none —
@@ -7019,8 +7022,8 @@ editor.on("lines_changed", (data) => {
   // conceal pass needs to know which lines are continuations: their leading
   // indent and `>` run are inside a join conceal, so the per-line decorations
   // that would otherwise render them must stand down.
-  const verbatim = verbatimStates(data.lines);
-  const htmlImages = syntax.htmlImages?.(data.lines) ?? [];
+  const htmlImages: HtmlImageBlock[] = [];
+  const verbatim = verbatimStates(data.lines, htmlImages);
   // Lines shown as written: no list spacing, table frame or prose wrap.
   const asWritten = data.lines.map((line, i) => syntax.asWritten(line, verbatim[i]));
   const asWrittenStarts = new Set(data.lines.filter((_, i) => asWritten[i]).map((l) => l.byte_start));
