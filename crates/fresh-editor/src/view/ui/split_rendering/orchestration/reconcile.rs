@@ -175,6 +175,10 @@ pub(crate) fn place_pane(
         gutter_estimated_lines(state),
         state.diff_gutter.as_ref().map(|g| g.width()),
     );
+    // The config the next pane inherits, and — apart from it — the gap this
+    // pane drew past it, so `left_total_width` can still answer for the width
+    // on screen without the gap travelling between panes.
+    state.margins.set_left_drawn_gap(gutter.gap());
     state.margins.left_config = gutter.shared;
 
     // This split's cursor byte positions, for cursor-dependent conceal /

@@ -84,13 +84,30 @@ pub(crate) struct GutterLayout {
     /// back to it, and `resolved_left_config` clones it for the next pane.
     /// The gap is one pane's answer to its own view mode, so leaving it
     /// there would have the next pane measure its text by this one's
-    /// gutter — two geometries for one wrap index.
+    /// gutter — two geometries for one wrap index. It would also tell
+    /// `gutter_separator_drawn` the theme's rule was off, since the gap is
+    /// written as the separator string.
+    ///
+    /// So this is narrower than what the pane draws, by [`Self::gap`]. The
+    /// reconcile hands that difference to `set_left_drawn_gap`, which is how
+    /// `left_total_width` still answers for the drawn width.
     pub shared: crate::view::margin::MarginConfig,
     /// `margin.total_width()`, after the compose-mode reclaim below.
     pub width: usize,
     /// The compose layout, with the desk margin narrowed by the gutter when
     /// there is room for it.
     pub compose: ComposeLayout,
+}
+
+impl GutterLayout {
+    /// Columns [`Self::margin`] draws past [`Self::shared`]: the page-view
+    /// gap, or none. Subtraction, not a remembered flag, so the two cannot
+    /// drift apart.
+    pub(crate) fn gap(&self) -> usize {
+        self.margin
+            .total_width()
+            .saturating_sub(self.shared.total_width())
+    }
 }
 
 /// Resolve [`GutterLayout`] for a pane. Pure: the same inputs give the same
@@ -105,13 +122,18 @@ pub(crate) fn resolve_gutter_layout(
     diff_gutter_width: Option<usize>,
 ) -> GutterLayout {
     let mut margin = margins.resolved_left_config(show_line_numbers, estimated_lines);
+    // The margin is the bare indicator slot: no line-number digits beside it
+    // and no diff stream's own numbering to replace it. Both branches below
+    // turn on this, from opposite sides — the slot is the thing a source pane
+    // drops and a page-view pane puts a gap after.
+    let bare_indicator_slot = !show_line_numbers && diff_gutter_width.is_none();
     if let Some(width) = diff_gutter_width {
         // A diff stream numbers its rows from their hunk headers, whatever
         // the pane's line-number setting says.
         margin.enabled = true;
         margin.show_separator = true;
         margin.width = width;
-    } else if !show_line_numbers && !matches!(view_mode, ViewMode::PageView) {
+    } else if bare_indicator_slot && !matches!(view_mode, ViewMode::PageView) {
         // The diagnostic/indicator gutter is kept when line numbers are off only in
         // compose mode, where the render below reclaims its width from the desk
         // margin (issue #2146). In normal editor mode, line-numbers-off means no
@@ -141,9 +163,9 @@ pub(crate) fn resolve_gutter_layout(
         // pane's gutter back to, and a separator inherited across panes would
         // measure one pane's text by another's gutter — two geometries for
         // one wrap index.
-        if !show_line_numbers && diff_gutter_width.is_none() {
+        if bare_indicator_slot {
             margin.show_separator = true;
-            margin.separator = " ".to_string();
+            margin.separator = crate::view::margin::GUTTER_PAD.to_string();
             width = margin.total_width();
         }
         let g = width as u16;
