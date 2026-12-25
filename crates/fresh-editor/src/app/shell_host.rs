@@ -660,20 +660,21 @@ pub(crate) fn settle_pane_view(
         .buffers
         .get(&buffer_id)
         .map_or((0, false), |s| (s.buffer.len(), s.is_composite_buffer));
-    let (compose_width, top_byte) = win
+    let (compose_width, view_mode, top_byte) = win
         .buffers
         .splits()
         .and_then(|(_, vs)| vs.get(&pane))
         .map(|vs| {
             let t = vs.buffer_tab_state();
-            (t.compose_width, t.viewport.top_byte())
+            (t.compose_width, t.view_mode.clone(), t.viewport.top_byte())
         })
-        .unwrap_or((None, 0));
+        .unwrap_or_default();
     win.pane_handle_for(pane).settle(
         rect,
         rows,
         gutter_width,
         compose_width,
+        view_mode,
         top_byte,
         caret,
         caret_shown,

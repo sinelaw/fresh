@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use ratatui::layout::Rect;
 
 use crate::app::types::ViewLineMapping;
-use crate::state::EditorState;
+use crate::state::{EditorState, ViewMode};
+use crate::view::ui::split_rendering::layout::gutter_reclaimed;
 
 /// Adjust a content rectangle for compose-mode centering.
 ///
@@ -49,8 +50,9 @@ pub(crate) fn logical_content_col(
     content_rect: Rect,
     gutter_width: u16,
     compose_width: Option<u16>,
+    view_mode: &ViewMode,
 ) -> u16 {
-    let rect = rows_rect(content_rect, gutter_width, compose_width);
+    let rect = rows_rect(content_rect, gutter_width, compose_width, view_mode);
     let content_col = col.saturating_sub(rect.x);
     if crate::view::ui::split_rendering::rtl_gutter(gutter_width as usize) {
         crate::view::ui::split_rendering::gutter_logical_col(content_col, rect.width, gutter_width)
@@ -63,20 +65,26 @@ pub(crate) fn logical_content_col(
 /// rectangle, centered on its paper in compose mode
 /// ([`adjust_content_rect_for_compose`]).
 ///
-/// Mirrors the render-time gutter reclaim (issue #2146): in compose mode the
-/// indicator gutter is drawn in the reclaimed left margin, so the view-line
-/// mappings' origin sits `gutter_width` columns left of the centered paper
-/// (only when there was margin room to reclaim, matching
-/// `calculate_compose_layout` + the reclaim in render_buffer). The text
-/// itself starts `gutter_width` columns into it.
-pub(crate) fn rows_rect(content_rect: Rect, gutter_width: u16, compose_width: Option<u16>) -> Rect {
+/// Where a pane's rows begin: the gutter first, then the text
+/// `gutter_width` columns into it.
+///
+/// In page view the indicator gutter is drawn in the desk margin the paper
+/// gives up (issue #2146), so the rows' origin sits `gutter_width` columns
+/// left of the centered paper — but only where there was margin to take it
+/// from, and only in page view. Both halves of that come from
+/// [`gutter_reclaimed`], the same predicate the frame laid itself out by, so
+/// this cannot answer a different first column than the one drawn.
+pub(crate) fn rows_rect(
+    content_rect: Rect,
+    gutter_width: u16,
+    compose_width: Option<u16>,
+    view_mode: &ViewMode,
+) -> Rect {
     let mut rect = adjust_content_rect_for_compose(content_rect, compose_width);
-    if compose_width.is_some() && gutter_width > 0 {
-        let left_pad = rect.x.saturating_sub(content_rect.x);
-        if left_pad >= gutter_width {
-            rect.x -= gutter_width;
-            rect.width += gutter_width;
-        }
+    let left_pad = rect.x.saturating_sub(content_rect.x);
+    if gutter_reclaimed(view_mode, left_pad, gutter_width) {
+        rect.x -= gutter_width;
+        rect.width += gutter_width;
     }
     rect
 }
@@ -100,6 +108,7 @@ pub(crate) fn screen_to_buffer_position(
     fallback_position: usize,
     allow_gutter_click: bool,
     compose_width: Option<u16>,
+    view_mode: &ViewMode,
 ) -> Option<usize> {
     screen_to_buffer_position_with_overshoot(
         col,
@@ -110,6 +119,7 @@ pub(crate) fn screen_to_buffer_position(
         fallback_position,
         allow_gutter_click,
         compose_width,
+        view_mode,
     )
     .map(|target| target.position)
 }
@@ -152,9 +162,11 @@ pub(crate) fn screen_to_buffer_position_with_overshoot(
     fallback_position: usize,
     allow_gutter_click: bool,
     compose_width: Option<u16>,
+    view_mode: &ViewMode,
 ) -> Option<ClickTarget> {
-    let content_col = logical_content_col(col, content_rect, gutter_width, compose_width);
-    let content_rect = rows_rect(content_rect, gutter_width, compose_width);
+    let content_col =
+        logical_content_col(col, content_rect, gutter_width, compose_width, view_mode);
+    let content_rect = rows_rect(content_rect, gutter_width, compose_width, view_mode);
     let content_row = row.saturating_sub(content_rect.y);
     // How far the pointer is *above* the first text row. `content_row`
     // saturates to 0 there, so this is the only record that the pointer
@@ -417,10 +429,15 @@ mod tests {
     fn screen_to_buffer_position_returns_fallback_when_no_mappings() {
         let r = Rect::new(0, 0, 100, 20);
         let pos = screen_to_buffer_position(
-            /* col */ 5, /* row */ 5, /* content_rect */ r,
-            /* gutter_width */ 3, /* cached_mappings */ None,
-            /* fallback_position */ 42, /* allow_gutter_click */ true,
+            /* col */ 5,
+            /* row */ 5,
+            /* content_rect */ r,
+            /* gutter_width */ 3,
+            /* cached_mappings */ None,
+            /* fallback_position */ 42,
+            /* allow_gutter_click */ true,
             /* compose_width */ None,
+            /* view_mode */ &ViewMode::Source,
         );
         assert_eq!(pos, Some(42));
     }
@@ -429,7 +446,7 @@ mod tests {
     fn screen_to_buffer_position_rejects_gutter_click_when_not_allowed() {
         let r = Rect::new(0, 0, 100, 20);
         // col 1 is inside the 3-wide gutter.
-        let pos = screen_to_buffer_position(1, 2, r, 3, None, 0, false, None);
+        let pos = screen_to_buffer_position(1, 2, r, 3, None, 0, false, None, &ViewMode::Source);
         assert_eq!(pos, None);
     }
 }

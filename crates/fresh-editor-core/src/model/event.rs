@@ -390,8 +390,8 @@ pub enum Event {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum OverlayFace {
     Underline {
-        color: (u8, u8, u8), // RGB color
-        style: UnderlineStyle,
+        /// RGB color
+        color: (u8, u8, u8),
     },
     Background {
         color: (u8, u8, u8),
@@ -413,15 +413,6 @@ impl OverlayFace {
     pub fn from_options(options: OverlayOptions) -> Self {
         OverlayFace::Style { options }
     }
-}
-
-/// Underline style for overlays
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum UnderlineStyle {
-    Straight,
-    Wavy,
-    Dotted,
-    Dashed,
 }
 
 /// What kind of popup this is — determines input handling behavior.

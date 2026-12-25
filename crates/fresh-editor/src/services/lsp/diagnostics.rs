@@ -5,7 +5,7 @@
 use crate::model::buffer::Buffer;
 use crate::state::EditorState;
 use crate::types::{DiagnosticClass, DiagnosticFace, DiagnosticLevel};
-use crate::view::overlay::{Overlay, OverlayFace, OverlayNamespace, UnderlineStyle};
+use crate::view::overlay::{Overlay, OverlayFace, OverlayNamespace};
 use crate::view::scrollbar_marker::ResolvedMarker;
 use fresh_core::api::OverlayColorSpec;
 use lsp_types::{Diagnostic, DiagnosticSeverity, Position};
@@ -197,10 +197,7 @@ pub fn diagnostic_to_overlay(
             DiagnosticLevel::Hint => theme.diagnostic_hint_fg,
         };
         let face = match class.face {
-            DiagnosticFace::Underline => OverlayFace::Underline {
-                color,
-                style: UnderlineStyle::Straight,
-            },
+            DiagnosticFace::Underline => OverlayFace::Underline { color },
             DiagnosticFace::Background => OverlayFace::Background { color },
         };
         return Some((start_byte..end_byte, face, 10, theme_key));
