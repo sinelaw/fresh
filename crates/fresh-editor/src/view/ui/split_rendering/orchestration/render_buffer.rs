@@ -126,10 +126,10 @@ pub(crate) fn resolve_gutter_layout(
 
     let mut compose = calculate_compose_layout(area, view_mode, compose_width);
     // In compose mode the gutter (diagnostic / indicator slot) is drawn in the
-    // reclaimed desk margin so it does not shrink the centered text width
-    // (issue #2146). Only do this when there is enough desk margin to give up;
-    // if the paper already fills the area, drop the gutter instead of eating
-    // into the text so table/wrap layout stays intact.
+    // reclaimed desk margin, so it does not shrink the centered text width
+    // (issue #2146). Where there is no margin to reclaim, what happens next
+    // turns on *why* the paper fills the area, which `compose_width` says:
+    // a requested measure the pane is too narrow for, or no measure at all.
     if matches!(view_mode, ViewMode::PageView) && width > 0 {
         // One blank column between the indicator and the text. Without line
         // numbers the margin is the indicator slot alone, so the glyph landed
@@ -148,20 +148,31 @@ pub(crate) fn resolve_gutter_layout(
         }
         let g = width as u16;
         if compose.left_pad >= g {
+            // The desk pays: the text starts in the column it would have
+            // anyway, and the margin is that much thinner.
             compose.left_pad -= g;
             let ra = compose.render_area;
             compose.render_area = Rect::new(ra.x - g, ra.y, ra.width + g, ra.height);
+        } else if compose_width.is_none() {
+            // No measure asked for: the pane *is* the page, by configuration
+            // (`editor.page_width` cleared, config `0` / `null`). Full width
+            // means flush left, so the gutter goes rather than inset the text.
+            margin.enabled = false;
+            margin.width = 0;
+            width = 0;
         }
-        // With no desk margin to take it from, the gutter stays and the text
-        // is that much narrower — the same bargain every source pane makes.
-        // Dropping it instead left a pane with no indicators at all, which is
-        // what the side-by-side view showed: its halves fill their area, so
-        // there is no margin to reclaim and every diagnostic, git and fold
-        // marker went unshown.
+        // The remaining case — a measure was asked for and the pane is
+        // narrower than it — keeps the gutter and lets the text be that much
+        // narrower, the same bargain every source pane makes. The paper was
+        // already clamped to the pane, so there is no margin left to thin.
+        // The side-by-side view is this case: each half is narrower than the
+        // page measure, and dropping the gutter left its rendered half with no
+        // diagnostic, git or fold marker at all.
         //
-        // The width is `resolve_gutter_layout`'s answer either way, and the
-        // wrap geometry is keyed by it, so the reconcile and the render agree
-        // on the narrower text as readily as on the wider.
+        // Either way the width is `resolve_gutter_layout`'s own answer, from
+        // arguments every caller passes alike, and the wrap geometry is keyed
+        // by it — so the reconcile and the render agree on the narrower text
+        // as readily as on the wider.
     }
     GutterLayout {
         margin,

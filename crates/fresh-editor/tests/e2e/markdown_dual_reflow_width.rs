@@ -34,6 +34,11 @@ the shared log so the coordinator can follow along.
 
 /// The rendered pane's rows: right of the divider, the column holding `│`
 /// on every row.
+///
+/// Trimmed at both ends. The rendered half is narrower than the page measure,
+/// so it keeps its indicator gutter rather than reclaim one (issue #2146) and
+/// every row carries that left margin; this test is about where the reflow
+/// breaks a line, not about what precedes it.
 fn rendered_rows(h: &EditorTestHarness) -> Vec<String> {
     let rows: Vec<Vec<char>> = (1..HEIGHT - 1)
         .map(|r| {
@@ -54,7 +59,7 @@ fn rendered_rows(h: &EditorTestHarness) -> Vec<String> {
             r[divider + 1..]
                 .iter()
                 .collect::<String>()
-                .trim_end()
+                .trim()
                 .to_string()
         })
         .collect()
