@@ -886,6 +886,37 @@ fn test_live_diff_removed_line_not_split_per_char_at_tiny_width() {
     );
 }
 
+#[test]
+#[cfg_attr(target_os = "windows", ignore)]
+fn test_live_diff_scroll_past_wrapped_deletion() {
+    let repo = GitTestRepo::new();
+    let start = "one\ntwo\nthree\nfour\nfive\nsix\nseven";
+    let tail = "eight\nnine\nten\neleven\ntwelve\nthirteen\nfourteen\nfifteen\nlast line";
+    let deleted = "Archive the test records and publish a complete copy of the previous \
+                   release notes in the shared project directory before moving on.";
+    repo.create_file("note.txt", &format!("{start}\n{deleted}\n{tail}"));
+    repo.git_add_all();
+    repo.git_commit("baseline");
+    repo.setup_live_diff_plugin();
+    let _guard = repo.change_to_repo_dir();
+    repo.modify_file("note.txt", &format!("{start}\n{tail}"));
+
+    let mut harness = EditorTestHarness::with_config_and_working_dir(
+        56,
+        16,
+        Config::default(),
+        repo.path.clone(),
+    )
+    .unwrap();
+    enable_live_diff_globally(&mut harness);
+    open_file(&mut harness, &repo.path, "note.txt");
+    harness.wait_for_screen_contains("Archive the").unwrap();
+    for _ in 0..8 {
+        harness.mouse_scroll_down(12, 6).unwrap();
+    }
+    harness.assert_screen_contains("last line");
+}
+
 /// Column at which `needle` starts on row `y`, or `None` if that row doesn't
 /// contain it. Assumes single-width ASCII content (each cell is one char).
 fn find_text_cell_in_row(buf: &ratatui::buffer::Buffer, y: u16, needle: &str) -> Option<u16> {
