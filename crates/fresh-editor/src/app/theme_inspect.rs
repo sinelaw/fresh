@@ -195,15 +195,25 @@ impl Editor {
         let state = self.active_window_mut().buffers.get_mut(&active_buffer)?;
         let cursor_rel = viewport.cursor_screen_position(&mut state.buffer, &primary_cursor);
 
-        let adjusted_rect =
-            super::click_geometry::adjust_content_rect_for_compose(content_rect, compose_width);
+        // `rows_rect`, not the centered paper, because in page view the
+        // gutter is drawn in the *reclaimed* desk margin — left of the paper,
+        // not inside it. Adding the gutter to the paper's own x put the cell
+        // that many columns right of the caret, which is the whole width of
+        // the gutter in the view where the caret sits furthest from the pane
+        // edge. `rows_rect` is the origin of the pane's rows, gutter first,
+        // and mirrors the reclaim the frame does (issue #2146); the text
+        // starts `gutter_width` into it either way, so this is the one
+        // expression that holds in all three cases — source pane, reclaimed
+        // compose pane, and a compose pane too narrow to reclaim. It is the
+        // geometry the click path already maps through.
+        let rows = super::click_geometry::rows_rect(content_rect, gutter_width, compose_width);
         let cell = (
-            cursor_rel.0 + adjusted_rect.x + gutter_width,
+            cursor_rel.0 + rows.x + gutter_width,
             cursor_rel.1 + content_rect.y,
         );
         // And below it, or off to the side: the arithmetic above is unsigned,
         // so only the far edges can be overshot.
-        let within = cell.0 < adjusted_rect.x.saturating_add(adjusted_rect.width)
+        let within = cell.0 < rows.x.saturating_add(rows.width)
             && cell.1 < content_rect.y.saturating_add(content_rect.height);
         within.then_some(cell)
     }
