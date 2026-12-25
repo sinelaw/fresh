@@ -2166,6 +2166,14 @@ impl Editor {
         use crate::view::popup::{Popup, PopupListItem, PopupPosition};
         use ratatui::style::Style;
 
+        // How each server asks for its actions to be offered: a server with
+        // an entry has its fixes shown as the text they put in and its
+        // commands under the labels it gives, without the number and kind a
+        // code action is otherwise listed with.
+        let menus = self.config().code_action_menus.clone();
+        // The text a fix offered as its replacement replaces: the menu's
+        // title, so the misspelled word heads its corrections.
+        let mut replaced: Option<lsp_types::Range> = None;
         let items: Vec<PopupListItem> = {
             let all_actions = self.active_window().pending_code_actions.as_ref().unwrap();
             let multiple_servers = {
@@ -2178,7 +2186,45 @@ impl Editor {
             all_actions
                 .iter()
                 .enumerate()
-                .map(|(i, (srv_name, action))| {
+                .filter_map(|(i, (srv_name, action))| {
+                    let row = |text: String, detail: Option<String>| PopupListItem {
+                        // The action's place in what the servers answered:
+                        // the list is built once from that answer and never
+                        // re-ranked, and `data` indexes it the same way.
+                        id: format!("action:{i}"),
+                        text,
+                        detail,
+                        icon: None,
+                        data: Some(i.to_string()),
+                        disabled: false,
+                    };
+                    if let Some(menu) = menus.get(srv_name) {
+                        let command = match action {
+                            lsp_types::CodeActionOrCommand::Command(cmd) => Some(cmd),
+                            lsp_types::CodeActionOrCommand::CodeAction(ca) if ca.edit.is_none() => {
+                                ca.command.as_ref()
+                            }
+                            lsp_types::CodeActionOrCommand::CodeAction(_) => None,
+                        };
+                        if let Some(cmd) = command {
+                            if menu.commands.is_empty() {
+                                return Some(row(cmd.title.clone(), None));
+                            }
+                            return menu
+                                .commands
+                                .get(&cmd.command)
+                                .map(|label| row(label.clone(), None));
+                        }
+                        if let lsp_types::CodeActionOrCommand::CodeAction(ca) = action {
+                            if menu.replacements_as_text {
+                                if let Some((range, text)) = single_line_replacement(ca) {
+                                    replaced.get_or_insert(range);
+                                    return Some(row(text, None));
+                                }
+                            }
+                            return Some(row(ca.title.clone(), None));
+                        }
+                    }
                     let title = match action {
                         lsp_types::CodeActionOrCommand::Command(cmd) => &cmd.title,
                         lsp_types::CodeActionOrCommand::CodeAction(ca) => &ca.title,
@@ -2197,26 +2243,52 @@ impl Editor {
                     } else {
                         kind
                     };
-                    PopupListItem {
-                        // The action's place in what the servers answered:
-                        // the list is built once from that answer and never
-                        // re-ranked, and `data` indexes it the same way.
-                        id: format!("action:{i}"),
-                        text: format!("{}. {}", i + 1, title),
-                        detail,
-                        icon: None,
-                        data: Some(i.to_string()),
-                        disabled: false,
-                    }
+                    Some(row(format!("{}. {}", i + 1, title), detail))
                 })
                 .collect()
         };
+        if items.is_empty() {
+            return;
+        }
+        // A menu of words and short labels is as wide as they are, not as
+        // wide as a sentence-titled action would need.
+        let all_short = self
+            .active_window()
+            .pending_code_actions
+            .as_ref()
+            .is_some_and(|all| all.iter().all(|(srv, _)| menus.contains_key(srv)));
+        let replaced_text = replaced.and_then(|r| {
+            let state = self.active_state();
+            let start = state
+                .buffer
+                .lsp_position_to_byte(r.start.line as usize, r.start.character as usize);
+            let end = state
+                .buffer
+                .lsp_position_to_byte(r.end.line as usize, r.end.character as usize);
+            (start < end).then(|| {
+                String::from_utf8_lossy(&state.buffer.slice_bytes(start..end)).into_owned()
+            })
+        });
+        let widest = items
+            .iter()
+            .map(|it| it.text.chars().count())
+            .chain(replaced_text.as_ref().map(|t| t.chars().count() + 2))
+            .max()
+            .unwrap_or(0);
 
         let mut popup = Popup::list(items, &self.theme.read().unwrap());
         popup.kind = crate::view::popup::PopupKind::Action;
-        popup.title = Some(t!("lsp.popup_code_actions").to_string());
+        popup.title = Some(match (&replaced_text, all_short) {
+            (Some(word), true) => word.clone(),
+            _ => t!("lsp.popup_code_actions").to_string(),
+        });
         popup.position = PopupPosition::BelowCursor;
-        popup.width = 60;
+        // The border and a cell of room each side.
+        popup.width = if all_short {
+            (widest as u16 + 4).clamp(16, 60)
+        } else {
+            60
+        };
         popup.max_height = 15;
         popup.border_style =
             Style::default().theme_fg(&self.theme.read().unwrap(), "ui.popup_border_fg");
@@ -3972,8 +4044,77 @@ impl Editor {
     }
 }
 
+/// The one change a fix makes when it replaces one span of a line with one
+/// line of text: that span and the text. A fix that does anything else (more
+/// than one edit, an edit across lines, a new line, a file operation) is not
+/// one, and keeps its title.
+fn single_line_replacement(ca: &lsp_types::CodeAction) -> Option<(lsp_types::Range, String)> {
+    let edit = ca.edit.as_ref()?;
+    let one = |edits: &[lsp_types::TextEdit]| match edits {
+        [e] if e.range.start.line == e.range.end.line && !e.new_text.contains('\n') => {
+            Some((e.range, e.new_text.clone()))
+        }
+        _ => None,
+    };
+    match (&edit.changes, &edit.document_changes) {
+        (Some(changes), None) if changes.len() == 1 => one(changes.values().next()?),
+        (None, Some(lsp_types::DocumentChanges::Edits(docs))) if docs.len() == 1 => {
+            let edits: Vec<lsp_types::TextEdit> = docs[0]
+                .edits
+                .iter()
+                .map(|e| match e {
+                    lsp_types::OneOf::Left(e) => e.clone(),
+                    lsp_types::OneOf::Right(a) => a.text_edit.clone(),
+                })
+                .collect();
+            one(&edits)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// A fix offered as its text is one edit within a line; any other fix
+    /// keeps the server's title.
+    #[test]
+    fn only_a_one_line_replacement_is_offered_as_its_text() {
+        use lsp_types::{CodeAction, Position, Range, TextEdit, Uri, WorkspaceEdit};
+        let fix = |edits: Vec<TextEdit>| CodeAction {
+            title: "Replace with: “castle”".into(),
+            edit: Some(WorkspaceEdit {
+                changes: Some(
+                    [("file:///a.md".parse::<Uri>().unwrap(), edits)]
+                        .into_iter()
+                        .collect(),
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let on = |l0, c0, l1, c1| Range::new(Position::new(l0, c0), Position::new(l1, c1));
+        let word = on(2, 46, 2, 52);
+        assert_eq!(
+            super::single_line_replacement(&fix(vec![TextEdit::new(word, "castle".into())])),
+            Some((word, "castle".to_string()))
+        );
+        for edits in [
+            vec![TextEdit::new(on(2, 46, 3, 2), "castle".into())],
+            vec![TextEdit::new(word, "castle\n".into())],
+            vec![
+                TextEdit::new(word, "castle".into()),
+                TextEdit::new(on(4, 0, 4, 1), "x".into()),
+            ],
+        ] {
+            assert_eq!(super::single_line_replacement(&fix(edits)), None);
+        }
+        let titled = CodeAction {
+            title: "Organize imports".into(),
+            ..Default::default()
+        };
+        assert_eq!(super::single_line_replacement(&titled), None);
+    }
+
     use crate::model::filesystem::Canonical;
     use crate::model::filesystem::StdFileSystem;
     use std::sync::Arc;

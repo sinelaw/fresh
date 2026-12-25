@@ -350,10 +350,11 @@ fn diagnostics_on_screen_are_redrawn_when_their_classes_change() {
     h.wait_until(|h| underlined(h, "sentance")).unwrap();
 }
 
-/// Settings that turned spelling on before there were classes get them for
-/// the session, so the findings are drawn as Check Spelling's are.
+/// Settings that turned spelling on before there were diagnostic classes and
+/// code action menus get them for the session, so findings are drawn, and
+/// corrections offered, as for a user who turns it on now.
 #[test]
-fn spelling_already_on_without_classes_gets_them() {
+fn spelling_already_on_gets_the_newer_settings() {
     use crate::common::harness::{copy_plugin, copy_plugin_lib};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
@@ -373,10 +374,9 @@ fn spelling_already_on_without_classes_gets_them() {
     );
     let mut h = EditorTestHarness::with_config_and_working_dir(120, 30, config, root).unwrap();
     h.wait_until(|h| {
-        h.editor()
-            .config()
-            .diagnostic_classes
-            .contains_key("Harper")
+        let config = h.editor().config();
+        config.diagnostic_classes.contains_key("Harper")
+            && config.code_action_menus.contains_key("Harper")
     })
     .unwrap();
 }

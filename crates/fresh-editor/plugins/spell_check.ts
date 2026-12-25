@@ -52,6 +52,26 @@ const HARPER_DIAGNOSTIC_CLASSES = [
   { codes: ["SpellCheck"], level: "error", face: "underline" },
   { level: "warning", face: "underline" },
 ];
+/**
+ * How Harper's corrections are offered in the menu Alt+. opens: each as the
+ * word it puts in, under the misspelled word, then what to do with the word
+ * instead. Harper titles them in sentences ("Replace with: “castle”", and
+ * three "Add … to the … dictionary" rows); the editor knows none of its
+ * commands, so this names the two worth a row, and the rest are left out.
+ */
+const HARPER_CODE_ACTION_MENU = {
+  replacements_as_text: true,
+  commands: {
+    HarperIgnoreLint: editor.t("menu.ignore"),
+    HarperAddToUserDict: editor.t("menu.add_to_dictionary"),
+  },
+};
+/** The settings that hold these, keyed by the server's name (for diagnostics,
+ * the `source` they carry). */
+const HARPER_PRESENTATION: [string, unknown][] = [
+  [`diagnostic_classes.${NAME}`, HARPER_DIAGNOSTIC_CLASSES],
+  [`code_action_menus.${NAME}`, HARPER_CODE_ACTION_MENU],
+];
 /** The menu-context key the Edit menu's row is checked by. */
 const CONTEXT = "spell-check";
 const INSTALL_POPUP = "spell-check-install";
@@ -93,10 +113,9 @@ function setChecking(on: boolean): void {
   for (const language of LANGUAGES) {
     editor.saveSetting(`lsp.${language}`, withChecker(serversOf(language), HARPER, on));
   }
-  // Keyed by the `source` its diagnostics carry, which is its name among the
-  // language's servers. Left in place when turned off: `saveSetting` cannot
-  // remove a key, and classes for a source that reports nothing draw nothing.
-  if (on) editor.saveSetting(`diagnostic_classes.${NAME}`, HARPER_DIAGNOSTIC_CLASSES);
+  // Left in place when turned off: `saveSetting` cannot remove a key, and
+  // what is said of a server that isn't there changes nothing.
+  if (on) for (const [path, value] of HARPER_PRESENTATION) editor.saveSetting(path, value);
   editor.setContext(CONTEXT, on);
   failed = false;
   restartForOpenFiles();
@@ -168,12 +187,17 @@ registerHandler("spellCheckToggle", () => {
   checkSpelling().catch((e) => editor.error(`spell check: ${e}`));
 });
 editor.registerCommand("%cmd.check_spelling", "%cmd.check_spelling_desc", "spellCheckToggle", null);
-// Turned on by a version that didn't yet say what the findings mean: without
-// this they are drawn as hints, which most themes make invisible. For the
-// session, not saved: the user's file is only written when they switch it.
-// (So classes added to the file by hand meanwhile apply from the next start.)
-if (checking() && !editor.getConfig()?.diagnostic_classes?.[NAME]) {
-  editor.setSetting(`diagnostic_classes.${NAME}`, HARPER_DIAGNOSTIC_CLASSES);
+// Turned on by a version that didn't yet have these settings: without the
+// classes the findings are drawn as hints, which most themes make invisible.
+// For the session, not saved: the user's file is only written when they switch
+// it. (So a value added to the file by hand meanwhile applies from the next
+// start.)
+if (checking()) {
+  const config = editor.getConfig();
+  const missing = [!config?.diagnostic_classes?.[NAME], !config?.code_action_menus?.[NAME]];
+  HARPER_PRESENTATION.forEach(([path, value], i) => {
+    if (missing[i]) editor.setSetting(path, value);
+  });
 }
 // Set before the row that reads it: the key is the plugin's own once set.
 editor.setContext(CONTEXT, checking());

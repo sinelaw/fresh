@@ -94,6 +94,7 @@ pub struct PartialConfig {
     pub lsp_enabled: Option<bool>,
     pub lsp: Option<HashMap<String, LspLanguageConfig>>,
     pub diagnostic_classes: Option<HashMap<String, Vec<crate::types::DiagnosticClass>>>,
+    pub code_action_menus: Option<HashMap<String, crate::types::CodeActionMenu>>,
     pub universal_lsp: Option<HashMap<String, LspLanguageConfig>>,
     pub warnings: Option<PartialWarningsConfig>,
     pub plugins: Option<HashMap<String, PartialPluginConfig>>,
@@ -148,6 +149,7 @@ impl Merge for PartialConfig {
         self.default_language.merge_from(&other.default_language);
         self.lsp_enabled.merge_from(&other.lsp_enabled);
         merge_hashmap(&mut self.diagnostic_classes, &other.diagnostic_classes);
+        merge_hashmap(&mut self.code_action_menus, &other.code_action_menus);
         merge_lsp_map(
             &mut self.lsp,
             &mut self.lsp_auto_start_unset,
@@ -1488,6 +1490,7 @@ impl From<&crate::config::Config> for PartialConfig {
             default_language: cfg.default_language.clone(),
             lsp_enabled: Some(cfg.lsp_enabled),
             diagnostic_classes: Some(cfg.diagnostic_classes.clone()),
+            code_action_menus: Some(cfg.code_action_menus.clone()),
             lsp: Some(
                 cfg.lsp
                     .iter()
@@ -1714,6 +1717,9 @@ impl PartialConfig {
             diagnostic_classes: self
                 .diagnostic_classes
                 .unwrap_or_else(|| defaults.diagnostic_classes.clone()),
+            code_action_menus: self
+                .code_action_menus
+                .unwrap_or_else(|| defaults.code_action_menus.clone()),
             theme: self.theme.unwrap_or_else(|| defaults.theme.clone()),
             locale: crate::config::LocaleName::from(
                 self.locale.or_else(|| defaults.locale.0.clone()),
@@ -1858,11 +1864,12 @@ mod tests {
 
     /// Every layer reaches the config through `merge_from`, so a field it
     /// leaves out is dropped from the user's file on every load, silently.
-    /// The higher layer has every section, empty: an absent one is cloned
-    /// whole from the lower, and its own `merge_from` never runs. A field
-    /// whose default is unset, and not set here, goes unchecked.
+    /// The higher layer is empty, then has every section, itself empty: only
+    /// the first misses a map that is empty by default, and only the second
+    /// runs a section's own `merge_from` (an absent one is cloned whole). A
+    /// field whose default is unset, and not set here, goes unchecked.
     #[test]
-    fn merge_into_empty_sections_keeps_every_field() {
+    fn merge_into_an_empty_layer_keeps_every_field() {
         let mut config = crate::config::Config::default();
         config.locale = crate::config::LocaleName(Some("en".to_string()));
         config.default_language = Some("markdown".to_string());
@@ -1884,10 +1891,11 @@ mod tests {
             .filter(|(key, value)| value.is_object() && *key != "env")
             .map(|(key, _)| (key.clone(), serde_json::json!({})))
             .collect();
-        let mut merged: PartialConfig = serde_json::from_value(sections.into()).unwrap();
-        merged.merge_from(&lower);
-
-        assert_eq!(serde_json::to_value(&merged).unwrap(), lower_json);
+        for higher in [serde_json::json!({}), sections.into()] {
+            let mut merged: PartialConfig = serde_json::from_value(higher).unwrap();
+            merged.merge_from(&lower);
+            assert_eq!(serde_json::to_value(&merged).unwrap(), lower_json);
+        }
     }
 
     #[test]

@@ -567,6 +567,13 @@ pub struct Config {
     #[schemars(extend("x-category" = "Syntax & Languages", "x-section" = "Language Servers", "x-order" = 5))]
     pub diagnostic_classes: HashMap<String, Vec<crate::types::DiagnosticClass>>,
 
+    /// How a language server's code actions are offered in the menu, keyed
+    /// like `diagnostic_classes` by the server's display name. A server with
+    /// no entry is offered as it titles its actions.
+    #[serde(default)]
+    #[schemars(extend("x-category" = "Syntax & Languages", "x-section" = "Language Servers", "x-order" = 5))]
+    pub code_action_menus: HashMap<String, crate::types::CodeActionMenu>,
+
     /// Language servers for all languages, run alongside those in `lsp`.
     /// Keyed by a unique server name (e.g. "quicklsp").
     #[serde(default)]
@@ -3428,6 +3435,7 @@ impl Default for Config {
             lsp_enabled: true,
             lsp: Self::default_lsp_config(),
             diagnostic_classes: HashMap::new(),
+            code_action_menus: HashMap::new(),
             universal_lsp: Self::default_universal_lsp_config(),
             warnings: WarningsConfig::default(),
             plugins: HashMap::new(),

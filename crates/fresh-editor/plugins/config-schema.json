@@ -317,6 +317,17 @@
       "x-section": "Language Servers",
       "x-order": 5
     },
+    "code_action_menus": {
+      "description": "How a language server's code actions are offered in the menu, keyed\nlike `diagnostic_classes` by the server's display name. A server with\nno entry is offered as it titles its actions.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/CodeActionMenu"
+      },
+      "default": {},
+      "x-category": "Syntax & Languages",
+      "x-section": "Language Servers",
+      "x-order": 5
+    },
     "universal_lsp": {
       "description": "Language servers for all languages, run alongside those in `lsp`.\nKeyed by a unique server name (e.g. \"quicklsp\").",
       "type": "object",
@@ -2397,6 +2408,26 @@
           "const": "background"
         }
       ]
+    },
+    "CodeActionMenu": {
+      "description": "How a language server's code actions are offered in the menu Alt+. opens.\n\nA prose checker's answer for a misspelled word is a handful of\ncorrections and a few things to do with the word, each titled in a\nsentence of the server's (\"Replace with: “castle”\", \"Add \"castel\" to the\nworkspace dictionary.\"). This says how to put them shortly instead. A\nserver with no entry is offered as it titles its actions.",
+      "type": "object",
+      "properties": {
+        "replacements_as_text": {
+          "description": "Offer a fix that replaces one span of a line with one line of text as\nthat text alone (`castle`), under the text it replaces as the menu's\ntitle, rather than by the server's title for it.",
+          "type": "boolean",
+          "default": false
+        },
+        "commands": {
+          "description": "The server's commands to offer, by the command's name, each with the\nlabel it is offered under. When any are named, the server's other\ncommands are left out; left empty, each is offered under its own\ntitle.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        }
+      },
+      "additionalProperties": false
     },
     "WarningsConfig": {
       "description": "Warning notification settings.",
