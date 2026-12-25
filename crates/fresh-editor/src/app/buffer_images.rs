@@ -377,8 +377,12 @@ impl crate::app::window::Window {
         let Some(state) = self.buffers.get(&buffer_id) else {
             return;
         };
-        let text =
-            crate::app::click_geometry::rows_rect(rect, view.gutter_width, view.compose_width);
+        let text = crate::app::click_geometry::rows_rect(
+            rect,
+            view.gutter_width,
+            view.compose_width,
+            &view.view_mode,
+        );
         let gutter = view.gutter_width.min(text.width);
         let area = ratatui::layout::Rect {
             x: text.x + gutter,

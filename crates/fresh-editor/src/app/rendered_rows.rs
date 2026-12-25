@@ -38,6 +38,7 @@ pub(crate) struct DrawnPane {
     rect: Rect,
     gutter_width: u16,
     compose_width: Option<u16>,
+    view_mode: crate::state::ViewMode,
     /// Per visual row, the first buffer byte drawn on it.
     source_bytes: Vec<Option<usize>>,
 }
@@ -60,6 +61,7 @@ impl Editor {
                         rect: view.rect,
                         gutter_width: view.gutter_width,
                         compose_width: view.compose_width,
+                        view_mode: view.view_mode.clone(),
                         source_bytes: view
                             .rows
                             .iter()
@@ -120,8 +122,12 @@ impl Editor {
         }
         // In compose mode the page is centred and the gutter is drawn in
         // the margin just left of it, not at the pane's left edge.
-        let rows_at =
-            crate::app::click_geometry::rows_rect(pane.rect, pane.gutter_width, pane.compose_width);
+        let rows_at = crate::app::click_geometry::rows_rect(
+            pane.rect,
+            pane.gutter_width,
+            pane.compose_width,
+            &pane.view_mode,
+        );
         let gutter_start = rows_at.x.saturating_sub(rect.x).min(rect.width);
         let rows = (0..rect.height)
             .map(|dy| RenderedRow {

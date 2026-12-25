@@ -1275,6 +1275,12 @@ impl Editor {
             .split_view_states()
             .get(&leaf_id)
             .and_then(|vs| vs.buffer_tab_state().compose_width);
+        let view_mode = self
+            .active_window()
+            .split_view_states()
+            .get(&leaf_id)
+            .map(|vs| vs.buffer_tab_state().view_mode.clone())
+            .unwrap_or_default();
 
         // Calculate the target position and selection geometry by
         // reading buffer state directly, then dispatch the move via
@@ -1323,6 +1329,7 @@ impl Editor {
                                 fallback,
                                 true, // Allow gutter clicks for drag selection
                                 compose_width,
+                                &view_mode,
                             )?;
                         // Pointer outside the text area: the row→line lookup
                         // can only name lines that are on screen, so it clamps
