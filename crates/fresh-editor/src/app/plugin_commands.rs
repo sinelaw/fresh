@@ -1845,7 +1845,12 @@ impl Editor {
             .split_view_states_mut()
             .get_mut(&active_split)
         {
-            view_state.ensure_buffer_state(buffer_id).view_mode = view_mode;
+            let buf_state = view_state.ensure_buffer_state(buffer_id);
+            // Compose's wrap goes with it: as source, the pane is the user's.
+            if view_mode == ViewMode::Source {
+                buf_state.line_wrap_set_by_plugin = false;
+            }
+            buf_state.view_mode = view_mode;
         }
     }
 
@@ -4394,10 +4399,9 @@ impl crate::app::window::Window {
         // for the active-split fallback is some other buffer entirely.
         for target_split in targets {
             if let Some(view_state) = self.split_view_states_mut().get_mut(&target_split) {
-                view_state
-                    .ensure_buffer_state(buffer_id)
-                    .viewport
-                    .line_wrap_enabled = enabled;
+                let buf_state = view_state.ensure_buffer_state(buffer_id);
+                buf_state.viewport.line_wrap_enabled = enabled;
+                buf_state.line_wrap_set_by_plugin = true;
             }
         }
     }

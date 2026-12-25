@@ -54,8 +54,13 @@ impl Editor {
     /// Also propagates the new `Arc` to every window's
     /// `resources.config`, so window-scoped reads see the swap.
     pub fn set_config(&mut self, new_config: Config) {
+        // Diagnostics on screen were drawn by the classes of the old config.
+        let classes_changed = self.config.diagnostic_classes != new_config.diagnostic_classes;
         self.config = Arc::new(new_config);
         self.sync_windows_config();
+        if classes_changed {
+            self.reapply_all_overlays();
+        }
     }
 
     /// Propagate `self.config` to every window's `resources.config` so

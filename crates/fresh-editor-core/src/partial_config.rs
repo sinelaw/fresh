@@ -147,6 +147,7 @@ impl Merge for PartialConfig {
         merge_hashmap_recursive(&mut self.languages, &other.languages);
         self.default_language.merge_from(&other.default_language);
         self.lsp_enabled.merge_from(&other.lsp_enabled);
+        merge_hashmap(&mut self.diagnostic_classes, &other.diagnostic_classes);
         merge_lsp_map(
             &mut self.lsp,
             &mut self.lsp_auto_start_unset,
@@ -1845,6 +1846,29 @@ mod tests {
 
         assert_eq!(higher.tab_size, Some(2)); // Higher wins
         assert_eq!(higher.line_numbers, Some(true)); // Filled from lower
+    }
+
+    /// Every layer reaches the config through `merge_from`, so a field it
+    /// leaves out is dropped from the user's file on every load, silently.
+    #[test]
+    fn merge_into_an_empty_layer_keeps_every_field() {
+        let mut config = crate::config::Config::default();
+        config.diagnostic_classes.insert(
+            "Harper".to_string(),
+            vec![crate::types::DiagnosticClass {
+                codes: vec!["SpellCheck".to_string()],
+                ..Default::default()
+            }],
+        );
+        let layer = PartialConfig::from(&config);
+
+        let mut merged = PartialConfig::default();
+        merged.merge_from(&layer);
+
+        assert_eq!(
+            serde_json::to_value(&merged).unwrap(),
+            serde_json::to_value(&layer).unwrap()
+        );
     }
 
     #[test]

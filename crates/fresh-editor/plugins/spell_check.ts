@@ -170,6 +170,12 @@ registerHandler("spellCheckToggle", () => {
   checkSpelling().catch((e) => editor.error(`spell check: ${e}`));
 });
 editor.registerCommand("%cmd.check_spelling", "%cmd.check_spelling_desc", "spellCheckToggle", null);
+// Turned on by a version that didn't yet say what the findings mean: without
+// this they are drawn as hints, which most themes make invisible. For the
+// session, not saved: the user's file is only written when they switch it.
+if (checking() && !editor.getConfig()?.diagnostic_classes?.[NAME]) {
+  editor.setSetting(`diagnostic_classes.${NAME}`, HARPER_DIAGNOSTIC_CLASSES);
+}
 // Set before the row that reads it: the key is the plugin's own once set.
 editor.setContext(CONTEXT, checking());
 editor.addMenuItem({
