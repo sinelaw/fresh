@@ -304,3 +304,79 @@ fn test_compose_mode_keeps_diagnostic_gutter() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+/// Whether the first cell of `word` on screen is underlined.
+fn underlined(h: &EditorTestHarness, word: &str) -> bool {
+    h.find_text_on_screen(word)
+        .and_then(|(col, row)| h.get_cell_style(col, row))
+        .is_some_and(|s| {
+            s.add_modifier
+                .contains(ratatui::style::Modifier::UNDERLINED)
+        })
+}
+
+/// Diagnostics on screen are redrawn when the settings say anew what their
+/// server's findings mean: the server need not publish them again.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses Bash-based fake LSP server
+fn diagnostics_on_screen_are_redrawn_when_their_classes_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let doc = root.join("notes.md");
+    std::fs::write(&doc, "# Notes\n\nThis sentance is wrong.\n").unwrap();
+    let script = create_markdown_diag_server_script(temp.path());
+    let log = temp.path().join("log.txt");
+    let mut config = fresh::config::Config::default();
+    config.lsp.insert(
+        "markdown".to_string(),
+        fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
+            command: script.to_string_lossy().to_string(),
+            args: Some(vec![log.to_string_lossy().to_string()]),
+            enabled: true,
+            auto_start: true,
+            ..Default::default()
+        }]),
+    );
+    let mut h = EditorTestHarness::with_config_and_working_dir(120, 30, config, root).unwrap();
+    h.open_file(&doc).unwrap();
+    h.wait_for_screen_contains("E:1").unwrap();
+    assert!(!underlined(&h, "sentance"));
+
+    h.editor_mut().handle_set_setting(
+        "diagnostic_classes.harper".into(),
+        serde_json::json!([{ "level": "error", "face": "underline" }]),
+    );
+    h.wait_until(|h| underlined(h, "sentance")).unwrap();
+}
+
+/// Settings that turned spelling on before there were classes get them for
+/// the session, so the findings are drawn as Check Spelling's are.
+#[test]
+fn spelling_already_on_without_classes_gets_them() {
+    use crate::common::harness::{copy_plugin, copy_plugin_lib};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let plugins = root.join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    copy_plugin(&plugins, "spell_check");
+    copy_plugin_lib(&plugins);
+    let mut config = fresh::config::Config::default();
+    config.lsp.insert(
+        "markdown".to_string(),
+        fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
+            command: "harper-ls".to_string(),
+            enabled: true,
+            name: Some("Harper".to_string()),
+            ..Default::default()
+        }]),
+    );
+    let mut h = EditorTestHarness::with_config_and_working_dir(120, 30, config, root).unwrap();
+    h.wait_until(|h| {
+        h.editor()
+            .config()
+            .diagnostic_classes
+            .contains_key("Harper")
+    })
+    .unwrap();
+}

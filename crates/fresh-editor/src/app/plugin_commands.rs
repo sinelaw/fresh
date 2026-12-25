@@ -1840,17 +1840,17 @@ impl Editor {
         // when the pane has none yet, never borrowed from whatever buffer
         // the pane has as its tab.
         let active_split = self.effective_active_split();
+        let default_wrap = self.active_window().resolve_line_wrap_for_buffer(buffer_id);
         if let Some(view_state) = self
             .active_window_mut()
             .split_view_states_mut()
             .get_mut(&active_split)
         {
             let buf_state = view_state.ensure_buffer_state(buffer_id);
-            // Compose's wrap goes with it: as source, the pane is the user's.
-            if view_mode == ViewMode::Source {
-                buf_state.line_wrap_set_by_plugin = false;
+            match view_mode {
+                ViewMode::Source => buf_state.leave_page_view(default_wrap),
+                ViewMode::PageView => buf_state.view_mode = view_mode,
             }
-            buf_state.view_mode = view_mode;
         }
     }
 

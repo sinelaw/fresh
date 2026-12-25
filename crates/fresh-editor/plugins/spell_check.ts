@@ -93,12 +93,10 @@ function setChecking(on: boolean): void {
   for (const language of LANGUAGES) {
     editor.saveSetting(`lsp.${language}`, withChecker(serversOf(language), HARPER, on));
   }
-  // Goes and comes back with the server, keyed by the `source` its
-  // diagnostics carry, which is its name among the language's servers.
-  editor.saveSetting(
-    `diagnostic_classes.${NAME}`,
-    on ? HARPER_DIAGNOSTIC_CLASSES : undefined,
-  );
+  // Keyed by the `source` its diagnostics carry, which is its name among the
+  // language's servers. Left in place when turned off: `saveSetting` cannot
+  // remove a key, and classes for a source that reports nothing draw nothing.
+  if (on) editor.saveSetting(`diagnostic_classes.${NAME}`, HARPER_DIAGNOSTIC_CLASSES);
   editor.setContext(CONTEXT, on);
   failed = false;
   restartForOpenFiles();
@@ -173,6 +171,7 @@ editor.registerCommand("%cmd.check_spelling", "%cmd.check_spelling_desc", "spell
 // Turned on by a version that didn't yet say what the findings mean: without
 // this they are drawn as hints, which most themes make invisible. For the
 // session, not saved: the user's file is only written when they switch it.
+// (So classes added to the file by hand meanwhile apply from the next start.)
 if (checking() && !editor.getConfig()?.diagnostic_classes?.[NAME]) {
   editor.setSetting(`diagnostic_classes.${NAME}`, HARPER_DIAGNOSTIC_CLASSES);
 }

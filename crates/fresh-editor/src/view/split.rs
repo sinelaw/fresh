@@ -385,6 +385,17 @@ impl BufferViewState {
         }
     }
 
+    /// Leave page view for the source, whose line wrap is the user's again:
+    /// their pin, else `default_wrap`. Compose had set it for its own rows.
+    pub fn leave_page_view(&mut self, default_wrap: bool) {
+        if self.view_mode != ViewMode::PageView {
+            return;
+        }
+        self.view_mode = ViewMode::Source;
+        self.line_wrap_set_by_plugin = false;
+        self.viewport.line_wrap_enabled = self.line_wrap_override.unwrap_or(default_wrap);
+    }
+
     /// Whether this view is in page view (compose mode), which is what decides
     /// whether compose's decorations — soft breaks, `composeOnly` lines — are
     /// drawn in it, and so whether its scroll math counts them.

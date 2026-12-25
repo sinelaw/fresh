@@ -330,6 +330,14 @@ pub struct PartialEditorConfig {
 
 impl Merge for PartialEditorConfig {
     fn merge_from(&mut self, other: &Self) {
+        self.highlight_current_line
+            .merge_from(&other.highlight_current_line);
+        self.highlight_occurrences
+            .merge_from(&other.highlight_occurrences);
+        self.hide_current_line_on_selection
+            .merge_from(&other.hide_current_line_on_selection);
+        self.highlight_current_column
+            .merge_from(&other.highlight_current_column);
         self.use_tabs.merge_from(&other.use_tabs);
         self.tab_size.merge_from(&other.tab_size);
         self.auto_indent.merge_from(&other.auto_indent);
@@ -1850,9 +1858,14 @@ mod tests {
 
     /// Every layer reaches the config through `merge_from`, so a field it
     /// leaves out is dropped from the user's file on every load, silently.
+    /// The higher layer has every section, empty: an absent one is cloned
+    /// whole from the lower, and its own `merge_from` never runs. A field
+    /// whose default is unset, and not set here, goes unchecked.
     #[test]
-    fn merge_into_an_empty_layer_keeps_every_field() {
+    fn merge_into_empty_sections_keeps_every_field() {
         let mut config = crate::config::Config::default();
+        config.locale = crate::config::LocaleName(Some("en".to_string()));
+        config.default_language = Some("markdown".to_string());
         config.diagnostic_classes.insert(
             "Harper".to_string(),
             vec![crate::types::DiagnosticClass {
@@ -1860,15 +1873,21 @@ mod tests {
                 ..Default::default()
             }],
         );
-        let layer = PartialConfig::from(&config);
+        let lower = PartialConfig::from(&config);
+        let lower_json = serde_json::to_value(&lower).unwrap();
 
-        let mut merged = PartialConfig::default();
-        merged.merge_from(&layer);
+        let sections: serde_json::Map<_, _> = lower_json
+            .as_object()
+            .unwrap()
+            .iter()
+            // `env` is replaced whole by a higher layer that has one.
+            .filter(|(key, value)| value.is_object() && *key != "env")
+            .map(|(key, _)| (key.clone(), serde_json::json!({})))
+            .collect();
+        let mut merged: PartialConfig = serde_json::from_value(sections.into()).unwrap();
+        merged.merge_from(&lower);
 
-        assert_eq!(
-            serde_json::to_value(&merged).unwrap(),
-            serde_json::to_value(&layer).unwrap()
-        );
+        assert_eq!(serde_json::to_value(&merged).unwrap(), lower_json);
     }
 
     #[test]
