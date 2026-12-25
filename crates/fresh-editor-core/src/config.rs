@@ -571,7 +571,7 @@ pub struct Config {
     /// like `diagnostic_classes` by the server's display name. A server with
     /// no entry is offered as it titles its actions.
     #[serde(default)]
-    #[schemars(extend("x-category" = "Syntax & Languages", "x-section" = "Language Servers", "x-order" = 6))]
+    #[schemars(extend("x-category" = "Syntax & Languages", "x-section" = "Language Servers", "x-order" = 5))]
     pub code_action_menus: HashMap<String, crate::types::CodeActionMenu>,
 
     /// Language servers for all languages, run alongside those in `lsp`.

@@ -326,7 +326,7 @@
       "default": {},
       "x-category": "Syntax & Languages",
       "x-section": "Language Servers",
-      "x-order": 6
+      "x-order": 5
     },
     "universal_lsp": {
       "description": "Language servers for all languages, run alongside those in `lsp`.\nKeyed by a unique server name (e.g. \"quicklsp\").",
