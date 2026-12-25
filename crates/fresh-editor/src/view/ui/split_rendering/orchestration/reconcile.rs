@@ -366,14 +366,22 @@ pub(crate) fn settle_pane(
     }
 }
 
-/// How many of a pane's `width` columns are text: what the gutter this pane
-/// draws leaves over.
+/// How many columns of text a pane lays out: its render area less the gutter
+/// it draws.
 ///
-/// `Viewport::width` is the pane's whole content width, gutter included, so
-/// it is not the window the text scrolls through sideways. A horizontal
-/// scroll range measured against it stops short of the end of the widest
-/// line by exactly the gutter's width. The gutter is resolved the way
-/// [`place_pane`] resolves it, so the two cannot disagree.
+/// `Viewport::width` is the pane's whole content width — gutter included, and
+/// in page view the desk margins either side of the paper as well — so it is
+/// neither the window the text scrolls through sideways nor the measure a
+/// reflow has to fit. A horizontal scroll range taken from it stops short of
+/// the end of the widest line by the gutter, and overstates the window by the
+/// whole desk margin in a compose pane.
+///
+/// Measured from the render area, so it is the paper's width in page view and
+/// the pane's everywhere else, and the gutter is resolved the way
+/// [`place_pane`] resolves it. That makes this the same number
+/// [`super::render_buffer::wrap_area_for`] reports to the wrap index: one
+/// expression for "the width this pane lays text out in", which the Rust wrap
+/// and the markdown plugin's reflow both read.
 pub(crate) fn pane_text_width(
     state: &EditorState,
     show_line_numbers: bool,
@@ -391,7 +399,7 @@ pub(crate) fn pane_text_width(
         gutter_estimated_lines(state),
         state.diff_gutter.as_ref().map(|g| g.width()),
     );
-    usize::from(width).saturating_sub(gutter.width)
+    usize::from(gutter.compose.render_area.width).saturating_sub(gutter.width)
 }
 
 /// The line count the gutter is sized for: the buffer's line count, or its

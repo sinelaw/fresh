@@ -633,8 +633,16 @@ impl MarginManager {
     /// [`Self::left_drawn_gap`] holds apart from the shared config.
     ///
     /// What the readers between frames measure the text's left edge by —
-    /// mouse mapping, "Inspect Theme at Cursor", the first-frame click
-    /// fallback — so it has to be the drawn width, not the shared one.
+    /// mouse mapping, the first-frame click fallback — so it has to be the
+    /// drawn width, not the shared one.
+    ///
+    /// It is the *last reconciled* pane's, and only until an applier moves
+    /// `left_config` on: `configure_for_line_numbers` and
+    /// `update_width_for_buffer` reshape the config for a new setting and
+    /// clear the gap with it, so between such a call and the next frame this
+    /// answers for a gutter nobody has drawn yet. Its readers are fallbacks
+    /// that re-resolve on that frame; a caller that can name a pane should
+    /// ask `Editor::pane_gutter_width` instead.
     pub fn left_total_width(&self) -> usize {
         let shared = self.left_config.total_width();
         if shared == 0 {

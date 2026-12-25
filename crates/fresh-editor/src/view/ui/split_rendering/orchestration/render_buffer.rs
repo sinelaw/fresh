@@ -144,7 +144,7 @@ pub(crate) fn resolve_gutter_layout(
     }
     let mut width = margin.total_width();
     // Before the page-view gap: this is what the next pane inherits.
-    let shared = margin.clone();
+    let mut shared = margin.clone();
 
     let mut compose = calculate_compose_layout(area, view_mode, compose_width);
     // In compose mode the gutter (diagnostic / indicator slot) is drawn in the
@@ -179,8 +179,16 @@ pub(crate) fn resolve_gutter_layout(
             // No measure asked for: the pane *is* the page, by configuration
             // (`editor.page_width` cleared, config `0` / `null`). Full width
             // means flush left, so the gutter goes rather than inset the text.
+            //
+            // `shared` is dropped with it. It is the config the readers
+            // between frames measure the text's left edge by, and this pane
+            // drew no gutter at all: left holding the pre-drop config it
+            // would answer 1, or `1 + digits + separator` with line numbers
+            // on, for a margin that was never painted.
             margin.enabled = false;
             margin.width = 0;
+            shared.enabled = false;
+            shared.width = 0;
             width = 0;
         }
         // The remaining case — a measure was asked for and the pane is

@@ -245,6 +245,52 @@ fn test_compose_mode_keeps_diagnostic_gutter() -> anyhow::Result<()> {
         compose_screen
     );
 
+    // A blank column between the indicator and the paragraph: the marker is
+    // drawn in the desk margin the paper gives up, so it must not land hard
+    // against the first character. The desk pays for the gap, so the text
+    // still starts where it would with no marker at all — the rows around
+    // this one begin in the same column.
+    let marked = compose_screen
+        .lines()
+        .find(|l| l.contains('●'))
+        .unwrap_or_else(|| panic!("no row carries the indicator.\nScreen:\n{compose_screen}"));
+    let after: String = marked.chars().skip_while(|c| *c != '●').skip(1).collect();
+    assert!(
+        after.starts_with(' ') && after.trim_start().starts_with(|c: char| !c.is_whitespace()),
+        "the indicator must be followed by a blank column, then the text; \
+         row was {marked:?}.\nScreen:\n{compose_screen}"
+    );
+    let marker_col = marked
+        .chars()
+        .position(|c| c == '●')
+        .expect("indicator column");
+    let text_col = marked
+        .chars()
+        .enumerate()
+        .skip(marker_col + 1)
+        .find(|(_, c)| !c.is_whitespace())
+        .map(|(i, _)| i)
+        .expect("text after the indicator");
+    assert_eq!(
+        text_col,
+        marker_col + 2,
+        "exactly one blank column between the indicator and the text; \
+         row was {marked:?}.\nScreen:\n{compose_screen}"
+    );
+    let plain_col = compose_screen
+        .lines()
+        .filter(|l| !l.contains('●') && l.len() > text_col)
+        .filter_map(|l| l.chars().position(|c| !c.is_whitespace()))
+        .filter(|c| *c >= marker_col)
+        .min();
+    if let Some(plain_col) = plain_col {
+        assert_eq!(
+            plain_col, text_col,
+            "the desk pays for the indicator and its gap, so a marked row's \
+             text starts in the same column as an unmarked one's.\nScreen:\n{compose_screen}"
+        );
+    }
+
     // Issue #2146: the word-level highlight must also survive compose mode.
     assert!(
         word_is_highlighted(&harness, "sentance"),

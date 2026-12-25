@@ -35,11 +35,21 @@ the shared log so the coordinator can follow along.
 /// The rendered pane's rows: right of the divider, the column holding `│`
 /// on every row.
 ///
-/// Trimmed at both ends. The rendered half is narrower than the page measure,
-/// so it keeps its indicator gutter rather than reclaim one (issue #2146) and
-/// every row carries that left margin; this test is about where the reflow
-/// breaks a line, not about what precedes it.
+/// `rendered_rows` trims both ends. The rendered half is narrower than the
+/// page measure, so it keeps its indicator gutter rather than reclaim one
+/// (issue #2146) and every row carries that left margin; the reflow
+/// assertions are about where a line breaks, not about what precedes it.
+/// `untrimmed_rendered_rows` keeps the margin, for the one assertion that is
+/// about it.
+fn untrimmed_rendered_rows(h: &EditorTestHarness) -> Vec<String> {
+    rendered_rows_inner(h, false)
+}
+
 fn rendered_rows(h: &EditorTestHarness) -> Vec<String> {
+    rendered_rows_inner(h, true)
+}
+
+fn rendered_rows_inner(h: &EditorTestHarness, trim_start: bool) -> Vec<String> {
     let rows: Vec<Vec<char>> = (1..HEIGHT - 1)
         .map(|r| {
             let mut row: Vec<char> = h.screen_row_text(r).chars().collect();
@@ -56,11 +66,13 @@ fn rendered_rows(h: &EditorTestHarness) -> Vec<String> {
         .unwrap_or(WIDTH as usize / 2);
     rows.iter()
         .map(|r| {
-            r[divider + 1..]
-                .iter()
-                .collect::<String>()
-                .trim()
-                .to_string()
+            let row: String = r[divider + 1..].iter().collect();
+            let row = row.trim_end();
+            if trim_start {
+                row.trim_start().to_string()
+            } else {
+                row.to_string()
+            }
         })
         .collect()
 }
@@ -91,6 +103,23 @@ fn the_rendered_pane_reflows_a_paragraph_to_its_own_width() {
         rows.iter().any(|r| r == "Your First Week") && rows.iter().any(|r| r.ends_with("them."))
     })
     .unwrap();
+    // The rendered half is narrower than the page measure, so it has no desk
+    // margin to take the gutter from and keeps it at the text's expense
+    // (issue #2146). Before that, this half showed no diagnostic, git or
+    // fold marker at all. `rendered_rows` trims, so measure the margin on
+    // the untrimmed rows.
+    let margin = untrimmed_rendered_rows(&h)
+        .into_iter()
+        .filter(|r| !r.trim().is_empty())
+        .filter_map(|r| r.chars().position(|c| !c.is_whitespace()))
+        .min()
+        .expect("the rendered pane draws something");
+    assert!(
+        margin > 0,
+        "the rendered half must keep its indicator gutter rather than render \
+         flush against the divider; text started at column {margin}"
+    );
+
     let rows = rendered_rows(&h);
     let first = rows
         .iter()
