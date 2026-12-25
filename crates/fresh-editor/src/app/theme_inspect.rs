@@ -145,7 +145,7 @@ impl Editor {
         // the entry to confirm the pane still shows the active buffer —
         // which the split model answers, and answers about *now* rather than
         // about the last frame.
-        let (content_rect, gutter_width, compose_width, primary_cursor) = {
+        let (content_rect, gutter_width, compose_width, page_view, primary_cursor) = {
             let shows_active = self
                 .windows
                 .get(&self.active_window)
@@ -154,11 +154,11 @@ impl Editor {
             let rect = self
                 .pane_content_rect(active_split)
                 .filter(|_| shows_active)?;
-            let gw = self
-                .buffers()
-                .get(&active_buffer)
-                .map(|s| s.margins.left_total_width() as u16)
-                .unwrap_or(0);
+            // This pane's gutter, not the buffer's shared one. The margin
+            // state is per buffer and the last pane reconciled writes it, so
+            // in the Markdown side-by-side view — one buffer, two panes, two
+            // gutters — the shared value is the *other* half's (#3877).
+            let gw = self.pane_gutter_width(active_split, active_buffer);
             let vs = self
                 .active_window()
                 .split_view_states()
@@ -167,6 +167,10 @@ impl Editor {
                 rect,
                 gw,
                 vs.buffer_tab_state().compose_width,
+                matches!(
+                    vs.buffer_tab_state().view_mode,
+                    crate::state::ViewMode::PageView
+                ),
                 *vs.buffer_tab_state().cursors.primary(),
             )
         };
@@ -195,15 +199,34 @@ impl Editor {
         let state = self.active_window_mut().buffers.get_mut(&active_buffer)?;
         let cursor_rel = viewport.cursor_screen_position(&mut state.buffer, &primary_cursor);
 
-        let adjusted_rect =
-            super::click_geometry::adjust_content_rect_for_compose(content_rect, compose_width);
+        // `rows_rect`, not the centered paper, because in page view the
+        // gutter is drawn in the *reclaimed* desk margin — left of the paper,
+        // not inside it. Adding the gutter to the paper's own x put the cell
+        // that many columns right of the caret, which is the whole width of
+        // the gutter in the view where the caret sits furthest from the pane
+        // edge. `rows_rect` is the origin of the pane's rows, gutter first,
+        // and mirrors the reclaim the frame does (issue #2146); the text
+        // starts `gutter_width` into it either way, so this is the one
+        // expression that holds in all three cases — source pane, reclaimed
+        // compose pane, and a compose pane too narrow to reclaim. It is the
+        // geometry the click path already maps through.
+        // `rows_rect` reads a set `compose_width` as "the gutter was
+        // reclaimed", but the frame reclaims only in page view
+        // (`resolve_gutter_layout`), and a page width can be set on a source
+        // pane too. Ask it only for the mode it describes; elsewhere the
+        // gutter is inside the content rect, where it always was.
+        let rows = if page_view {
+            super::click_geometry::rows_rect(content_rect, gutter_width, compose_width)
+        } else {
+            super::click_geometry::adjust_content_rect_for_compose(content_rect, compose_width)
+        };
         let cell = (
-            cursor_rel.0 + adjusted_rect.x + gutter_width,
+            cursor_rel.0 + rows.x + gutter_width,
             cursor_rel.1 + content_rect.y,
         );
         // And below it, or off to the side: the arithmetic above is unsigned,
         // so only the far edges can be overshot.
-        let within = cell.0 < adjusted_rect.x.saturating_add(adjusted_rect.width)
+        let within = cell.0 < rows.x.saturating_add(rows.width)
             && cell.1 < content_rect.y.saturating_add(content_rect.height);
         within.then_some(cell)
     }

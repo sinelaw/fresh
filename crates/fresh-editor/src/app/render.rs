@@ -353,14 +353,35 @@ impl Editor {
         // its only decoration pass whenever it read too early (#2968).
         // And the width of the pane doing it, which is what a reflow has to
         // fit: the narrowest, when more than one pane composes the buffer.
-        let composing_pane_width = self
-            .active_window()
-            .split_view_states()
-            .values()
-            .filter_map(|vs| vs.buffer_state(buffer_id))
-            .filter(|bs| matches!(bs.view_mode, crate::state::ViewMode::PageView))
-            .map(|bs| bs.viewport.width)
-            .min();
+        //
+        // The pane's *text* width, not `Viewport::width`, which counts both
+        // the gutter the pane draws and, in page view, the desk margins
+        // either side of the paper. What a reflow has to fit is the paper
+        // less the gutter, and `pane_text_width` is that — the same number
+        // the wrap index is keyed by. Handing over the pane's own width
+        // overflowed the paper: a word's trailing space wrapped onto a blank
+        // row of its own, and a table's columns were laid out wider than the
+        // frame they had to fit inside.
+        let composing_state = self.active_window().buffer_state(buffer_id);
+        let composing_pane_width = composing_state.and_then(|state| {
+            self.active_window()
+                .split_view_states()
+                .values()
+                .filter_map(|vs| vs.buffer_state(buffer_id))
+                .filter(|bs| matches!(bs.view_mode, crate::state::ViewMode::PageView))
+                .map(|bs| {
+                    crate::view::ui::split_rendering::pane_text_width(
+                        state,
+                        bs.show_line_numbers,
+                        &bs.view_mode,
+                        bs.compose_width,
+                        bs.viewport.width,
+                        bs.viewport.height,
+                    )
+                    .min(u16::MAX as usize) as u16
+                })
+                .min()
+        });
         let composing_in_any_split = composing_pane_width.is_some();
 
         let __active_id = self.active_window.clone();

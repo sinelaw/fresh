@@ -77,11 +77,37 @@ pub(crate) struct BufferLayoutOutput {
 pub(crate) struct GutterLayout {
     /// The left margin as the row renderer should draw it.
     pub margin: crate::view::margin::MarginConfig,
+    /// The same, without the page-view gap below — what the readers between
+    /// frames keep (`MarginManager::left_config`).
+    ///
+    /// That config is shared: the reconcile writes the last pane's gutter
+    /// back to it, and `resolved_left_config` clones it for the next pane.
+    /// The gap is one pane's answer to its own view mode, so leaving it
+    /// there would have the next pane measure its text by this one's
+    /// gutter — two geometries for one wrap index. It would also tell
+    /// `gutter_separator_drawn` the theme's rule was off, since the gap is
+    /// written as the separator string.
+    ///
+    /// So this is narrower than what the pane draws, by [`Self::gap`]. The
+    /// reconcile hands that difference to `set_left_drawn_gap`, which is how
+    /// `left_total_width` still answers for the drawn width.
+    pub shared: crate::view::margin::MarginConfig,
     /// `margin.total_width()`, after the compose-mode reclaim below.
     pub width: usize,
     /// The compose layout, with the desk margin narrowed by the gutter when
     /// there is room for it.
     pub compose: ComposeLayout,
+}
+
+impl GutterLayout {
+    /// Columns [`Self::margin`] draws past [`Self::shared`]: the page-view
+    /// gap, or none. Subtraction, not a remembered flag, so the two cannot
+    /// drift apart.
+    pub(crate) fn gap(&self) -> usize {
+        self.margin
+            .total_width()
+            .saturating_sub(self.shared.total_width())
+    }
 }
 
 /// Resolve [`GutterLayout`] for a pane. Pure: the same inputs give the same
@@ -96,13 +122,18 @@ pub(crate) fn resolve_gutter_layout(
     diff_gutter_width: Option<usize>,
 ) -> GutterLayout {
     let mut margin = margins.resolved_left_config(show_line_numbers, estimated_lines);
+    // The margin is the bare indicator slot: no line-number digits beside it
+    // and no diff stream's own numbering to replace it. Both branches below
+    // turn on this, from opposite sides — the slot is the thing a source pane
+    // drops and a page-view pane puts a gap after.
+    let bare_indicator_slot = !show_line_numbers && diff_gutter_width.is_none();
     if let Some(width) = diff_gutter_width {
         // A diff stream numbers its rows from their hunk headers, whatever
         // the pane's line-number setting says.
         margin.enabled = true;
         margin.show_separator = true;
         margin.width = width;
-    } else if !show_line_numbers && !matches!(view_mode, ViewMode::PageView) {
+    } else if bare_indicator_slot && !matches!(view_mode, ViewMode::PageView) {
         // The diagnostic/indicator gutter is kept when line numbers are off only in
         // compose mode, where the render below reclaims its width from the desk
         // margin (issue #2146). In normal editor mode, line-numbers-off means no
@@ -112,27 +143,70 @@ pub(crate) fn resolve_gutter_layout(
         margin.width = 0;
     }
     let mut width = margin.total_width();
+    // Before the page-view gap: this is what the next pane inherits.
+    let mut shared = margin.clone();
 
     let mut compose = calculate_compose_layout(area, view_mode, compose_width);
     // In compose mode the gutter (diagnostic / indicator slot) is drawn in the
-    // reclaimed desk margin so it does not shrink the centered text width
-    // (issue #2146). Only do this when there is enough desk margin to give up;
-    // if the paper already fills the area, drop the gutter instead of eating
-    // into the text so table/wrap layout stays intact.
+    // reclaimed desk margin, so it does not shrink the centered text width
+    // (issue #2146). Where there is no margin to reclaim, what happens next
+    // turns on *why* the paper fills the area, which `compose_width` says:
+    // a requested measure the pane is too narrow for, or no measure at all.
     if matches!(view_mode, ViewMode::PageView) && width > 0 {
+        // One blank column between the indicator and the text. Without line
+        // numbers the margin is the indicator slot alone, so the glyph landed
+        // hard against the paragraph's first character — and a marker wider
+        // than the thin default read as sitting on top of it.
+        //
+        // Decided from this call's own inputs, never from what the config
+        // arrived carrying: it is shared state the reconcile writes the last
+        // pane's gutter back to, and a separator inherited across panes would
+        // measure one pane's text by another's gutter — two geometries for
+        // one wrap index.
+        if bare_indicator_slot {
+            margin.show_separator = true;
+            margin.separator = crate::view::margin::GUTTER_PAD.to_string();
+            width = margin.total_width();
+        }
         let g = width as u16;
         if compose.left_pad >= g {
+            // The desk pays: the text starts in the column it would have
+            // anyway, and the margin is that much thinner.
             compose.left_pad -= g;
             let ra = compose.render_area;
             compose.render_area = Rect::new(ra.x - g, ra.y, ra.width + g, ra.height);
-        } else {
+        } else if compose_width.is_none() {
+            // No measure asked for: the pane *is* the page, by configuration
+            // (`editor.page_width` cleared, config `0` / `null`). Full width
+            // means flush left, so the gutter goes rather than inset the text.
+            //
+            // `shared` is dropped with it. It is the config the readers
+            // between frames measure the text's left edge by, and this pane
+            // drew no gutter at all: left holding the pre-drop config it
+            // would answer 1, or `1 + digits + separator` with line numbers
+            // on, for a margin that was never painted.
             margin.enabled = false;
             margin.width = 0;
+            shared.enabled = false;
+            shared.width = 0;
             width = 0;
         }
+        // The remaining case — a measure was asked for and the pane is
+        // narrower than it — keeps the gutter and lets the text be that much
+        // narrower, the same bargain every source pane makes. The paper was
+        // already clamped to the pane, so there is no margin left to thin.
+        // The side-by-side view is this case: each half is narrower than the
+        // page measure, and dropping the gutter left its rendered half with no
+        // diagnostic, git or fold marker at all.
+        //
+        // Either way the width is `resolve_gutter_layout`'s own answer, from
+        // arguments every caller passes alike, and the wrap geometry is keyed
+        // by it — so the reconcile and the render agree on the narrower text
+        // as readily as on the wider.
     }
     GutterLayout {
         margin,
+        shared,
         width,
         compose,
     }
@@ -264,6 +338,7 @@ pub(crate) fn compute_buffer_layout(
     );
     let GutterLayout {
         margin,
+        shared: _,
         width: gutter_width,
         compose: compose_layout,
     } = gutter;
