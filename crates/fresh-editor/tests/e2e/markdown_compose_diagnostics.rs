@@ -277,19 +277,22 @@ fn test_compose_mode_keeps_diagnostic_gutter() -> anyhow::Result<()> {
         "exactly one blank column between the indicator and the text; \
          row was {marked:?}.\nScreen:\n{compose_screen}"
     );
-    let plain_col = compose_screen
+    // Against the heading, which is the document's other content row. Not
+    // "every row left of this one": the post-EOF filler draws its `~` in the
+    // gutter column itself, so it shares the indicator's column by design.
+    let heading = compose_screen
         .lines()
-        .filter(|l| !l.contains('●') && l.len() > text_col)
-        .filter_map(|l| l.chars().position(|c| !c.is_whitespace()))
-        .filter(|c| *c >= marker_col)
-        .min();
-    if let Some(plain_col) = plain_col {
-        assert_eq!(
-            plain_col, text_col,
-            "the desk pays for the indicator and its gap, so a marked row's \
-             text starts in the same column as an unmarked one's.\nScreen:\n{compose_screen}"
-        );
-    }
+        .find(|l| l.contains("# Notes"))
+        .unwrap_or_else(|| panic!("heading not on screen.\nScreen:\n{compose_screen}"));
+    let heading_col = heading
+        .chars()
+        .position(|c| !c.is_whitespace())
+        .expect("heading has text");
+    assert_eq!(
+        heading_col, text_col,
+        "the desk pays for the indicator and its gap, so a marked row's text \
+         starts in the same column as an unmarked row's.\nScreen:\n{compose_screen}"
+    );
 
     // Issue #2146: the word-level highlight must also survive compose mode.
     assert!(
