@@ -13,7 +13,9 @@
     "failed.title": "لم يبدأ Harper",
     "failed.message": "يدقّق Harper الإملاء، ولم يبدأ هنا. إن لم يكن مثبّتًا، فثبّته بإحدى هذه الطرق، ثم اختر «حاول مجددًا».",
     "failed.retry": "حاول مجددًا",
-    "failed.stop": "إيقاف تدقيق الإملاء"
+    "failed.stop": "إيقاف تدقيق الإملاء",
+    "menu.ignore": "تجاهل",
+    "menu.add_to_dictionary": "إضافة إلى القاموس"
   },
   "bg": {
     "cmd.check_spelling": "Проверка на правописа",
@@ -29,7 +31,9 @@
     "failed.title": "Harper не стартира",
     "failed.message": "Правописът се проверява от Harper, който не стартира тук. Ако не е инсталиран, инсталирайте го по един от тези начини и изберете „Опитай отново“.",
     "failed.retry": "Опитай отново",
-    "failed.stop": "Спри проверката на правописа"
+    "failed.stop": "Спри проверката на правописа",
+    "menu.ignore": "Пренебрегни",
+    "menu.add_to_dictionary": "Добави в речника"
   },
   "cs": {
     "cmd.check_spelling": "Kontrola pravopisu",
@@ -45,7 +49,9 @@
     "failed.title": "Harper se nespustil",
     "failed.message": "Pravopis kontroluje Harper, který se zde nespustil. Pokud není nainstalován, nainstalujte ho jedním z těchto způsobů a zvolte Zkusit znovu.",
     "failed.retry": "Zkusit znovu",
-    "failed.stop": "Přestat kontrolovat pravopis"
+    "failed.stop": "Přestat kontrolovat pravopis",
+    "menu.ignore": "Ignorovat",
+    "menu.add_to_dictionary": "Přidat do slovníku"
   },
   "de": {
     "cmd.check_spelling": "Rechtschreibprüfung",
@@ -61,7 +67,9 @@
     "failed.title": "Harper ist nicht gestartet",
     "failed.message": "Die Rechtschreibung prüft Harper, das hier nicht gestartet ist. Ist es nicht installiert, installieren Sie es auf einem dieser Wege und wählen Sie dann „Erneut versuchen“.",
     "failed.retry": "Erneut versuchen",
-    "failed.stop": "Rechtschreibprüfung beenden"
+    "failed.stop": "Rechtschreibprüfung beenden",
+    "menu.ignore": "Ignorieren",
+    "menu.add_to_dictionary": "Zum Wörterbuch hinzufügen"
   },
   "en": {
     "cmd.check_spelling": "Check Spelling",
@@ -77,7 +85,9 @@
     "failed.title": "Harper Did Not Start",
     "failed.message": "Spelling is checked by Harper, which did not start here. If it isn't installed, install it one of these ways, then choose “Try again”.",
     "failed.retry": "Try again",
-    "failed.stop": "Stop checking spelling"
+    "failed.stop": "Stop checking spelling",
+    "menu.ignore": "Ignore",
+    "menu.add_to_dictionary": "Add to dictionary"
   },
   "es": {
     "cmd.check_spelling": "Revisar ortografía",
@@ -93,7 +103,9 @@
     "failed.title": "Harper no se inició",
     "failed.message": "La ortografía la revisa Harper, que no se inició aquí. Si no está instalado, instálalo de una de estas formas y elige Reintentar.",
     "failed.retry": "Reintentar",
-    "failed.stop": "Dejar de revisar la ortografía"
+    "failed.stop": "Dejar de revisar la ortografía",
+    "menu.ignore": "Ignorar",
+    "menu.add_to_dictionary": "Añadir al diccionario"
   },
   "fr": {
     "cmd.check_spelling": "Vérifier l’orthographe",
@@ -109,7 +121,9 @@
     "failed.title": "Harper n’a pas démarré",
     "failed.message": "L’orthographe est vérifiée par Harper, qui n’a pas démarré ici. S’il n’est pas installé, installez-le de l’une de ces façons, puis choisissez Réessayer.",
     "failed.retry": "Réessayer",
-    "failed.stop": "Ne plus vérifier l’orthographe"
+    "failed.stop": "Ne plus vérifier l’orthographe",
+    "menu.ignore": "Ignorer",
+    "menu.add_to_dictionary": "Ajouter au dictionnaire"
   },
   "he": {
     "cmd.check_spelling": "בדיקת איות",
@@ -125,7 +139,9 @@
     "failed.title": "Harper לא הופעל",
     "failed.message": "את האיות בודק Harper, שלא הופעל כאן. אם אינו מותקן, התקינו אותו באחת מהדרכים האלה ובחרו „לנסות שוב”.",
     "failed.retry": "לנסות שוב",
-    "failed.stop": "להפסיק את בדיקת האיות"
+    "failed.stop": "להפסיק את בדיקת האיות",
+    "menu.ignore": "התעלם",
+    "menu.add_to_dictionary": "הוסף למילון"
   },
   "it": {
     "cmd.check_spelling": "Controlla ortografia",
@@ -141,7 +157,9 @@
     "failed.title": "Harper non è partito",
     "failed.message": "L’ortografia è controllata da Harper, che qui non è partito. Se non è installato, installalo in uno di questi modi, poi scegli Riprova.",
     "failed.retry": "Riprova",
-    "failed.stop": "Smetti di controllare l’ortografia"
+    "failed.stop": "Smetti di controllare l’ortografia",
+    "menu.ignore": "Ignora",
+    "menu.add_to_dictionary": "Aggiungi al dizionario"
   },
   "ja": {
     "cmd.check_spelling": "スペルチェック",
@@ -157,7 +175,9 @@
     "failed.title": "Harper が起動しませんでした",
     "failed.message": "スペルは Harper がチェックしますが、ここでは起動しませんでした。インストールされていない場合は、次のいずれかの方法でインストールしてから「再試行」を選んでください。",
     "failed.retry": "再試行",
-    "failed.stop": "スペルチェックをやめる"
+    "failed.stop": "スペルチェックをやめる",
+    "menu.ignore": "無視",
+    "menu.add_to_dictionary": "辞書に追加"
   },
   "ko": {
     "cmd.check_spelling": "맞춤법 검사",
@@ -173,7 +193,9 @@
     "failed.title": "Harper가 시작되지 않음",
     "failed.message": "맞춤법은 Harper가 검사하는데, 여기서 시작되지 않았습니다. 설치되어 있지 않다면 다음 방법 중 하나로 설치한 뒤 다시 시도를 선택하세요.",
     "failed.retry": "다시 시도",
-    "failed.stop": "맞춤법 검사 중지"
+    "failed.stop": "맞춤법 검사 중지",
+    "menu.ignore": "무시",
+    "menu.add_to_dictionary": "사전에 추가"
   },
   "pt-BR": {
     "cmd.check_spelling": "Verificar ortografia",
@@ -189,7 +211,9 @@
     "failed.title": "O Harper não iniciou",
     "failed.message": "A ortografia é verificada pelo Harper, que não iniciou aqui. Se ele não estiver instalado, instale-o de uma destas formas e escolha Tentar novamente.",
     "failed.retry": "Tentar novamente",
-    "failed.stop": "Parar de verificar a ortografia"
+    "failed.stop": "Parar de verificar a ortografia",
+    "menu.ignore": "Ignorar",
+    "menu.add_to_dictionary": "Adicionar ao dicionário"
   },
   "ru": {
     "cmd.check_spelling": "Проверка орфографии",
@@ -205,7 +229,9 @@
     "failed.title": "Harper не запустился",
     "failed.message": "Орфографию проверяет Harper, который здесь не запустился. Если он не установлен, установите его одним из этих способов и выберите «Повторить».",
     "failed.retry": "Повторить",
-    "failed.stop": "Не проверять орфографию"
+    "failed.stop": "Не проверять орфографию",
+    "menu.ignore": "Пропустить",
+    "menu.add_to_dictionary": "Добавить в словарь"
   },
   "th": {
     "cmd.check_spelling": "ตรวจตัวสะกด",
@@ -221,7 +247,9 @@
     "failed.title": "Harper ไม่ได้เริ่มทำงาน",
     "failed.message": "Harper เป็นผู้ตรวจตัวสะกด แต่ไม่ได้เริ่มทำงานที่นี่ หากยังไม่ได้ติดตั้ง ให้ติดตั้งด้วยวิธีใดวิธีหนึ่งต่อไปนี้ แล้วเลือก ลองอีกครั้ง",
     "failed.retry": "ลองอีกครั้ง",
-    "failed.stop": "หยุดตรวจตัวสะกด"
+    "failed.stop": "หยุดตรวจตัวสะกด",
+    "menu.ignore": "ข้าม",
+    "menu.add_to_dictionary": "เพิ่มลงในพจนานุกรม"
   },
   "uk": {
     "cmd.check_spelling": "Перевірка правопису",
@@ -237,7 +265,9 @@
     "failed.title": "Harper не запустився",
     "failed.message": "Правопис перевіряє Harper, який тут не запустився. Якщо його не встановлено, установіть його одним із цих способів і виберіть «Спробувати ще раз».",
     "failed.retry": "Спробувати ще раз",
-    "failed.stop": "Не перевіряти правопис"
+    "failed.stop": "Не перевіряти правопис",
+    "menu.ignore": "Пропустити",
+    "menu.add_to_dictionary": "Додати до словника"
   },
   "vi": {
     "cmd.check_spelling": "Kiểm tra chính tả",
@@ -253,7 +283,9 @@
     "failed.title": "Harper không khởi động",
     "failed.message": "Chính tả do Harper kiểm tra, nhưng nó không khởi động ở đây. Nếu chưa cài đặt, hãy cài nó theo một trong các cách này rồi chọn Thử lại.",
     "failed.retry": "Thử lại",
-    "failed.stop": "Ngừng kiểm tra chính tả"
+    "failed.stop": "Ngừng kiểm tra chính tả",
+    "menu.ignore": "Bỏ qua",
+    "menu.add_to_dictionary": "Thêm vào từ điển"
   },
   "zh-CN": {
     "cmd.check_spelling": "拼写检查",
@@ -269,6 +301,8 @@
     "failed.title": "Harper 没有启动",
     "failed.message": "拼写由 Harper 检查，但它没有在这里启动。如果尚未安装，请用以下任一方式安装，然后选择“重试”。",
     "failed.retry": "重试",
-    "failed.stop": "停止检查拼写"
+    "failed.stop": "停止检查拼写",
+    "menu.ignore": "忽略",
+    "menu.add_to_dictionary": "添加到词典"
   }
 }

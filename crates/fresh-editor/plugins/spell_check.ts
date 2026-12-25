@@ -52,6 +52,20 @@ const HARPER_DIAGNOSTIC_CLASSES = [
   { codes: ["SpellCheck"], level: "error", face: "underline" },
   { level: "warning", face: "underline" },
 ];
+/**
+ * How Harper's corrections are offered in the menu Alt+. opens: each as the
+ * word it puts in, under the misspelled word, then what to do with the word
+ * instead. Harper titles them in sentences ("Replace with: “castle”", and
+ * three "Add … to the … dictionary" rows); the editor knows none of its
+ * commands, so this names the two worth a row, and the rest are left out.
+ */
+const HARPER_CODE_ACTION_MENU = {
+  replacements_as_text: true,
+  commands: {
+    HarperIgnoreLint: editor.t("menu.ignore"),
+    HarperAddToUserDict: editor.t("menu.add_to_dictionary"),
+  },
+};
 /** The menu-context key the Edit menu's row is checked by. */
 const CONTEXT = "spell-check";
 const INSTALL_POPUP = "spell-check-install";
@@ -99,6 +113,7 @@ function setChecking(on: boolean): void {
     `diagnostic_classes.${NAME}`,
     on ? HARPER_DIAGNOSTIC_CLASSES : undefined,
   );
+  editor.saveSetting(`code_action_menus.${NAME}`, on ? HARPER_CODE_ACTION_MENU : undefined);
   editor.setContext(CONTEXT, on);
   failed = false;
   restartForOpenFiles();

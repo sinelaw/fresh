@@ -3152,6 +3152,7 @@ mod tests {
                 "/lsp_enabled",
                 "/lsp",
                 "/diagnostic_classes",
+                "/code_action_menus",
                 "/universal_lsp"
             ]
         );

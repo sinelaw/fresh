@@ -420,6 +420,30 @@ pub enum DiagnosticFace {
     Background,
 }
 
+/// How a language server's code actions are offered in the menu Alt+. opens.
+///
+/// A prose checker's answer for a misspelled word is a handful of
+/// corrections and a few things to do with the word, each titled in a
+/// sentence of the server's ("Replace with: “castle”", "Add "castel" to the
+/// workspace dictionary."). This says how to put them shortly instead. A
+/// server with no entry is offered as it titles its actions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct CodeActionMenu {
+    /// Offer a fix that replaces one span of a line with one line of text as
+    /// that text alone (`castle`), under the text it replaces as the menu's
+    /// title, rather than by the server's title for it.
+    #[serde(default)]
+    pub replacements_as_text: bool,
+
+    /// The server's commands to offer, by the command's name, each with the
+    /// label it is offered under. When any are named, the server's other
+    /// commands are left out; left empty, each is offered under its own
+    /// title.
+    #[serde(default)]
+    pub commands: HashMap<String, String>,
+}
+
 impl DiagnosticClass {
     /// Whether this class covers `code`.
     pub fn covers(&self, code: &str) -> bool {
