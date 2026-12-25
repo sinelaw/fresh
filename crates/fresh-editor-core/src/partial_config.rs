@@ -94,6 +94,7 @@ pub struct PartialConfig {
     pub lsp_enabled: Option<bool>,
     pub lsp: Option<HashMap<String, LspLanguageConfig>>,
     pub diagnostic_classes: Option<HashMap<String, Vec<crate::types::DiagnosticClass>>>,
+    pub code_action_menus: Option<HashMap<String, crate::types::CodeActionMenu>>,
     pub universal_lsp: Option<HashMap<String, LspLanguageConfig>>,
     pub warnings: Option<PartialWarningsConfig>,
     pub plugins: Option<HashMap<String, PartialPluginConfig>>,
@@ -1479,6 +1480,7 @@ impl From<&crate::config::Config> for PartialConfig {
             default_language: cfg.default_language.clone(),
             lsp_enabled: Some(cfg.lsp_enabled),
             diagnostic_classes: Some(cfg.diagnostic_classes.clone()),
+            code_action_menus: Some(cfg.code_action_menus.clone()),
             lsp: Some(
                 cfg.lsp
                     .iter()
@@ -1705,6 +1707,9 @@ impl PartialConfig {
             diagnostic_classes: self
                 .diagnostic_classes
                 .unwrap_or_else(|| defaults.diagnostic_classes.clone()),
+            code_action_menus: self
+                .code_action_menus
+                .unwrap_or_else(|| defaults.code_action_menus.clone()),
             theme: self.theme.unwrap_or_else(|| defaults.theme.clone()),
             locale: crate::config::LocaleName::from(
                 self.locale.or_else(|| defaults.locale.0.clone()),
