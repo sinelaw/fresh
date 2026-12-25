@@ -1840,12 +1840,17 @@ impl Editor {
         // when the pane has none yet, never borrowed from whatever buffer
         // the pane has as its tab.
         let active_split = self.effective_active_split();
+        let default_wrap = self.active_window().resolve_line_wrap_for_buffer(buffer_id);
         if let Some(view_state) = self
             .active_window_mut()
             .split_view_states_mut()
             .get_mut(&active_split)
         {
-            view_state.ensure_buffer_state(buffer_id).view_mode = view_mode;
+            let buf_state = view_state.ensure_buffer_state(buffer_id);
+            match view_mode {
+                ViewMode::Source => buf_state.leave_page_view(default_wrap),
+                ViewMode::PageView => buf_state.view_mode = view_mode,
+            }
         }
     }
 
@@ -4394,10 +4399,9 @@ impl crate::app::window::Window {
         // for the active-split fallback is some other buffer entirely.
         for target_split in targets {
             if let Some(view_state) = self.split_view_states_mut().get_mut(&target_split) {
-                view_state
-                    .ensure_buffer_state(buffer_id)
-                    .viewport
-                    .line_wrap_enabled = enabled;
+                let buf_state = view_state.ensure_buffer_state(buffer_id);
+                buf_state.viewport.line_wrap_enabled = enabled;
+                buf_state.line_wrap_set_by_plugin = true;
             }
         }
     }

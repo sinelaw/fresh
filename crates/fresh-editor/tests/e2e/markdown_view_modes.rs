@@ -263,6 +263,69 @@ fn dual_keeps_the_source_panes_line_wrap() {
         .unwrap();
 }
 
+/// The source pane in dual mode follows the Line Wrap setting switched while
+/// it is open, and the rendered one wraps whatever the setting. The setting
+/// off to begin with, as it was for the user whose source never wrapped.
+#[test]
+fn dual_source_pane_follows_the_line_wrap_toggle() {
+    const TOGGLE: &str = "Toggle Line Wrap";
+    let (mut h, _tmp) = setup();
+    h.editor_mut()
+        .handle_set_setting("editor.line_wrap".into(), false.into());
+    h.wait_until(|h| source_panes(h, 1) && !h.screen_to_string().contains("LONGEND"))
+        .unwrap();
+    run(&mut h, DUAL);
+    let wraps = |h: &EditorTestHarness, source: bool| {
+        let (left, right) = halves(h);
+        dual(h) && left.contains("LONGEND") == source && right.contains("LONGEND")
+    };
+    h.wait_until(|h| wraps(h, false)).unwrap();
+
+    run(&mut h, TOGGLE);
+    h.wait_until(|h| wraps(h, true)).unwrap();
+    run(&mut h, TOGGLE);
+    h.wait_until(|h| wraps(h, false)).unwrap();
+}
+
+/// Rendered wraps its own rows whatever the Line Wrap setting is; going back
+/// to the source goes back to the setting.
+#[test]
+fn leaving_the_rendered_view_goes_back_to_the_line_wrap_setting() {
+    let (mut h, _tmp) = setup();
+    h.editor_mut()
+        .handle_set_setting("editor.line_wrap".into(), false.into());
+    let unwrapped =
+        |h: &EditorTestHarness| source_panes(h, 1) && !h.screen_to_string().contains("LONGEND");
+    h.wait_until(unwrapped).unwrap();
+
+    run(&mut h, RENDERED);
+    h.wait_until(rendered).unwrap();
+    run(&mut h, SOURCE);
+    h.wait_until(unwrapped).unwrap();
+}
+
+/// The preview panel turned back into plain source by the editor's own Toggle
+/// Page View is a pane like the one beside it: both follow the setting.
+#[test]
+fn a_dual_panel_left_in_page_view_follows_the_line_wrap_toggle() {
+    const TOGGLE: &str = "Toggle Line Wrap";
+    let (mut h, _tmp) = setup();
+    h.editor_mut()
+        .handle_set_setting("editor.line_wrap".into(), false.into());
+    run(&mut h, DUAL);
+    h.wait_until(dual).unwrap();
+    h.mouse_click(WIDTH * 3 / 4, HEIGHT / 2).unwrap();
+    run(&mut h, "Toggle Page View");
+    let wraps = |h: &EditorTestHarness, on: bool| {
+        let (left, right) = halves(h);
+        source_panes(h, 2) && left.contains("LONGEND") == on && right.contains("LONGEND") == on
+    };
+    h.wait_until(|h| wraps(h, false)).unwrap();
+
+    run(&mut h, TOGGLE);
+    h.wait_until(|h| wraps(h, true)).unwrap();
+}
+
 /// The source pane in dual mode, and the pane left after it, draw text from the
 /// left edge, not centred on a page, even when dual mode started from Rendered,
 /// which had centred that pane.

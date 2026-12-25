@@ -66,6 +66,12 @@ const HARPER_CODE_ACTION_MENU = {
     HarperAddToUserDict: editor.t("menu.add_to_dictionary"),
   },
 };
+/** The settings that hold these, keyed by the server's name (for diagnostics,
+ * the `source` they carry). */
+const HARPER_PRESENTATION: [string, unknown][] = [
+  [`diagnostic_classes.${NAME}`, HARPER_DIAGNOSTIC_CLASSES],
+  [`code_action_menus.${NAME}`, HARPER_CODE_ACTION_MENU],
+];
 /** The menu-context key the Edit menu's row is checked by. */
 const CONTEXT = "spell-check";
 const INSTALL_POPUP = "spell-check-install";
@@ -107,13 +113,9 @@ function setChecking(on: boolean): void {
   for (const language of LANGUAGES) {
     editor.saveSetting(`lsp.${language}`, withChecker(serversOf(language), HARPER, on));
   }
-  // Goes and comes back with the server, keyed by the `source` its
-  // diagnostics carry, which is its name among the language's servers.
-  editor.saveSetting(
-    `diagnostic_classes.${NAME}`,
-    on ? HARPER_DIAGNOSTIC_CLASSES : undefined,
-  );
-  editor.saveSetting(`code_action_menus.${NAME}`, on ? HARPER_CODE_ACTION_MENU : undefined);
+  // Left in place when turned off: `saveSetting` cannot remove a key, and
+  // what is said of a server that isn't there changes nothing.
+  if (on) for (const [path, value] of HARPER_PRESENTATION) editor.saveSetting(path, value);
   editor.setContext(CONTEXT, on);
   failed = false;
   restartForOpenFiles();
@@ -185,6 +187,18 @@ registerHandler("spellCheckToggle", () => {
   checkSpelling().catch((e) => editor.error(`spell check: ${e}`));
 });
 editor.registerCommand("%cmd.check_spelling", "%cmd.check_spelling_desc", "spellCheckToggle", null);
+// Turned on by a version that didn't yet have these settings: without the
+// classes the findings are drawn as hints, which most themes make invisible.
+// For the session, not saved: the user's file is only written when they switch
+// it. (So a value added to the file by hand meanwhile applies from the next
+// start.)
+if (checking()) {
+  const config = editor.getConfig();
+  const missing = [!config?.diagnostic_classes?.[NAME], !config?.code_action_menus?.[NAME]];
+  HARPER_PRESENTATION.forEach(([path, value], i) => {
+    if (missing[i]) editor.setSetting(path, value);
+  });
+}
 // Set before the row that reads it: the key is the plugin's own once set.
 editor.setContext(CONTEXT, checking());
 editor.addMenuItem({

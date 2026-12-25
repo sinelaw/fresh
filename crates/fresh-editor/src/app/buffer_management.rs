@@ -129,10 +129,13 @@ impl crate::app::window::Window {
     /// The skipped views set these flags directly and record no override, so
     /// resolving would hand them display they are built never to have: virtual
     /// buffers (terminals, plugin pages, dock panels, grep lists), grid-wrapped
-    /// viewports, grouped panels, and anything outside `ViewMode::Source`. A
-    /// scratch buffer is `BufferKind::File`, so it still follows the setting.
+    /// viewports, grouped panels a plugin lays out, and anything outside
+    /// `ViewMode::Source`. A scratch buffer is `BufferKind::File`, so it still follows the setting.
     /// `grid_wrap` is tested rather than `is_terminal_buffer`, which goes false
     /// when a terminal's process exits while its scroll-back tab stays open.
+    /// A panel showing a file the group borrowed (the source beside its
+    /// rendered view) was set up from the settings like any pane, so it
+    /// follows them, unless the plugin set its wrap.
     ///
     /// Call this once the new config has reached `Window::config()` — that is
     /// the copy the resolution reads.
@@ -143,11 +146,15 @@ impl crate::app::window::Window {
             return;
         };
         for (leaf_id, view_state) in view_states {
-            if view_state.suppress_chrome {
-                continue;
-            }
             for (buffer_id, buf_state) in view_state.buffer_states() {
-                if buf_state.view_mode != crate::state::ViewMode::Source
+                let laid_out_by_plugin = view_state.suppress_chrome
+                    && (buf_state.line_wrap_set_by_plugin
+                        || !self.buffer_groups.values().any(|g| {
+                            g.borrowed_buffers.contains(buffer_id)
+                                && g.panel_splits.values().any(|leaf| leaf == leaf_id)
+                        }));
+                if laid_out_by_plugin
+                    || buf_state.view_mode != crate::state::ViewMode::Source
                     || buf_state.viewport.grid_wrap
                     || self
                         .buffer_metadata

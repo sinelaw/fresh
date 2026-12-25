@@ -1820,6 +1820,13 @@ impl Viewport {
         render_width: usize,
         gutter_width: usize,
     ) -> usize {
+        // A view that wraps has no horizontal scroll, whatever holds its rows.
+        // A column left from before it wrapped (a pane drawn once as unwrapped
+        // source, then composed) would draw every row off its left edge.
+        if self.line_wrap_enabled || !self.horizontal_scroll_enabled {
+            return 0;
+        }
+
         // A restored session keeps its scroll position for one frame, and a
         // scroll action keeps its own (Ctrl+Up/Down); neither is undone here.
         if self.skip_resize_sync || self.ensure_visible.holds_all() {
@@ -3657,6 +3664,20 @@ mod tests {
             left_column, 7,
             "the layout path must use its passed render width, not viewport width"
         );
+    }
+
+    /// A pane that scrolled sideways, then began to wrap while its view was
+    /// held (scroll sync holds a partner's), is drawn from column 0.
+    #[test]
+    fn a_wrapped_view_has_no_column_scroll_while_held() {
+        let mut vp = Viewport::new(80, 24);
+        vp.left_column = 170;
+        vp.set_skip_ensure_visible();
+
+        vp.line_wrap_enabled = false;
+        assert_eq!(vp.layout_column_scroll(&[], &Cursor::new(0), 80, 0), 170);
+        vp.line_wrap_enabled = true;
+        assert_eq!(vp.layout_column_scroll(&[], &Cursor::new(0), 80, 0), 0);
     }
 
     #[test]
