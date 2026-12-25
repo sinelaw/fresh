@@ -17,7 +17,7 @@ use crate::view::cursor_line_overlay::CursorLineOverlay;
 use crate::view::diff_gutter::DiffGutter;
 use crate::view::folding::LspFoldRanges;
 use crate::view::margin::{MarginAnnotation, MarginContent, MarginManager, MarginPosition};
-use crate::view::overlay::{Overlay, OverlayFace, OverlayManager, UnderlineStyle};
+use crate::view::overlay::{Overlay, OverlayFace, OverlayManager};
 use crate::view::popup::{
     Popup, PopupContent, PopupKind, PopupListItem, PopupManager, PopupPosition,
 };
@@ -93,9 +93,10 @@ impl DisplacedMarker {
 }
 
 /// Display mode for a buffer
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ViewMode {
     /// Plain source rendering
+    #[default]
     Source,
     /// Document-style page view with centered content, concealed markers,
     /// and plugin-driven word wrapping (previously called "compose mode")
@@ -1732,18 +1733,9 @@ impl EditorState {
 /// Convert event overlay face to the actual overlay face
 fn convert_event_face_to_overlay_face(event_face: &EventOverlayFace) -> OverlayFace {
     match event_face {
-        EventOverlayFace::Underline { color, style } => {
-            let underline_style = match style {
-                crate::model::event::UnderlineStyle::Straight => UnderlineStyle::Straight,
-                crate::model::event::UnderlineStyle::Wavy => UnderlineStyle::Wavy,
-                crate::model::event::UnderlineStyle::Dotted => UnderlineStyle::Dotted,
-                crate::model::event::UnderlineStyle::Dashed => UnderlineStyle::Dashed,
-            };
-            OverlayFace::Underline {
-                color: Color::Rgb(color.0, color.1, color.2),
-                style: underline_style,
-            }
-        }
+        EventOverlayFace::Underline { color } => OverlayFace::Underline {
+            color: Color::Rgb(color.0, color.1, color.2),
+        },
         EventOverlayFace::Background { color } => OverlayFace::Background {
             color: Color::Rgb(color.0, color.1, color.2),
         },

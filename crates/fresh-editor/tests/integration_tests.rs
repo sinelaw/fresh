@@ -389,7 +389,7 @@ fn test_cursor_within_buffer_bounds() {
 /// Test overlay events - adding and removing overlays
 #[test]
 fn test_overlay_events() {
-    use fresh::model::event::{OverlayFace, UnderlineStyle};
+    use fresh::model::event::{OverlayFace};
 
     let mut state = EditorState::new(
         80,
@@ -417,7 +417,6 @@ fn test_overlay_events() {
             range: 0..5,
             face: OverlayFace::Underline {
                 color: (255, 0, 0),
-                style: UnderlineStyle::Wavy,
             },
             priority: 100,
             message: Some("Error here".to_string()),
@@ -442,7 +441,6 @@ fn test_overlay_events() {
             range: 3..8,
             face: OverlayFace::Underline {
                 color: (255, 255, 0),
-                style: UnderlineStyle::Wavy,
             },
             priority: 50,
             message: Some("Warning here".to_string()),
@@ -565,7 +563,7 @@ fn test_popup_events() {
 /// Test that overlays persist through undo/redo
 #[test]
 fn test_overlay_undo_redo() {
-    use fresh::model::event::{OverlayFace, UnderlineStyle};
+    use fresh::model::event::{OverlayFace};
 
     let mut log = EventLog::new();
     let mut state = EditorState::new(
@@ -590,7 +588,6 @@ fn test_overlay_undo_redo() {
         range: 0..5,
         face: OverlayFace::Underline {
             color: (255, 0, 0),
-            style: UnderlineStyle::Wavy,
         },
         priority: 100,
         message: None,
@@ -696,7 +693,7 @@ fn test_lsp_diagnostic_to_overlay() {
 /// Test overlay rendering with multiple priorities
 #[test]
 fn test_overlay_priority_layering() {
-    use fresh::model::event::{OverlayFace, UnderlineStyle};
+    use fresh::model::event::{OverlayFace};
 
     let mut state = EditorState::new(
         80,
@@ -724,7 +721,6 @@ fn test_overlay_priority_layering() {
             range: 0..5,
             face: OverlayFace::Underline {
                 color: (128, 128, 128),
-                style: UnderlineStyle::Dotted,
             },
             priority: 10,
             message: Some("Hint message".to_string()),
@@ -741,7 +737,6 @@ fn test_overlay_priority_layering() {
             range: 2..7,
             face: OverlayFace::Underline {
                 color: (255, 0, 0),
-                style: UnderlineStyle::Wavy,
             },
             priority: 100,
             message: Some("Error message".to_string()),
@@ -771,7 +766,7 @@ fn test_overlay_priority_layering() {
 #[test]
 fn test_diagnostic_overlay_visual_rendering() {
     use crate::common::harness::EditorTestHarness;
-    use fresh::model::event::{OverlayFace, UnderlineStyle};
+    use fresh::model::event::{OverlayFace};
     use ratatui::style::{Color, Modifier};
 
     let mut harness = EditorTestHarness::new(80, 24).unwrap();
@@ -793,7 +788,6 @@ fn test_diagnostic_overlay_visual_rendering() {
             range: 4..5, // "x"
             face: OverlayFace::Underline {
                 color: (255, 0, 0), // Red as RGB
-                style: UnderlineStyle::Wavy,
             },
             priority: 100,
             message: Some("unused variable: `x`".to_string()),
@@ -848,7 +842,7 @@ fn test_diagnostic_overlay_visual_rendering() {
 /// Comprehensive tests for Event::inverse()
 mod event_inverse_tests {
     use fresh::model::cursor::GoalColumn;
-    use fresh::model::event::{CursorId, Event, OverlayFace, UnderlineStyle};
+    use fresh::model::event::{CursorId, Event, OverlayFace};
     use fresh::view::overlay::{OverlayHandle, OverlayNamespace};
 
     #[test]
@@ -995,7 +989,6 @@ mod event_inverse_tests {
             range: 0..10,
             face: OverlayFace::Underline {
                 color: (255, 0, 0),
-                style: UnderlineStyle::Wavy,
             },
             priority: 100,
             message: Some("error".to_string()),

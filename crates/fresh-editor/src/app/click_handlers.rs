@@ -81,6 +81,12 @@ impl Editor {
             .split_view_states()
             .get(split_id)
             .and_then(|vs| vs.buffer_tab_state().compose_width);
+        let view_mode = self
+            .active_window()
+            .split_view_states()
+            .get(split_id)
+            .map(|vs| vs.buffer_tab_state().view_mode.clone())
+            .unwrap_or_default();
 
         let target_position = super::click_geometry::screen_to_buffer_position(
             col,
@@ -91,6 +97,7 @@ impl Editor {
             fallback,
             true,
             compose_width,
+            &view_mode,
         )?;
 
         // The column within the row as laid out (gutter first), mirrored
@@ -100,6 +107,7 @@ impl Editor {
             *content_rect,
             gutter_width,
             compose_width,
+            &view_mode,
         );
         let state = self
             .windows
@@ -369,6 +377,12 @@ impl Editor {
             .split_view_states()
             .get(&split_id)
             .and_then(|vs| vs.buffer_tab_state().compose_width);
+        let view_mode = self
+            .active_window()
+            .split_view_states()
+            .get(&split_id)
+            .map(|vs| vs.buffer_tab_state().view_mode.clone())
+            .unwrap_or_default();
 
         // Shift-click extends the selection; Ctrl-click too, since some
         // terminals intercept Shift+click.
@@ -420,6 +434,7 @@ impl Editor {
                 content_rect,
                 gutter_width,
                 compose_width,
+                &view_mode,
             );
             let collapsed_header_bytes = self
                 .active_window()

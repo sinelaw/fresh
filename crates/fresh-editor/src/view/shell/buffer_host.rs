@@ -56,6 +56,11 @@ pub struct PaneView {
     pub gutter_width: u16,
     /// The compose-mode paper width, when the buffer is centered in its pane.
     pub compose_width: Option<u16>,
+    /// The mode the rows were drawn in. A paper narrower than its pane is
+    /// centered whenever a measure is set, but only page view draws the
+    /// gutter in the margin that centering leaves — so projecting a cell
+    /// back to a byte needs the mode, not just the measure.
+    pub view_mode: crate::state::ViewMode,
     /// The viewport's top byte: where a cell resolves when there are no rows.
     pub top_byte: usize,
     /// The visual rows, top to bottom.
@@ -157,6 +162,7 @@ impl PaneView {
             fallback,
             allow_gutter,
             self.compose_width,
+            &self.view_mode,
         )
     }
 
@@ -607,6 +613,7 @@ impl PaneHandle {
         rows: Vec<ViewLineMapping>,
         gutter_width: u16,
         compose_width: Option<u16>,
+        view_mode: crate::state::ViewMode,
         top_byte: usize,
         caret: Option<(u16, u16)>,
         caret_shown: bool,
@@ -617,6 +624,7 @@ impl PaneHandle {
             rect,
             gutter_width,
             compose_width,
+            view_mode,
             top_byte,
             rows,
             caret,
@@ -961,6 +969,7 @@ mod tests {
             vec![row(0, "alpha"), row(6, "bravo"), row(12, "charlie")],
             3,
             None,
+            crate::state::ViewMode::Source,
             0,
             None,
             false,
@@ -1077,6 +1086,7 @@ mod tests {
             vec![row(0, "alpha")],
             0,
             None,
+            crate::state::ViewMode::Source,
             0,
             Some((3, 2)),
             true,
@@ -1094,6 +1104,7 @@ mod tests {
             vec![row(0, "alpha")],
             0,
             None,
+            crate::state::ViewMode::Source,
             0,
             Some((3, 2)),
             false,
@@ -1114,6 +1125,7 @@ mod tests {
             vec![row(0, "alpha")],
             0,
             None,
+            crate::state::ViewMode::Source,
             0,
             Some((3, 2)),
             true,
@@ -1144,6 +1156,7 @@ mod tests {
             vec![row(0, "alpha")],
             0,
             None,
+            crate::state::ViewMode::Source,
             0,
             Some((3, 2)),
             true,
@@ -1166,6 +1179,7 @@ mod tests {
             Vec::new(),
             0,
             None,
+            crate::state::ViewMode::Source,
             42,
             None,
             false,
@@ -1345,6 +1359,7 @@ mod tests {
             vec![wrapped(0, "alpha"), row(5, "bravo")],
             3,
             None,
+            crate::state::ViewMode::Source,
             0,
             None,
             false,

@@ -169,7 +169,7 @@ pub(crate) fn resolve_gutter_layout(
             width = margin.total_width();
         }
         let g = width as u16;
-        if compose.left_pad >= g {
+        if super::super::layout::gutter_reclaimed(view_mode, compose.left_pad, g) {
             // The desk pays: the text starts in the column it would have
             // anyway, and the margin is that much thinner.
             compose.left_pad -= g;

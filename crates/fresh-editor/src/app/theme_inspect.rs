@@ -145,7 +145,7 @@ impl Editor {
         // the entry to confirm the pane still shows the active buffer —
         // which the split model answers, and answers about *now* rather than
         // about the last frame.
-        let (content_rect, gutter_width, compose_width, page_view, primary_cursor) = {
+        let (content_rect, gutter_width, compose_width, view_mode, primary_cursor) = {
             let shows_active = self
                 .windows
                 .get(&self.active_window)
@@ -167,10 +167,7 @@ impl Editor {
                 rect,
                 gw,
                 vs.buffer_tab_state().compose_width,
-                matches!(
-                    vs.buffer_tab_state().view_mode,
-                    crate::state::ViewMode::PageView
-                ),
+                vs.buffer_tab_state().view_mode.clone(),
                 *vs.buffer_tab_state().cursors.primary(),
             )
         };
@@ -210,16 +207,8 @@ impl Editor {
         // expression that holds in all three cases — source pane, reclaimed
         // compose pane, and a compose pane too narrow to reclaim. It is the
         // geometry the click path already maps through.
-        // `rows_rect` reads a set `compose_width` as "the gutter was
-        // reclaimed", but the frame reclaims only in page view
-        // (`resolve_gutter_layout`), and a page width can be set on a source
-        // pane too. Ask it only for the mode it describes; elsewhere the
-        // gutter is inside the content rect, where it always was.
-        let rows = if page_view {
-            super::click_geometry::rows_rect(content_rect, gutter_width, compose_width)
-        } else {
-            super::click_geometry::adjust_content_rect_for_compose(content_rect, compose_width)
-        };
+        let rows =
+            super::click_geometry::rows_rect(content_rect, gutter_width, compose_width, &view_mode);
         let cell = (
             cursor_rel.0 + rows.x + gutter_width,
             cursor_rel.1 + content_rect.y,
