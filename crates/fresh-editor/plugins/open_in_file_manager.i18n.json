@@ -1,0 +1,172 @@
+{
+  "ar": {
+    "cmd.open_in_file_manager": "فتح في مدير الملفات",
+    "cmd.open_in_file_manager_desc": "فتح مجلد الملف الحالي في مدير الملفات الخاص بهذا الحاسوب",
+    "menu.open_in_file_manager": "فتح في مدير الملفات",
+    "status.no_file": "علامة التبويب هذه لا تعرض ملفًا",
+    "status.opening": "جارٍ فتح %{name} في مدير الملفات…",
+    "status.opened": "تم فتح %{name} في مدير الملفات",
+    "status.not_local": "%{name} ليس على هذا الحاسوب",
+    "status.failed": "تعذّر فتح %{name} في مدير الملفات: %{error}"
+  },
+  "bg": {
+    "cmd.open_in_file_manager": "Отваряне във файловия мениджър",
+    "cmd.open_in_file_manager_desc": "Отваря папката на текущия файл във файловия мениджър на този компютър",
+    "menu.open_in_file_manager": "Отваряне във файловия мениджър",
+    "status.no_file": "Този раздел не показва файл",
+    "status.opening": "%{name} се отваря във файловия мениджър…",
+    "status.opened": "%{name} е отворена във файловия мениджър",
+    "status.not_local": "%{name} не е на този компютър",
+    "status.failed": "%{name} не може да се отвори във файловия мениджър: %{error}"
+  },
+  "cs": {
+    "cmd.open_in_file_manager": "Otevřít ve správci souborů",
+    "cmd.open_in_file_manager_desc": "Otevře složku aktuálního souboru ve správci souborů tohoto počítače",
+    "menu.open_in_file_manager": "Otevřít ve správci souborů",
+    "status.no_file": "Tato karta nezobrazuje soubor",
+    "status.opening": "Otevírání %{name} ve správci souborů…",
+    "status.opened": "%{name} otevřena ve správci souborů",
+    "status.not_local": "%{name} není na tomto počítači",
+    "status.failed": "%{name} nelze otevřít ve správci souborů: %{error}"
+  },
+  "de": {
+    "cmd.open_in_file_manager": "Im Dateimanager öffnen",
+    "cmd.open_in_file_manager_desc": "Den Ordner der aktuellen Datei im Dateimanager dieses Computers öffnen",
+    "menu.open_in_file_manager": "Im Dateimanager öffnen",
+    "status.no_file": "Dieser Tab zeigt keine Datei",
+    "status.opening": "%{name} wird im Dateimanager geöffnet…",
+    "status.opened": "%{name} im Dateimanager geöffnet",
+    "status.not_local": "%{name} liegt nicht auf diesem Computer",
+    "status.failed": "%{name} konnte nicht im Dateimanager geöffnet werden: %{error}"
+  },
+  "en": {
+    "cmd.open_in_file_manager": "Open in File Manager",
+    "cmd.open_in_file_manager_desc": "Open the current file's folder in this computer's file manager",
+    "menu.open_in_file_manager": "Open in File Manager",
+    "status.no_file": "This tab does not show a file",
+    "status.opening": "Opening %{name} in the file manager…",
+    "status.opened": "Opened %{name} in the file manager",
+    "status.not_local": "%{name} is not on this computer",
+    "status.failed": "Could not open %{name} in the file manager: %{error}"
+  },
+  "es": {
+    "cmd.open_in_file_manager": "Abrir en el administrador de archivos",
+    "cmd.open_in_file_manager_desc": "Abre la carpeta del archivo actual en el administrador de archivos de este equipo",
+    "menu.open_in_file_manager": "Abrir en el administrador de archivos",
+    "status.no_file": "Esta pestaña no muestra un archivo",
+    "status.opening": "Abriendo %{name} en el administrador de archivos…",
+    "status.opened": "%{name} abierta en el administrador de archivos",
+    "status.not_local": "%{name} no está en este equipo",
+    "status.failed": "No se pudo abrir %{name} en el administrador de archivos: %{error}"
+  },
+  "fr": {
+    "cmd.open_in_file_manager": "Ouvrir dans le gestionnaire de fichiers",
+    "cmd.open_in_file_manager_desc": "Ouvre le dossier du fichier actuel dans le gestionnaire de fichiers de cet ordinateur",
+    "menu.open_in_file_manager": "Ouvrir dans le gestionnaire de fichiers",
+    "status.no_file": "Cet onglet n'affiche pas de fichier",
+    "status.opening": "Ouverture de %{name} dans le gestionnaire de fichiers…",
+    "status.opened": "%{name} ouvert dans le gestionnaire de fichiers",
+    "status.not_local": "%{name} n'est pas sur cet ordinateur",
+    "status.failed": "Impossible d'ouvrir %{name} dans le gestionnaire de fichiers : %{error}"
+  },
+  "he": {
+    "cmd.open_in_file_manager": "פתיחה במנהל הקבצים",
+    "cmd.open_in_file_manager_desc": "פתיחת התיקייה של הקובץ הנוכחי במנהל הקבצים של המחשב הזה",
+    "menu.open_in_file_manager": "פתיחה במנהל הקבצים",
+    "status.no_file": "הלשונית הזו אינה מציגה קובץ",
+    "status.opening": "פתיחת %{name} במנהל הקבצים…",
+    "status.opened": "התיקייה %{name} נפתחה במנהל הקבצים",
+    "status.not_local": "%{name} אינה נמצאת במחשב הזה",
+    "status.failed": "לא ניתן לפתוח את %{name} במנהל הקבצים: %{error}"
+  },
+  "it": {
+    "cmd.open_in_file_manager": "Apri nel file manager",
+    "cmd.open_in_file_manager_desc": "Apre la cartella del file corrente nel file manager di questo computer",
+    "menu.open_in_file_manager": "Apri nel file manager",
+    "status.no_file": "Questa scheda non mostra un file",
+    "status.opening": "Apertura di %{name} nel file manager…",
+    "status.opened": "%{name} aperta nel file manager",
+    "status.not_local": "%{name} non è su questo computer",
+    "status.failed": "Impossibile aprire %{name} nel file manager: %{error}"
+  },
+  "ja": {
+    "cmd.open_in_file_manager": "ファイルマネージャーで開く",
+    "cmd.open_in_file_manager_desc": "現在のファイルのフォルダーをこのコンピューターのファイルマネージャーで開きます",
+    "menu.open_in_file_manager": "ファイルマネージャーで開く",
+    "status.no_file": "このタブはファイルを表示していません",
+    "status.opening": "%{name} をファイルマネージャーで開いています…",
+    "status.opened": "%{name} をファイルマネージャーで開きました",
+    "status.not_local": "%{name} はこのコンピューター上にありません",
+    "status.failed": "%{name} をファイルマネージャーで開けませんでした: %{error}"
+  },
+  "ko": {
+    "cmd.open_in_file_manager": "파일 관리자에서 열기",
+    "cmd.open_in_file_manager_desc": "현재 파일이 있는 폴더를 이 컴퓨터의 파일 관리자에서 엽니다",
+    "menu.open_in_file_manager": "파일 관리자에서 열기",
+    "status.no_file": "이 탭은 파일을 표시하지 않습니다",
+    "status.opening": "파일 관리자에서 %{name} 여는 중…",
+    "status.opened": "%{name}을(를) 파일 관리자에서 열었습니다",
+    "status.not_local": "%{name}은(는) 이 컴퓨터에 없습니다",
+    "status.failed": "%{name}을(를) 파일 관리자에서 열 수 없습니다: %{error}"
+  },
+  "pt-BR": {
+    "cmd.open_in_file_manager": "Abrir no gerenciador de arquivos",
+    "cmd.open_in_file_manager_desc": "Abre a pasta do arquivo atual no gerenciador de arquivos deste computador",
+    "menu.open_in_file_manager": "Abrir no gerenciador de arquivos",
+    "status.no_file": "Esta aba não mostra um arquivo",
+    "status.opening": "Abrindo %{name} no gerenciador de arquivos…",
+    "status.opened": "%{name} aberta no gerenciador de arquivos",
+    "status.not_local": "%{name} não está neste computador",
+    "status.failed": "Não foi possível abrir %{name} no gerenciador de arquivos: %{error}"
+  },
+  "ru": {
+    "cmd.open_in_file_manager": "Открыть в файловом менеджере",
+    "cmd.open_in_file_manager_desc": "Открывает папку текущего файла в файловом менеджере этого компьютера",
+    "menu.open_in_file_manager": "Открыть в файловом менеджере",
+    "status.no_file": "Эта вкладка не показывает файл",
+    "status.opening": "Открытие %{name} в файловом менеджере…",
+    "status.opened": "%{name} открыта в файловом менеджере",
+    "status.not_local": "%{name} находится не на этом компьютере",
+    "status.failed": "Не удалось открыть %{name} в файловом менеджере: %{error}"
+  },
+  "th": {
+    "cmd.open_in_file_manager": "เปิดในตัวจัดการไฟล์",
+    "cmd.open_in_file_manager_desc": "เปิดโฟลเดอร์ของไฟล์ปัจจุบันในตัวจัดการไฟล์ของคอมพิวเตอร์เครื่องนี้",
+    "menu.open_in_file_manager": "เปิดในตัวจัดการไฟล์",
+    "status.no_file": "แท็บนี้ไม่ได้แสดงไฟล์",
+    "status.opening": "กำลังเปิด %{name} ในตัวจัดการไฟล์…",
+    "status.opened": "เปิด %{name} ในตัวจัดการไฟล์แล้ว",
+    "status.not_local": "%{name} ไม่ได้อยู่บนคอมพิวเตอร์เครื่องนี้",
+    "status.failed": "ไม่สามารถเปิด %{name} ในตัวจัดการไฟล์: %{error}"
+  },
+  "uk": {
+    "cmd.open_in_file_manager": "Відкрити у файловому менеджері",
+    "cmd.open_in_file_manager_desc": "Відкриває теку поточного файлу у файловому менеджері цього комп'ютера",
+    "menu.open_in_file_manager": "Відкрити у файловому менеджері",
+    "status.no_file": "Ця вкладка не показує файл",
+    "status.opening": "Відкриття %{name} у файловому менеджері…",
+    "status.opened": "%{name} відкрито у файловому менеджері",
+    "status.not_local": "%{name} не на цьому комп'ютері",
+    "status.failed": "Не вдалося відкрити %{name} у файловому менеджері: %{error}"
+  },
+  "vi": {
+    "cmd.open_in_file_manager": "Mở trong trình quản lý tệp",
+    "cmd.open_in_file_manager_desc": "Mở thư mục của tệp hiện tại trong trình quản lý tệp của máy tính này",
+    "menu.open_in_file_manager": "Mở trong trình quản lý tệp",
+    "status.no_file": "Thẻ này không hiển thị tệp",
+    "status.opening": "Đang mở %{name} trong trình quản lý tệp…",
+    "status.opened": "Đã mở %{name} trong trình quản lý tệp",
+    "status.not_local": "%{name} không nằm trên máy tính này",
+    "status.failed": "Không thể mở %{name} trong trình quản lý tệp: %{error}"
+  },
+  "zh-CN": {
+    "cmd.open_in_file_manager": "在文件管理器中打开",
+    "cmd.open_in_file_manager_desc": "在本机的文件管理器中打开当前文件所在的文件夹",
+    "menu.open_in_file_manager": "在文件管理器中打开",
+    "status.no_file": "此标签页未显示文件",
+    "status.opening": "正在文件管理器中打开 %{name}…",
+    "status.opened": "已在文件管理器中打开 %{name}",
+    "status.not_local": "%{name} 不在这台计算机上",
+    "status.failed": "无法在文件管理器中打开 %{name}：%{error}"
+  }
+}
