@@ -940,8 +940,9 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             .unwrap_or(default_para_rtl);
         // The byte a caret at this row's logical end sits on: its newline's,
         // or the buffer's end on a last line with none. A row that wraps
-        // has none (the byte after its last cell is the next row's start,
-        // where the caret belongs). Only an RTL row uses it.
+        // has none: the byte after its last cell can be the next row's start
+        // too, so `locate_cursor_in_view_map` decides which row the caret is
+        // on. Only an RTL row uses it.
         let bidi_eol_byte: Option<usize> = if !para_rtl {
             None
         } else {
@@ -1077,6 +1078,7 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
                 cursor_line_start_byte,
                 cursor_line_end_byte,
                 row_end,
+                bidi_row.as_ref().filter(|_| para_rtl).map(|br| br.eol_x),
                 primary_goal_column,
                 gutter_width,
                 is_on_cursor_line,
@@ -1592,6 +1594,10 @@ fn locate_cursor_in_view_map(
     // goes — whether no cell carries it (the wrap consumed the separator) or
     // the row below draws it as its first character (a `contested` end).
     row_end: Option<RowEnd>,
+    // Where that position is drawn on a right-to-left row, whose text ends on
+    // the left (`BidiRow::eol_x`). `None` on a left-to-right row: there it is
+    // one cell past the row's last.
+    rtl_row_end_x: Option<u16>,
     // The primary cursor's goal column (`Cursor::sticky_column`) and the width
     // of the gutter the row was drawn after: together they say whether a
     // cursor on a contested end is still aiming past this row's last
@@ -1641,8 +1647,9 @@ fn locate_cursor_in_view_map(
     // when they do not. No wider for the phantom case: a row drawing none of
     // the cursor's line cannot claim the cursor either way.
     // The position just past this row's last character sits one cell to its
-    // right. Claimed ahead of the nearest-visible fallback, which would hand it
-    // to the row below — the caret jumping a line when `End` goes there.
+    // right, or at the text's left end on a right-to-left row. Claimed ahead
+    // of the nearest-visible fallback, which would hand it to the row below —
+    // the caret jumping a line when `End` goes there.
     //
     // A contested end is the row below's first character too, so this row
     // takes it only for a cursor whose goal column is at or past this row's
@@ -1664,7 +1671,7 @@ fn locate_cursor_in_view_map(
         && (is_on_cursor_line || row_draws_cursor_line)
     {
         if let Some(x) = last_visible_x {
-            cursor.place(x.saturating_add(1), current_row);
+            cursor.place(rtl_row_end_x.unwrap_or(x.saturating_add(1)), current_row);
         }
     }
     if let Some((fallback_x, _)) = nearest_fallback {
