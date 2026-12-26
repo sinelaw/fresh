@@ -46,8 +46,9 @@
 //! | `FAKE_DC_CONTAINER_ID` | The `containerId` to report, e.g. a real container's, for a test that runs the real `docker` against it. |
 //! | `FAKE_DC_VM_MOUNT_SOURCES=1` | `docker inspect` reports each mount's source in `Mounts` as Docker Desktop's VM path (`/run/desktop/mnt/host/...`); `HostConfig` keeps the client's. |
 //!
-//! And for `docker exec`: `FAKE_DC_STRICT_CWD=1` fails an exec whose `-w`
-//! does not exist, as real Docker does. The exec'd command sees
+//! For `docker exec`, `FAKE_DC_STRICT_CWD=1` resolves `-w` through the
+//! workspace mount, rejecting the host-only path and missing directories.
+//! The exec'd command sees
 //! `FAKE_DC_USER`, `FAKE_DC_CONTAINER_ID` and `FAKE_DC_REQUESTED_CWD`.
 
 use std::ffi::OsString;
@@ -748,19 +749,36 @@ fn cmd_exec(args: &[String]) -> Result<ExitCode, String> {
         }
     }
 
-    // The workspace is bind-mounted 1:1 in a real dev container, so the
-    // recorded host folder stands in when no `-w` was asked for.
-    let requested_cwd = workdir.clone();
+    // Keep the requested -w visible to probes even when the command runs
+    // in the corresponding directory on this computer.
+    let strict = env_flag("FAKE_DC_STRICT_CWD");
+    let mut dir = PathBuf::from(&workdir);
     if workdir.is_empty() {
         if let Some(ws) = read_trimmed(&cdir.join("workspace")) {
-            workdir = ws;
+            dir = PathBuf::from(ws);
+        }
+    } else if strict {
+        let mounts = fs::read_to_string(cdir.join("mounts")).map_err(|e| e.to_string())?;
+        for mount in mounts.lines() {
+            let Some((source, target)) = mount.split_once('\t') else {
+                continue;
+            };
+            if let Ok(relative) = dir.strip_prefix(target) {
+                dir = Path::new(source).join(relative);
+                break;
+            }
+            if dir.starts_with(source) {
+                return Err(format!(
+                    "fake-docker exec: -w '{workdir}' is not visible in the container (mount: {source} -> {target})"
+                ));
+            }
         }
     }
     let mut cmd = container_command(&argv)?;
-    if !workdir.is_empty() {
-        if Path::new(&workdir).is_dir() {
-            cmd.current_dir(&workdir);
-        } else if env_flag("FAKE_DC_STRICT_CWD") {
+    if !dir.as_os_str().is_empty() {
+        if dir.is_dir() {
+            cmd.current_dir(&dir);
+        } else if strict {
             return Err(format!(
                 "fake-docker exec: -w '{workdir}' does not exist (FAKE_DC_STRICT_CWD=1)"
             ));
@@ -781,7 +799,7 @@ fn cmd_exec(args: &[String]) -> Result<ExitCode, String> {
         }
         cmd.env(k, v);
     }
-    cmd.env("FAKE_DC_REQUESTED_CWD", &requested_cwd)
+    cmd.env("FAKE_DC_REQUESTED_CWD", &workdir)
         .env("FAKE_DC_USER", &user)
         .env("FAKE_DC_CONTAINER_ID", &container_id);
 
