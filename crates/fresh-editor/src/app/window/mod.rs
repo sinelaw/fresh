@@ -49,7 +49,7 @@ use crate::model::cursor::GoalColumn;
 use crate::model::event::{Event, LeafId};
 use crate::model::filesystem::Canonical;
 use crate::services::lsp::diagnostics::AnchoredDiagnostic;
-use crate::services::lsp::manager::{configure_lsp_servers, LspManager};
+use crate::services::lsp::manager::{configure_lsp_servers, LspManager, ServerKey};
 use crate::types::LspFeature;
 use crate::view::file_tree::FileTreeView;
 use crate::view::split::{SplitManager, SplitViewState};
@@ -1114,13 +1114,13 @@ pub struct Window {
     pub lsp_diagnostic_namespace: crate::view::overlay::OverlayNamespace,
 
     /// Last `result_id` seen per URI *and per server* for incremental
-    /// pull diagnostics. Keyed URI → server name → result_id. Per-server
+    /// pull diagnostics. Keyed URI → server → result_id. Per-server
     /// because `Diagnostics` is a merged feature: several servers (e.g.
     /// `ruff` + `ty`) can each pull-serve the same URI with their own
     /// independent result-id streams, so a single shared id would send
     /// one server's cursor to another. Per-window because each window has
     /// its own LSP manager.
-    pub diagnostic_result_ids: HashMap<String, HashMap<String, String>>,
+    pub diagnostic_result_ids: HashMap<String, HashMap<ServerKey, String>>,
 
     /// `$/progress` token → progress info for this window's LSP servers.
     /// Drives the spinner in the status bar's LSP pill. Per-window
@@ -1169,22 +1169,22 @@ pub struct Window {
     /// servers, on the same bounded-ring pattern as `lsp_window_messages`.
     pub(crate) lsp_log_messages: Vec<crate::app::LspMessageEntry>,
 
-    /// Push-model diagnostics keyed by URI, then by server name. Each
+    /// Push-model diagnostics keyed by URI, then by server. Each
     /// `publishDiagnostics` from a server replaces that server's slice
     /// for the URI; the merged view is materialised in
     /// `stored_diagnostics`. Each entry carries a byte anchor so its
     /// position tracks edits between re-publishes via `CoordMap` (#2602).
-    pub stored_push_diagnostics: HashMap<String, HashMap<String, Vec<AnchoredDiagnostic>>>,
+    pub stored_push_diagnostics: HashMap<String, HashMap<ServerKey, Vec<AnchoredDiagnostic>>>,
 
     /// Pull-model diagnostics (rust-analyzer-style native pull) keyed by
-    /// URI, then by server name — mirroring `stored_push_diagnostics`.
+    /// URI, then by server — mirroring `stored_push_diagnostics`.
     /// `Diagnostics` is a merged feature, so multiple servers (e.g.
     /// `ruff` + `ty` for Python) can each pull-serve the same URI; keying
     /// by server keeps their results from clobbering one another (#2615).
     /// Independent of `stored_push_diagnostics`; both are merged into
     /// `stored_diagnostics`. Each entry carries a byte anchor so its
     /// position tracks edits between re-pulls via `CoordMap` (#2602).
-    pub stored_pull_diagnostics: HashMap<String, HashMap<String, Vec<AnchoredDiagnostic>>>,
+    pub stored_pull_diagnostics: HashMap<String, HashMap<ServerKey, Vec<AnchoredDiagnostic>>>,
 
     /// Merged view of push + pull diagnostics with every position mapped
     /// forward to the buffer's current version, exposed to plugins and read
@@ -4587,35 +4587,36 @@ impl Window {
         language: &str,
         uri: &crate::app::types::LspUri,
     ) {
-        // Snapshot the eligible server names first so we can read
+        // Snapshot the eligible servers first so we can read
         // `diagnostic_result_ids` and bump request ids without holding the
         // `&mut self.lsp` borrow that `handles_for_feature_mut` needs.
-        let server_names: Vec<String> = self
+        let servers: Vec<ServerKey> = self
             .lsp
             .handles_for_feature(language, crate::types::LspFeature::Diagnostics)
             .into_iter()
-            .map(|sh| sh.name.clone())
+            .map(|sh| sh.key())
             .collect();
-        if server_names.is_empty() {
+        if servers.is_empty() {
             return;
         }
 
-        let mut plan: Vec<(String, u64, Option<String>)> = Vec::with_capacity(server_names.len());
-        for name in server_names {
+        let mut plan: Vec<(ServerKey, u64, Option<String>)> = Vec::with_capacity(servers.len());
+        for server in servers {
             let previous_result_id = self
                 .diagnostic_result_ids
                 .get(uri.as_str())
-                .and_then(|m| m.get(&name))
+                .and_then(|m| m.get(&server))
                 .cloned();
             let request_id = self.next_lsp_request_id;
             self.next_lsp_request_id += 1;
-            plan.push((name, request_id, previous_result_id));
+            plan.push((server, request_id, previous_result_id));
         }
 
         let lsp = &mut self.lsp;
         for sh in lsp.handles_for_feature_mut(language, crate::types::LspFeature::Diagnostics) {
+            let key = sh.key();
             let Some((_, request_id, previous_result_id)) =
-                plan.iter().find(|(n, _, _)| n.as_str() == sh.name.as_str())
+                plan.iter().find(|(server, _, _)| *server == key)
             else {
                 continue;
             };

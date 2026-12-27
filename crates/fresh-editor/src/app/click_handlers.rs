@@ -231,7 +231,7 @@ impl Editor {
 
         self.focus_split(pane, buffer_id);
         self.active_window_mut().key_context = crate::input::keybindings::KeyContext::Normal;
-        self.place_caret_for_fixes(byte);
+        self.place_caret_for_fixes(pane, byte);
         self.request_code_actions()
     }
 
@@ -276,24 +276,14 @@ impl Editor {
                 .is_some_and(|t| t.col_overshoot == 0 && t.row_overshoot == 0)
     }
 
-    /// Move the caret to `byte` as a plain click does: the other cursors go,
-    /// the rows on screen stay. A selection the byte is in is kept, so the
-    /// actions offered are those for the selection.
-    fn place_caret_for_fixes(&mut self, byte: usize) {
+    /// Move the caret of the focused pane `split_id` to `byte` as a plain
+    /// click does: the selection and the other cursors go, the rows on
+    /// screen stay.
+    fn place_caret_for_fixes(&mut self, split_id: crate::model::event::LeafId, byte: usize) {
         use crate::model::event::Event;
-        let primary = *self.active_cursors().primary();
-        if primary
-            .selection_range()
-            .is_some_and(|range| range.contains(&byte))
-        {
-            return;
-        }
-        let (cursor_id, mut events) = self.active_cursors().collapse_to_oldest();
-        let cursor = self
-            .active_cursors()
-            .get(cursor_id)
-            .copied()
-            .unwrap_or(primary);
+        let cursors = self.active_cursors();
+        let (cursor_id, removed) = cursors.collapse_to_oldest();
+        let cursor = cursors.get(cursor_id).unwrap_or(cursors.primary());
         let moved = Event::MoveCursor {
             cursor_id,
             old_position: cursor.position,
@@ -303,10 +293,27 @@ impl Editor {
             old_sticky_column: cursor.sticky_column,
             new_sticky_column: None,
         };
-        let event = if events.is_empty() {
-            moved.clone()
+        self.apply_clicked_move(removed, moved.clone());
+        self.hold_rows_at_clicked_caret(split_id, byte, &moved);
+    }
+
+    /// Apply the caret move of a click and the removals that come with it.
+    ///
+    /// The removals and the move are one `Batch`. Removing a cursor is a
+    /// write action, so unlike a lone `MoveCursor` a collapsing click is an
+    /// undo step — `Ctrl+Z` brings the cursors back — and it truncates redo,
+    /// exactly as `Esc` does.
+    fn apply_clicked_move(
+        &mut self,
+        removed: Vec<crate::model::event::Event>,
+        moved: crate::model::event::Event,
+    ) {
+        use crate::model::event::Event;
+        let event = if removed.is_empty() {
+            moved
         } else {
-            events.push(moved.clone());
+            let mut events = removed;
+            events.push(moved);
             Event::Batch {
                 events,
                 description: "Click".to_string(),
@@ -314,7 +321,6 @@ impl Editor {
         };
         self.active_event_log_mut().append(event.clone());
         self.apply_event_to_active_buffer(&event);
-        self.track_cursor_movement(&moved);
     }
 
     /// A right or middle press on a pane's content: the `mouse_click` hook
@@ -795,36 +801,15 @@ impl Editor {
             new_sticky_column,
         };
 
-        // The removals (see the cursor snapshot above) and the move are one
-        // `Batch`. Removing a cursor is a write action, so unlike the lone
-        // `MoveCursor` a click used to log, a collapsing click is an undo
-        // step — `Ctrl+Z` brings the cursors back — and it truncates redo,
-        // exactly as `Esc` does today.
-        let mut events: Vec<Event> = removed_cursors;
-        let event = if events.is_empty() {
-            move_event
-        } else {
-            events.push(move_event);
-            Event::Batch {
-                events,
-                description: "Click".to_string(),
-            }
-        };
-
-        self.active_event_log_mut().append(event.clone());
-        self.apply_event_to_active_buffer(&event);
+        self.apply_clicked_move(removed_cursors, move_event.clone());
         // Position history follows the move, not the removals.
-        let moved = match &event {
-            Event::Batch { events, .. } => events.last().expect("the batch ends with the move"),
-            other => other,
-        };
         self.settle_clicked_caret(
             split_id,
             kept_cursor_id,
             target_position,
             new_anchor.unwrap_or(target_position),
             virtual_lines_below,
-            moved,
+            &move_event,
         );
 
         Ok(())
@@ -861,21 +846,7 @@ impl Editor {
         virtual_lines_below: usize,
         placed: &crate::model::event::Event,
     ) {
-        // The click named a cell on screen: keep the rows where they are
-        // rather than applying the scroll-off margin to a caret on an edge
-        // row, which scrolled the text out from under the pointer (#3407).
-        // The margin comes back with the next key that moves the caret.
-        if let Some(view_state) = self
-            .active_window_mut()
-            .split_view_states_mut()
-            .get_mut(&split_id)
-        {
-            view_state
-                .buffer_tab_state_mut()
-                .viewport
-                .hold_rows_while_head_at(head);
-        }
-        self.track_cursor_movement(placed);
+        self.hold_rows_at_clicked_caret(split_id, head, placed);
         // A virtual line below the buffer end is transient cursor state, not
         // carried by events (see Cursor::virtual_lines_below).
         if virtual_lines_below > 0 {
@@ -891,6 +862,31 @@ impl Editor {
                 word_end: None,
             }),
         );
+    }
+
+    /// Keep the rows under the pointer once a click has put a caret at
+    /// `head`, and record the place in position history.
+    fn hold_rows_at_clicked_caret(
+        &mut self,
+        split_id: crate::model::event::LeafId,
+        head: usize,
+        placed: &crate::model::event::Event,
+    ) {
+        // The click named a cell on screen: keep the rows where they are
+        // rather than applying the scroll-off margin to a caret on an edge
+        // row, which scrolled the text out from under the pointer (#3407).
+        // The margin comes back with the next key that moves the caret.
+        if let Some(view_state) = self
+            .active_window_mut()
+            .split_view_states_mut()
+            .get_mut(&split_id)
+        {
+            view_state
+                .buffer_tab_state_mut()
+                .viewport
+                .hold_rows_while_head_at(head);
+        }
+        self.track_cursor_movement(placed);
     }
 
     /// Alt-click: add a cursor where the click puts a caret, or remove the

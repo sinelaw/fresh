@@ -2687,6 +2687,7 @@ impl LspState {
                     let _ = self.async_tx.send(AsyncMessage::LspPulledDiagnostics {
                         request_id,
                         uri: uri_string,
+                        language: (*self.language).clone(),
                         server_name: (*self.server_name).clone(),
                         result_id,
                         diagnostics,
@@ -2709,6 +2710,7 @@ impl LspState {
                     let _ = self.async_tx.send(AsyncMessage::LspPulledDiagnostics {
                         request_id,
                         uri: uri_string,
+                        language: (*self.language).clone(),
                         server_name: (*self.server_name).clone(),
                         result_id: Some(result_id),
                         diagnostics: Vec::new(),
@@ -2723,6 +2725,7 @@ impl LspState {
                     let _ = self.async_tx.send(AsyncMessage::LspPulledDiagnostics {
                         request_id,
                         uri: uri_string,
+                        language: (*self.language).clone(),
                         server_name: (*self.server_name).clone(),
                         result_id: None,
                         diagnostics: Vec::new(),
@@ -2738,6 +2741,7 @@ impl LspState {
                 let _ = self.async_tx.send(AsyncMessage::LspPulledDiagnostics {
                     request_id,
                     uri: uri.as_str().to_string(),
+                    language: (*self.language).clone(),
                     server_name: (*self.server_name).clone(),
                     result_id: None,
                     diagnostics: Vec::new(),
@@ -3883,6 +3887,7 @@ impl LspTask {
                         let _ = state.async_tx.send(AsyncMessage::LspPulledDiagnostics {
                             request_id,
                             uri: uri.as_str().to_string(),
+                            language: (*state.language).clone(),
                             server_name: (*state.server_name).clone(),
                             result_id: None,
                             diagnostics: Vec::new(),
@@ -4798,6 +4803,7 @@ async fn handle_notification_dispatch(
                 let _ = async_tx.send(AsyncMessage::LspDiagnostics {
                     uri: params.uri.to_string(),
                     diagnostics: params.diagnostics,
+                    language: language.to_string(),
                     server_name: server_name.to_string(),
                 });
             }

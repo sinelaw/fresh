@@ -241,10 +241,12 @@ fn copy_for_editor(m: &AsyncMessage) -> Option<AsyncMessage> {
         AsyncMessage::LspDiagnostics {
             uri,
             diagnostics,
+            language,
             server_name,
         } => AsyncMessage::LspDiagnostics {
             uri: uri.clone(),
             diagnostics: diagnostics.clone(),
+            language: language.clone(),
             server_name: server_name.clone(),
         },
         AsyncMessage::LspCustomNotification {
@@ -480,19 +482,17 @@ impl Shared {
         }
     }
 
-    /// The language the editor client's server `name` serves, and the
-    /// version (its own numbering) it last sent the document at `uri`.
-    fn served(&self, name: &str, uri: &str) -> Option<(String, Option<i64>)> {
+    /// The version (its own numbering) the editor client last sent
+    /// `language`'s server `name` of the document at `uri`, if it sent one;
+    /// `None` when no such server runs.
+    fn served(&self, language: &str, name: &str, uri: &str) -> Option<Option<i64>> {
         let manager = self.manager.lock().unwrap();
-        let sh = manager.all_handles().iter().find(|sh| sh.name == name)?;
+        let sh = manager.server(language, name)?;
         let path = uri
             .parse::<lsp_types::Uri>()
             .ok()
             .map(|u| PathBuf::from(u.path().as_str()));
-        Some((
-            sh.handle.scope().label().to_string(),
-            path.and_then(|p| sh.handle.document_version(&p)),
-        ))
+        Some(path.and_then(|p| sh.handle.document_version(&p)))
     }
 
     /// Keep `server`'s report of the file at `uri`, published or pulled
@@ -588,9 +588,10 @@ impl Shared {
             AsyncMessage::LspDiagnostics {
                 uri,
                 diagnostics,
+                language,
                 server_name,
             } => {
-                let Some((language, sent)) = self.served(&server_name, &uri) else {
+                let Some(sent) = self.served(&language, &server_name, &uri) else {
                     return;
                 };
                 let mut params = json!({"uri": uri, "diagnostics": diagnostics});

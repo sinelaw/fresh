@@ -77,6 +77,10 @@ impl LanguageScope {
     }
 }
 
+/// Which server: the language it runs for ([`LanguageScope::label`]) and its
+/// display name. The name alone may be several servers'.
+pub type ServerKey = (String, String);
+
 /// Result of attempting to spawn an LSP server
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LspSpawnResult {
@@ -432,6 +436,11 @@ pub struct ServerHandle {
 }
 
 impl ServerHandle {
+    /// Which server this is, as what it reports is kept under.
+    pub fn key(&self) -> ServerKey {
+        (self.handle.scope().label().to_string(), self.name.clone())
+    }
+
     /// Whether this handle is one of `language`'s own servers.
     ///
     /// A universal server serves every language and is nobody's per-language
@@ -440,7 +449,7 @@ impl ServerHandle {
     /// for a universal server, which is the right answer for routing a
     /// document to it and the wrong one for taking a language's servers
     /// away (#3970).
-    fn is_server_for(&self, language: &str) -> bool {
+    pub(crate) fn is_server_for(&self, language: &str) -> bool {
         self.handle.scope().language() == Some(language)
     }
 
@@ -1170,10 +1179,25 @@ impl LspManager {
     }
 
     /// Set configurations for a language (one or more servers).
+    ///
+    /// A language whose last server was stopped starts none by itself until
+    /// one is started by hand. A server the settings now start, and didn't
+    /// before, was asked for since, so it lifts that: Check Spelling turned
+    /// off and on again starts its checker for the files opened later too.
     pub fn set_language_configs(&mut self, language: String, configs: Vec<LspServerConfig>) {
         // Attached: the servers are started there, by its configuration.
         if let Some(shared) = &self.shared {
             shared.configure(&language, configs.clone());
+        }
+        let starts = |c: &LspServerConfig| c.enabled && c.auto_start;
+        let before = self.config.get(&language).map_or(&[][..], Vec::as_slice);
+        let asked_for = configs.iter().filter(|c| starts(c)).any(|new| {
+            !before
+                .iter()
+                .any(|old| starts(old) && old.display_name() == new.display_name())
+        });
+        if asked_for {
+            self.disabled_languages.remove(&language);
         }
         self.config.insert(language, configs);
     }
@@ -1296,13 +1320,20 @@ impl LspManager {
             .collect()
     }
 
+    /// `language`'s running server called `server_name`, its own or a
+    /// universal one.
+    pub fn server(&self, language: &str, server_name: &str) -> Option<&ServerHandle> {
+        self.position_of(language, server_name)
+            .map(|idx| &self.handles[idx])
+    }
+
     /// Get the scope of the server called `server_name` that `language` (or
     /// the universal label) is reported under.
     ///
     /// Returns `None` if the server is not found.
     pub fn server_scope(&self, language: &str, server_name: &str) -> Option<&LanguageScope> {
-        self.position_of(language, server_name)
-            .map(|idx| self.handles[idx].handle.scope())
+        self.server(language, server_name)
+            .map(|sh| sh.handle.scope())
     }
 
     /// Check if any handles (language-specific or universal) exist for a language.
@@ -1327,17 +1358,6 @@ impl LspManager {
             .iter()
             .filter(|sh| sh.handle.scope().accepts(language))
             .count()
-    }
-
-    /// Whether `language` has a running server called `server_name`, its own
-    /// or a universal one.
-    pub fn has_server(&self, language: &str, server_name: &str) -> bool {
-        self.position_of(language, server_name).is_some()
-    }
-
-    /// Check if a server with the given name exists, whatever its language.
-    pub fn has_server_named(&self, server_name: &str) -> bool {
-        self.handles.iter().any(|sh| sh.name == server_name)
     }
 
     /// Get the first handle for a language that allows a given feature (for exclusive features).
@@ -1824,9 +1844,8 @@ impl LspManager {
         // servers, so a crashed one is this manager's to deal with however
         // its per-language servers are run (#3970).
         if self
-            .handles
-            .iter()
-            .any(|sh| sh.name == server_name && sh.handle.scope().is_universal())
+            .server_scope(language, server_name)
+            .is_some_and(LanguageScope::is_universal)
         {
             // Drain all universal handles and shut them down
             let universals: Vec<ServerHandle> = {
@@ -2039,29 +2058,27 @@ impl LspManager {
         self.disabled_languages.remove(language);
         self.allowed_languages.insert(language.to_string());
 
-        // Find and shut down just the named server: this language's, not
-        // another language's server of the same name.
-        if let Some(idx) = self.position_of(language, server_name) {
+        // Find the matching config (check per-language first, then universal)
+        let named = |c: &&LspServerConfig| c.display_name() == server_name;
+        let own = self
+            .config
+            .get(language)
+            .and_then(|configs| configs.iter().find(named))
+            .cloned();
+        let is_universal = own.is_none();
+        let config = own.or_else(|| self.universal_configs.iter().find(named).cloned());
+
+        // Shut down just the server this one takes the place of: the
+        // language's own of that name (left over, if its config is gone), and
+        // the universal one only when that is the one to start.
+        while let Some(idx) = self.handles.iter().position(|sh| {
+            sh.name == server_name
+                && (sh.is_server_for(language)
+                    || (is_universal && sh.handle.scope().is_universal()))
+        }) {
             let sh = self.handles.remove(idx);
             fire_and_forget(sh.handle.shutdown());
         }
-
-        // Find the matching config (check per-language first, then universal)
-        let is_universal = self
-            .universal_configs
-            .iter()
-            .any(|c| c.display_name() == server_name);
-        let config = if is_universal {
-            self.universal_configs
-                .iter()
-                .find(|c| c.display_name() == server_name)
-                .cloned()
-        } else {
-            self.config
-                .get(language)
-                .and_then(|configs| configs.iter().find(|c| c.display_name() == server_name))
-                .cloned()
-        };
 
         let Some(config) = config else {
             let message = format!(
@@ -2423,6 +2440,41 @@ mod tests {
         // force_spawn should return None without runtime
         let result = manager.force_spawn("rust", None);
         assert!(result.is_none());
+    }
+
+    /// A name says which server only with its language: servers of two
+    /// languages, and one for every language, may share it.
+    #[test]
+    fn servers_of_one_name_are_told_apart_by_language() {
+        let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
+        manager.set_runtime(rt.clone(), AsyncBridge::new());
+        let same = LspServerConfig {
+            command: "fresh-test-no-such-server".to_string(),
+            name: Some("Same".to_string()),
+            enabled: true,
+            ..Default::default()
+        };
+        manager.set_universal_configs(vec![same.clone()]);
+        for language in ["markdown", "text"] {
+            manager.set_language_configs(language.to_string(), vec![same.clone()]);
+        }
+        // The universal one first: a lookup by name alone finds it.
+        for language in [UNIVERSAL_LABEL, "markdown", "text"] {
+            let (started, message) = manager.manual_restart_server(language, "Same", None);
+            assert!(started, "{message}");
+            let server = manager.server(language, "Same").expect("it runs");
+            assert_eq!(server.key(), (language.to_string(), "Same".to_string()));
+        }
+        // Any other language has only the universal one.
+        let other = manager.server("rust", "Same").expect("the universal one");
+        assert_eq!(other.key().0, UNIVERSAL_LABEL);
+
+        // One crashes: the others' stay.
+        manager.handle_server_crash("markdown", "Same");
+        let mut left: Vec<String> = manager.handles.iter().map(|sh| sh.key().0).collect();
+        left.sort();
+        assert_eq!(left, ["text", UNIVERSAL_LABEL]);
     }
 
     #[test]

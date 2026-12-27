@@ -5,6 +5,7 @@
 
 use super::Editor;
 use crate::input::commands::Suggestion;
+use crate::services::lsp::manager::ServerKey;
 use crate::view::prompt::{Prompt, PromptType};
 use fresh_i18n::t;
 
@@ -980,16 +981,26 @@ impl Editor {
         language: &str,
         server_name: Option<&str>,
     ) -> bool {
-        // Snapshot the server names we're about to drop — once the
-        // handles are gone the manager can't enumerate them anymore,
-        // and we need the names for the status + diagnostic cleanup.
-        let stopping_names: Vec<String> = if let Some(name) = server_name {
-            vec![name.to_string()]
-        } else {
-            self.lsp()
-                .map(|lsp| lsp.server_names_for_language(language))
-                .unwrap_or_default()
-        };
+        // Snapshot the servers we're about to drop — once the handles are
+        // gone the manager can't enumerate them anymore, and we need them
+        // for the status + diagnostic cleanup. Each under the language it
+        // reports as, which for a universal server isn't `language`.
+        let stopping: Vec<ServerKey> = self
+            .lsp()
+            .map(|lsp| match server_name {
+                Some(name) => lsp
+                    .server(language, name)
+                    .map(|sh| sh.key())
+                    .into_iter()
+                    .collect(),
+                None => lsp
+                    .all_handles()
+                    .iter()
+                    .filter(|sh| sh.is_server_for(language))
+                    .map(|sh| sh.key())
+                    .collect(),
+            })
+            .unwrap_or_default();
 
         let __active_id = self.active_window.clone();
 
@@ -1007,10 +1018,9 @@ impl Editor {
             return false;
         }
 
-        for name in &stopping_names {
-            self.active_window_mut()
-                .lsp_server_statuses
-                .remove(&(language.to_string(), name.clone()));
+        for server in &stopping {
+            self.active_window_mut().lsp_server_statuses.remove(server);
+            let (language, name) = server;
             // Clear diagnostics this server published so overlays clear
             // from every buffer it touched (not just the active one).
             self.clear_diagnostics_for_server(language, name);
