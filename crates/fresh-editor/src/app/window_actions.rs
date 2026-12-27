@@ -442,6 +442,7 @@ impl crate::app::Editor {
         // directly.
         let previous_id = self.active_window.clone();
         self.active_window = id.clone();
+        self.shell_description_stale = true;
 
         // Adopt the trust decision recorded for the project this session
         // opens, exactly as the CLI / session-server startup paths do — the
@@ -664,6 +665,9 @@ impl crate::app::Editor {
         // derives from the active window's root, so moving the pointer
         // is all it takes (no separate working_dir to sync).
         self.active_window = id.clone();
+        // A key that comes before the next frame is this window's, not the
+        // one's the tree was last laid out for.
+        self.shell_description_stale = true;
         // ...and the one thing about the switch worth remembering past
         // this process: which workspace you were last in. With
         // `open_last_workspace` the next bare `fresh` reopens it, whatever

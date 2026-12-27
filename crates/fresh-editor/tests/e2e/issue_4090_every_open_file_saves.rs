@@ -200,6 +200,10 @@ fn a_machine_left_and_reached_again_has_its_unsaved_text() {
     harness.editor_mut().clear_authority();
     assert!(harness.editor().session(far.clone()).is_none());
     assert_eq!(reach(&mut harness), far);
+    // Its files are read in the background, over the connection.
+    harness
+        .wait_until(|h| h.screen_to_string().contains("one hello"))
+        .unwrap();
     assert_eq!(harness.get_buffer_content().unwrap(), "one hello\n");
     harness.editor_mut().save().unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "one hello\n");
