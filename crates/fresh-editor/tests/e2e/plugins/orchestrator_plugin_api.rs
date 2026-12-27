@@ -246,6 +246,18 @@ registerHandler("probe_script_agent", async function () {
     }
 });
 
+// A script's agent in the current workspace with the Fresh CLI contract
+// asked for. `claude` injects it as an `--append-system-prompt` flag, so
+// whether it was injected is visible in the argv the agent is launched with.
+registerHandler("probe_run_agent_teach", async function () {
+    try {
+        await orch().runAgent({ agent: "claude", teach: true, wait: false });
+        editor.setStatus("PROBE_TEACH_OK");
+    } catch (e: any) {
+        editor.setStatus("PROBE_TEACH_FAILED " + e.message);
+    }
+});
+
 // A script's agent in the current workspace, without waiting for it.
 registerHandler("probe_script_run_agent", async function () {
     try {
@@ -258,6 +270,7 @@ registerHandler("probe_script_run_agent", async function () {
 
 editor.registerCommand("Probe Failed Create", "", "probe_failed_create", null);
 editor.registerCommand("Probe Script Run Agent", "", "probe_script_run_agent", null);
+editor.registerCommand("Probe Run Agent Teach", "", "probe_run_agent_teach", null);
 editor.registerCommand("Probe Script Agent", "", "probe_script_agent", null);
 editor.registerCommand("Probe Ssh No Host", "", "probe_ssh_no_host", null);
 editor.registerCommand("Probe Ssh IPv6", "", "probe_ssh_ipv6", null);
@@ -896,4 +909,132 @@ fn a_scripts_run_agent_is_not_the_dialogs_next_default() {
     })
     .unwrap();
     h.assert_screen_contains("Choose an agent");
+}
+
+// =============================================================================
+// "Teach Fresh CLI" is not injected into an agent that runs on another machine
+// (fresh#4057)
+// =============================================================================
+
+/// A stand-in `claude` on `$PATH` that writes each of its arguments on its own
+/// line into a file of its own and then parks. One argument per line because
+/// the Fresh CLI contract is two thousand characters and would otherwise wrap
+/// the flag that carries it across a line boundary.
+///
+/// It reports into a file rather than onto its stdout so the assertion reads
+/// what the launched process itself wrote, with no editor accessor in the way
+/// (CONTRIBUTING, Testing §2: an e2e test observes, it does not inspect). The
+/// path is baked into the script, so nothing has to reach the child through
+/// the very environment these tests are about.
+///
+/// Returns the directory to put first on `$PATH`, and the file the shim
+/// reports into.
+#[cfg(unix)]
+fn claude_shim(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let argv_file = dir.join("argv.txt");
+    let shim = bin.join("claude");
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do echo \"ARG[$a]\" >> '{out}'; done\n\
+             echo READY >> '{out}'\nexec cat\n",
+            out = argv_file.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    (bin, argv_file)
+}
+
+/// Attach the window to a backend that relays its integrated terminal, while
+/// an explicit argv still runs here so the shim can be read back. See
+/// [`crate::common::relayed_authority`] for what this stands in for.
+#[cfg(unix)]
+fn attach_relaying_authority(h: &mut EditorTestHarness) {
+    crate::common::relayed_authority::attach_relaying_authority(
+        h.editor_mut(),
+        "Host: build-01",
+        &["-l"],
+    );
+}
+
+/// Block until the launched agent has written its whole argv, then return what
+/// it wrote. Semantic wait, no deadline: the shim appends `READY` once it has
+/// reported every argument, so that line — and not a count or a timer — is
+/// what says the file is complete.
+#[cfg(unix)]
+fn launched_argv(argv_file: &std::path::Path) -> String {
+    loop {
+        let reported = fs::read_to_string(argv_file).unwrap_or_default();
+        if reported.contains("READY") {
+            return reported;
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// `runAgent({ teach: true })` must not inject the Fresh CLI contract when the
+/// agent will run on another machine.
+///
+/// The contract tells the agent to drive this editor through
+/// `"$FRESH_BIN" --cmd …`, and the host hands those variables only to a
+/// terminal that runs where the editor does — so on a remote host the agent is
+/// briefed to use a socket and a binary that are not on its machine. The
+/// dialogue hides its toggle, but a script reaches this launch directly, which
+/// is why the gate is on the launch rather than on the control.
+#[test]
+#[cfg(unix)]
+fn run_agent_does_not_teach_the_cli_to_an_agent_that_runs_elsewhere() {
+    if !crate::common::pty::pty_available() {
+        eprintln!("Skipping: PTY not available");
+        return;
+    }
+    let shims = tempfile::TempDir::new().unwrap();
+    let (bin, argv_file) = claude_shim(shims.path());
+    let _path = crate::common::global_state::pin_path_with_dir_first(&bin);
+
+    let (_tmp, mut h) = harness();
+    attach_relaying_authority(&mut h);
+
+    run_command(&mut h, "Probe Run Agent Teach");
+    h.wait_until(|h| h.screen_to_string().contains("PROBE_TEACH_"))
+        .unwrap();
+    h.assert_screen_contains("PROBE_TEACH_OK");
+
+    let argv = launched_argv(&argv_file);
+    assert!(
+        !argv.contains("--append-system-prompt"),
+        "an agent that runs on another machine must not be taught a CLI it \
+         cannot reach from there. Launched as:\n{argv}"
+    );
+}
+
+/// The other half: an agent that does run here is still taught, so the fix is
+/// not "stop teaching".
+#[test]
+#[cfg(unix)]
+fn run_agent_still_teaches_the_cli_to_an_agent_that_runs_here() {
+    if !crate::common::pty::pty_available() {
+        eprintln!("Skipping: PTY not available");
+        return;
+    }
+    let shims = tempfile::TempDir::new().unwrap();
+    let (bin, argv_file) = claude_shim(shims.path());
+    let _path = crate::common::global_state::pin_path_with_dir_first(&bin);
+
+    let (_tmp, mut h) = harness();
+
+    run_command(&mut h, "Probe Run Agent Teach");
+    h.wait_until(|h| h.screen_to_string().contains("PROBE_TEACH_"))
+        .unwrap();
+    h.assert_screen_contains("PROBE_TEACH_OK");
+
+    let argv = launched_argv(&argv_file);
+    assert!(
+        argv.contains("ARG[--append-system-prompt]"),
+        "a local agent must still be taught the Fresh CLI. Launched as:\n{argv}"
+    );
 }

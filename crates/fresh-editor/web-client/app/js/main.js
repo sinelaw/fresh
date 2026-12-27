@@ -440,6 +440,7 @@ async function main() {
     // The buffer active in the window shown, announced (after a switch).
     announceActive: () => { app.announceActive(); },
     authorityLabel: () => app.win.hello.authority_label,
+    terminalsRunElsewhere: () => app.win.hello.terminals_run_elsewhere === true,
     trustLevel: (path) => app.trustAt(app.win, path).level,
     trustChosen: (path) => app.trustAt(app.win, path).chosen,
     workspaces: () => app.workspaces.list,

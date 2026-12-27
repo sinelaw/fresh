@@ -648,6 +648,7 @@ function commandHandle(started, as, id, done) {
  *   chooseWindow: () => Promise<WindowId>,
  *   announceActive: () => Undefined,
  *   authorityLabel: () => String,
+ *   terminalsRunElsewhere: () => Boolean,
  *   trustLevel: (String | Null) => String,
  *   trustChosen: (String | Null) => Boolean,
  *   workspaces: () => WorkspaceEntry[],
@@ -2761,6 +2762,7 @@ export class EditorPlugins {
       }),
       // The host the workspace is on, as the editor's window names it.
       getAuthorityLabel: () => ed.authorityLabel(),
+      terminalsRunElsewhere: () => ed.terminalsRunElsewhere(),
       // The window's Workspace Trust, as the editor's snapshot gives it.
       workspaceTrustLevel: (path) => ed.trustLevel(path ?? null),
       workspaceTrustChosen: (path) => ed.trustChosen(path ?? null),

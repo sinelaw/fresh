@@ -512,8 +512,15 @@ impl crate::app::Editor {
         // client in the terminal can drive exactly those commands against this
         // window and no other. Minting happens here — after the window id is
         // known, before the PTY spawns — so the token is live by the time the
-        // child reads its env. See `terminal::agent_command_env`.
-        let terminal_env = crate::app::terminal::agent_command_env(id.clone(), env, allow_script);
+        // child reads its env. See `terminal::agent_command_env` — which adds
+        // nothing when the new window's backend runs its terminals on another
+        // machine, where this editor's socket and binary do not exist.
+        let runs_here = self
+            .windows
+            .get(&id)
+            .is_some_and(|w| !w.terminals_run_elsewhere());
+        let terminal_env =
+            crate::app::terminal::agent_command_env(id.clone(), env, allow_script, runs_here);
 
         let spawn_result = {
             let target = self

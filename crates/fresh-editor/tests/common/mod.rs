@@ -41,6 +41,9 @@ pub mod launch_form;
 pub mod pty;
 #[cfg(test)]
 #[allow(dead_code)]
+pub mod relayed_authority;
+#[cfg(test)]
+#[allow(dead_code)]
 pub mod remote_fs;
 #[cfg(test)]
 #[allow(dead_code)]

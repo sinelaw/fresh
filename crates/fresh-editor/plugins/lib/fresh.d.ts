@@ -2062,6 +2062,11 @@ type CreateWindowWithTerminalOptions = {
 	* The grant is all-or-nothing on purpose: a script can call
 	* anything the plugin API exposes, so a narrower list would
 	* describe a boundary that isn't there.
+	*
+	* Nothing is minted or injected — whatever this is set to — when
+	* the new window's backend runs its terminals on another machine,
+	* because the token, `FRESH_SESSION` and `FRESH_BIN` all name this
+	* computer and mean nothing there.
 	*/
 	allowScript?: boolean;
 	/**
@@ -2254,6 +2259,14 @@ type CreateTerminalOptions = {
 	* The grant is all-or-nothing on purpose: a script can call
 	* anything the plugin API exposes, so a narrower list would
 	* describe a boundary that isn't there.
+	*
+	* Nothing is minted or injected — whatever this is set to — when
+	* the terminal will run on another machine, because the token,
+	* `FRESH_SESSION` and `FRESH_BIN` all name this computer and mean
+	* nothing there. Ask for it unconditionally and let the host
+	* decide; `editor.terminalsRunElsewhere()` is the same answer, for
+	* a plugin that needs to know in advance. Setting `local` brings
+	* the terminal back to this computer, so it is granted again.
 	*/
 	allowScript?: boolean;
 	/**
@@ -7495,6 +7508,22 @@ interface EditorAPI {
 	* authority changes, it already reports the new label.
 	*/
 	getAuthorityLabel(): string;
+	/**
+	* Whether a terminal this workspace opens runs on another machine — an
+	* SSH host, a container — rather than on the computer the editor runs on.
+	* `false` for an ordinary local workspace.
+	* 
+	* Ask before handing a terminal's child anything that only means
+	* something here: a path on this computer, or the editor's own control
+	* socket. A terminal that runs elsewhere is given no `FRESH_SESSION`,
+	* `FRESH_BIN` or `FRESH_CMD_TOKEN`, so a program started in it cannot
+	* drive this editor through the `fresh` CLI, and telling it to try only
+	* sends it after a socket and a binary its machine does not have.
+	* 
+	* Answers for the active workspace. A terminal created with `local` runs
+	* here whatever this says.
+	*/
+	terminalsRunElsewhere(): boolean;
 	/**
 	* Current Workspace Trust level for the active project: `"restricted"`,
 	* `"trusted"`, or `"blocked"` (empty when unavailable). Plugins that run

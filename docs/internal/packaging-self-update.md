@@ -163,7 +163,7 @@ per-target prebuilt archives and then feeds every downstream channel:
 | 14 | Chocolatey *(planned)* | `chocolatey` | `.zip` | choco |
 | 15 | Nix flake | `nix` | source build | nix |
 | 16 | FreeBSD pkg/ports | `freebsd-pkg` | pkg | pkg |
-| 17 | mise (`github:sinelaw/fresh`) | `mise` | prebuilt archive | mise |
+| 17 | mise (`github:sinelaw/fresh[matching=fresh-editor]`) | `mise` | prebuilt archive | mise |
 | 18 | Raw GitHub release archive | `tarball` | manual download | **fresh (self)** |
 | 19 | Built from a git checkout | `source` | `cargo build` | developer |
 
@@ -1285,9 +1285,11 @@ release is a flag that clears when it passes. `-rc` tags still work if wanted;
    Deferred, with the digest cross-check standing in.
 5. **mise/asdf** manage their own shims. The invocation is now
    `mise upgrade github:sinelaw/fresh` (the tool ref, matching the README's
-   `mise use`); a bare `fresh` matched nothing. Nothing writes a `mise` receipt
-   yet, so the channel is unreachable in practice — resolved as latent, not
-   fixed by observation.
+   `mise use`); a bare `fresh` matched nothing. The README's `mise use` now
+   carries a `[matching=fresh-editor]` option, which selects the asset and not
+   the tool, so the ref `mise upgrade` takes is unchanged (#4069). Nothing
+   writes a `mise` receipt yet, so the channel is unreachable in practice —
+   resolved as latent, not fixed by observation.
 6. **Snap/Scoop/Chocolatey/zypper/pacman** have no pipeline, so nothing writes
    their receipts and nothing else resolves to them — they are unreachable, and
    §6 now routes them to `Manual` rather than naming an invented command. Their

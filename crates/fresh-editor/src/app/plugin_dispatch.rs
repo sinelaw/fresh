@@ -465,6 +465,14 @@ impl Editor {
         // lockstep with the canonical seat.
         snapshot.authority_label = self.authority().display_label.clone();
 
+        // Where a terminal this window opens would run. Read from the same
+        // canonical seat as the label above, and for the same reason. Plugins
+        // that hand a spawned child something only this computer has — above
+        // all the Orchestrator, which teaches an agent the `fresh` CLI — gate
+        // on it, because the host withholds `FRESH_SESSION` / `FRESH_BIN` /
+        // `FRESH_CMD_TOKEN` from a terminal that runs elsewhere.
+        snapshot.terminals_run_elsewhere = !self.authority().terminals_run_here();
+
         // Surface the active project's Workspace Trust level so plugins that
         // run repo-controlled work can gate on it.
         snapshot.workspace_trust_level = self
@@ -5415,9 +5423,21 @@ impl Editor {
         // token bound to the TARGET window + that allowlist (with
         // `FRESH_SESSION`). This is what lets an agent spawned into an
         // *existing* window drive the editor exactly like one born via
-        // `createWindowWithTerminal` — both paths share the same helper.
-        let terminal_env =
-            crate::app::terminal::agent_command_env(target_id.clone(), env, allow_script);
+        // `createWindowWithTerminal` — both paths share the same helper. A
+        // terminal that will run on the target window's remote backend gets
+        // none of them; one the caller pinned to this computer (`local`) does,
+        // because that is where they mean something.
+        let runs_here = local
+            || self
+                .windows
+                .get(&target_id)
+                .is_some_and(|w| !w.terminals_run_elsewhere());
+        let terminal_env = crate::app::terminal::agent_command_env(
+            target_id.clone(),
+            env,
+            allow_script,
+            runs_here,
+        );
 
         let result = {
             let target = self

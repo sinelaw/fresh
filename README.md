@@ -381,8 +381,14 @@ install receipt, so an unpacked copy knows how to update itself.
 ### Using mise
 
 ```bash
-mise use github:sinelaw/fresh
+mise use 'github:sinelaw/fresh[matching=fresh-editor]'
 ```
+
+`matching=fresh-editor` picks the terminal editor. Without it mise scores
+`fresh-editor-<target>` and `fresh-gui-<target>` equally and
+[takes the shorter asset name](https://mise.jdx.dev/dev-tools/backends/github.html#asset-autodetection),
+so it installs the windowed build and there is no `fresh` command. The tool
+ref is still `github:sinelaw/fresh`, which is what `mise upgrade` takes.
 
 ### npm
 

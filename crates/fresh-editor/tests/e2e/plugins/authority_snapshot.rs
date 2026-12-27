@@ -26,6 +26,24 @@ use fresh::services::authority::{
     Authority, AuthorityPayload, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
 };
 
+/// An authority whose interactive shell stays on this computer (`HostShell`,
+/// so `manages_cwd` is false) while its *commands* are wrapped into a
+/// container. Only the second half of `Authority::terminals_run_here` catches
+/// this one, so it is what pins the conjunction: an agent is launched with an
+/// explicit argv, and that argv would be run by `docker exec` in the
+/// container, where this editor's socket and binary do not exist.
+fn command_wrapping_authority_payload() -> AuthorityPayload {
+    AuthorityPayload {
+        spawner: SpawnerSpec::DockerExec {
+            container_id: "0123456789ab".to_string(),
+            user: None,
+            workspace: None,
+            env: Vec::new(),
+        },
+        ..devcontainer_authority_payload("Container: fake")
+    }
+}
+
 fn devcontainer_authority_payload(label: &str) -> AuthorityPayload {
     // Filesystem/spawner kinds match the minimal local-fs + host-spawner
     // combination so the harness doesn't need docker; what matters for
@@ -124,5 +142,79 @@ fn set_boot_authority_back_to_local_clears_plugin_state_snapshot_label() {
         snapshot_handle.read().unwrap().authority_label,
         "",
         "Swapping back to local must clear the label in the snapshot"
+    );
+}
+
+/// Where a window's terminals run has to reach plugins through the same
+/// snapshot, for the same reason: the Orchestrator decides whether to teach a
+/// launched agent the `fresh` CLI from it, and the host hands that CLI's
+/// handles (`FRESH_SESSION` / `FRESH_BIN` / `FRESH_CMD_TOKEN`) only to a
+/// terminal that runs where the editor does. A stale "here" means an agent on
+/// an SSH host is briefed to drive an editor it cannot reach (fresh#4057).
+///
+/// SSH is the case the issue reports and it leaves `display_label` empty, so a
+/// plugin cannot infer this from the label: it needs its own answer.
+#[test]
+fn the_plugin_snapshot_says_whether_terminals_run_elsewhere() {
+    let mut harness = EditorTestHarness::new(80, 24).unwrap();
+    let snapshot_handle = harness
+        .editor()
+        .plugin_manager()
+        .state_snapshot_handle()
+        .expect("plugins enabled in the default test harness");
+
+    assert!(
+        !snapshot_handle.read().unwrap().terminals_run_elsewhere,
+        "a local workspace runs its terminals on this computer"
+    );
+
+    let relayed = Authority::from_plugin_payload(
+        crate::common::relayed_authority::relaying_payload("Host: build-01", &["-l"]),
+        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
+        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
+    )
+    .unwrap();
+    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
+        fresh::services::authority::Connection::plain(relayed),
+    ));
+    assert!(
+        snapshot_handle.read().unwrap().terminals_run_elsewhere,
+        "a backend that relays its shell to another machine must read as \
+         elsewhere, so `editor.terminalsRunElsewhere()` is true"
+    );
+
+    // And back: detaching returns the window to terminals that run here, so
+    // the capability comes back with it rather than staying switched off.
+    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
+        fresh::services::authority::Connection::plain(Authority::local(
+            std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
+            std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
+        )),
+    ));
+    assert!(
+        !snapshot_handle.read().unwrap().terminals_run_elsewhere,
+        "swapping back to local must clear it in the snapshot"
+    );
+
+    // A backend that leaves the interactive shell here but wraps an explicit
+    // argv into a container still runs the agent elsewhere: the agent is
+    // launched *as an argv*. `manages_cwd` alone says "here" for this one, so
+    // this is the case that the second half of the predicate exists for.
+    let wrapped = Authority::from_plugin_payload(
+        command_wrapping_authority_payload(),
+        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
+        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
+    )
+    .unwrap();
+    assert!(
+        !wrapped.terminal_wrapper.manages_cwd,
+        "the premise of this case: its interactive shell is not relayed"
+    );
+    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
+        fresh::services::authority::Connection::plain(wrapped),
+    ));
+    assert!(
+        snapshot_handle.read().unwrap().terminals_run_elsewhere,
+        "a backend that wraps a command into a container runs an agent's argv          there, so it must read as elsewhere even though its shell stays here"
     );
 }
