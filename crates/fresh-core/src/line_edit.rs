@@ -210,6 +210,146 @@ pub fn toggle_comment(prefix: &str, heads: &[&[u8]]) -> CommentToggle {
     CommentToggle { uncomment, patches }
 }
 
+/// A language's block comment markers as Toggle Comment writes them: the
+/// opening one with a space after it, the closing one with a space before
+/// it.
+pub fn block_comment_markers(start: &str, end: &str) -> (String, String) {
+    let open = if start.ends_with(' ') {
+        start.to_string()
+    } else {
+        format!("{start} ")
+    };
+    let close = if end.starts_with(' ') {
+        end.to_string()
+    } else {
+        format!(" {end}")
+    };
+    (open, close)
+}
+
+/// One of the lines Toggle Comment's block-comment fallback was given: the
+/// line's own text without its line break, from its start and from its end
+/// (each up to [`COMMENT_HEAD`] bytes, the same bytes where the line is
+/// shorter), and how many bytes long it is.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockLine<'a> {
+    /// The line's first bytes, no more of it than it has.
+    pub head: &'a [u8],
+    /// The line's last bytes, no more of it than it has.
+    pub tail: &'a [u8],
+    /// The line's length in bytes, without its line break.
+    pub len: usize,
+}
+
+impl BlockLine<'_> {
+    /// The line's own text, as much of it as [`Self::head`] holds.
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.head[..self.head.len().min(self.len)]).to_string()
+    }
+
+    /// How many bytes of indentation the line starts with, counting no more
+    /// than `cap` of them and stopping on a character boundary: where its
+    /// comment's opening marker goes, or is.
+    fn indentation(&self, cap: usize) -> usize {
+        let mut at = 0;
+        for c in self.text().chars() {
+            if !c.is_whitespace() || at + c.len_utf8() > cap {
+                break;
+            }
+            at += c.len_utf8();
+        }
+        at
+    }
+}
+
+/// Toggle Comment for a language whose comments only come in pairs, so it
+/// has no prefix to put a line behind: CSS's `/* */`, HTML's `<!-- -->`.
+/// Each line is wrapped in `start` and `end` (as [`block_comment_markers`]
+/// writes them), after its indentation and at its end; when every line is
+/// wrapped already, the markers come off each instead, with their space
+/// where they have one. Wrapping a line at a time, rather than the lines
+/// together, is what lets a few of them be unwrapped again on their own.
+pub fn toggle_block_comment(start: &str, end: &str, lines: &[BlockLine]) -> CommentToggle {
+    let (open, close) = block_comment_markers(start, end);
+    let (open_trimmed, close_trimmed) = (open.trim(), close.trim());
+    // No deeper than the next toggle can still read the opening marker, as
+    // it only reads a line's first [`COMMENT_HEAD`] bytes.
+    let deepest = COMMENT_HEAD.saturating_sub(open.len());
+    // Per line, what a toggle would take off its front and its end, when it
+    // is wrapped: `None` when it is not.
+    let wrapped: Vec<Option<(usize, usize, usize)>> = lines
+        .iter()
+        .map(|line| {
+            let at = line.indentation(usize::MAX);
+            let text = line.text()[at..].to_string();
+            let front = if text.starts_with(&open) {
+                open.len()
+            } else if text.starts_with(open_trimmed) {
+                open_trimmed.len()
+            } else {
+                return None;
+            };
+            let tail = String::from_utf8_lossy(line.tail);
+            let back = if tail.ends_with(&close) {
+                close.len()
+            } else if tail.ends_with(close_trimmed) {
+                close_trimmed.len()
+            } else {
+                return None;
+            };
+            // Not wrapped when the two markers would be the same bytes, as
+            // in a line that is only `/*/`.
+            (at + front + back <= line.len).then_some((at, front, back))
+        })
+        .collect();
+    let uncomment = wrapped.iter().all(Option::is_some);
+    let patches = if uncomment {
+        wrapped
+            .iter()
+            .enumerate()
+            .filter_map(|(line, w)| w.map(|w| (line, w)))
+            .flat_map(|(line, (at, front, back))| {
+                [
+                    LinePatch {
+                        line,
+                        at,
+                        delete: front,
+                        insert: String::new(),
+                    },
+                    LinePatch {
+                        line,
+                        at: lines[line].len - back,
+                        delete: back,
+                        insert: String::new(),
+                    },
+                ]
+            })
+            .collect()
+    } else {
+        lines
+            .iter()
+            .enumerate()
+            .flat_map(|(line, l)| {
+                [
+                    LinePatch {
+                        line,
+                        at: l.indentation(deepest),
+                        delete: 0,
+                        insert: open.clone(),
+                    },
+                    LinePatch {
+                        line,
+                        at: l.len,
+                        delete: 0,
+                        insert: close.clone(),
+                    },
+                ]
+            })
+            .collect()
+    };
+    CommentToggle { uncomment, patches }
+}
+
 /// Sort Lines over a selection's text: its lines in order (as Rust orders
 /// strings), joined by `line_ending`, with a line break at the end when
 /// the text had one; `None` when there is nothing to sort (one line) or
@@ -257,6 +397,109 @@ mod tests {
         assert!(t.uncomment);
         assert_eq!((t.patches[0].at, t.patches[0].delete), (0, 3));
         assert_eq!((t.patches[1].at, t.patches[1].delete), (2, 2));
+    }
+
+    /// The lines as `toggle_block_comment` reads them, and what it does to
+    /// them: each line's text in, the text out.
+    fn block_toggle(start: &str, end: &str, lines: &[&str]) -> (bool, Vec<String>) {
+        fn head(l: &str) -> &[u8] {
+            &l.as_bytes()[..l.len().min(COMMENT_HEAD)]
+        }
+        fn tail(l: &str) -> &[u8] {
+            &l.as_bytes()[l.len().saturating_sub(COMMENT_HEAD)..]
+        }
+        let given: Vec<BlockLine> = lines
+            .iter()
+            .map(|l| BlockLine {
+                head: head(l),
+                tail: tail(l),
+                len: l.len(),
+            })
+            .collect();
+        let toggle = toggle_block_comment(start, end, &given);
+        let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        // The last patch first, so each lands where it was asked.
+        for patch in toggle.patches.iter().rev() {
+            let line = &mut out[patch.line];
+            line.replace_range(patch.at..patch.at + patch.delete, &patch.insert);
+        }
+        (toggle.uncomment, out)
+    }
+
+    #[test]
+    fn block_comment_wraps_each_line_after_its_indentation() {
+        let (uncomment, out) = block_toggle("/*", "*/", &[".foo {", "    color: red;", "}"]);
+        assert!(!uncomment);
+        assert_eq!(out, ["/* .foo { */", "    /* color: red; */", "/* } */"]);
+    }
+
+    #[test]
+    fn block_comment_comes_off_when_every_line_is_wrapped() {
+        let (uncomment, out) = block_toggle(
+            "/*",
+            "*/",
+            &["/* .foo { */", "    /* color: red; */", "/* } */"],
+        );
+        assert!(uncomment);
+        assert_eq!(out, [".foo {", "    color: red;", "}"]);
+    }
+
+    #[test]
+    fn block_comment_wraps_all_when_only_some_are_wrapped() {
+        let (uncomment, out) = block_toggle("/*", "*/", &["/* a */", "b"]);
+        assert!(!uncomment, "one unwrapped line wraps them all");
+        assert_eq!(out, ["/* /* a */ */", "/* b */"]);
+        // And the next toggle takes that outer pair off again.
+        let back: Vec<&str> = out.iter().map(String::as_str).collect();
+        let (uncomment, out) = block_toggle("/*", "*/", &back);
+        assert!(uncomment);
+        assert_eq!(out, ["/* a */", "b"]);
+    }
+
+    #[test]
+    fn block_comment_without_its_spaces_still_comes_off() {
+        let (uncomment, out) = block_toggle("/*", "*/", &["/*a*/", "  /*b*/"]);
+        assert!(uncomment);
+        assert_eq!(out, ["a", "  b"]);
+    }
+
+    #[test]
+    fn block_comment_twice_leaves_a_line_as_it_was() {
+        let lines = [
+            "",
+            "    ",
+            "a",
+            "\ta",
+            "  color: red;",
+            "  trailing   ",
+            "/*/",
+            "*/",
+            "/*",
+            "héllo wörld",
+            &" ".repeat(COMMENT_HEAD + 20),
+            &format!("{}x", "y".repeat(COMMENT_HEAD * 3)),
+        ];
+        for markers in [("/*", "*/"), ("<!--", "-->"), ("(*", "*)")] {
+            for line in &lines {
+                let (on, commented) = block_toggle(markers.0, markers.1, &[line]);
+                assert!(!on, "{line:?} with {markers:?} read as already commented");
+                let (off, back) = block_toggle(markers.0, markers.1, &[commented[0].as_str()]);
+                assert!(off, "{commented:?} not read as commented");
+                assert_eq!(&back[0], line, "with {markers:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn block_comment_markers_get_one_space_each() {
+        assert_eq!(
+            block_comment_markers("/*", "*/"),
+            ("/* ".to_string(), " */".to_string())
+        );
+        assert_eq!(
+            block_comment_markers("/* ", " */"),
+            ("/* ".to_string(), " */".to_string())
+        );
     }
 
     #[test]
