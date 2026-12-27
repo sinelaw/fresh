@@ -1657,25 +1657,16 @@ impl Editor {
         }
     }
 
-    /// Open a file into an inactive session — load the buffer
-    /// (which `open_file_no_focus` attaches to the active
-    /// session by default), then re-target its membership to
-    /// the requested target session and add it as a leaf in
-    /// that session's stashed split tree (or seed the stash
-    /// with it for never-activated sessions).
+    /// Open a file into an inactive session, as a tab of its own split tree:
+    /// opened by that window, so its document is on that window's workspace.
     pub(super) fn handle_open_file_in_inactive_session(
         &mut self,
         target: fresh_core::WindowId,
         path: std::path::PathBuf,
     ) {
-        let buffer_id = match self.open_file_no_focus(&path) {
-            Ok(id) => id,
-            Err(e) => {
-                tracing::error!("Failed to open file in inactive session: {}", e);
-                return;
-            }
-        };
-        self.move_buffer_membership_to_window(buffer_id, target);
+        self.with_window_retargeted(target, |editor| {
+            editor.handle_open_file_in_background(path);
+        });
     }
 
     /// Handle ShowBuffer command.

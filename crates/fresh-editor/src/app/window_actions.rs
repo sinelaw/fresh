@@ -1051,12 +1051,25 @@ impl crate::app::Editor {
         // into its own window over the same project.
         let root = self.active_window().root.clone();
 
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+
+        let target = self.create_co_tenant_window(root, self.active_window.clone());
+        // A window that cannot take the document could never save the tab:
+        // it stays where it is.
+        if let Err(e) = self.move_shared_doc_to_window(buffer_id, &target) {
+            self.close_window(target);
+            self.set_status_message(format!("Cannot extract {name}: {e:#}"));
+            return;
+        }
+
         // Re-point every visible leaf that displays this buffer at another
         // of its tabs before the move, so the source window's split tree
         // never dangles on a buffer it no longer owns.
         self.retarget_leaves_off_buffer(buffer_id);
 
-        let target = self.create_co_tenant_window(root, self.active_window.clone());
         // Drop the co-tenant's birth `[No Name]` seed so the extracted tab is
         // its only tab, not a sibling of a stray empty buffer.
         self.discard_fresh_window_seed(target.clone());
@@ -1070,10 +1083,6 @@ impl crate::app::Editor {
         self.set_active_window(target);
         self.set_active_buffer(buffer_id);
 
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.to_string_lossy().into_owned());
         self.set_status_message(
             t!("workspace.extracted_tab", name = name, label = target_label).to_string(),
         );
@@ -1218,7 +1227,10 @@ impl crate::app::Editor {
     /// view-states, and it is added as a tab in the target's active leaf
     /// (seeding a split tree for never-activated windows). The caller is
     /// responsible for making sure no active-window leaf still *displays*
-    /// the buffer (see `retarget_leaves_off_buffer`).
+    /// the buffer (see `retarget_leaves_off_buffer`), and for moving first
+    /// what else is the buffer's: a file's document
+    /// (`move_shared_doc_to_window`), a terminal's machinery
+    /// (`move_terminal_machinery_to_window`).
     pub(crate) fn move_buffer_membership_to_window(
         &mut self,
         buffer_id: fresh_core::BufferId,
@@ -1228,6 +1240,11 @@ impl crate::app::Editor {
         // borrowed, closes first: its panels would otherwise show a buffer
         // the window no longer has.
         self.close_groups_borrowing(buffer_id);
+
+        debug_assert!(
+            !self.active_window().shared_docs.contains_key(&buffer_id),
+            "the buffer's document moves first (`move_shared_doc_to_window`)"
+        );
 
         // Re-target buffer storage: move the state to the target window's
         // map. Step 0c: each window owns its EditorState outright.

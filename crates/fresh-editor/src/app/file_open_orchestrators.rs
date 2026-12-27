@@ -534,139 +534,21 @@ impl Editor {
     // `open_local_file` lives on `impl Window` — call it via
     // `self.active_window_mut().open_local_file(path)`.
 
-    /// Open a file with a specific encoding (no auto-detection).
+    /// Open a file with a specific encoding, whatever its detected one.
     ///
     /// Used when the user disables auto-detection in the file browser
-    /// and selects a specific encoding to use.
+    /// and selects a specific encoding to use. Opened as any file is, then
+    /// read again in `encoding` unless it already is in it: the document is
+    /// the workspace server's, which reads and writes its file.
     pub fn open_file_with_encoding(
         &mut self,
         path: &Path,
         encoding: crate::model::buffer::Encoding,
     ) -> anyhow::Result<BufferId> {
-        // Use the same base directory logic as open_file
-        let base_dir = self.working_dir().to_path_buf();
-
-        let resolved_path = if path.is_relative() {
-            base_dir.join(path)
-        } else {
-            path.to_path_buf()
-        };
-
-        // Save user-visible path for language detection before canonicalizing
-        let display_path = resolved_path.clone();
-
-        // Canonicalize the path
-        let canonical_path = self
-            .authority()
-            .filesystem
-            .canonicalize(resolved_path.as_host())
-            .unwrap_or_else(|_| HostPathBuf::from_path_buf(resolved_path.clone()));
-        let path = canonical_path.as_path();
-
-        // Check if already open
-        let already_open = self
-            .buffers()
-            .iter()
-            .find(|(_, state)| state.buffer.file_path() == Some(path))
-            .map(|(id, _)| *id);
-
-        if let Some(id) = already_open {
-            // File is already open - update its encoding and reload
-            if let Some(state) = self
-                .windows
-                .get_mut(&self.active_window)
-                .map(|w| &mut w.buffers)
-                .expect("active window present")
-                .get_mut(&id)
-            {
-                state.buffer.set_encoding(encoding);
-            }
-            self.set_active_buffer(id);
-            return Ok(id);
+        let buffer_id = self.open_file(path)?;
+        if self.active_state().buffer.encoding() != encoding {
+            self.reload_with_encoding(encoding)?;
         }
-
-        // Create new buffer with specified encoding
-        let buffer_id = self.alloc_buffer_id();
-
-        // Load buffer with the specified encoding (use canonical path for I/O)
-        let buffer = crate::model::buffer::Buffer::load_from_file_with_encoding(
-            path,
-            encoding,
-            Arc::clone(&self.authority().filesystem),
-            crate::model::buffer::BufferConfig {
-                estimated_line_length: self.config.editor.estimated_line_length,
-                large_file_threshold: Some(self.config.editor.large_file_threshold_bytes as usize),
-            },
-        )?;
-        let first_line = buffer.first_line_lossy();
-        // Create editor state with the buffer
-        // Use display_path for language detection (glob patterns match user-visible paths)
-        let detected =
-            crate::primitives::detected_language::DetectedLanguage::from_path_with_fallback(
-                &display_path,
-                first_line.as_deref(),
-                &self.grammar_registry,
-                &self.config.languages,
-                self.config.default_language.as_deref(),
-                buffer.filesystem().as_ref(),
-            );
-
-        let mut state = EditorState::from_buffer_with_language(buffer, detected);
-
-        state
-            .margins
-            .configure_for_line_numbers(self.config.editor.line_numbers);
-        state.apply_occurrence_highlight(self.config.editor.highlight_occurrences);
-
-        self.windows
-            .get_mut(&self.active_window)
-            .map(|w| &mut w.buffers)
-            .expect("active window present")
-            .insert(buffer_id, state);
-        self.active_window_mut()
-            .event_logs
-            .insert(buffer_id, crate::model::event::EventLog::new());
-
-        let metadata = super::types::BufferMetadata::with_file(
-            &*std::sync::Arc::clone(&self.authority().filesystem),
-            path.to_path_buf(),
-            &display_path,
-            self.working_dir(),
-            self.authority().path_translation.as_ref(),
-            self.config.editor.auto_read_only,
-        );
-        self.active_window_mut()
-            .buffer_metadata
-            .insert(buffer_id, metadata);
-
-        // Add to preferred split's tabs (avoids labeled splits like sidebars)
-        let target_split = self.active_window().preferred_split_for_file();
-        let line_wrap = self.active_window().resolve_line_wrap_for_buffer(buffer_id);
-        let wrap_column = self
-            .active_window()
-            .resolve_wrap_column_for_buffer(buffer_id);
-        if let Some(view_state) = self
-            .windows
-            .get_mut(&self.active_window)
-            .and_then(|w| w.buffers.split_view_states_mut())
-            .expect("active window must have a populated split layout")
-            .get_mut(&target_split)
-        {
-            view_state.add_buffer(buffer_id);
-            let buf_state = view_state.ensure_buffer_state(buffer_id);
-            buf_state.apply_config_defaults(crate::view::split::ViewConfigDefaults {
-                line_numbers: self.config.editor.line_numbers,
-                highlight_current_line: self.config.editor.highlight_current_line,
-                line_wrap,
-                wrap_indent: self.config.editor.wrap_indent,
-                wrap_column,
-                rulers: self.config.editor.rulers.clone(),
-                scroll_offset: self.config.editor.scroll_offset,
-            });
-        }
-
-        self.set_active_buffer(buffer_id);
-
         Ok(buffer_id)
     }
 

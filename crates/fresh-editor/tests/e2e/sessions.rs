@@ -84,12 +84,6 @@ fn open_file_in_background_targets_inactive_session() {
         .create_window_at(project_dir.join("wt-alpha-open"), "alpha".into());
 
     let active_buffer_before = harness.editor().active_buffer();
-    let alpha_count_before = harness
-        .editor()
-        .session(alpha.clone())
-        .unwrap()
-        .buffers
-        .len();
 
     harness
         .editor_mut()
@@ -106,31 +100,44 @@ fn open_file_in_background_targets_inactive_session() {
         "openFileInBackground with inactive sessionId must not move active focus"
     );
 
-    // Alpha's membership has gained the file's buffer on top of
-    // whatever seed buffers create_window_at installed.
-    let alpha_count = harness
+    // The active window still has the buffer it shows: the open took nothing
+    // from it, its empty scratch buffer included.
+    assert!(harness
+        .editor()
+        .active_window()
+        .buffers
+        .get(&active_buffer_before)
+        .is_some());
+
+    // The file took the place of alpha's empty scratch buffer, as the first
+    // file opened in any window does.
+    let alpha_files: Vec<_> = harness
         .editor()
         .session(alpha.clone())
         .unwrap()
         .buffers
-        .len();
-    assert_eq!(
-        alpha_count,
-        alpha_count_before + 1,
-        "alpha should have gained exactly the file we opened into it"
-    );
+        .iter()
+        .map(|(_, state)| state.buffer.file_path().map(|p| p.to_path_buf()))
+        .collect();
+    assert_eq!(alpha_files, [Some(f.canonicalize().unwrap())]);
 
     // Alpha's splits stash now has the buffer ready to render
     // on next dive.
     assert!(
         harness
             .editor()
-            .session(alpha)
+            .session(alpha.clone())
             .unwrap()
             .buffers
             .has_splits(),
         "alpha's splits_stash should be populated"
     );
+
+    // And once there, the file saves.
+    harness.editor_mut().set_active_window(alpha);
+    harness.type_text("in ").unwrap();
+    harness.editor_mut().save().unwrap();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "in alpha contents");
 }
 
 /// `createTerminal({ sessionId })` for an inactive session attaches

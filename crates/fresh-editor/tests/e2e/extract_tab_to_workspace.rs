@@ -159,6 +159,88 @@ fn extract_tab_preserves_unsaved_edits_and_undo_history() {
     );
 }
 
+/// Save with Ctrl+S and expect `text` in the file at `path`.
+fn save_and_expect(harness: &mut EditorTestHarness, path: &std::path::Path, text: &str) {
+    harness
+        .send_key(KeyCode::Char('s'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.render().unwrap();
+    let screen = harness.screen_to_string();
+    assert!(
+        !screen.contains("Failed to save"),
+        "an extracted tab should save, got screen:\n{screen}"
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+}
+
+/// An extracted tab saves, the edits made before the extraction included
+/// ("the buffer is not one of the workspace's documents", seen in #4090).
+#[test]
+fn extracted_tab_saves_edits_made_before_and_after() {
+    let mut harness = harness_with_subproject_file();
+    let notes = harness.project_dir().unwrap().join("subproj/notes.txt");
+
+    harness.type_text("BEFORE ").unwrap();
+    run_command_palette(&mut harness, "Extract Tab to New Workspace");
+    harness.assert_screen_contains("Extracted notes.txt into workspace project_root (2)");
+    harness
+        .send_key(KeyCode::Home, KeyModifiers::CONTROL)
+        .unwrap();
+    harness.type_text("AFTER ").unwrap();
+
+    save_and_expect(&mut harness, &notes, "AFTER BEFORE notes\n");
+}
+
+/// The extracted tab holds its document itself: it still saves once the
+/// workspace it was opened in is closed.
+#[test]
+fn extracted_tab_saves_after_its_first_workspace_closes() {
+    let mut harness = harness_with_subproject_file();
+    let notes = harness.project_dir().unwrap().join("subproj/notes.txt");
+    let source = harness.editor().active_window_id();
+
+    run_command_palette(&mut harness, "Extract Tab to New Workspace");
+    harness.assert_screen_contains("Extracted notes.txt into workspace project_root (2)");
+    assert!(harness.editor_mut().close_window(source));
+    harness.type_text("LATER ").unwrap();
+
+    save_and_expect(&mut harness, &notes, "LATER notes\n");
+}
+
+/// A tab whose document the new workspace cannot reach (its window is on
+/// another backend, or not connected yet) is not extracted: it could never
+/// be saved there. It stays where it is, and still saves.
+#[test]
+fn tab_the_new_workspace_could_not_save_stays() {
+    use fresh::services::authority::Authority;
+    use fresh::services::env_provider::EnvProvider;
+    use fresh::services::workspace_trust::WorkspaceTrust;
+    use std::sync::Arc;
+
+    let mut harness = wide_temp_project_harness();
+    let notes = harness.project_dir().unwrap().join("notes.txt");
+    fs::write(&notes, "notes\n").unwrap();
+    let source = harness.editor().active_window_id();
+    let mut elsewhere = Authority::local(
+        Arc::new(WorkspaceTrust::permissive()),
+        Arc::new(EnvProvider::inactive()),
+    );
+    elsewhere.display_label = "elsewhere".to_string();
+    harness
+        .editor_mut()
+        .set_session_authority(source.clone(), elsewhere);
+    harness.open_file(&notes).unwrap();
+    harness.render().unwrap();
+
+    run_command_palette(&mut harness, "Extract Tab to New Workspace");
+
+    harness.assert_screen_contains("Cannot extract notes.txt");
+    assert_eq!(harness.editor().active_window_id(), source);
+    assert_eq!(harness.editor().session_count(), 1);
+    harness.type_text("HERE ").unwrap();
+    save_and_expect(&mut harness, &notes, "HERE notes\n");
+}
+
 #[test]
 fn tab_right_click_menu_lists_extract_entry() {
     let mut harness = harness_with_subproject_file();
