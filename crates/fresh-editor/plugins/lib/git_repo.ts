@@ -13,7 +13,7 @@
  * case explicitly rather than falling through to a bare cwd.
  */
 
-/** A resolved git repository. `root` is a real `rev-parse --show-toplevel`. */
+/** A resolved git repository. Keep `root` in the editor's paths when mounted. */
 export type GitRepo = { readonly root: string };
 
 
@@ -43,13 +43,29 @@ export function gitCwdCandidate(editor: EditorAPI): string {
 /** Resolve the git repo containing `dir`, or null if `dir` is not inside one. */
 async function repoAt(editor: EditorAPI, dir: string): Promise<GitRepo | null> {
   try {
-    const r = await editor.runOnTarget(
-      "git",
-      ["rev-parse", "--show-toplevel"],
-      dir,
-    );
+    const inContainer = editor.getAuthorityLabel().startsWith("Container:");
+    const args = inContainer ? ["--show-cdup", "--show-toplevel"] : ["--show-toplevel"];
+    const r = await editor.runOnTarget("git", ["rev-parse", ...args], dir);
     if (r.code !== 0) return null;
-    const root = r.stdout.trim();
+    if (!inContainer) {
+      const root = r.stdout.trim();
+      return root ? { root } : null;
+    }
+
+    // Git's absolute root can be a container path. Passing it back as a
+    // host cwd can translate it twice. Walk --show-cdup from the editor's
+    // directory instead (the first line is empty at the repo root).
+    const [up, ...lines] = r.stdout.split("\n");
+    const targetRoot = lines.join("\n").trim();
+    if (!targetRoot) return null;
+    const workspace = editor.getCwd();
+    let root = dir;
+    for (const part of up.trim().split("/")) {
+      if (part !== "..") continue;
+      // A repo above the workspace may only be reachable on the target.
+      if (root === workspace) return { root: targetRoot };
+      root = editor.pathDirname(root);
+    }
     return root ? { root } : null;
   } catch {
     return null;

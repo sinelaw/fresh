@@ -118,7 +118,7 @@ function statusToDecoration(status: string, staged: boolean) {
   }
 }
 
-function parseStatusOutput(output: string, repoRoot: string) {
+function parseStatusOutput(output: string, dir: string, prefix: string) {
   const separator = output.includes("\0") ? "\0" : "\n";
   const entries = output
     .split(separator)
@@ -155,7 +155,8 @@ function parseStatusOutput(output: string, repoRoot: string) {
       continue;
     }
 
-    const absolutePath = editor.pathJoin(repoRoot, path);
+    if (!path.startsWith(prefix)) continue;
+    const absolutePath = editor.pathJoin(dir, path.slice(prefix.length));
     const existing = byPath.get(absolutePath);
     if (!existing || decoration.priority >= existing.priority) {
       byPath.set(absolutePath, { path: absolutePath, ...decoration });
@@ -214,33 +215,32 @@ async function refreshGitExplorerDecorations() {
   refreshInFlight = true;
   try {
     const cwd = editor.getCwd();
-    const rootResult = await editor.runOnTarget("git", ["rev-parse", "--show-toplevel"], cwd);
-
     type Decoration = { path: string; symbol: string; color: string; priority: number };
     // Keep each repo's decorations grouped with the root they came from, so
     // slots are built per-repo without re-deriving membership by path prefix
     // (a bare startsWith(root) mis-groups sibling repos that share a prefix,
     // e.g. project-a vs project-a-extra).
     const repoGroups: Array<{ root: string; decorations: Decoration[] }> = [];
-    // Guard against decorating the same repo twice — e.g. the workspace root
-    // repo and a discovered sub-repo path that resolves back to it.
     const seenRoots = new Set<string>();
-
-    // Run `git status` in `repoRoot` and record its decorations, skipping any
-    // repo already collected.
-    const addRepoGroup = async (repoRoot: string): Promise<void> => {
+    // Porcelain paths are repo-relative even when the window opens a
+    // subdirectory. Strip that prefix and join onto the editor's directory:
+    // the target's absolute repo root may exist only inside a container.
+    const addRepoGroup = async (dir: string): Promise<void> => {
+      const result = await editor.runOnTarget("git", ["rev-parse", "--show-prefix", "--show-toplevel"], dir);
+      if (result.code !== 0) return;
+      // The first line is empty at the repo root. Only use the target's
+      // absolute path to avoid querying the same repo twice.
+      const [prefix, repoRoot] = result.stdout.split(/\r?\n/);
       if (!repoRoot || seenRoots.has(repoRoot)) return;
       seenRoots.add(repoRoot);
-      const statusResult = await editor.runOnTarget("git", ["status", "--porcelain", "-z"], repoRoot);
+      const statusResult = await editor.runOnTarget("git", ["status", "--porcelain", "-z"], dir);
       if (statusResult.code === 0) {
-        repoGroups.push({ root: repoRoot, decorations: parseStatusOutput(statusResult.stdout, repoRoot) });
+        repoGroups.push({ root: dir, decorations: parseStatusOutput(statusResult.stdout, dir, prefix) });
       }
     };
 
     // Decorate the workspace root's own repo when it is one.
-    if (rootResult.code === 0 && rootResult.stdout.trim()) {
-      await addRepoGroup(rootResult.stdout.trim());
-    }
+    await addRepoGroup(cwd);
     // Also decorate the nested sub-repos below cwd. A monorepo whose root is
     // *itself* a repo can still vendor independent git repos; those files
     // must be decorated from their own repo's status, not left blank because
@@ -256,9 +256,7 @@ async function refreshGitExplorerDecorations() {
       void rescanSubRepos();
     }
     for (const subDir of subRepos) {
-      const subRootResult = await editor.runOnTarget("git", ["rev-parse", "--show-toplevel"], subDir);
-      if (subRootResult.code !== 0) continue;
-      await addRepoGroup(subRootResult.stdout.trim());
+      await addRepoGroup(subDir);
     }
 
     const allDecorations = repoGroups.flatMap(g => g.decorations);
