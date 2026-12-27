@@ -26,6 +26,20 @@ use fresh::services::authority::{
     Authority, AuthorityPayload, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
 };
 
+/// An authority whose integrated terminal is relayed to another machine the
+/// way a remote workspace's `ssh -t …` wrapper is (`manages_cwd`), with a
+/// local command so nothing has to be stood up to build it.
+fn relaying_authority_payload() -> AuthorityPayload {
+    AuthorityPayload {
+        terminal_wrapper: TerminalWrapperSpec::Explicit {
+            command: "sh".to_string(),
+            args: vec!["-l".to_string()],
+            manages_cwd: true,
+        },
+        ..devcontainer_authority_payload("Host: build-01")
+    }
+}
+
 fn devcontainer_authority_payload(label: &str) -> AuthorityPayload {
     // Filesystem/spawner kinds match the minimal local-fs + host-spawner
     // combination so the harness doesn't need docker; what matters for
@@ -124,5 +138,57 @@ fn set_boot_authority_back_to_local_clears_plugin_state_snapshot_label() {
         snapshot_handle.read().unwrap().authority_label,
         "",
         "Swapping back to local must clear the label in the snapshot"
+    );
+}
+
+/// Where a window's terminals run has to reach plugins through the same
+/// snapshot, for the same reason: the Orchestrator decides whether to teach a
+/// launched agent the `fresh` CLI from it, and the host hands that CLI's
+/// handles (`FRESH_SESSION` / `FRESH_BIN` / `FRESH_CMD_TOKEN`) only to a
+/// terminal that runs where the editor does. A stale "here" means an agent on
+/// an SSH host is briefed to drive an editor it cannot reach (fresh#4057).
+///
+/// SSH is the case the issue reports and it leaves `display_label` empty, so a
+/// plugin cannot infer this from the label: it needs its own answer.
+#[test]
+fn the_plugin_snapshot_says_whether_terminals_run_elsewhere() {
+    let mut harness = EditorTestHarness::new(80, 24).unwrap();
+    let snapshot_handle = harness
+        .editor()
+        .plugin_manager()
+        .state_snapshot_handle()
+        .expect("plugins enabled in the default test harness");
+
+    assert!(
+        !snapshot_handle.read().unwrap().terminals_run_elsewhere,
+        "a local workspace runs its terminals on this computer"
+    );
+
+    let relayed = Authority::from_plugin_payload(
+        relaying_authority_payload(),
+        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
+        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
+    )
+    .unwrap();
+    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
+        fresh::services::authority::Connection::plain(relayed),
+    ));
+    assert!(
+        snapshot_handle.read().unwrap().terminals_run_elsewhere,
+        "a backend that relays its shell to another machine must read as \
+         elsewhere, so `editor.terminalsRunElsewhere()` is true"
+    );
+
+    // And back: detaching returns the window to terminals that run here, so
+    // the capability comes back with it rather than staying switched off.
+    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
+        fresh::services::authority::Connection::plain(Authority::local(
+            std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
+            std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
+        )),
+    ));
+    assert!(
+        !snapshot_handle.read().unwrap().terminals_run_elsewhere,
+        "swapping back to local must clear it in the snapshot"
     );
 }

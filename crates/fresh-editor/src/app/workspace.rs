@@ -1171,8 +1171,11 @@ impl crate::app::window::Window {
         // token bound to *this* (restored) window and stamp it into the child's
         // environment. The saved workspace records only that the grant existed
         // — the token itself belonged to the editor run that is gone.
+        // A restored terminal is spawned through the window's authority
+        // (`spawn_restored_terminal` passes no `local`), so where it runs is
+        // the window's answer alone.
         let extra_env = if terminal.script_access {
-            self.remint_terminal_script_env(predicted_id)
+            self.remint_terminal_script_env(predicted_id, !self.terminals_run_elsewhere())
         } else {
             std::collections::HashMap::new()
         };

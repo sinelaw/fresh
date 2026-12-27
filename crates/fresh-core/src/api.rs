@@ -2049,6 +2049,14 @@ pub struct EditorStateSnapshot {
     /// attached" without having to track state across editor restarts.
     #[serde(default)]
     pub authority_label: String,
+    /// Whether a terminal the active window opens runs on another machine
+    /// (an SSH host, a container) rather than on this computer.
+    ///
+    /// `false` for the local default, so a snapshot that has not been filled
+    /// in reads as "here". Plugins read it via
+    /// `editor.terminalsRunElsewhere()`.
+    #[serde(default)]
+    pub terminals_run_elsewhere: bool,
     /// Current Workspace Trust level for the active project: `"restricted"`,
     /// `"trusted"`, or `"blocked"`. Empty when trust state is unavailable
     /// (e.g. the default local authority before a guarded one is installed).
@@ -2320,6 +2328,7 @@ impl EditorStateSnapshot {
             windows: Vec::new(),
             active_window_id: None,
             authority_label: String::new(),
+            terminals_run_elsewhere: false,
             workspace_trust_level: String::new(),
             workspace_trust_chosen: false,
             project_trust: Vec::new(),

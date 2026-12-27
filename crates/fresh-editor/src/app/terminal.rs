@@ -110,16 +110,38 @@ pub struct PluginTerminalSpec {
 /// plugin would", which belongs only in terminals a caller explicitly grants it
 /// to, not in every spawned subprocess.
 ///
+/// **`runs_here` false adds nothing at all.** All three names describe *this*
+/// computer: `FRESH_BIN` is a path in this process's filesystem, `FRESH_SESSION`
+/// names a unix socket under this user's runtime dir, and `FRESH_CMD_TOKEN` is
+/// resolved by the server listening on it. A terminal whose shell runs on an
+/// SSH host or inside a container ([`Window::terminals_run_elsewhere`]) can
+/// reach none of them, so every `fresh --cmd …` an agent there runs is aimed at
+/// a socket and a binary that do not exist on its machine (fresh#4057). The
+/// token is also a bearer capability — "may drive this editor as a plugin
+/// would" — and the one thing bounding it is that it never leaves the pane's
+/// own machine, so handing it to another host would widen the grant while
+/// buying nothing. The terminal manager already withholds the two it injects
+/// universally for exactly this reason (`build_shell_command` skips them for a
+/// `manages_cwd` wrapper); this applies the same rule to the ones a caller
+/// hands it, which is where a plain terminal and an agent's diverged. Relaying the control channel to the remote (so the handles could be
+/// made to mean something there) is a separate, unbuilt design — see
+/// `docs/internal/agent-fresh-cli-exposure-plan.md`.
+///
 /// Shared by `create_window_with_terminal` (agents born in a new window) and
 /// `handle_create_terminal` (agents spawned into an existing window) so both
 /// paths mint and inject identically. `base_env` seeds the map (plugin-supplied
-/// env, empty when omitted).
+/// env, empty when omitted) and is returned untouched when `runs_here` is
+/// false: what a plugin asked for is its own business, these three are ours.
 pub(crate) fn agent_command_env(
     window: fresh_core::WindowId,
     base_env: Option<HashMap<String, String>>,
     allow_script: bool,
+    runs_here: bool,
 ) -> HashMap<String, String> {
     let mut env = base_env.unwrap_or_default();
+    if !runs_here {
+        return env;
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe) = exe.to_str() {
             env.insert("FRESH_BIN".to_string(), exe.to_string());
@@ -191,14 +213,22 @@ impl Window {
     /// `key` is the terminal id the token is filed under — the predicted id at
     /// restore, the dying terminal's id at respawn. Callers re-key it onto the
     /// real id afterwards, exactly as they do for the backing/log paths.
+    ///
+    /// `runs_here` is the respawned terminal's own answer to "does this child
+    /// run on this computer" — the window's authority, unless the terminal was
+    /// opened `local` — and false re-mints nothing, for the reasons
+    /// [`agent_command_env`] gives. A grant saved by an older build, or by a
+    /// window that has since been re-attached to a remote backend, therefore
+    /// does not come back as a token shipped to another host.
     pub(crate) fn remint_terminal_script_env(
         &mut self,
         key: TerminalId,
+        runs_here: bool,
     ) -> HashMap<String, String> {
         if let Some(stale) = self.terminal_script_tokens.remove(&key) {
             crate::session_daemon::command_access::revoke(&stale);
         }
-        let env = agent_command_env(self.id.clone(), None, true);
+        let env = agent_command_env(self.id.clone(), None, true, runs_here);
         self.record_terminal_script_token(key, &env);
         env
     }
@@ -254,9 +284,12 @@ impl Window {
     /// active config.
     /// Whether this window's terminals run on another machine: its wrapper
     /// relays the shell (`ssh …`, `docker exec …`) and pins the remote cwd
-    /// itself, where a local shell leaves cwd to the PTY.
+    /// itself, where a local shell leaves cwd to the PTY — or its backend wraps
+    /// an explicit argv so that runs there too. See
+    /// [`Authority::terminals_run_here`](crate::services::authority::Authority::terminals_run_here)
+    /// for why both halves count.
     pub(crate) fn terminals_run_elsewhere(&self) -> bool {
-        self.authority().terminal_wrapper.manages_cwd
+        !self.authority().terminals_run_here()
     }
 
     pub(crate) fn resolved_terminal_wrapper(&self) -> TerminalWrapper {
@@ -1377,8 +1410,11 @@ impl Window {
         // An agent that was granted editor control keeps it across the
         // respawn: the reborn child gets a freshly-minted token bound to this
         // window, since the one its predecessor carried died with that PTY.
+        // Only when the reborn child runs here — the same question the spawn
+        // paths ask, with the same two answers: a terminal opened `local` is
+        // restarted here, any other follows the window's authority.
         let extra_env = if spec.script_access {
-            self.remint_terminal_script_env(spec.old_id)
+            self.remint_terminal_script_env(spec.old_id, local || !self.terminals_run_elsewhere())
         } else {
             HashMap::new()
         };
