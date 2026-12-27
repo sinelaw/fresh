@@ -199,7 +199,12 @@ fn a_file_is_never_saved_on_another_machine() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello\n");
 
     harness.editor_mut().clear_authority();
+    // Not the last tab as it closes: that would show the file explorer,
+    // which takes the keys.
     let left = harness.editor().active_buffer_id();
+    let other = file.with_file_name("other.txt");
+    std::fs::write(&other, "").unwrap();
+    harness.open_file(&other).unwrap();
     harness.editor_mut().force_close_buffer(left).unwrap();
     harness.open_file(&file).unwrap();
     harness.type_text("three ").unwrap();
