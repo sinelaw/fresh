@@ -8958,6 +8958,14 @@ pub struct CreateTerminalOptions {
     /// The grant is all-or-nothing on purpose: a script can call
     /// anything the plugin API exposes, so a narrower list would
     /// describe a boundary that isn't there.
+    ///
+    /// Nothing is minted or injected — whatever this is set to — when
+    /// the terminal will run on another machine, because the token,
+    /// `FRESH_SESSION` and `FRESH_BIN` all name this computer and mean
+    /// nothing there. Ask for it unconditionally and let the host
+    /// decide; `editor.terminalsRunElsewhere()` is the same answer, for
+    /// a plugin that needs to know in advance. Setting `local` brings
+    /// the terminal back to this computer, so it is granted again.
     #[serde(default, rename = "allowScript")]
     #[ts(optional, rename = "allowScript")]
     pub allow_script: Option<bool>,
@@ -9061,6 +9069,11 @@ pub struct CreateWindowWithTerminalOptions {
     /// The grant is all-or-nothing on purpose: a script can call
     /// anything the plugin API exposes, so a narrower list would
     /// describe a boundary that isn't there.
+    ///
+    /// Nothing is minted or injected — whatever this is set to — when
+    /// the new window's backend runs its terminals on another machine,
+    /// because the token, `FRESH_SESSION` and `FRESH_BIN` all name this
+    /// computer and mean nothing there.
     #[serde(default, rename = "allowScript")]
     #[ts(optional, rename = "allowScript")]
     pub allow_script: Option<bool>,

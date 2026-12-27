@@ -120,11 +120,22 @@ pub struct PluginTerminalSpec {
 /// token is also a bearer capability — "may drive this editor as a plugin
 /// would" — and the one thing bounding it is that it never leaves the pane's
 /// own machine, so handing it to another host would widen the grant while
-/// buying nothing. The terminal manager already withholds the two it injects
-/// universally for exactly this reason (`build_shell_command` skips them for a
-/// `manages_cwd` wrapper); this applies the same rule to the ones a caller
-/// hands it, which is where a plain terminal and an agent's diverged. Relaying the control channel to the remote (so the handles could be
-/// made to mean something there) is a separate, unbuilt design — see
+/// buying nothing.
+///
+/// This is the rule the terminal manager already applies to the two it injects
+/// itself (`build_shell_command` skips `FRESH_SESSION` / `FRESH_BIN` for a
+/// `manages_cwd` wrapper, with the same reasoning in its doc comment), carried
+/// over to the ones a caller hands it — which is exactly where a plain
+/// terminal's env and an agent's diverged (fresh#4057). The two gates are not
+/// identical, though: the manager reads the *resolved per-spawn* wrapper, so a
+/// workspace-server backend — whose explicit-argv wrapper is `manages_cwd:
+/// false` with the server's own `pty` — still has those two stamped into a
+/// child that runs on the server's host. That leaks nothing usable (a path and
+/// a socket name, no token) and this gate withholds all three there, but it is
+/// a separate per-spawn gap, not something to read this comment as covering.
+///
+/// Relaying the control channel to the remote, so the handles could be made to
+/// mean something there, is a separate and unbuilt design — see
 /// `docs/internal/agent-fresh-cli-exposure-plan.md`.
 ///
 /// Shared by `create_window_with_terminal` (agents born in a new window) and

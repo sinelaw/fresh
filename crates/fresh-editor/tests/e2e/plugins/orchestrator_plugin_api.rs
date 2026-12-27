@@ -917,76 +917,60 @@ fn a_scripts_run_agent_is_not_the_dialogs_next_default() {
 // =============================================================================
 
 /// A stand-in `claude` on `$PATH` that writes each of its arguments on its own
-/// line and then parks, so the argv it was launched with can be read back from
-/// the terminal's transcript. One argument per line because the Fresh CLI
-/// contract is two thousand characters and would otherwise wrap the flag that
-/// carries it across a line boundary.
+/// line into a file of its own and then parks. One argument per line because
+/// the Fresh CLI contract is two thousand characters and would otherwise wrap
+/// the flag that carries it across a line boundary.
 ///
-/// Returns the directory to put first on `$PATH`.
+/// It reports into a file rather than onto its stdout so the assertion reads
+/// what the launched process itself wrote, with no editor accessor in the way
+/// (CONTRIBUTING, Testing §2: an e2e test observes, it does not inspect). The
+/// path is baked into the script, so nothing has to reach the child through
+/// the very environment these tests are about.
+///
+/// Returns the directory to put first on `$PATH`, and the file the shim
+/// reports into.
 #[cfg(unix)]
-fn claude_shim(dir: &std::path::Path) -> PathBuf {
+fn claude_shim(dir: &std::path::Path) -> (PathBuf, PathBuf) {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
+    let argv_file = dir.join("argv.txt");
     let shim = bin.join("claude");
     fs::write(
         &shim,
-        "#!/bin/sh\nfor a in \"$@\"; do echo \"ARG[$a]\"; done\necho READY\nexec cat\n",
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do echo \"ARG[$a]\" >> '{out}'; done\n\
+             echo READY >> '{out}'\nexec cat\n",
+            out = argv_file.display()
+        ),
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    bin
+    (bin, argv_file)
 }
 
-/// Install an authority whose integrated terminal is relayed to another machine
-/// the way a remote workspace's `ssh -t …` wrapper relays it (`manages_cwd`),
-/// while an explicit argv still runs here so the shim can be read back. See
-/// `open_form_on_relayed` in `orchestrator_new_dialog.rs` for why it carries a
-/// label.
+/// Attach the window to a backend that relays its integrated terminal, while
+/// an explicit argv still runs here so the shim can be read back. See
+/// [`crate::common::relayed_authority`] for what this stands in for.
 #[cfg(unix)]
 fn attach_relaying_authority(h: &mut EditorTestHarness) {
-    let authority = fresh::services::authority::Authority::from_plugin_payload(
-        fresh::services::authority::AuthorityPayload {
-            filesystem: fresh::services::authority::FilesystemSpec::Local,
-            spawner: fresh::services::authority::SpawnerSpec::Local,
-            terminal_wrapper: fresh::services::authority::TerminalWrapperSpec::Explicit {
-                command: "sh".to_string(),
-                args: vec!["-l".to_string()],
-                manages_cwd: true,
-            },
-            display_label: "Host: build-01".to_string(),
-            place_name: None,
-            path_translation: None,
-        },
-        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
-        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
-    )
-    .unwrap();
-    h.editor_mut().set_boot_authority(std::sync::Arc::new(
-        fresh::services::authority::Connection::plain(authority),
-    ));
+    crate::common::relayed_authority::attach_relaying_authority(
+        h.editor_mut(),
+        "Host: build-01",
+        &["-l"],
+    );
 }
 
-/// Block until the launched agent has announced its whole argv, then return
-/// the transcript. Semantic wait, no deadline: the PTY reader thread writes
-/// this file on its own, and the shim prints `READY` once it is done.
+/// Block until the launched agent has written its whole argv, then return what
+/// it wrote. Semantic wait, no deadline: the shim appends `READY` once it has
+/// reported every argument, so that line — and not a count or a timer — is
+/// what says the file is complete.
 #[cfg(unix)]
-fn launched_argv(h: &EditorTestHarness) -> String {
-    let path = {
-        let window = h.editor().active_window();
-        let terminal_id = window
-            .last_focused_terminal()
-            .expect("runAgent opens a terminal");
-        window
-            .terminal_log_files
-            .get(&terminal_id)
-            .cloned()
-            .expect("a spawned terminal records its log file")
-    };
+fn launched_argv(argv_file: &std::path::Path) -> String {
     loop {
-        let transcript = fs::read_to_string(&path).unwrap_or_default();
-        if transcript.contains("READY") {
-            return transcript;
+        let reported = fs::read_to_string(argv_file).unwrap_or_default();
+        if reported.contains("READY") {
+            return reported;
         }
         std::thread::yield_now();
     }
@@ -1004,21 +988,13 @@ fn launched_argv(h: &EditorTestHarness) -> String {
 #[test]
 #[cfg(unix)]
 fn run_agent_does_not_teach_the_cli_to_an_agent_that_runs_elsewhere() {
-    use portable_pty::{native_pty_system, PtySize};
-    if native_pty_system()
-        .openpty(PtySize {
-            rows: 1,
-            cols: 1,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .is_err()
-    {
+    if !crate::common::pty::pty_available() {
         eprintln!("Skipping: PTY not available");
         return;
     }
     let shims = tempfile::TempDir::new().unwrap();
-    let _path = crate::common::global_state::pin_path_with_dir_first(&claude_shim(shims.path()));
+    let (bin, argv_file) = claude_shim(shims.path());
+    let _path = crate::common::global_state::pin_path_with_dir_first(&bin);
 
     let (_tmp, mut h) = harness();
     attach_relaying_authority(&mut h);
@@ -1028,7 +1004,7 @@ fn run_agent_does_not_teach_the_cli_to_an_agent_that_runs_elsewhere() {
         .unwrap();
     h.assert_screen_contains("PROBE_TEACH_OK");
 
-    let argv = launched_argv(&h);
+    let argv = launched_argv(&argv_file);
     assert!(
         !argv.contains("--append-system-prompt"),
         "an agent that runs on another machine must not be taught a CLI it \
@@ -1041,21 +1017,13 @@ fn run_agent_does_not_teach_the_cli_to_an_agent_that_runs_elsewhere() {
 #[test]
 #[cfg(unix)]
 fn run_agent_still_teaches_the_cli_to_an_agent_that_runs_here() {
-    use portable_pty::{native_pty_system, PtySize};
-    if native_pty_system()
-        .openpty(PtySize {
-            rows: 1,
-            cols: 1,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .is_err()
-    {
+    if !crate::common::pty::pty_available() {
         eprintln!("Skipping: PTY not available");
         return;
     }
     let shims = tempfile::TempDir::new().unwrap();
-    let _path = crate::common::global_state::pin_path_with_dir_first(&claude_shim(shims.path()));
+    let (bin, argv_file) = claude_shim(shims.path());
+    let _path = crate::common::global_state::pin_path_with_dir_first(&bin);
 
     let (_tmp, mut h) = harness();
 
@@ -1064,7 +1032,7 @@ fn run_agent_still_teaches_the_cli_to_an_agent_that_runs_here() {
         .unwrap();
     h.assert_screen_contains("PROBE_TEACH_OK");
 
-    let argv = launched_argv(&h);
+    let argv = launched_argv(&argv_file);
     assert!(
         argv.contains("ARG[--append-system-prompt]"),
         "a local agent must still be taught the Fresh CLI. Launched as:\n{argv}"

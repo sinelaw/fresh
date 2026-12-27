@@ -36,11 +36,6 @@
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
 use fresh::model::filesystem::{Canonical, StdFileSystem};
-use fresh::services::authority::{
-    Authority, AuthorityPayload, Connection, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
-};
-use fresh::services::env_provider::EnvProvider;
-use fresh::services::workspace_trust::WorkspaceTrust;
 use fresh_core::api::PluginCommand;
 use std::path::Path;
 use std::sync::Arc;
@@ -52,12 +47,19 @@ use crate::common::global_state::{isolated_dir_context, DataDirPin};
 /// than a blank it might mistake for missing output.
 const MARKER: &str = "FRESH_ENV_IS:";
 
+/// Printed once, after the last announcement. A PTY write can be seen
+/// half-written, so the third `MARKER` appearing does not mean the third value
+/// is whole — `FRESH_ENV_IS:non` is a legal intermediate read. Waiting for a
+/// terminator that follows all three is what makes the parse total.
+const END: &str = "FRESH_ENV_END";
+
 /// What the terminal's child prints before parking: one announcement per
-/// variable, in this order, then `cat` so the terminal stays live.
+/// variable, in this order, then the terminator, then `cat` so the terminal
+/// stays live.
 fn announce_script() -> String {
     format!(
         "printf '{MARKER}%s\\n' \"${{FRESH_SESSION:-none}}\" \"${{FRESH_BIN:-none}}\" \
-         \"${{FRESH_CMD_TOKEN:-none}}\"; exec cat"
+         \"${{FRESH_CMD_TOKEN:-none}}\"; printf '{END}\\n'; exec cat"
     )
 }
 
@@ -98,30 +100,15 @@ fn pty_available() -> bool {
         .is_ok()
 }
 
-/// Install an authority whose integrated terminal is *relayed*: `manages_cwd`
-/// says the shell it starts is reached through a client on this machine, the
-/// way the `ssh -t …` wrapper of a remote workspace does. The command is a
-/// local `sh` so the child still runs here and can be read back.
+/// Install a backend whose integrated terminal is relayed, running `script`.
+/// See [`crate::common::relayed_authority`] for what the stand-in stands in
+/// for and why it carries a label.
 fn attach_relaying_authority(editor: &mut fresh::app::Editor, script: &str) {
-    let payload = AuthorityPayload {
-        filesystem: FilesystemSpec::Local,
-        spawner: SpawnerSpec::Local,
-        terminal_wrapper: TerminalWrapperSpec::Explicit {
-            command: "sh".to_string(),
-            args: vec!["-c".to_string(), script.to_string()],
-            manages_cwd: true,
-        },
-        display_label: "Host: build-01".to_string(),
-        place_name: None,
-        path_translation: None,
-    };
-    let authority = Authority::from_plugin_payload(
-        payload,
-        Arc::new(WorkspaceTrust::permissive()),
-        Arc::new(EnvProvider::inactive()),
-    )
-    .unwrap();
-    editor.set_boot_authority(Arc::new(Connection::plain(authority)));
+    crate::common::relayed_authority::attach_relaying_authority(
+        editor,
+        "Host: build-01",
+        &["-c", script],
+    );
 }
 
 /// Spawn an agent terminal the way the Orchestrator's "Run Agent…" does —
@@ -162,27 +149,28 @@ fn transcript_path(editor: &fresh::app::Editor) -> std::path::PathBuf {
         .expect("a spawned terminal records its log file")
 }
 
-/// Block until the transcript holds all three announcements, then return them
-/// in the order [`announce_script`] prints them.
+/// Block until the transcript holds all three announcements *whole*, then
+/// return them in the order [`announce_script`] prints them.
 ///
 /// Semantic wait, no deadline: the PTY reader thread writes this file on its
-/// own, so the only thing to wait for is the child having run. The count stays
-/// honest either way — an unset variable still announces, as `none`.
+/// own, so the only thing to wait for is the child having run. The wait is on
+/// [`END`] rather than on a count of markers, because a count is reached one
+/// write before the last value is complete. An unset variable still announces,
+/// as `none`, so the three are always there to be read.
 fn announced_env(path: &Path) -> Vec<String> {
     loop {
         let transcript = std::fs::read_to_string(path).unwrap_or_default();
-        let values: Vec<String> = transcript
-            .split(MARKER)
-            .skip(1)
-            .map(|rest| {
-                rest.split(|c: char| c.is_whitespace())
-                    .next()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .collect();
-        if values.len() >= 3 {
-            return values;
+        if transcript.contains(END) {
+            return transcript
+                .split(MARKER)
+                .skip(1)
+                .map(|rest| {
+                    rest.split(|c: char| c.is_whitespace())
+                        .next()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect();
         }
         std::thread::yield_now();
     }

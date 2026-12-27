@@ -1813,44 +1813,21 @@ fn flip_to_here(harness: &mut EditorTestHarness) {
 }
 
 /// Open the form in a workspace whose terminals are **relayed** to another
-/// machine, the way a remote workspace's `ssh -t …` wrapper relays them
-/// (`manages_cwd`). The command is a local `sh` and the filesystem stays local
-/// so the orchestrator still loads from disk: what the dialogue reads is where
-/// terminals run, and that is what this sets.
-///
-/// It carries a `display_label` only because of that local filesystem: the
-/// editor's own workspace server keys a workspace by (host name, filesystem,
-/// root), and an unlabelled one is named `local`, so an unlabelled local-fs
-/// stand-in would be adopted onto the window's existing local workspace and
-/// hand its authority straight back. A real SSH authority leaves the label
-/// empty and is told apart by its remote filesystem — which is also why a
-/// plugin cannot read this off `getAuthorityLabel()`.
+/// machine. The filesystem stays local so the orchestrator still loads from
+/// disk: what the dialogue reads is where terminals run, and that is what this
+/// sets. See [`crate::common::relayed_authority`] for what the stand-in stands
+/// in for, and why it has to carry a label.
 fn open_form_on_relayed(workspace: &Path) -> EditorTestHarness {
     let mut harness =
         EditorTestHarness::with_working_dir(160, 50, workspace.to_path_buf()).unwrap();
     harness.tick_and_render().unwrap();
     wait_for_new_session_command(&mut harness);
 
-    let authority = fresh::services::authority::Authority::from_plugin_payload(
-        fresh::services::authority::AuthorityPayload {
-            filesystem: fresh::services::authority::FilesystemSpec::Local,
-            spawner: fresh::services::authority::SpawnerSpec::Local,
-            terminal_wrapper: fresh::services::authority::TerminalWrapperSpec::Explicit {
-                command: "sh".to_string(),
-                args: vec!["-l".to_string()],
-                manages_cwd: true,
-            },
-            display_label: "Host: build-01".to_string(),
-            place_name: None,
-            path_translation: None,
-        },
-        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
-        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
-    )
-    .unwrap();
-    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
-        fresh::services::authority::Connection::plain(authority),
-    ));
+    crate::common::relayed_authority::attach_relaying_authority(
+        harness.editor_mut(),
+        "Host: build-01",
+        &["-l"],
+    );
 
     open_new_session_form(&mut harness);
     harness
