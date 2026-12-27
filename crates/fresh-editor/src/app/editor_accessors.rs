@@ -596,10 +596,7 @@ impl Editor {
             .iter()
             .filter(|(id, _)| **id != active_id)
             .map(|(id, w)| {
-                let local = matches!(
-                    w.authority_spec,
-                    crate::services::authority::SessionAuthoritySpec::Local
-                );
+                let local = w.authority_spec.files_on_this_computer();
                 (id.clone(), w.root.clone(), local)
             })
             .collect();
@@ -616,7 +613,7 @@ impl Editor {
             );
             // A remote session not connected yet holds a placeholder until
             // it is (`promote_dormant_remote`, a reconnect).
-            let held = std::sync::Arc::clone(&self.windows[&id].connection);
+            let held = std::sync::Arc::clone(self.windows[&id].connection());
             let connection = if local {
                 self.adopt_connection_in_place_of(
                     &held,
@@ -630,7 +627,7 @@ impl Editor {
             };
             installs.push((id, connection));
         }
-        let held = std::sync::Arc::clone(&self.active_window().connection);
+        let held = std::sync::Arc::clone(self.active_window().connection());
         let active_connection = if std::sync::Arc::ptr_eq(&held, &connection) {
             connection
         } else {
@@ -730,7 +727,7 @@ impl Editor {
         let Some((root, held)) = self
             .windows
             .get(&window_id)
-            .map(|w| (w.root.clone(), std::sync::Arc::clone(&w.connection)))
+            .map(|w| (w.root.clone(), std::sync::Arc::clone(w.connection())))
         else {
             return;
         };
@@ -856,7 +853,7 @@ impl Editor {
         let held: Vec<_> = self
             .windows
             .values()
-            .map(|w| std::sync::Arc::clone(&w.connection))
+            .map(|w| std::sync::Arc::clone(w.connection()))
             .collect();
         for connection in held {
             self.connections.share(connection);
@@ -941,7 +938,7 @@ impl Editor {
                 std::sync::Arc::new(crate::services::env_provider::EnvProvider::inactive()),
             ),
         ));
-        let taken = std::mem::replace(&mut self.active_window_mut().connection, placeholder);
+        let taken = self.active_window_mut().take_connection(placeholder);
         // The window lets its workspace go; the backend goes with it.
         self.release_connection(&taken).unwrap_or(taken)
     }

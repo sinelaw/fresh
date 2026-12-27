@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use fresh_i18n::t;
 
+use crate::app::window::Backing;
 use crate::model::event::BufferId;
 use crate::state::EditorState;
 
@@ -647,15 +648,15 @@ impl Editor {
         // Load buffer with forced full loading (bypasses the large file
         // encoding check): the workspace server's document of it, read
         // whole there, when the window works through a server.
-        let (buffer, shared) = match self.active_window().open_file_document(path, true)? {
-            Some((buffer, sync)) => (buffer, Some(sync)),
+        let (buffer, backing) = match self.active_window().open_file_document(path, true)? {
+            Some((buffer, sync)) => (buffer, Backing::Document(sync)),
             None => (
                 crate::model::buffer::Buffer::load_large_file_confirmed(
                     path,
                     self.config.editor.large_file_threshold_bytes as usize,
                     Arc::clone(&self.authority().filesystem),
                 )?,
-                None,
+                Backing::ReadOnlyFile,
             ),
         };
         let first_line = buffer.first_line_lossy();
@@ -689,10 +690,10 @@ impl Editor {
             .get_mut(&self.active_window)
             .map(|w| &mut w.buffers)
             .expect("active window present")
-            .insert(buffer_id, state);
+            .insert(buffer_id, state, backing);
         self.active_window_mut().event_logs.insert(buffer_id, log);
 
-        let metadata = super::types::BufferMetadata::with_file(
+        let mut metadata = super::types::BufferMetadata::with_file(
             &*std::sync::Arc::clone(&self.authority().filesystem),
             path.to_path_buf(),
             &display_path,
@@ -702,9 +703,9 @@ impl Editor {
         );
         // The server follows the document's file, by the buffer's
         // auto-revert setting.
-        if let Some(sync) = shared {
-            sync.set_auto_revert(metadata.auto_revert_enabled);
-            self.active_window_mut().shared_docs.insert(buffer_id, sync);
+        match self.active_window().buffers.docs().get(&buffer_id) {
+            Some(sync) => sync.set_auto_revert(metadata.auto_revert_enabled),
+            None => metadata.read_only = true,
         }
         self.active_window_mut()
             .buffer_metadata
@@ -947,7 +948,7 @@ impl Editor {
             .get_mut(&self.active_window)
             .map(|w| &mut w.buffers)
             .expect("active window present")
-            .insert(buffer_id, state);
+            .insert(buffer_id, state, Backing::ReadOnlyFile);
         self.active_window_mut()
             .event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());
@@ -1161,7 +1162,9 @@ impl crate::app::window::Window {
         if state.buffer.is_modified() {
             log.clear_saved_position();
         }
-        self.buffers.insert(buffer_id, state);
+        let documented = shared.is_some();
+        let backing = shared.map_or(Backing::ReadOnlyFile, Backing::Document);
+        self.buffers.insert(buffer_id, state, backing);
         self.event_logs.insert(buffer_id, log);
 
         // Create metadata for this buffer
@@ -1173,6 +1176,9 @@ impl crate::app::window::Window {
             self.authority().path_translation.as_ref(),
             self.resources.config.editor.auto_read_only,
         );
+
+        // Nothing but the server could write it.
+        metadata.read_only |= !documented;
 
         // Mark binary files in metadata and disable LSP
         if is_binary {
@@ -1205,9 +1211,8 @@ impl crate::app::window::Window {
 
         // The server follows a shared document's file, by this buffer's
         // auto-revert setting.
-        if let Some(sync) = shared {
+        if let Some(sync) = self.buffers.docs().get(&buffer_id) {
             sync.set_auto_revert(metadata.auto_revert_enabled);
-            self.shared_docs.insert(buffer_id, sync);
         }
 
         // Store metadata for this buffer
@@ -1430,7 +1435,10 @@ impl crate::app::window::Window {
         let mut refused = None;
         let (document, shared) = match self.open_file_document(&canonical_path, false) {
             Ok(Some((buffer, sync))) => (Some(buffer), Some(sync)),
-            Ok(None) => (None, None),
+            Ok(None) => {
+                refused = Some(anyhow::anyhow!("not connected to the workspace"));
+                (None, None)
+            }
             // The user is asked first (the caller's prompt), and the file is
             // opened again if they agree.
             Err(e) if e.is::<crate::model::buffer::LargeFileEncodingConfirmation>() => {
@@ -1443,7 +1451,7 @@ impl crate::app::window::Window {
                 (None, None)
             }
         };
-        let mut state = if file_exists {
+        let state = if file_exists {
             // Load from canonical path (for I/O and dedup), detect language from
             // display path (for glob pattern matching against user-visible names).
             let buffer = match document {
@@ -1508,7 +1516,6 @@ impl crate::app::window::Window {
             state
         };
         if let Some(e) = refused {
-            state.editing_disabled = true;
             self.status_message = Some(format!("{}: read-only: {e:#}", path.display()));
         }
         // Note: line_wrap_enabled is set on SplitViewState.viewport when the split is created

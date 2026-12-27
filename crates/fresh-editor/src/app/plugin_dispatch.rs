@@ -3932,7 +3932,7 @@ impl Editor {
             meta.hidden_from_tabs = true;
             meta.auto_revert_enabled = false;
         }
-        if let Some(sync) = self.active_window().shared_docs.get(&buffer_id) {
+        if let Some(sync) = self.active_window().buffers.docs().get(&buffer_id) {
             sync.set_auto_revert(true);
         }
         let active_split = self.active_window().split_manager().active_split();
@@ -3992,7 +3992,8 @@ impl Editor {
 
         if self
             .active_window()
-            .shared_docs
+            .buffers
+            .docs()
             .contains_key(&actual_buffer_id)
         {
             // A workspace document: the server alone reads its file, and

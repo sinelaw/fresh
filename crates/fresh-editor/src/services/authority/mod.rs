@@ -1049,6 +1049,13 @@ impl SessionAuthoritySpec {
         !matches!(self, Self::Local)
     }
 
+    /// Whether this session's files are this computer's: a local one's, or a
+    /// container's, whose workspace is mounted from here. A remote agent's
+    /// are another machine's, where the same path is another folder.
+    pub fn files_on_this_computer(&self) -> bool {
+        !matches!(self, Self::RemoteAgent(_))
+    }
+
     /// Reduce this backend spec to the [`fresh_core::api::RemoteBackendInfo`]
     /// facet the dock and the dormant-shell page render (`None` for local
     /// sessions, and for plugin-managed backends whose facet the owning

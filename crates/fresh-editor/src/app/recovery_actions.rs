@@ -669,7 +669,7 @@ impl Editor {
             if meta.hidden_from_tabs || meta.is_virtual() {
                 continue;
             }
-            if self.active_window().shared_docs.contains_key(buffer_id) {
+            if self.active_window().buffers.docs().contains_key(buffer_id) {
                 if state.buffer.is_recovery_pending() {
                     shared_pending.push(*buffer_id);
                 }

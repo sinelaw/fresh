@@ -97,7 +97,8 @@ impl Editor {
             {
                 if let Some(s) = self.windows.get_mut(&id) {
                     s.buffers.set_splits((mgr, vs));
-                    s.buffers.insert(buf, state);
+                    s.buffers
+                        .insert(buf, state, crate::app::window::Backing::NoFile);
                     s.buffer_metadata.insert(buf, metadata);
                     s.event_logs.insert(buf, event_log);
                 }

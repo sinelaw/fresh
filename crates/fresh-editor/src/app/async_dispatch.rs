@@ -1489,8 +1489,7 @@ impl Editor {
             // only once the user agreed, among others) is shown from this
             // read, not edited: nothing but the server writes it.
             Err(e) => {
-                let mut state = window.build_workspace_file_state(&path, Some(content));
-                state.editing_disabled = true;
+                let state = window.build_workspace_file_state(&path, Some(content));
                 window.status_message = Some(format!("{}: read-only: {e:#}", path.display()));
                 (state, None)
             }

@@ -632,7 +632,8 @@ impl Window {
             backing_file.clone(),
         );
         state.margins.configure_for_line_numbers(false);
-        self.buffers.insert(buffer_id, state);
+        self.buffers
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
 
         // Virtual metadata so the tab shows "*Terminal N*" and LSP
         // stays off.
@@ -1196,7 +1197,8 @@ impl Window {
             backing_file.clone(),
         );
         state.margins.configure_for_line_numbers(false);
-        self.buffers.insert(buffer_id, state);
+        self.buffers
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
 
         let metadata = BufferMetadata::virtual_buffer(
             format!("*Terminal {}*", terminal_id.0),

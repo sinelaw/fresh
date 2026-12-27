@@ -984,6 +984,12 @@ impl Editor {
                     .unwrap_or(false);
                 self.active_window_mut()
                     .mark_buffer_read_only(buffer_id, is_now_read_only);
+                if !is_now_read_only && self.active_window().is_file_without_document(buffer_id) {
+                    self.set_status_message(
+                        "Read-only: the workspace server does not have this file".to_string(),
+                    );
+                    return Ok(());
+                }
 
                 let state_str = if is_now_read_only {
                     t!("view.state_enabled").to_string()

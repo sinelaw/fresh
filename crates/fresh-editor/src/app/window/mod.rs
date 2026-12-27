@@ -41,6 +41,7 @@
 
 pub mod buffers;
 
+pub(crate) use buffers::Backing;
 pub use buffers::WindowBuffers;
 
 use crate::app::types::ChromeLayout;
@@ -458,7 +459,7 @@ pub struct Window {
     /// may (`workspace_trust`), with what env, and what keeps the carrier alive.
     /// Shared with the registry, never with another window (issue #2280); that
     /// is why it is here and not in the `Clone` `WindowResources`.
-    pub(crate) connection: std::sync::Arc<crate::services::authority::Connection>,
+    connection: std::sync::Arc<crate::services::authority::Connection>,
 
     /// User-visible label. Defaults to the basename of `root` (or
     /// "main" when the root is the original process cwd). Not
@@ -562,10 +563,6 @@ pub struct Window {
     /// because undo history is buffer-scoped — closing a window
     /// drops the buffer and its log together.
     pub event_logs: HashMap<BufferId, crate::model::event::EventLog>,
-
-    /// File buffers that are replicas of a workspace server's documents
-    /// (`app/shared_docs.rs`): their sync with the server, by buffer.
-    pub(crate) shared_docs: HashMap<BufferId, crate::app::shared_docs::DocSync>,
 
     /// File buffers restored as **empty placeholders** because this window's
     /// authority is remote: reading their content synchronously during restore
@@ -1513,13 +1510,29 @@ fn point_lsp_at(
 }
 
 impl Window {
-    /// Put this window on `connection`: its backend, its language servers.
+    /// Put this window on `connection`: its backend, its language servers,
+    /// and the documents of the files open in it.
     pub(crate) fn set_connection(
         &mut self,
         connection: std::sync::Arc<crate::services::authority::Connection>,
     ) {
         point_lsp_at(&mut self.lsp, &connection.authority, &self.bridge);
         self.connection = connection;
+        self.rejoin_documents();
+    }
+
+    pub(crate) fn connection(&self) -> &std::sync::Arc<crate::services::authority::Connection> {
+        &self.connection
+    }
+
+    /// Take the connection out of a window about to close, leaving it
+    /// `placeholder`: its files are not carried over
+    /// ([`Self::set_connection`] does that).
+    pub(crate) fn take_connection(
+        &mut self,
+        placeholder: std::sync::Arc<crate::services::authority::Connection>,
+    ) -> std::sync::Arc<crate::services::authority::Connection> {
+        std::mem::replace(&mut self.connection, placeholder)
     }
 }
 
@@ -2749,7 +2762,6 @@ impl Window {
             git_index_resolved: false,
             watched_git_indexes: Vec::new(),
             pending_git_index_rx: None,
-            shared_docs: Default::default(),
             ephemeral_terminals: std::collections::HashSet::new(),
             terminal_commands: std::collections::HashMap::new(),
             terminal_agent_resume: std::collections::HashMap::new(),
@@ -4699,7 +4711,8 @@ impl Window {
             );
         let state = crate::state::EditorState::from_buffer_with_language(buffer, detected);
 
-        self.buffers.insert(buffer_id, state);
+        // A log of the editor's own, which the server does not have.
+        self.buffers.insert(buffer_id, state, Backing::ReadOnlyFile);
         self.event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());
 
@@ -4745,8 +4758,10 @@ impl Window {
 
     /// Mark a buffer in this window as read-only (or writable), keeping
     /// the per-buffer metadata `read_only` flag and the editor state's
-    /// `editing_disabled` flag in sync.
+    /// `editing_disabled` flag in sync. A file that is no document of the
+    /// workspace server's stays read-only: nothing could save it.
     pub fn mark_buffer_read_only(&mut self, buffer_id: BufferId, read_only: bool) {
+        let read_only = read_only || self.is_file_without_document(buffer_id);
         if let Some(metadata) = self.buffer_metadata.get_mut(&buffer_id) {
             metadata.read_only = read_only;
         }

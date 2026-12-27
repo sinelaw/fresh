@@ -8,14 +8,35 @@ use fresh_core::BufferId;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use crate::app::shared_docs::DocSync;
 use crate::model::event::LeafId;
 use crate::state::EditorState;
 use crate::view::split::{BufferViewState, SplitManager, SplitViewState};
 
 type Splits = (SplitManager, HashMap<LeafId, SplitViewState>);
 
+/// What keeps a buffer's text, which every buffer put in a window is put
+/// there with ([`WindowBuffers::insert`]).
+///
+/// Nothing but the workspace server writes a file, so a file can be edited
+/// only while its window holds the server's document of it. A buffer that
+/// looked editable and had none could never be saved (#4090): naming the
+/// backing where the buffer goes in is what rules that out.
+pub(crate) enum Backing {
+    /// A file: its document on the window's workspace server.
+    Document(DocSync),
+    /// A file that is no document of the server's: shown, never edited.
+    ReadOnlyFile,
+    /// No file the user edits: an untitled buffer (Save As makes it a
+    /// document), a plugin's, a terminal's.
+    NoFile,
+}
+
 pub struct WindowBuffers {
     map: HashMap<BufferId, EditorState>,
+    /// The document of each buffer that has one. Only this type adds and
+    /// drops them, with the buffer they are of.
+    docs: HashMap<BufferId, DocSync>,
     splits: Option<Splits>,
 }
 
@@ -23,6 +44,7 @@ impl WindowBuffers {
     pub fn new() -> Self {
         Self {
             map: HashMap::new(),
+            docs: HashMap::new(),
             splits: None,
         }
     }
@@ -37,12 +59,59 @@ impl WindowBuffers {
         self.map.get_mut(id)
     }
 
-    pub fn insert(&mut self, id: BufferId, state: EditorState) -> Option<EditorState> {
-        self.map.insert(id, state)
+    /// Put buffer `id` in the window, in place of the one it had under
+    /// that id.
+    pub(crate) fn insert(&mut self, id: BufferId, mut state: EditorState, backing: Backing) {
+        self.docs.remove(&id);
+        match backing {
+            Backing::Document(sync) => {
+                self.docs.insert(id, sync);
+            }
+            Backing::ReadOnlyFile => state.editing_disabled = true,
+            Backing::NoFile => {}
+        }
+        self.map.insert(id, state);
     }
 
+    /// Take buffer `id` out of the window. Its document is let go first
+    /// (`Window::leave_shared_doc`), or handed to the window the buffer
+    /// goes to (`Editor::backing_in_window`).
     pub fn remove(&mut self, id: &BufferId) -> Option<EditorState> {
+        self.docs.remove(id);
         self.map.remove(id)
+    }
+
+    // -- documents ---------------------------------------------------------
+
+    /// The buffers that are documents of the workspace server's, and their
+    /// sync with them.
+    pub(crate) fn docs(&self) -> &HashMap<BufferId, DocSync> {
+        &self.docs
+    }
+
+    pub(crate) fn doc_mut(&mut self, id: &BufferId) -> Option<&mut DocSync> {
+        self.docs.get_mut(id)
+    }
+
+    /// Buffer `id`, which is in the window, is document `sync` from now on:
+    /// an untitled one saved, or a file whose window changed servers.
+    /// Whether it is in the window.
+    pub(crate) fn set_doc(&mut self, id: BufferId, sync: DocSync) -> bool {
+        let here = self.map.contains_key(&id);
+        if here {
+            self.docs.insert(id, sync);
+        }
+        here
+    }
+
+    /// Buffer `id` is closing: its document, for the caller to release.
+    pub(crate) fn take_doc(&mut self, id: &BufferId) -> Option<DocSync> {
+        self.docs.remove(id)
+    }
+
+    /// Every document, for the caller to release or replace.
+    pub(crate) fn take_docs(&mut self) -> HashMap<BufferId, DocSync> {
+        std::mem::take(&mut self.docs)
     }
 
     pub fn contains_key(&self, id: &BufferId) -> bool {

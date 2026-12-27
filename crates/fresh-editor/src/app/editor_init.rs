@@ -756,21 +756,16 @@ pub(super) fn build_persisted_window_shells(
         let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
             shell_authority,
         ));
-        // A local session is a client of the editor's workspace server; a
-        // container session holds this placeholder until its plugin
-        // attaches it again.
+        // A client of the editor's workspace server, as the active window
+        // is.
         #[cfg(feature = "runtime")]
-        let connection = if ps.authority_spec.is_remote() {
-            connection
-        } else {
-            crate::workspace_server::editor_client::serve(
-                connection,
-                workspace_server,
-                &ps.root,
-                &id,
-                Some(&shell_resources.config),
-            )
-        };
+        let connection = crate::workspace_server::editor_client::serve(
+            connection,
+            workspace_server,
+            &ps.root,
+            &id,
+            Some(&shell_resources.config),
+        );
         let mut shell = crate::app::window::Window::new(
             id.clone(),
             ps.label.clone(),
@@ -1398,7 +1393,7 @@ impl Editor {
         state.apply_unnamed_buffer_config(&config);
         // Note: line_wrap_enabled is now stored in SplitViewState.viewport
         tracing::info!("EditorState created for buffer {:?}", buffer_id);
-        buffers.insert(buffer_id, state);
+        buffers.insert(buffer_id, state, crate::app::window::Backing::NoFile);
         event_logs.insert(buffer_id, EventLog::new());
 
         // Create metadata for the initial empty buffer. After Step 0l
@@ -1471,6 +1466,7 @@ impl Editor {
         let picked_active = crate::workspace_server::host::registry::pick_active_window_for_cwd(
             persisted_env.as_ref(),
             &working_dir,
+            connection.authority.session_spec().files_on_this_computer(),
         );
         let (active_window_id, _active_window_root) = picked_active
             .map(|w| (w.id.clone(), w.root.clone()))
@@ -1778,23 +1774,16 @@ impl Editor {
         };
 
         // The active window references the editor's boot connection, as a
-        // client of the editor's workspace server; a remote session
-        // restored onto the local boot backend holds it as a placeholder
-        // until it connects.
+        // client of the editor's workspace server: a container's too, whose
+        // files are this computer's, until its plugin attaches it again.
         #[cfg(feature = "runtime")]
-        let connection = if active_authority_spec.is_remote()
-            && !connection.authority.session_spec().is_remote()
-        {
-            connection
-        } else {
-            crate::workspace_server::editor_client::serve(
-                connection,
-                &workspace_server,
-                &active_root,
-                &active_window_id,
-                Some(&config_arc),
-            )
-        };
+        let connection = crate::workspace_server::editor_client::serve(
+            connection,
+            &workspace_server,
+            &active_root,
+            &active_window_id,
+            Some(&config_arc),
+        );
         let mut active_win = crate::app::window::Window::new(
             active_window_id.clone(),
             active_label,
@@ -1944,7 +1933,8 @@ impl Editor {
             {
                 if let Some(s) = editor.windows.get_mut(&id) {
                     s.buffers.set_splits((mgr, vs));
-                    s.buffers.insert(buf, state);
+                    s.buffers
+                        .insert(buf, state, crate::app::window::Backing::NoFile);
                     s.buffer_metadata.insert(buf, metadata);
                     s.event_logs.insert(buf, event_log);
                 }

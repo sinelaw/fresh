@@ -539,7 +539,7 @@ impl Editor {
         // window's workspace from now on, under the window's name.
         if let (Some(stable_id), Some(win)) = (&workspace.stable_id, self.windows.get(&id)) {
             crate::workspace_server::editor_client::window_saved(
-                &win.connection,
+                win.connection(),
                 stable_id,
                 workspace.label.as_deref(),
             );
@@ -617,10 +617,11 @@ impl Editor {
                 .windows
                 .remove(&id)
                 .expect("window present for restore");
+            let connection = std::sync::Arc::clone(old.connection());
             let (label, root2, authority, resources, tw, th, pstate) = (
                 old.label,
                 old.root,
-                old.connection,
+                connection,
                 old.resources,
                 old.terminal_width,
                 old.terminal_height,
@@ -2227,7 +2228,9 @@ impl crate::app::window::Window {
     fn install_remote_placeholder(&mut self, abs_path: &Path) -> BufferId {
         let buffer_id = self.alloc_buffer_id();
         let state = self.build_workspace_file_state(abs_path, None);
-        self.buffers.insert(buffer_id, state);
+        // Its document is opened as its content arrives.
+        self.buffers
+            .insert(buffer_id, state, crate::app::window::Backing::ReadOnlyFile);
         self.event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());
         self.buffer_metadata
@@ -2573,7 +2576,8 @@ impl crate::app::window::Window {
         state.buffer.insert(0, text);
         state.buffer.set_modified(true);
         state.buffer.set_backed_by(entry.handle());
-        self.buffers.insert(buffer_id, state);
+        self.buffers
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
 
         let mut log = crate::model::event::EventLog::new();
         log.clear_saved_position();
@@ -2610,7 +2614,8 @@ impl crate::app::window::Window {
             SplitViewState::with_buffer(self.terminal_width, self.terminal_height, buf),
         );
         self.buffers.set_splits((manager, view_states));
-        self.buffers.insert(buf, state);
+        self.buffers
+            .insert(buf, state, crate::app::window::Backing::NoFile);
         self.buffer_metadata
             .insert(buf, crate::app::types::BufferMetadata::new());
         self.event_logs

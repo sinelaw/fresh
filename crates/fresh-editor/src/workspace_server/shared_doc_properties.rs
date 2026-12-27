@@ -444,7 +444,8 @@ impl World {
             let at = self
                 .ed
                 .active_window()
-                .shared_docs
+                .buffers
+                .docs()
                 .get(&self.buffer)
                 .and_then(|s| s.settled_at());
             let (_, version) = self.server_text();
@@ -466,7 +467,8 @@ impl World {
         prop_assert!(
             self.ed
                 .active_window()
-                .shared_docs
+                .buffers
+                .docs()
                 .contains_key(&self.buffer),
             "the buffer is the server's document"
         );

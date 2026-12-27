@@ -311,7 +311,8 @@ impl crate::app::Editor {
         {
             if let Some(s) = self.windows.get_mut(&id) {
                 s.buffers.set_splits((mgr, vs));
-                s.buffers.insert(buf, state);
+                s.buffers
+                    .insert(buf, state, crate::app::window::Backing::NoFile);
                 s.buffer_metadata.insert(buf, metadata);
                 s.event_logs.insert(buf, event_log);
             }
@@ -544,7 +545,7 @@ impl crate::app::Editor {
                 // message — rather than vanishing out from under the user
                 // who is sitting in it.
                 if let Some(half_built) = self.windows.remove(&id) {
-                    self.release_connection(&half_built.connection);
+                    self.release_connection(half_built.connection());
                 }
                 // The half-built window's id is dead too — nothing will ever
                 // be described under it again.
@@ -709,7 +710,8 @@ impl crate::app::Editor {
         if let Some((buf, state, metadata, event_log, mgr, vs)) = fresh_layout {
             if let Some(s) = self.windows.get_mut(&id) {
                 s.buffers.set_splits((mgr, vs));
-                s.buffers.insert(buf, state);
+                s.buffers
+                    .insert(buf, state, crate::app::window::Backing::NoFile);
                 s.buffer_metadata.insert(buf, metadata);
                 s.event_logs.insert(buf, event_log);
             }
@@ -1059,11 +1061,14 @@ impl crate::app::Editor {
         let target = self.create_co_tenant_window(root, self.active_window.clone());
         // A window that cannot take the document could never save the tab:
         // it stays where it is.
-        if let Err(e) = self.move_shared_doc_to_window(buffer_id, &target) {
-            self.close_window(target);
-            self.set_status_message(format!("Cannot extract {name}: {e:#}"));
-            return;
-        }
+        let backing = match self.backing_in_window(buffer_id, &target) {
+            Ok(backing) => backing,
+            Err(e) => {
+                self.close_window(target);
+                self.set_status_message(format!("Cannot extract {name}: {e:#}"));
+                return;
+            }
+        };
 
         // Re-point every visible leaf that displays this buffer at another
         // of its tabs before the move, so the source window's split tree
@@ -1073,7 +1078,7 @@ impl crate::app::Editor {
         // Drop the co-tenant's birth `[No Name]` seed so the extracted tab is
         // its only tab, not a sibling of a stray empty buffer.
         self.discard_fresh_window_seed(target.clone());
-        self.move_buffer_membership_to_window(buffer_id, target.clone());
+        self.move_buffer_membership_to_window(buffer_id, target.clone(), backing);
 
         let target_label = self
             .windows
@@ -1126,7 +1131,11 @@ impl crate::app::Editor {
         self.discard_fresh_window_seed(target.clone());
 
         self.move_terminal_machinery_to_window(buffer_id, terminal_id, target.clone());
-        self.move_buffer_membership_to_window(buffer_id, target.clone());
+        self.move_buffer_membership_to_window(
+            buffer_id,
+            target.clone(),
+            crate::app::window::Backing::NoFile,
+        );
 
         let target_label = self
             .windows
@@ -1227,30 +1236,25 @@ impl crate::app::Editor {
     /// view-states, and it is added as a tab in the target's active leaf
     /// (seeding a split tree for never-activated windows). The caller is
     /// responsible for making sure no active-window leaf still *displays*
-    /// the buffer (see `retarget_leaves_off_buffer`), and for moving first
-    /// what else is the buffer's: a file's document
-    /// (`move_shared_doc_to_window`), a terminal's machinery
-    /// (`move_terminal_machinery_to_window`).
+    /// the buffer (see `retarget_leaves_off_buffer`), for its `backing` in
+    /// the target window (`backing_in_window`), and for moving first a
+    /// terminal's machinery (`move_terminal_machinery_to_window`).
     pub(crate) fn move_buffer_membership_to_window(
         &mut self,
         buffer_id: fresh_core::BufferId,
         target: WindowId,
+        backing: crate::app::window::Backing,
     ) {
         // A group in the window the buffer leaves, showing it in a panel it
         // borrowed, closes first: its panels would otherwise show a buffer
         // the window no longer has.
         self.close_groups_borrowing(buffer_id);
 
-        debug_assert!(
-            !self.active_window().shared_docs.contains_key(&buffer_id),
-            "the buffer's document moves first (`move_shared_doc_to_window`)"
-        );
-
         // Re-target buffer storage: move the state to the target window's
         // map. Step 0c: each window owns its EditorState outright.
         if let Some(state) = self.detach_buffer_from_all_windows(buffer_id) {
             if let Some(s) = self.windows.get_mut(&target) {
-                s.buffers.insert(buffer_id, state);
+                s.buffers.insert(buffer_id, state, backing);
             }
         }
 
@@ -1486,7 +1490,7 @@ impl crate::app::Editor {
             return false;
         };
         // The window lets its workspace on the server go.
-        self.release_connection(&closed.connection);
+        self.release_connection(closed.connection());
         // Its buffers go with it. A plugin that keyed state on one of them
         // (an outline, a diagnostics panel) learns that the way it learns of
         // any other close — before `window_closed`, so the buffer-level

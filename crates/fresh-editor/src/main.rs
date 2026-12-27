@@ -3808,7 +3808,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // and its browsers view (and open their files in) this workspace.
     // It is the workspace kept for the folder that the editor reopens there.
     let reopened = workspace_server
-        .reopened_at(&working_dir)
+        .reopened_at(&working_dir, remote_info.is_none())
         .unwrap_or_else(fresh_core::WindowId::generate);
     let startup_authority = fresh::workspace_server::editor_client::serve(
         std::sync::Arc::new(fresh::services::authority::Connection::plain(authority)),

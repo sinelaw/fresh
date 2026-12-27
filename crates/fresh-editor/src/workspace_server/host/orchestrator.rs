@@ -791,9 +791,11 @@ impl Orchestrator {
 
     /// The workspace kept for `root` that an editor launched there reopens
     /// ([`registry::pick_active_window_for_cwd`]), by its stable id.
-    pub fn reopened_at(&self, root: &Path) -> Option<WindowId> {
+    /// `on_this_computer`: `root` is a folder of this computer, not of a
+    /// remote host's.
+    pub fn reopened_at(&self, root: &Path, on_this_computer: bool) -> Option<WindowId> {
         let found = self.registered(root, registry::WorkspaceScope::LaunchDir)?;
-        registry::pick_active_window_for_cwd(Some(&found), root)
+        registry::pick_active_window_for_cwd(Some(&found), root, on_this_computer)
             .filter(|w| w.durable)
             .map(|w| w.id.clone())
     }
