@@ -1514,6 +1514,7 @@
  *   root: String,
  *   host: HostSpec,
  *   authority_label: String,
+ *   terminals_run_elsewhere: Boolean,
  *   trusted: Boolean,
  *   trust_level: String,
  *   trust_chosen: Boolean,

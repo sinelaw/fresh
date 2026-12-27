@@ -255,6 +255,7 @@
  *   stringWidth: (text: String) => Number,
  *   t: <A>(key: String, ...args: A[]) => String,
  *   terminalDrawsPixels: () => Boolean,
+ *   terminalsRunElsewhere: () => Boolean,
  *   toggleOverlayToolbarWidget: (key: String) => Boolean,
  *   typesetFonts: () => Promise<TypesetFontList>,
  *   typesetMeasure: (request: PluginValue) => Promise<TypesetMeasureResult>,

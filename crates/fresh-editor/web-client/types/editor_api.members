@@ -266,6 +266,7 @@ stdinLaunch
 stringWidth
 t exact
 terminalDrawsPixels
+terminalsRunElsewhere
 toggleOverlayToolbarWidget
 typesetFonts
 typesetMeasure

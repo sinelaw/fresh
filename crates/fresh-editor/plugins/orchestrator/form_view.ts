@@ -198,8 +198,16 @@ export function cmdField(f: NewSessionForm): WidgetSpec[] {
 
 // "Teach Fresh CLI" is local-only: the CLI it teaches drives this editor
 // over a local socket, which a shell on another machine cannot reach.
+//
+// For a new workspace that is the backend being chosen here. For "run it in
+// the workspace I am in" the backend was chosen when that workspace was
+// opened — possibly by `fresh <host>:<dir>` on the command line, with no form
+// involved — so ask the host where its terminals run instead of reading
+// `backend`, which only ever describes a workspace this dialogue would create
+// (fresh#4057).
 export function teachApplies(wf: WorkspaceForm): boolean {
-  return !!wf.form && (wf.form.target === "current" || wf.form.backend === "local");
+  if (!wf.form) return false;
+  return wf.form.target === "current" ? !editor.terminalsRunElsewhere() : wf.form.backend === "local";
 }
 
 // Local backend: Project Path, with the linked-worktree hint under it.
