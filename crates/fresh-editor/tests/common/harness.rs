@@ -3605,6 +3605,43 @@ impl EditorTestHarness {
         }
     }
 
+    /// Wait until the status bar shows `text`. Unlike
+    /// `wait_for_screen_contains`, the text elsewhere on screen (in a buffer,
+    /// say) does not satisfy it.
+    pub fn wait_for_status_bar(&mut self, text: &str) -> anyhow::Result<()> {
+        let text = text.to_string();
+        self.wait_until(move |h| h.get_status_bar().contains(&text))
+    }
+
+    /// Write `source` to `file_name` in the project, open it and run "Load
+    /// Plugin from Buffer" on it, waiting for `ready`: the status message the
+    /// plugin sets as the last thing it does when it loads.
+    ///
+    /// The project gets a tsconfig.json, as `fresh --cmd init plugin` gives a
+    /// plugin project. Loading a lone file starts a scratch TypeScript
+    /// workspace and its language server, and on a machine without
+    /// typescript-language-server "not found" lands in the status bar at some
+    /// later moment, over whatever the test waits to see there.
+    pub fn load_plugin_from_buffer(
+        &mut self,
+        file_name: &str,
+        source: &str,
+        ready: &str,
+    ) -> anyhow::Result<std::path::PathBuf> {
+        let project_dir = self
+            .project_dir()
+            .ok_or_else(|| anyhow::anyhow!("the harness has no project folder"))?;
+        std::fs::write(project_dir.join("tsconfig.json"), "{}\n")?;
+        let plugin_file = project_dir.join(file_name);
+        std::fs::write(&plugin_file, source)?;
+        self.open_file(&plugin_file)?;
+        self.render()?;
+        self.run_palette_command("Load Plugin from Buffer")?;
+        self.wait_for_status_bar(ready)?;
+        self.assert_no_plugin_errors();
+        Ok(plugin_file)
+    }
+
     /// Open the settings dialog via command palette
     /// This is the preferred way to open settings since Ctrl+, doesn't work reliably in terminals
     pub fn open_settings(&mut self) -> anyhow::Result<()> {
