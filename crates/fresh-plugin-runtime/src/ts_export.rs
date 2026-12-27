@@ -391,9 +391,9 @@ type RemoteAgentSpec = {
   */
   base_env?: [string, string][];
   /**
-  * When true, attach as a NEW window (born-attached, coexisting with the
-  * existing windows) rather than re-pointing the window showing the current
-  * project. The Orchestrator sets this so a cloud session is a real session
+  * When true, the window it opens starts with a terminal (running
+  * `command`, if given) and is labelled `label`; otherwise it starts as any
+  * window does. The Orchestrator sets this so a cloud session is a real session
   * row beside local ones.
   */
   window?: boolean;

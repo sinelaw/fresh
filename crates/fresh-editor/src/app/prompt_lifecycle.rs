@@ -674,21 +674,19 @@ impl Editor {
     /// remote siblings to a local backend. With the create→dive→close flow,
     /// every other window and the Orchestrator dock are left untouched.
     ///
-    /// A remote active window carries its connected backend (and connection
-    /// keepalive) onto the new project so the new root opens on the same
-    /// container / SSH host; a local window gets a fresh local authority
-    /// scoped to the new root.
+    /// The new project is on the active window's machine: by the same
+    /// connection for a window on another one, and in the same container, with
+    /// a trust and environment of its own.
     pub fn change_working_dir(&mut self, new_path: PathBuf) {
         // The new root is on the active window's machine: a remote window
         // carries its backend there, and a local one stays here.
         let new_path = crate::app::path_utils::path_key(&*self.authority().filesystem, &new_path);
         let old_id = self.active_window.clone();
+        let machine = self.active_window().machine();
+        let open = self.find_window_at(&machine, &new_path);
 
         // Already showing this root in the active window — nothing to do.
-        if self
-            .find_window_by_root(&new_path)
-            .is_some_and(|w| w == old_id)
-        {
+        if open.as_ref() == Some(&old_id) {
             return;
         }
 
@@ -697,50 +695,27 @@ impl Editor {
         #[allow(clippy::let_underscore_must_use)]
         let _ = self.save_workspace_for(old_id.clone());
 
-        let new_id = if let Some(existing) = self.find_window_by_root(&new_path) {
+        let new_id = if let Some(existing) = open {
             // The new project is already open in another window — re-home onto
             // it rather than spawning a duplicate session for the same dir.
             existing
         } else {
-            let label = new_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| new_path.to_string_lossy().into_owned());
-
-            if self
-                .windows
-                .get(&old_id)
-                .is_some_and(|w| w.authority_spec.is_remote())
-            {
-                // Carry the active window's connected backend onto the new
-                // project so it opens on the same container / SSH host (the
-                // Switch Project browser listed that backend's filesystem, so
-                // the picked path lives there). `Authority` is non-`Clone`
-                // (one per window, issue #2280), so move it out of the old
-                // window — which is closed moments later — and move the
-                // connection keepalive across so closing the old window can't
-                // tear the backend down.
-                let spec = self
-                    .windows
-                    .get(&old_id)
-                    .map(|w| w.authority_spec.clone())
-                    .unwrap_or_default();
-                let authority = self.take_active_authority();
-                let id = self.create_window_with_authority(new_path.clone(), label, authority);
-                if let Some(w) = self.windows.get_mut(&id) {
-                    w.authority_spec = spec;
+            let label = crate::app::window_actions::label_of_root(&new_path);
+            let scope = self.session_scope_for(self.authority().filesystem.as_ref(), &new_path);
+            let connection = self
+                .active_window()
+                .connection()
+                .for_project(&new_path, scope);
+            match connection {
+                Ok(connection) => {
+                    self.create_window_with_authority(new_path.clone(), label, connection)
                 }
-                id
-            } else {
-                // Local window: the new project gets its own fresh local
-                // authority scoped to the new root (its own per-session trust).
-                self.create_window_at(new_path.clone(), label)
+                Err(e) => {
+                    self.set_status_message(format!("Cannot open {}: {e}", new_path.display()));
+                    return;
+                }
             }
         };
-
-        if new_id == old_id {
-            return;
-        }
 
         self.set_active_window(new_id);
         self.close_window(old_id);

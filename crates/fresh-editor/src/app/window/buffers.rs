@@ -10,7 +10,6 @@ use std::path::PathBuf;
 
 use crate::app::shared_docs::DocSync;
 use crate::model::event::LeafId;
-use crate::services::authority::Machine;
 use crate::state::EditorState;
 use crate::view::split::{BufferViewState, SplitManager, SplitViewState};
 
@@ -38,11 +37,6 @@ pub struct WindowBuffers {
     /// The document of each buffer that has one. Only this type adds and
     /// drops them, with the buffer they are of.
     docs: HashMap<BufferId, DocSync>,
-    /// The files that lost their document as the window changed
-    /// connections, until they are opened again, with the machine each is
-    /// on: shown, not edited. Not the files that never had one here (the
-    /// editor's logs, a container's own files).
-    left_behind: HashMap<BufferId, Machine>,
     splits: Option<Splits>,
 }
 
@@ -51,7 +45,6 @@ impl WindowBuffers {
         Self {
             map: HashMap::new(),
             docs: HashMap::new(),
-            left_behind: HashMap::new(),
             splits: None,
         }
     }
@@ -70,7 +63,6 @@ impl WindowBuffers {
     /// that id.
     pub(crate) fn insert(&mut self, id: BufferId, mut state: EditorState, backing: Backing) {
         self.docs.remove(&id);
-        self.left_behind.remove(&id);
         match backing {
             Backing::Document(sync) => {
                 self.docs.insert(id, sync);
@@ -86,7 +78,6 @@ impl WindowBuffers {
     /// goes to (`Editor::backing_in_window`).
     pub fn remove(&mut self, id: &BufferId) -> Option<EditorState> {
         self.docs.remove(id);
-        self.left_behind.remove(id);
         self.map.remove(id)
     }
 
@@ -103,27 +94,14 @@ impl WindowBuffers {
     }
 
     /// Buffer `id`, which is in the window, is document `sync` from now on:
-    /// an untitled one saved, or a file whose window changed servers.
+    /// an untitled one being saved.
     /// Whether it is in the window.
     pub(crate) fn set_doc(&mut self, id: BufferId, sync: DocSync) -> bool {
         let here = self.map.contains_key(&id);
         if here {
-            self.left_behind.remove(&id);
             self.docs.insert(id, sync);
         }
         here
-    }
-
-    /// File `id`, on `machine`, lost its document as the window changed
-    /// connections.
-    pub(crate) fn leave_behind(&mut self, id: BufferId, machine: Machine) {
-        if self.map.contains_key(&id) && !self.docs.contains_key(&id) {
-            self.left_behind.insert(id, machine);
-        }
-    }
-
-    pub(crate) fn left_behind(&self) -> &HashMap<BufferId, Machine> {
-        &self.left_behind
     }
 
     /// Buffer `id` is closing: its document, for the caller to release.

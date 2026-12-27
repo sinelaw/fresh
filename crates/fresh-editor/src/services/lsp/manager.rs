@@ -574,7 +574,7 @@ pub struct LspManager {
     /// Long-running stdio spawner from the active authority. Used by
     /// `force_spawn` and friends to route LSP child processes through
     /// the right backend (local Command, `docker exec -i`, SSH). Set
-    /// by `set_long_running_spawner` from `Editor::set_boot_authority`
+    /// by `set_long_running_spawner` as the window is made
     /// before any LSP spawn can happen.
     long_running_spawner: Option<std::sync::Arc<dyn crate::services::remote::LongRunningSpawner>>,
     /// The active authority's filesystem; see [`Self::set_filesystem`].
@@ -679,12 +679,9 @@ impl LspManager {
 
     /// Wire the long-running spawner from the active `Authority`.
     ///
-    /// Called from `Editor::set_boot_authority` so every LSP server
-    /// spawned after this point runs under the right backend — local
-    /// host, `docker exec -i` for containers, or SSH-tunneled.
-    /// Authority transitions destroy and rebuild the editor (and
-    /// therefore `LspManager`), so this is a one-shot wiring call per
-    /// editor instance.
+    /// Called as the window is made, and when its programs run elsewhere, so
+    /// every LSP server spawned after this point runs under the right backend
+    /// — local host, `docker exec -i` for containers, or SSH-tunneled.
     pub fn set_long_running_spawner(
         &mut self,
         spawner: std::sync::Arc<dyn crate::services::remote::LongRunningSpawner>,
@@ -693,7 +690,7 @@ impl LspManager {
     }
 
     /// Install the active authority's Workspace Trust handle. Called from
-    /// `set_boot_authority` alongside the spawner setter so trust gating is in
+    /// `build_window_lsp` alongside the spawner setter so trust gating is in
     /// place before any LSP auto-start.
     pub fn set_workspace_trust(
         &mut self,
@@ -796,7 +793,7 @@ impl LspManager {
     }
 
     /// Install the active authority's host↔remote path mapping. The
-    /// editor calls this from `set_boot_authority` alongside the
+    /// editor calls this as it makes the window, alongside the
     /// spawner setter so URI translation is in place before any LSP
     /// spawns under the new authority.
     pub fn set_path_translation(
@@ -808,7 +805,7 @@ impl LspManager {
 
     /// Install the active authority's filesystem, so root detection looks for
     /// marker files where the workspace actually is. Set from
-    /// `Editor::set_boot_authority` alongside the spawner and the translation.
+    /// `build_window_lsp` alongside the spawner and the translation.
     pub fn set_filesystem(&mut self, fs: std::sync::Arc<dyn crate::model::filesystem::FileSystem>) {
         self.filesystem = Some(fs);
     }
@@ -829,7 +826,7 @@ impl LspManager {
     ///
     /// Falls back to the module-level host probe when the spawner or
     /// runtime hasn't been wired yet (e.g. during early editor boot
-    /// before `set_boot_authority` runs). The fallback is only
+    /// before the window is made). The fallback is only
     /// reachable in test harnesses and a vanishingly small window
     /// around startup, so routing through the authority is the
     /// effective behavior in production.
@@ -1554,8 +1551,8 @@ impl LspManager {
                 return None;
             }
         };
-        // Default to the local spawner when nothing's been wired. The
-        // editor's `set_boot_authority` wires this as part of normal
+        // Default to the local spawner when nothing's been wired.
+        // `build_window_lsp` wires this as part of normal
         // construction; tests and other call sites that construct an
         // LspManager directly without going through Editor get the
         // pre-Phase-L behavior (host-only spawn) automatically. Passing
@@ -1567,7 +1564,7 @@ impl LspManager {
                 tracing::warn!(
                     "force_spawn: long-running spawner not wired for {} — \
                      falling back to host-local spawn (normal for tests \
-                     that skip set_boot_authority)",
+                     that make no window)",
                     language
                 );
                 std::sync::Arc::new(crate::services::remote::LocalLongRunningSpawner::new(

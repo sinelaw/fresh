@@ -441,8 +441,6 @@
   "buffer.open_in_other_workspace": "Bereits im Arbeitsbereich '%{workspace}' geöffnet",
   "buffer.opened": "%{name} geöffnet",
   "buffer.read_only_because": "%{name} ist schreibgeschützt: %{reason}",
-  "buffer.on_other_machine": "liegt auf %{host}; dieses Fenster ist nicht mehr damit verbunden",
-  "buffer.this_computer": "diesem Computer",
   "buffer.no_document": "der Arbeitsbereich hat die Datei nicht geöffnet",
   "buffer.opened_binary": "%{name} geöffnet [Binärdatei, schreibgeschützt]",
   "buffer.overwrite_confirm": "'%{name}' existiert.",

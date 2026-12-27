@@ -718,7 +718,7 @@ impl Editor {
             path.to_path_buf(),
             &display_path,
             self.working_dir(),
-            self.authority().path_translation.as_ref(),
+            self.authority().programs().path_translation.as_ref(),
             self.config.editor.auto_read_only,
         );
         // The server follows the document's file, by the buffer's
@@ -806,7 +806,7 @@ impl Editor {
         &mut self,
         uri: &crate::app::types::LspUri,
     ) -> anyhow::Result<BufferId> {
-        let translation = self.authority().path_translation.clone();
+        let translation = self.authority().programs().path_translation.clone();
         let host_path = uri
             .to_host_path(translation.as_ref())
             .ok_or_else(|| anyhow::anyhow!("URI is not a file path"))?;
@@ -873,7 +873,7 @@ impl Editor {
             )
         })?;
 
-        let spawner = self.authority().process_spawner.clone();
+        let spawner = self.authority().programs().process_spawner.clone();
         let path_arg = container_path.to_string_lossy().into_owned();
         let result = runtime
             .block_on(spawner.spawn("cat".into(), vec![path_arg], None))
@@ -1184,22 +1184,7 @@ impl crate::app::window::Window {
         }
         let documented = shared.is_some();
         let backing = shared.map_or(Backing::ReadOnlyFile, Backing::Document);
-        let len = state.buffer.len();
         self.buffers.insert(buffer_id, state, backing);
-        // A tab filled again may have held a longer text.
-        for view in self
-            .buffers
-            .split_view_states_mut()
-            .into_iter()
-            .flat_map(|views| views.values_mut())
-        {
-            if let Some(view) = view.buffer_state_mut(buffer_id) {
-                view.cursors.map(|c| {
-                    c.position = c.position.min(len);
-                    c.anchor = c.anchor.map(|a| a.min(len));
-                });
-            }
-        }
         self.event_logs.insert(buffer_id, log);
 
         // Create metadata for this buffer
@@ -1208,7 +1193,7 @@ impl crate::app::window::Window {
             path.to_path_buf(),
             display_path,
             &self.root,
-            self.authority().path_translation.as_ref(),
+            self.authority().programs().path_translation.as_ref(),
             self.resources.config.editor.auto_read_only,
         );
 
@@ -1435,26 +1420,8 @@ impl crate::app::window::Window {
             .find(|(_, state)| state.buffer.file_path() == Some(path))
             .map(|(id, _)| *id);
 
-        // A tab left behind as the window changed connections may be another
-        // machine's file at this path. The file is opened anew in that tab,
-        // unless that would lose the tab's unsaved text.
-        let mut reopened = None;
         if let Some(id) = already_open {
-            if !self.buffers.left_behind().contains_key(&id) {
-                return Ok(id);
-            }
-            if self
-                .buffers
-                .get(&id)
-                .is_some_and(|s| s.buffer.is_modified())
-            {
-                self.status_message = Some(crate::app::shared_docs::read_only_because(
-                    &path.display().to_string(),
-                    &self.why_no_document(id),
-                ));
-                return Ok(id);
-            }
-            reopened = Some(id);
+            return Ok(id);
         }
 
         // If the current buffer is empty and unmodified, replace it instead of creating a new one
@@ -1467,9 +1434,7 @@ impl crate::app::window::Window {
         // `open_file_for_preview` for the rationale.
         let replace_current = allow_replace_empty && self.is_pristine_scratch(self.active_buffer());
 
-        let buffer_id = if let Some(id) = reopened {
-            id
-        } else if replace_current {
+        let buffer_id = if replace_current {
             // Reuse the current empty buffer
             self.active_buffer()
         } else {
@@ -1590,10 +1555,6 @@ impl crate::app::window::Window {
             file_exists,
             shared,
         );
-        // Its tab is there already.
-        if reopened.is_some() {
-            return Ok(buffer_id);
-        }
 
         // Add buffer to the preferred split's tabs (but don't switch to it)
         // Uses preferred_split_for_file() to avoid opening in labeled splits (e.g., sidebars)

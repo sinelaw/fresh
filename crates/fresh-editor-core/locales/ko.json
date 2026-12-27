@@ -441,8 +441,6 @@
   "buffer.open_in_other_workspace": "작업 공간 '%{workspace}'에서 이미 열려 있습니다",
   "buffer.opened": "%{name} 열림",
   "buffer.read_only_because": "%{name}은(는) 읽기 전용입니다: %{reason}",
-  "buffer.on_other_machine": "%{host}에 있으며 이 창은 더 이상 연결되어 있지 않습니다",
-  "buffer.this_computer": "이 컴퓨터",
   "buffer.no_document": "작업 공간에서 열지 않았습니다",
   "buffer.opened_binary": "%{name} 열림 [바이너리 파일, 읽기 전용]",
   "buffer.overwrite_confirm": "'%{name}' 존재함.",

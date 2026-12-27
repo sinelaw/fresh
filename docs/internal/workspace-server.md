@@ -43,22 +43,18 @@ becomes the host of a workspace of that server at the window's folder
 terminals, documents and language servers through that workspace
 (`workspace_server::editor_client::serve`). A folder already open on that host
 — in a browser, in another window — is that workspace: the window joins it
-and they share its documents. A window lets its workspace go itself,
-when it closes (`editor_client::release`, which `Editor::close_window`
-calls) or takes up another in its place (`Editor::set_session_connection`,
-`editor_client::serve_in_place_of`): it joins the new one first when its
-new backend reaches a workspace already open there (a reconnect to the same
-host), and otherwise lets the old one go first, so its own id is free. One
-whose own connection to that host is lost is not joined: the reconnected
-window gets a new one.
+and they share its documents, unless its own connection to that host is
+lost. A window keeps the connection and the workspace it was opened with
+until it closes (see [Connections](#connections)), and then lets its
+workspace go itself (`editor_client::release`, which `Editor::close_window`
+calls).
 Letting go names the workspace the window was given, not an id
 (`Orchestrator::release`): one that is no longer started is untouched.
 When its last window lets it go, the workspace stops, unless a client of
 the server asked for it (opened it from the dock, viewed it, started it
 again): one the registry keeps goes back to sleep, listed still, and one
-it does not goes. While another client still works in a window's old
-workspace, the window's new one has a new id (`Orchestrator::adopt`
-never puts a second workspace under a started one's id), and the
+it does not goes. `Orchestrator::adopt` never puts a second workspace under
+a started one's id: the window's has a new one, and the
 registry keeps only a window's workspace under the window's own id
 (`editor_client::window_saved`). A workspace a window holds is not closed
 from the dock under it. A remote session not connected
@@ -70,6 +66,40 @@ the same process attaches its language-server manager to it
 the server tells them of its documents' opens, edits, saves and closes, so
 the editor sends none of its own for a shared document
 (`Window::lsp_synced_by_server`).
+
+### Connections
+
+What a window's paths name is settled when it is opened and never changes:
+
+- **A window's connection is for good.** Its machine and files are those of
+  the `Connection` it was built with; there is nothing to give it another.
+  Connecting to another machine opens a window there
+  (`Editor::open_remote_window`), and disconnecting closes it, so a path is
+  never read or saved on a machine other than the one it was opened on.
+- **A link that drops is repaired inside its connection.** The agent channel
+  of an SSH or Kubernetes connection is given a new transport
+  (`spawn_reconnect_task_with`); the filesystem, the workspace and the open
+  documents are the same objects before and after.
+- **Only where programs run can change.** An `Authority` has its files
+  (`machine`, `filesystem`) apart from its `Programs` (processes, terminals,
+  language servers), which are one shared cell. Attaching a container
+  (`Editor::run_programs_in`) sets that cell, for the workspace and every
+  window on it at once. The files stay this computer's, and so do the
+  documents, unsaved text and history. A container is refused where the
+  files are on another machine.
+
+Another window on the same workspace (Extract Tab) or another folder of the
+same machine (Switch Project) is given the connection the first one has
+(`editor_client::beside`, `Connection::for_project`).
+
+Which machine a connection is to is one type, `Machine`, made from what the
+connection was asked for, and compared nowhere but by equality. Two ways to
+ask for one host (`far`, `me@far`) are two machines. Workspaces, the files'
+last known contents and the cursor positions kept per file go by it.
+
+A container's window has its files at once, and its programs on this machine
+until its plugin attaches it; the agents its workspace keeps wait until then
+(`Workspace::resume_agents`), so they are not started outside the container.
 
 ## The registry
 
@@ -125,23 +155,6 @@ Nothing but the server writes a file, so a file is open for editing only
 while its window holds the server's document of it: every buffer is put in a
 window with its `Backing` (`app/window/buffers.rs`), and a file without a
 document is read-only.
-
-A window that takes up another workspace takes its files' documents along
-(`Editor::hand_over_documents`, `Window::take_up_documents`; on the server
-`Docs::hand_over` and `Docs::take_up`): the document itself, with its unsaved
-text, its line endings and encoding, and what its file was on disk when read.
-A document stays behind when another client holds it, when its file is open
-in the new workspace already, or when the new workspace is on another machine
-(`Machine`), where the same path is another file. Its tab keeps its
-text, read-only; with nothing unsaved, opening the file again fills the tab
-anew, which happens by itself on the same machine. Unsaved text left behind
-stays in the recovery store, and comes back once the tab is closed and the
-file opened again. A workspace may refuse a document handed to it (its file
-was opened there first): the same goes for that one.
-
-A container's window is on this machine until its plugin attaches it. Its
-registry workspace sleeps on until then (`Orchestrator::adopt`), so the
-agents it keeps are not started outside the container.
 
 ### Unsaved text: hot exit and interrupted saves
 

@@ -473,7 +473,7 @@ async function connectWorkspace(): Promise<void> {
   editor.setGlobalState(SESSION_KEY, session as unknown);
 
   editor.setStatus(editor.t("status.attaching", { namespace: coords.namespace, pod: coords.pod }));
-  // Core connects asynchronously and re-points this window at the pod. There
+  // Core connects asynchronously and opens a window on the pod. There
   // is no dialog to keep open, so we don't await, but we must catch the
   // rejection so a failed connect surfaces as a status message.
   editor.attachRemoteAgent(spec).catch((e: unknown) => {
@@ -484,7 +484,7 @@ async function connectWorkspace(): Promise<void> {
 async function disconnectWorkspace(): Promise<void> {
   const raw = editor.getGlobalState(SESSION_KEY) as ActiveSession | null;
 
-  // Detach the editor first (puts this window back on a local authority).
+  // Detach the editor first (closes the pod's window, for one on this computer).
   editor.clearAuthority();
 
   if (raw && raw.coords) {

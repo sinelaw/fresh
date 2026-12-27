@@ -461,8 +461,6 @@
   "buffer.open_in_other_workspace": "כבר פתוח בסביבת העבודה '%{workspace}'",
   "buffer.opened": "נפתח: %{name}",
   "buffer.read_only_because": "%{name} לקריאה בלבד: %{reason}",
-  "buffer.on_other_machine": "הוא נמצא ב־%{host}, שהחלון הזה כבר לא מחובר אליו",
-  "buffer.this_computer": "המחשב הזה",
   "buffer.no_document": "סביבת העבודה לא פתחה אותו",
   "buffer.opened_binary": "נפתח: %{name} [קובץ בינרי, לקריאה בלבד]",
   "buffer.preview_indicator": "(תצוגה מקדימה)",

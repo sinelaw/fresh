@@ -1007,7 +1007,7 @@ pub(crate) fn pick_active_window_for_cwd<'a>(
 ) -> Option<&'a PersistedWindow> {
     env?.windows
         .iter()
-        .filter(|w| w.authority_spec.host().machine() == *machine)
+        .filter(|w| w.authority_spec.machine() == *machine)
         .filter(|w| window_matches_cwd(w, cwd))
         .max_by_key(|w| (w.durable, &w.id))
 }
@@ -1299,7 +1299,7 @@ mod tests {
                 command: None,
                 adopt_window: None,
             });
-        let far = remote.authority_spec.host().machine();
+        let far = remote.authority_spec.machine();
         let mut other = remote.clone();
         if let crate::services::authority::SessionAuthoritySpec::RemoteAgent(agent) =
             &mut other.authority_spec

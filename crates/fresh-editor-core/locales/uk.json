@@ -441,8 +441,6 @@
   "buffer.open_in_other_workspace": "Вже відкрито в робочому просторі '%{workspace}'",
   "buffer.opened": "Відкрито %{name}",
   "buffer.read_only_because": "%{name} лише для читання: %{reason}",
-  "buffer.on_other_machine": "він на %{host}, а це вікно більше до нього не підключене",
-  "buffer.this_computer": "цей комп'ютер",
   "buffer.no_document": "робочий простір його не відкрив",
   "buffer.opened_binary": "Відкрито %{name} [двійковий файл, лише читання]",
   "buffer.overwrite_confirm": "'%{name}' існує.",

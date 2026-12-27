@@ -36,7 +36,12 @@ fn undecided_repository() -> EditorTestHarness {
 /// Run `git status` the way every git feature does: through the window's
 /// process spawner, which Workspace Trust gates. Whether git ran.
 fn run_git(harness: &EditorTestHarness) -> bool {
-    let spawner = harness.editor().authority().process_spawner.clone();
+    let spawner = harness
+        .editor()
+        .authority()
+        .programs()
+        .process_spawner
+        .clone();
     let cwd = harness
         .editor()
         .working_dir()
@@ -181,7 +186,12 @@ fn git_outside_a_repository_runs_and_asks_nothing() {
         .authority()
         .workspace_trust
         .set_store(Some(TrustStore::for_project_dir(&store_path)));
-    let spawner = harness.editor().authority().process_spawner.clone();
+    let spawner = harness
+        .editor()
+        .authority()
+        .programs()
+        .process_spawner
+        .clone();
     let ran = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

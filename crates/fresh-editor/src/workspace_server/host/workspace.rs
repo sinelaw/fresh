@@ -164,6 +164,10 @@ pub struct Workspace {
     /// What the user gave it (name, folder, pin), its host, when it was
     /// made and last worked in, its worktree.
     meta: Mutex<Meta>,
+    /// The agents kept for it that are not started yet: a container's, until
+    /// its programs run in one again, or the user has them run here
+    /// ([`Self::run_programs`]).
+    waiting_agents: Mutex<Vec<String>>,
     /// Its host's CPU counters at the last `host.stats` (none before the
     /// first), which the next one's CPU use is measured from.
     cpu: crate::workspace_server::host::skins::CpuSample,
@@ -266,6 +270,7 @@ impl Workspace {
                 attention: Mutex::new(None),
                 seen: Mutex::default(),
                 meta: Mutex::new(meta),
+                waiting_agents: Mutex::default(),
                 cpu: crate::workspace_server::host::skins::CpuSample::default(),
                 disk_pacers: Mutex::default(),
                 recovery: std::sync::OnceLock::new(),
@@ -397,6 +402,64 @@ impl Workspace {
             .broadcast(&json!({"ev": "workspace.trusted", "lsp": self.lsp.languages()}));
     }
 
+    /// The workspace's programs run as `programs` from now on, for every
+    /// client. Its documents stay as they are: they are files, which this
+    /// does not touch. Its language servers start again there, and so do the
+    /// agents that waited for a container. Its terminals and processes run on
+    /// where they are: whoever opened them moves them.
+    pub fn run_programs(&self, programs: crate::services::authority::Programs) {
+        let authority = self.ws.authority.editor();
+        authority.set_programs(programs);
+        self.edit_meta(|m| m.host = authority.session_spec());
+        self.lsp.programs_moved();
+        self.start_waiting_agents();
+        self.publish_status();
+        // Looking for the servers there asks a container, which takes a
+        // while: not on the caller's thread, an editor's.
+        let me = self.me.clone();
+        let spawned = std::thread::Builder::new()
+            .name("lsp-reopen".into())
+            .spawn(move || {
+                if let Some(s) = me.upgrade() {
+                    s.lsp_reopen();
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("workspace {}: no language servers: {e}", self.id);
+        }
+    }
+
+    /// Take up the agents kept for the workspace, `kept` to run on `host`:
+    /// now, or, a container's, once its programs run in one.
+    pub fn resume_agents(
+        &self,
+        host: &crate::services::authority::SessionAuthoritySpec,
+        kept: Vec<String>,
+    ) {
+        use crate::services::authority::SessionAuthoritySpec;
+        *self.waiting_agents.lock().unwrap() = kept;
+        let in_container = matches!(host, SessionAuthoritySpec::Plugin(_));
+        if !in_container || self.ws.authority.editor().programs().plugin.is_some() {
+            self.start_waiting_agents();
+        }
+    }
+
+    /// Start the agents that wait where they left off, where terminals may
+    /// run: in a Blocked workspace they are kept.
+    fn start_waiting_agents(&self) {
+        if !self.runs_host_programs() {
+            return;
+        }
+        let agents = std::mem::take(&mut *self.waiting_agents.lock().unwrap());
+        for cmd in &agents {
+            if let Err(e) =
+                self.open_terminal(msg::pty_size(120, 30, 0, 0), None, Some(cmd), Some(cmd))
+            {
+                eprintln!("workspace {}: {cmd}: {e}", self.id);
+            }
+        }
+    }
+
     /// The trust of another project files were opened from changed: its
     /// files get their language servers, or (`lowered`) lose them.
     fn project_trust_changed(&self, lowered: bool) {
@@ -514,6 +577,7 @@ impl Workspace {
             .iter()
             .filter(|t| t["state"] != "exited")
             .filter_map(|t| t["resume"].as_str().map(str::to_string))
+            .chain(self.waiting_agents.lock().unwrap().iter().cloned())
             .collect();
         Record {
             seq: self.seq,
@@ -548,7 +612,7 @@ impl Workspace {
             "host": crate::workspace_server::host::authority::HostSpec::of(&self.meta().host),
             // Its host as the editor's window names it (`getAuthorityLabel`;
             // `""` for this computer).
-            "authority_label": self.ws.authority.editor().display_label,
+            "authority_label": self.ws.authority.editor().programs().display_label,
             // Whether a terminal of this workspace runs on another machine
             // than the one serving it (`editor.terminalsRunElsewhere`): such a
             // terminal is told nothing of the editor's own socket or binary.
@@ -761,46 +825,6 @@ impl Workspace {
             let fs = self.ws.authority.fs();
             self.trust().opened(fs.as_ref(), dir, !followed && !known);
         }
-    }
-
-    /// `client`, in this process, takes document `doc`, which it has as of
-    /// `version`, to another workspace ([`docs::Docs::hand_over`]).
-    pub fn hand_over_doc(&self, client: u64, doc: u64, version: u64) -> Option<docs::HandedDoc> {
-        let mut docs = self.docs.lock().unwrap();
-        if let Some(recovery) = self.recovery.get() {
-            recovery.write(&mut docs);
-        }
-        let mut handed = docs.hand_over(client, doc, version, self.ws.authority.id().machine())?;
-        if let Some(recovery) = self.recovery.get() {
-            recovery.let_go(&mut handed.doc);
-        }
-        self.lsp_close(&handed.doc);
-        Some(handed)
-    }
-
-    /// `client`, in this process, takes up the document it was `handed`
-    /// ([`docs::Docs::take_up`]).
-    pub fn take_up_doc(&self, client: u64, handed: docs::HandedDoc) -> Result<docs::DocInfo> {
-        self.room.join(client)?;
-        if let Some(path) = handed.doc.origin.path() {
-            self.trust_opened(path, true);
-        }
-        let mut docs = self.docs.lock().unwrap();
-        let id = docs.take_up(
-            client,
-            handed,
-            self.ws.fs(),
-            &self.ws.authority.id().machine(),
-        )?;
-        let d = docs.get(id)?;
-        match self.recovery.get() {
-            Some(recovery) => recovery.take_over(d),
-            None => d.recovery = None,
-        }
-        self.lsp_open(d)?;
-        self.lsp_wanted(d);
-        self.send_diagnostics(client, d);
-        Ok(d.info())
     }
 
     /// `client` lets document `doc` go; `discard` gives up its unsaved
@@ -1114,7 +1138,13 @@ impl Workspace {
                             max_results: max,
                             file_glob: r.glob.clone(),
                             root: root.clone(),
-                            spawner: self.ws.authority.editor().process_spawner.clone(),
+                            spawner: self
+                                .ws
+                                .authority
+                                .editor()
+                                .programs()
+                                .process_spawner
+                                .clone(),
                             custom_ignore: self.custom_ignore.clone(),
                             source_file,
                             open_paths,
@@ -2014,7 +2044,12 @@ impl Workspace {
         ephemeral: &[String],
     ) -> Result<Option<crate::workspace::SerializedFileState>> {
         let mut docs = self.docs.lock().unwrap();
-        Ok(view_state::read(data_dir, ephemeral, docs.get(doc)?))
+        Ok(view_state::read(
+            data_dir,
+            &self.ws.authority.editor().machine,
+            ephemeral,
+            docs.get(doc)?,
+        ))
     }
 
     /// Keep `state` as document `doc`'s view state ([`view_state::write`]):
@@ -2029,17 +2064,23 @@ impl Workspace {
     ) -> Result<()> {
         let mut docs = self.docs.lock().unwrap();
         let d = docs.get(doc)?;
-        view_state::write(data_dir, ephemeral, d, state)
-            .and_then(|()| match self.recovery.get() {
-                Some(recovery) => recovery.keep_view(d),
-                None => Ok(()),
-            })
-            .map_err(|e| {
-                err(
-                    Code::Failed,
-                    format!("{}: view state not kept: {e}", d.display()),
-                )
-            })
+        view_state::write(
+            data_dir,
+            &self.ws.authority.editor().machine,
+            ephemeral,
+            d,
+            state,
+        )
+        .and_then(|()| match self.recovery.get() {
+            Some(recovery) => recovery.keep_view(d),
+            None => Ok(()),
+        })
+        .map_err(|e| {
+            err(
+                Code::Failed,
+                format!("{}: view state not kept: {e}", d.display()),
+            )
+        })
     }
 
     /// Document `d` has no unsaved text to keep: its recovery entry goes.

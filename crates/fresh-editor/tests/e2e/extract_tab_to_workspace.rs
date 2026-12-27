@@ -207,38 +207,34 @@ fn extracted_tab_saves_after_its_first_workspace_closes() {
     save_and_expect(&mut harness, &notes, "LATER notes\n");
 }
 
-/// A tab whose document the new workspace cannot reach (its window is on
-/// another backend, or not connected yet) is not extracted: it could never
-/// be saved there. It stays where it is, and still saves.
+/// A tab extracted from a window on another machine is on that machine in
+/// its new window, by the same connection: also while the link is down, its
+/// unsaved text goes along, to be saved once it is back.
 #[test]
-fn tab_the_new_workspace_could_not_save_stays() {
-    use fresh::services::authority::Authority;
-    use fresh::services::env_provider::EnvProvider;
-    use fresh::services::workspace_trust::WorkspaceTrust;
-    use std::sync::Arc;
+fn tab_extracted_on_another_machine_saves_there() {
+    use crate::common::remote_fs::{open_far_window, RemoteFs};
 
     let mut harness = wide_temp_project_harness();
-    let notes = harness.project_dir().unwrap().join("notes.txt");
+    let project = harness.project_dir().unwrap();
+    let notes = project.join("notes.txt");
     fs::write(&notes, "notes\n").unwrap();
-    let source = harness.editor().active_window_id();
-    let mut elsewhere = Authority::local(
-        Arc::new(WorkspaceTrust::permissive()),
-        Arc::new(EnvProvider::inactive()),
-    );
-    elsewhere.display_label = "elsewhere".to_string();
-    harness
-        .editor_mut()
-        .set_session_authority(source.clone(), elsewhere);
+    let link = RemoteFs::connected("dev@far");
+    let source = open_far_window(harness.editor_mut(), link.clone(), &project);
     harness.open_file(&notes).unwrap();
+    harness.type_text("FAR ").unwrap();
+    link.disconnect();
     harness.render().unwrap();
 
-    run_command_palette(&mut harness, "Extract Tab to New Workspace");
+    let tab = harness.editor().active_buffer();
+    harness.editor_mut().extract_tab_to_new_workspace(tab);
+    let target = harness.editor().active_window_id();
+    assert_ne!(target, source);
+    let machine = harness.editor().authority().filesystem.clone();
+    assert_eq!(machine.remote_connection_info(), Some("dev@far"));
 
-    harness.assert_screen_contains("Cannot extract notes.txt");
-    assert_eq!(harness.editor().active_window_id(), source);
-    assert_eq!(harness.editor().session_count(), 1);
-    harness.type_text("HERE ").unwrap();
-    save_and_expect(&mut harness, &notes, "HERE notes\n");
+    link.reconnect();
+    harness.editor_mut().close_window(source);
+    save_and_expect(&mut harness, &notes, "FAR notes\n");
 }
 
 #[test]
@@ -306,63 +302,54 @@ fn extract_tab_on_unsaved_buffer_reports_no_path() {
     harness.assert_screen_contains("Cannot extract: buffer has no file path");
 }
 
-/// The extracted workspace inherits the source workspace's authority
-/// *configuration* (its backend spec) rather than being silently downgraded
-/// to a plain local backend. A `Plugin` (devcontainer/docker) spec is used as
-/// the non-local marker: it makes `authority_spec.is_remote()` true, and its
-/// reconnect is the owning plugin's job so core's reconnect-on-activate is a
-/// no-op — no live connection is attempted in the test.
+/// The windows of one workspace run their programs in one place: a tab
+/// extracted from a window in a container is in that container, and both
+/// leave it together.
 #[test]
-fn extract_inherits_source_workspace_authority_spec() {
+fn an_extracted_tab_stays_in_the_container() {
     use fresh::services::authority::{
-        AuthorityPayload, FilesystemSpec, SessionAuthoritySpec, SpawnerSpec, TerminalWrapperSpec,
+        AuthorityPayload, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
     };
 
     let mut harness = harness_with_subproject_file();
-
-    // Give the source window a non-local backend spec (its live authority
-    // stays the local placeholder — only the persisted config is remote).
-    let source_spec = SessionAuthoritySpec::Plugin(AuthorityPayload {
-        filesystem: FilesystemSpec::Local,
-        spawner: SpawnerSpec::Local,
-        terminal_wrapper: TerminalWrapperSpec::HostShell,
-        display_label: "test-container".to_string(),
-        place_name: None,
-        path_translation: None,
-    });
-    let source_id = harness.editor().active_window_id();
+    let source = harness.editor().active_window_id();
     harness
         .editor_mut()
-        .set_session_authority_spec(source_id.clone(), source_spec.clone());
+        .run_programs_in(
+            &source,
+            Some(AuthorityPayload {
+                filesystem: FilesystemSpec::Local,
+                spawner: SpawnerSpec::Local,
+                terminal_wrapper: TerminalWrapperSpec::HostShell,
+                display_label: "test-container".to_string(),
+                place_name: None,
+                path_translation: None,
+            }),
+        )
+        .unwrap();
 
-    // Extract the focused tab into a co-tenant over the same project root.
-    let bid = harness.editor().active_buffer();
-    harness.editor_mut().extract_tab_to_new_workspace(bid);
+    let tab = harness.editor().active_buffer();
+    harness.editor_mut().extract_tab_to_new_workspace(tab);
     harness.render().unwrap();
     harness.assert_screen_contains("into workspace project_root (2)");
+    let target = harness.editor().active_window_id();
+    assert_ne!(target, source);
 
-    // The extraction landed in a new window whose authority config matches the
-    // source — not a downgraded `Local`.
-    let target_id = harness.editor().active_window_id();
-    assert_ne!(
-        target_id, source_id,
-        "extraction should land in a distinct new window"
-    );
-    let target_spec = harness
-        .editor()
-        .session(target_id)
-        .expect("target window exists")
-        .authority_spec
-        .clone();
-    assert_eq!(
-        target_spec, source_spec,
-        "extracted workspace must inherit the source's authority configuration, \
-         not downgrade to Local"
-    );
-    assert!(
-        target_spec.is_remote(),
-        "sanity: the inherited spec must be the non-local one we set"
-    );
+    let backend = |h: &EditorTestHarness, w: &fresh_core::WindowId| {
+        let window = h.editor().session(w.clone()).unwrap();
+        let label = window.authority().programs().display_label.clone();
+        (label, window.authority_spec.is_remote())
+    };
+    for window in [&source, &target] {
+        assert_eq!(
+            backend(&harness, window),
+            ("test-container".to_string(), true)
+        );
+    }
+    harness.editor_mut().clear_authority();
+    for window in [&source, &target] {
+        assert_eq!(backend(&harness, window), (String::new(), false));
+    }
 }
 
 // ── Terminal tab coverage ────────────────────────────────────────────────────

@@ -2652,7 +2652,7 @@ impl Editor {
         // handing a host-path string to the references hook —
         // otherwise plugins (notably `find_references`) try to open
         // an in-container path on the host and fail.
-        let translation = self.authority().path_translation.clone();
+        let translation = self.authority().programs().path_translation.clone();
         let lsp_locations: Vec<crate::services::plugins::hooks::LspLocation> = locations
             .iter()
             .map(|loc| {
@@ -2730,7 +2730,7 @@ impl Editor {
         // it through the active authority's translation before handing
         // a host-path string to the implementation hook — otherwise
         // plugins try to open an in-container path on the host and fail.
-        let translation = self.authority().path_translation.clone();
+        let translation = self.authority().programs().path_translation.clone();
         let lsp_locations: Vec<crate::services::plugins::hooks::LspLocation> = locations
             .iter()
             .map(|loc| {
@@ -2919,7 +2919,7 @@ impl Editor {
 
         // Every file it names, as a path of this host, before anything is
         // made.
-        let translation = self.authority().path_translation.clone();
+        let translation = self.authority().programs().path_translation.clone();
         let host = |uri: &str| {
             uri.parse::<lsp_types::Uri>()
                 .ok()

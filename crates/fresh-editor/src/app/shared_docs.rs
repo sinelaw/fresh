@@ -24,7 +24,6 @@
 //! - Saving is the server's (`doc.save`, after every edit is sent);
 //!   closing releases the document.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -37,10 +36,8 @@ use crate::app::window::{Backing, Window};
 use crate::app::Editor;
 use crate::model::cursor::{AfterReread, Reread};
 use crate::model::event::{BufferId, EditText};
-use crate::services::authority::Machine;
 use crate::state::EditorState;
 use crate::workspace_server::editor_client::{holds_whole, Current, OpenedDoc, SharedDocs};
-use crate::workspace_server::host::docs::HandedDoc;
 
 /// How long a save waits for the edits before it to be acknowledged.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -61,12 +58,6 @@ pub(crate) struct DocSync {
     /// document once nothing of its own is unacknowledged.
     stale_view: bool,
 }
-
-/// The documents of a window's files on their way to its next connection:
-/// [`Editor::hand_over_documents`] takes them from the one it is on, and
-/// [`Window::take_up_documents`] gives them to the new one.
-#[derive(Default)]
-pub(crate) struct HandedDocs(HashMap<BufferId, HandedDoc>);
 
 /// What the status line says of a file that can only be read.
 pub(crate) fn read_only_because(name: &str, reason: &str) -> String {
@@ -220,20 +211,6 @@ impl Window {
         }
     }
 
-    /// Buffer `buffer`, a replica of an untitled document, is an untitled
-    /// buffer of the editor's own again, which keeps its text; it becomes a
-    /// document anew as it is saved.
-    fn leave_untitled_doc(&mut self, buffer: BufferId) {
-        let Some(sync) = self.buffers.take_doc(&buffer) else {
-            return;
-        };
-        sync.docs.close(sync.doc, true);
-        if let Some(state) = self.buffers.get_mut(&buffer) {
-            let unsaved = state.buffer.is_modified();
-            state.buffer.set_recovery_pending(unsaved);
-        }
-    }
-
     /// Give up every shared buffer's unsaved edits, which the user chose to
     /// throw away (a quit's Discard): their documents are let go with them,
     /// so the server keeps none of it, unless another client still holds
@@ -300,82 +277,6 @@ impl Window {
         self.buffer_metadata
             .get(&buffer)
             .is_some_and(|m| m.auto_revert_enabled)
-    }
-
-    /// The window is on another connection ([`Self::set_connection`]), and
-    /// was on one to the machine `left`: it takes up the documents `handed`
-    /// over for it, as they are.
-    ///
-    /// A file whose document stayed behind keeps its text, read-only: nothing
-    /// here could save it. With nothing unsaved, one of this connection's
-    /// machine is opened again ([`Self::pending_content_load`]), whichever
-    /// change of connection left it.
-    pub(crate) fn take_up_documents(&mut self, handed: HandedDocs, left: &Machine) {
-        let docs = self.authority().shared_docs.clone();
-        let fs = Arc::clone(&self.authority().filesystem);
-        let mut handed = handed.0;
-        for (buffer, old) in self.buffers.take_docs() {
-            let Some(state) = self.buffers.get_mut(&buffer) else {
-                continue;
-            };
-            let taken = docs
-                .as_ref()
-                .zip(handed.remove(&buffer))
-                .map(|(docs, doc)| (docs, docs.take_up(doc)));
-            if let Some((docs, Ok((info, events)))) = taken {
-                state.buffer.set_filesystem(Arc::clone(&fs));
-                let sync = DocSync {
-                    docs: Arc::clone(docs),
-                    doc: info.doc,
-                    version: info.version,
-                    inflight: None,
-                    pending: Vec::new(),
-                    events,
-                    stale_view: old.stale_view,
-                };
-                sync.set_auto_revert(self.auto_reverts(buffer));
-                self.buffers.set_doc(buffer, sync);
-                continue;
-            }
-            let Some(path) = state.buffer.file_path().map(Path::to_path_buf) else {
-                continue;
-            };
-            self.buffers.leave_behind(buffer, left.clone());
-            self.mark_buffer_read_only(buffer, true);
-            if !self.reopens_here(buffer) {
-                self.status_message = Some(read_only_because(
-                    &path.display().to_string(),
-                    &self.why_no_document(buffer),
-                ));
-            }
-        }
-        let reopened: Vec<_> = self
-            .buffers
-            .left_behind()
-            .keys()
-            .filter(|b| self.reopens_here(**b))
-            .filter_map(|b| Some((*b, self.buffers.get(b)?.buffer.file_path()?.to_path_buf())))
-            .collect();
-        self.pending_content_load.extend(reopened);
-    }
-
-    /// Whether the left-behind file `buffer` is opened again by itself: it
-    /// is of this connection's machine, with nothing unsaved.
-    fn reopens_here(&self, buffer: BufferId) -> bool {
-        let here = self.authority();
-        here.shared_docs.is_some()
-            && self.buffers.left_behind().get(&buffer) == Some(&here.host.machine())
-            && (self.buffers.get(&buffer)).is_some_and(|s| !s.buffer.is_modified())
-    }
-
-    /// Why buffer `buffer`, a file with no document, can only be read.
-    pub(crate) fn why_no_document(&self, buffer: BufferId) -> String {
-        match self.buffers.left_behind().get(&buffer) {
-            Some(machine) if *machine != self.authority().host.machine() => {
-                t!("buffer.on_other_machine", host = machine.to_string()).to_string()
-            }
-            _ => t!("buffer.no_document").to_string(),
-        }
     }
 
     /// The server's document the file at `path` is open here as, if any.
@@ -474,49 +375,6 @@ impl Editor {
         }
         docs.write_recovery();
         true
-    }
-
-    /// Take the documents of window `window`'s files from the workspace it is
-    /// on, for it to go on with them on `next`: those of the machine `next`
-    /// reaches, as they are, their unsaved text with them.
-    ///
-    /// Another machine's stay: the same path there is another file, and must
-    /// never be saved over. Every edit made here is theirs before the window
-    /// leaves, so their unsaved text is kept where they are.
-    pub(crate) fn hand_over_documents(
-        &mut self,
-        window: &fresh_core::WindowId,
-        next: &crate::services::authority::Connection,
-    ) -> HandedDocs {
-        let mut handed = HandedDocs::default();
-        if !self.settle_shared_docs(window.clone()) {
-            tracing::warn!("Files left behind: the workspace server did not acknowledge the edits");
-        }
-        let Some(w) = self.windows.get_mut(window) else {
-            return handed;
-        };
-        let same_machine = w.authority().host.machine() == next.authority.host.machine();
-        let held: Vec<BufferId> = w.buffers.docs().keys().copied().collect();
-        for buffer in held {
-            let is_file = w
-                .buffers
-                .get(&buffer)
-                .is_some_and(|s| s.buffer.file_path().is_some());
-            if !is_file {
-                w.leave_untitled_doc(buffer);
-                continue;
-            }
-            let doc = w
-                .buffers
-                .docs()
-                .get(&buffer)
-                .filter(|sync| same_machine && sync.settled())
-                .and_then(|sync| sync.docs.hand_over(sync.doc, sync.version));
-            if let Some(doc) = doc {
-                handed.0.insert(buffer, doc);
-            }
-        }
-        handed
     }
 
     /// Send every edit window `window`'s shared buffers hold and wait until
@@ -1305,7 +1163,7 @@ impl Editor {
             .ok_or_else(|| anyhow::anyhow!("Cannot save: the window is gone"))?;
         let (docs, doc) = w
             .shared_doc_of_buffer(buffer)
-            .ok_or_else(|| anyhow::anyhow!("Cannot save: {}", w.why_no_document(buffer)))?;
+            .ok_or_else(|| anyhow::anyhow!("Cannot save: {}", t!("buffer.no_document")))?;
         let deadline = std::time::Instant::now() + FLUSH_TIMEOUT;
         loop {
             self.sync_shared_doc(window.clone(), buffer);

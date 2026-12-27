@@ -807,7 +807,7 @@ pub struct Window {
     pub authority_spec: crate::services::authority::SessionAuthoritySpec,
 
     /// Error from the most recent failed *reconnect* of this dormant remote
-    /// workspace (the dive-triggered `reconnect_dormant_session_if_needed`
+    /// workspace (the dive-triggered `bring_dormant_remote_online`
     /// path). `Some` drives the status-bar remote indicator into `FailedAttach`
     /// for this window — a persistent, per-window signal that survives until the
     /// next successful reconnect (cleared on success / on a fresh reconnect
@@ -1479,9 +1479,8 @@ pub(crate) fn build_window_lsp(
     // Wire the LSP backend from the window's authority at construction:
     // `force_spawn` routes server processes through the long-running
     // spawner, URIs are host↔container-translated via path translation, and
-    // trust gates spawning. Doing this here (rather than via a later
-    // `set_boot_authority`) means the manager is never left pointing at a
-    // backend that doesn't match the authority the window was built with.
+    // trust gates spawning. The manager's backend is the window's from
+    // birth, as the window's connection never changes.
     configure_lsp_servers(&mut lsp, &resources.config);
     point_lsp_at(&mut lsp, authority, bridge);
     lsp
@@ -1496,8 +1495,7 @@ fn point_lsp_at(
     #[cfg_attr(not(feature = "runtime"), allow(unused_variables))]
     bridge: &crate::services::async_bridge::AsyncBridge,
 ) {
-    lsp.set_long_running_spawner(authority.long_running_spawner.clone());
-    lsp.set_path_translation(authority.path_translation.clone());
+    run_lsp_where_programs_run(lsp, authority);
     lsp.set_filesystem(authority.filesystem.clone());
     lsp.set_workspace_trust(authority.workspace_trust.clone());
     #[cfg(feature = "runtime")]
@@ -1509,32 +1507,41 @@ fn point_lsp_at(
     );
 }
 
-impl Window {
-    /// Put this window on `connection`: its backend, its language servers,
-    /// and the documents of its files, `handed` over by the connection it was
-    /// on ([`Editor::hand_over_documents`]).
-    pub(crate) fn set_connection(
-        &mut self,
-        connection: std::sync::Arc<crate::services::authority::Connection>,
-        handed: crate::app::shared_docs::HandedDocs,
-    ) {
-        point_lsp_at(&mut self.lsp, &connection.authority, &self.bridge);
-        let left = std::mem::replace(&mut self.connection, connection);
-        self.take_up_documents(handed, &left.authority.host.machine());
-    }
+fn run_lsp_where_programs_run(
+    lsp: &mut LspManager,
+    authority: &crate::services::authority::Authority,
+) {
+    let programs = authority.programs();
+    lsp.set_long_running_spawner(programs.long_running_spawner.clone());
+    lsp.set_path_translation(programs.path_translation.clone());
+}
 
+impl Window {
+    /// The window's connection, the one it was made with: a window never
+    /// moves to another, so a file open in it is on that machine for as long
+    /// as the window is there.
     pub(crate) fn connection(&self) -> &std::sync::Arc<crate::services::authority::Connection> {
         &self.connection
     }
 
-    /// Take the connection out of a window about to close, leaving it
-    /// `placeholder`: its files are not carried over
-    /// ([`Self::set_connection`] does that).
-    pub(crate) fn take_connection(
-        &mut self,
-        placeholder: std::sync::Arc<crate::services::authority::Connection>,
-    ) -> std::sync::Arc<crate::services::authority::Connection> {
-        std::mem::replace(&mut self.connection, placeholder)
+    /// The machine the window's files are on: for a session not connected
+    /// yet, which holds a local placeholder until it is, the one it will
+    /// connect to.
+    pub(crate) fn machine(&self) -> crate::services::authority::Machine {
+        use crate::services::authority::SessionAuthoritySpec;
+        match &self.authority_spec {
+            SessionAuthoritySpec::RemoteAgent(_) => self.authority_spec.machine(),
+            SessionAuthoritySpec::Local | SessionAuthoritySpec::Plugin(_) => {
+                self.authority().machine.clone()
+            }
+        }
+    }
+
+    /// The programs of the window's connection run elsewhere now
+    /// ([`Editor::run_programs_in`]): so do its language servers.
+    pub(crate) fn programs_moved(&mut self) {
+        self.authority_spec = self.connection.authority.session_spec();
+        run_lsp_where_programs_run(&mut self.lsp, &self.connection.authority);
     }
 }
 
@@ -2602,6 +2609,7 @@ impl Window {
         // The match toggles a search starts on, before any workspace
         // restore has a say.
         let search_defaults = resources.config.editor.search.clone();
+        let authority_spec = connection.authority.session_spec();
         Self {
             id: id.clone(),
             base: false,
@@ -2620,7 +2628,7 @@ impl Window {
             connection,
             file_explorer: None,
             plugin_state: HashMap::new(),
-            authority_spec: crate::services::authority::SessionAuthoritySpec::Local,
+            authority_spec,
             remote_reconnect_error: None,
             lsp,
             panel_ids: HashMap::new(),
@@ -4396,12 +4404,14 @@ impl Window {
     ) {
         use crate::workspace::PersistedFileWorkspace;
 
-        let file_state =
-            match PersistedFileWorkspace::load(path, &self.config().editor.ephemeral_file_patterns)
-            {
-                Some(state) => state,
-                None => return,
-            };
+        let file_state = match PersistedFileWorkspace::load(
+            &self.machine(),
+            path,
+            &self.config().editor.ephemeral_file_patterns,
+        ) {
+            Some(state) => state,
+            None => return,
+        };
 
         self.restore_buffer_state_in_split(buffer_id, split_id, &file_state);
     }
@@ -4724,7 +4734,7 @@ impl Window {
             path.to_path_buf(),
             &display_path,
             &self.root,
-            self.authority().path_translation.as_ref(),
+            self.authority().programs().path_translation.as_ref(),
             self.config().editor.auto_read_only,
         );
         self.buffer_metadata.insert(buffer_id, metadata);

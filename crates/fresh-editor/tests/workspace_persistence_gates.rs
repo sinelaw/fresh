@@ -217,7 +217,7 @@ fn test_quit_without_workspace_save_flushes_file_state_only() {
         None,
         "a quit that skips workspace saves must not write a workspace file"
     );
-    let state = PersistedFileWorkspace::load(&file, &[])
+    let state = PersistedFileWorkspace::load(&fresh::services::authority::Machine::ThisComputer, &file, &[])
         .expect("the open file's cursor must be in the per-file store after quit");
     assert_eq!(
         state.cursor.position, 4,

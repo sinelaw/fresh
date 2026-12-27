@@ -1727,6 +1727,7 @@ mod integration_tests {
                 .editor()
                 .expect("editor after init")
                 .authority()
+                .programs()
                 .display_label
                 .clone();
             if label != "Container:cafef00d" {

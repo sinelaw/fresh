@@ -2802,7 +2802,7 @@ impl Editor {
         let authority = window.authority();
         Some(BaselineSource {
             filesystem: authority.filesystem.clone(),
-            spawner: authority.process_spawner.clone(),
+            spawner: authority.programs().process_spawner.clone(),
             // Decode the baseline the way the buffer's own bytes were decoded.
             encoding: window
                 .buffer_state(buffer_id)
@@ -3271,7 +3271,7 @@ impl Editor {
                 .home_dir()
                 .unwrap_or_default()
                 .to_string_lossy(),
-            "label": authority.display_label,
+            "label": authority.programs().display_label,
         })
     }
 
@@ -3497,7 +3497,7 @@ impl Editor {
         // Anything else is asked with `printenv` through its spawner, off the
         // editor thread.
         let filesystem = authority.filesystem.clone();
-        let spawner = authority.process_spawner.clone();
+        let spawner = authority.programs().process_spawner.clone();
         let Some((runtime, sender)) = self.off_loop_parts(callback_id) else {
             return;
         };
@@ -3648,7 +3648,7 @@ impl Editor {
                 return;
             }
         };
-        let spawner = authority.process_spawner.clone();
+        let spawner = authority.programs().process_spawner.clone();
         let filesystem = authority.filesystem.clone();
         // Killed by the handle's `kill()` (`KillHostProcess`, keyed by the
         // callback id); dropped when the run settles.
@@ -4537,9 +4537,15 @@ mod tests {
 
         let source = editor.baseline_source(1).expect("the owner is open");
         assert_eq!(source.encoding, Encoding::Utf16Le);
-        let owner_spawner = &editor.windows[&owner].authority().process_spawner;
+        let owner_spawner = &editor.windows[&owner]
+            .authority()
+            .programs()
+            .process_spawner;
         assert!(
-            !Arc::ptr_eq(owner_spawner, &editor.authority().process_spawner),
+            !Arc::ptr_eq(
+                owner_spawner,
+                &editor.authority().programs().process_spawner
+            ),
             "each window has its own backend"
         );
         assert!(

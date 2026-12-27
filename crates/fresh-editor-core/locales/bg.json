@@ -385,8 +385,6 @@
   "buffer.open_in_other_workspace": "Вече е отворен в работното пространство '%{workspace}'",
   "buffer.opened": "Отворен %{name}",
   "buffer.read_only_because": "%{name} е само за четене: %{reason}",
-  "buffer.on_other_machine": "намира се на %{host}, който този прозорец е напуснал",
-  "buffer.this_computer": "този компютър",
   "buffer.no_document": "работното пространство не го е отворило",
   "buffer.opened_binary": "Отворен %{name} [двоичен файл, само за четене]",
   "buffer.overwrite_confirm": "'%{name}' съществува.",

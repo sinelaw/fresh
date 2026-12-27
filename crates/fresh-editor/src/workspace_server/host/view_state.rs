@@ -2,7 +2,7 @@
 //! editor keeps it, so a client that opens the document again (a reloaded
 //! browser) puts it back where it was.
 //!
-//! A file's is kept per file (`PersistedFileWorkspace`: `file_states/` in
+//! A file's is kept per machine and file (`PersistedFileWorkspace`: `file_states/` in
 //! the data folder of the server's machine, the terminal editor's own
 //! store), so a terminal editor on the same machine reads the same state.
 //! An untitled document's is kept as the editor keeps an unnamed buffer's
@@ -17,6 +17,7 @@
 //! dropped) when it is read, as the editor restores a workspace's folds.
 
 use crate::app::workspace::resolve_saved_fold;
+use crate::services::authority::Machine;
 use crate::view::folding::fold_header_text;
 use crate::workspace::{PersistedFileWorkspace, SerializedFileState, SerializedFoldRange};
 use crate::workspace_server::host::docs::Doc;
@@ -27,9 +28,14 @@ use std::path::Path;
 /// (none kept, or the file is one of `ephemeral`, the editor's
 /// `ephemeral_file_patterns`: none), from the store in `data_dir`; an
 /// untitled one's own.
-pub fn read(data_dir: &Path, ephemeral: &[String], d: &Doc) -> Option<SerializedFileState> {
+pub fn read(
+    data_dir: &Path,
+    machine: &Machine,
+    ephemeral: &[String],
+    d: &Doc,
+) -> Option<SerializedFileState> {
     let state = match d.origin.path() {
-        Some(path) => PersistedFileWorkspace::load_in(data_dir, path, ephemeral)?,
+        Some(path) => PersistedFileWorkspace::load_in(data_dir, machine, path, ephemeral)?,
         None => d.view.clone()?,
     };
     Some(resolve(state, &d.buffer))
@@ -66,6 +72,7 @@ fn resolve(mut state: SerializedFileState, buffer: &Buffer) -> SerializedFileSta
 /// ([`super::recovery::Recovery::keep_view`]).
 pub fn write(
     data_dir: &Path,
+    machine: &Machine,
     ephemeral: &[String],
     d: &mut Doc,
     mut state: SerializedFileState,
@@ -79,10 +86,10 @@ pub fn write(
             // paragraph direction, set in the editor, stays as kept.
             if state.paragraph_direction.is_none() {
                 state.paragraph_direction =
-                    PersistedFileWorkspace::load_in(data_dir, path, ephemeral)
+                    PersistedFileWorkspace::load_in(data_dir, machine, path, ephemeral)
                         .and_then(|kept| kept.paragraph_direction);
             }
-            PersistedFileWorkspace::save_in(data_dir, path, state, ephemeral)
+            PersistedFileWorkspace::save_in(data_dir, machine, path, state, ephemeral)
         }
         None => {
             d.view = Some(state);

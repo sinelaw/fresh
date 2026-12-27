@@ -91,7 +91,7 @@ impl Procs {
                 stdin: None,
             },
         );
-        let spawner = ws.authority.editor().process_spawner.clone();
+        let spawner = ws.authority.editor().programs().process_spawner.clone();
         let running = self.running.clone();
         let (program, args) = (program.to_string(), args.to_vec());
         let cwd = cwd.to_string_lossy().into_owned();

@@ -309,7 +309,7 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
     // One-shot processes, run by the server: piped (bytes) and to their
     // end.
     let out = rt
-        .block_on(auth.process_spawner.spawn(
+        .block_on(auth.programs().process_spawner.spawn(
             "sh".into(),
             vec!["-c".into(), "echo hi; echo > ran-here".into()],
             Some(s.root.to_string_lossy().into_owned()),
@@ -320,7 +320,7 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
     assert!(s.root.join("ran-here").is_file());
     let (_keep_running, never_killed) = tokio::sync::oneshot::channel();
     let out = rt
-        .block_on(auth.process_spawner.spawn_cancellable(
+        .block_on(auth.programs().process_spawner.spawn_cancellable(
             "sh".into(),
             vec!["-c".into(), "echo out; echo err >&2; exit 3".into()],
             None,
@@ -336,6 +336,7 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
     rt.block_on(async {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let mut child = auth
+            .programs()
             .long_running_spawner
             .spawn_stdio("cat", &[], Vec::new(), Some(&s.root), None)
             .await
@@ -378,7 +379,7 @@ fn a_restricted_workspace_gives_the_editor_files_and_runs_only_what_is_safe() {
     assert!(refused.to_string().contains("restricted"), "{refused}");
     assert!(!s.path("c.txt").exists());
     let ran = runtime()
-        .block_on(auth.process_spawner.spawn(
+        .block_on(auth.programs().process_spawner.spawn(
             "sh".into(),
             vec!["-c".into(), "echo safe".into()],
             None,
@@ -386,7 +387,7 @@ fn a_restricted_workspace_gives_the_editor_files_and_runs_only_what_is_safe() {
         .unwrap();
     assert_eq!(ran.stdout, "safe\n");
     let refused = runtime()
-        .block_on(auth.process_spawner.spawn(
+        .block_on(auth.programs().process_spawner.spawn(
             s.path("tool.sh").to_string_lossy().into_owned(),
             vec![],
             None,
@@ -404,6 +405,7 @@ fn the_editors_terminals_run_on_the_server() {
     let s = Server::start(&[]);
     let (auth, _keep) = s.editor_authority();
     let pty = auth
+        .programs()
         .terminal_wrapper
         .pty
         .clone()
@@ -477,8 +479,11 @@ fn the_editor_and_another_client_share_a_document() {
         false,
     )
     .unwrap();
-    let window = ed.active_window_id();
-    ed.set_session_authority(window, auth);
+    ed.open_remote_window(
+        Arc::new(crate::services::authority::Connection::plain(auth)),
+        s.root.clone(),
+        crate::services::authority::SessionAuthoritySpec::Local,
+    );
     let path = s.path("a.txt");
     ed.open_file(&path).unwrap();
     assert_eq!(ed.buffer_text(), "hello\n");

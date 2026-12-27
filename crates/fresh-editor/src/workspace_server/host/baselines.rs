@@ -51,7 +51,7 @@ fn load(ws: &Root, spec: &BaselineSpec, encoding: Encoding) -> Result<BaselineCo
     let text = runtime()
         .block_on(load_text(
             a.filesystem.clone(),
-            a.process_spawner.as_ref(),
+            a.programs().process_spawner.as_ref(),
             spec,
             encoding,
         ))

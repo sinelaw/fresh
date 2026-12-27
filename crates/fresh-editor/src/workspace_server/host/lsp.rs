@@ -171,7 +171,7 @@ struct Shared {
     /// How the host's paths read on the servers' side (a container's
     /// folder is mounted elsewhere in it): the workspace names files by
     /// the host's paths, its servers by theirs.
-    translation: Option<PathTranslation>,
+    translation: Mutex<Option<PathTranslation>>,
     /// Each file's diagnostics, by its URI (the host's), the server that
     /// reported them and whether they were pulled: every file a server
     /// reported on, as the editor keeps them (`stored_push_diagnostics`
@@ -310,14 +310,14 @@ impl Shared {
     /// `v`, which names files by the host's paths, as the servers name
     /// them.
     fn to_server_paths(&self, v: &mut Value) {
-        if let Some(t) = &self.translation {
+        if let Some(t) = &*self.translation.lock().unwrap() {
             map_uris(v, &|p| t.host_to_remote(p));
         }
     }
 
     /// `v`, from a server, naming files by the host's paths.
     fn to_host_paths(&self, v: &mut Value) {
-        if let Some(t) = &self.translation {
+        if let Some(t) = &*self.translation.lock().unwrap() {
             map_uris(v, &|p| t.remote_to_host(p));
         }
     }
@@ -1462,13 +1462,8 @@ impl Lsp {
         // Its servers run on the workspace's host, as the editor's do on
         // its authority's.
         let editor = ws.authority.editor();
-        manager.set_long_running_spawner(editor.long_running_spawner.clone());
         manager.set_filesystem(editor.filesystem.clone());
         manager.set_workspace_trust(editor.workspace_trust.clone());
-        // Documents are named here by their canonical paths, as the
-        // translation's root is (`host_root_named_as_files_are`).
-        let translation = editor.path_translation.clone();
-        manager.set_path_translation(translation.clone());
         configure_lsp_servers(&mut manager, config);
         // A document goes to its language's server: no server serves all
         // of them here.
@@ -1482,7 +1477,7 @@ impl Lsp {
             on_notify,
             on_request,
             editors: Mutex::default(),
-            translation,
+            translation: Mutex::default(),
             published: Mutex::default(),
         });
         let hook: ServerRequestHook = {
@@ -1496,18 +1491,53 @@ impl Lsp {
             let shared = Arc::downgrade(&shared);
             std::thread::spawn(move || pump(shared, bridge));
         }
-        Lsp {
+        let lsp = Lsp {
             ws,
             shared,
             installed: Mutex::new(None),
+        };
+        lsp.run_where_programs_run();
+        lsp
+    }
+
+    /// The workspace's programs run elsewhere from now on
+    /// ([`crate::services::authority::Authority::set_programs`]): the servers
+    /// running stop, and those started from now on run there.
+    pub fn programs_moved(&self) {
+        // No server starts in between: `slots` is held.
+        let mut slots = self.shared.slots.lock().unwrap();
+        self.shared.manager.lock().unwrap().shutdown_all();
+        self.run_where_programs_run();
+        let old: Vec<Slot> = slots.drain().map(|(_, s)| s).collect();
+        drop(slots);
+        for slot in old {
+            slot.stop();
         }
+        *self.installed.lock().unwrap() = None;
+    }
+
+    fn run_where_programs_run(&self) {
+        let programs = self.ws.authority.editor().programs();
+        // Documents are named here by their canonical paths, as the
+        // translation's root is (`host_root_named_as_files_are`).
+        let translation = programs.path_translation.clone();
+        let mut manager = self.shared.manager.lock().unwrap();
+        manager.set_long_running_spawner(programs.long_running_spawner.clone());
+        manager.set_path_translation(translation.clone());
+        *self.shared.translation.lock().unwrap() = translation;
     }
 
     /// Whether each of `programs` is on the host, asked of the spawner
     /// that starts the servers (so a program is found on the `PATH` it will
     /// be started with).
     fn probe(&self, programs: Vec<String>) -> Vec<(String, bool)> {
-        let spawner = self.ws.authority.editor().long_running_spawner.clone();
+        let spawner = self
+            .ws
+            .authority
+            .editor()
+            .programs()
+            .long_running_spawner
+            .clone();
         runtime().block_on(async {
             let found =
                 futures_util::future::join_all(programs.iter().map(|p| spawner.command_exists(p)))

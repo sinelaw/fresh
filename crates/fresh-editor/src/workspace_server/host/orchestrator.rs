@@ -30,7 +30,7 @@
 //! why, to retry or dismiss.
 
 use crate::config::Config;
-use crate::services::authority::{HostId, Machine, SessionAuthoritySpec};
+use crate::services::authority::{Machine, SessionAuthoritySpec};
 use crate::workspace_server::host::authority::{self, Authority, HostSpec};
 use crate::workspace_server::host::detection::Detection;
 use crate::workspace_server::host::error::{err, Code};
@@ -352,8 +352,7 @@ pub struct Orchestrator {
     /// with it.
     held: Mutex<HashSet<WindowId>>,
     /// The last terminal id each workspace gave, kept past the workspace:
-    /// one started again under the same id (a window re-pointed to another
-    /// host, [`Self::adopt_in_place_of`]) goes on from it, so a terminal of
+    /// one started again under the same id goes on from it, so a terminal of
     /// the one before is never named by an id a new one has. A request
     /// about one of those (an editor closing the handle it held) then finds
     /// no terminal, instead of closing the new one.
@@ -1120,11 +1119,15 @@ impl Orchestrator {
                 HostSpec::of(&r.meta.host).label()
             );
         }
-        if matches!(HostSpec::of(&r.meta.host), HostSpec::Container { .. }) {
+        // A window brings a container's workspace its files, and no container
+        // until its plugin has one.
+        if matches!(HostSpec::of(&r.meta.host), HostSpec::Container { .. })
+            && authority.editor().programs().plugin.is_some()
+        {
             check_mounted(&authority, &root)?;
         }
         let ws = Arc::new(Root { root, authority });
-        let resume = r.meta.resume.clone();
+        let (host, resume) = (r.meta.host.clone(), r.meta.resume.clone());
         let config = self.starting_config(window, &ws.root);
         let term_ids = self.term_ids(&r.meta.stable_id);
         let s = Workspace::new(
@@ -1141,17 +1144,7 @@ impl Orchestrator {
             .lock()
             .unwrap()
             .insert(s.id.clone(), s.clone());
-        // Its agents take up where they left off, where terminals may run
-        // (not in a Blocked workspace).
-        if s.runs_host_programs() {
-            for cmd in &resume {
-                if let Err(e) =
-                    s.open_terminal(msg::pty_size(120, 30, 0, 0), None, Some(cmd), Some(cmd))
-                {
-                    eprintln!("workspace {}: {cmd}: {e}", s.id);
-                }
-            }
-        }
+        s.resume_agents(&host, resume);
         Ok(s)
     }
 
@@ -1248,7 +1241,7 @@ impl Orchestrator {
             self.load(Some(&root));
         }
         let _joining = self.joining.lock().unwrap();
-        let same = self.open_at(authority.id(), &authority.fs(), &root, |_| true);
+        let same = self.open_at(&authority, &root, |_| true);
         let asleep = match (&same, &kept) {
             (None, Some(host)) => self.asleep_at(host, &authority.fs(), &root),
             _ => None,
@@ -1320,14 +1313,12 @@ impl Orchestrator {
         Ok((session, agent))
     }
 
-    /// The open workspace at `root` on the host named `host`, whose
-    /// filesystem is `fs`: the same folder however its path is written
-    /// (a link to it, a trailing separator). Only one that is `wanted`,
-    /// asked before its filesystem is.
+    /// The open workspace at `root` on `host`: the same folder however its
+    /// path is written (a link to it, a trailing separator). Only one that is
+    /// `wanted`, asked before its filesystem is.
     fn open_at(
         &self,
-        host: &HostId,
-        fs: &Fs,
+        host: &Authority,
         root: &Path,
         wanted: impl Fn(&Workspace) -> bool,
     ) -> Option<Arc<Workspace>> {
@@ -1336,13 +1327,13 @@ impl Orchestrator {
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| p.to_path_buf())
         };
-        let root = canonical(fs, root);
+        let root = canonical(&host.fs(), root);
         let on_host: Vec<Arc<Workspace>> = self
             .workspaces
             .lock()
             .unwrap()
             .values()
-            .filter(|s| s.ws.authority.id() == host && wanted(s))
+            .filter(|s| s.ws.authority.is(host) && wanted(s))
             .cloned()
             .collect();
         on_host
@@ -1351,22 +1342,21 @@ impl Orchestrator {
     }
 
     /// The workspace open at `root` on `host` for a window to join, which
-    /// reached that host itself: not one whose own connection to it is lost,
-    /// as the window's old one is when it reconnects.
+    /// reached that host itself: not one whose own connection to it is lost.
     fn joinable(&self, host: &Authority, root: &Path) -> Option<Arc<Workspace>> {
-        self.open_at(host.id(), &host.fs(), root, |s| {
-            s.ws.fs().is_remote_connected()
-        })
+        self.open_at(host, root, |s| s.ws.fs().is_remote_connected())
     }
 
     /// The workspace at `root` on `host`, a backend an editor window already
-    /// reached (this machine, an SSH connection, a container): the window
+    /// reached (this machine, an SSH connection, a pod): the window
     /// is a client of it from now on, and lets it go with
     /// [`Self::release`]. One already open there (a browser's, another
     /// window's) is that workspace, so they share its documents, and the
     /// window's own backend is not needed. The window's workspace in the
     /// registry, `stable_id`, asleep, is started on the window's backend
-    /// when that is its host ([`HostId::takes_up`]).
+    /// when its folder is on that machine. One that ran in a container keeps
+    /// the agents it had until its programs run in one again
+    /// ([`Workspace::run_programs`]).
     /// Either way the window's workspace is configured as `config` (none: as
     /// the editor loads it for the folder). A new one is not kept in the
     /// registry: it goes when its last window does. It takes the window's id, unless a workspace still
@@ -1383,12 +1373,7 @@ impl Orchestrator {
         self.load(Some(&root));
         let _joining = self.joining.lock().unwrap();
         if let Some(session) = self.joinable(&host, &root) {
-            *self
-                .windows
-                .lock()
-                .unwrap()
-                .entry(session.id.clone())
-                .or_default() += 1;
+            self.join(&session);
             return session;
         }
         let asleep = self
@@ -1396,18 +1381,17 @@ impl Orchestrator {
             .lock()
             .unwrap()
             .get(stable_id)
-            .map(|(r, _)| r.meta.host.clone());
-        // Another host's, such as a container's, whose window is on this
-        // computer until its plugin attaches it: started here, its agents
-        // would run here. It sleeps on, and the window has one of its own.
+            .map(|(r, _)| r.meta.host.machine());
+        // One whose folder is on another machine sleeps on, and the window
+        // has one of its own.
         let elsewhere = asleep
             .as_ref()
-            .is_some_and(|kept| !host.id().takes_up(&kept.host()));
+            .is_some_and(|kept| *kept != host.editor().machine);
         if asleep.is_some() && !elsewhere {
             let id = stable_id;
             match self.wake(id, Waker::Window(host.clone(), config)) {
                 Ok(session) => {
-                    *self.windows.lock().unwrap().entry(id.clone()).or_default() += 1;
+                    self.join(&session);
                     return session;
                 }
                 Err(e) => tracing::warn!("workspace {id}: not started for its window: {e:#}"),
@@ -1448,28 +1432,16 @@ impl Orchestrator {
         session
     }
 
-    /// A window that was a client of `from` ([`Self::adopt`]) takes up the
-    /// workspace at `root` on `host` in its place: its backend reconnected,
-    /// or it moved to another. One already open there (its own, when the
-    /// window reached the same host again) it joins before it lets `from`
-    /// go, so what runs there runs on. Otherwise it lets `from` go first,
-    /// so the window's own id is free for the new workspace when nothing
-    /// else holds `from`.
-    pub fn adopt_in_place_of(
-        &self,
-        from: &Arc<Workspace>,
-        host: Arc<Authority>,
-        root: PathBuf,
-        stable_id: &WindowId,
-        config: Option<&Config>,
-    ) -> Arc<Workspace> {
-        if self.joinable(&host, &root).is_some() {
-            let session = self.adopt(host, root, stable_id, config);
-            self.release(from);
-            return session;
-        }
-        self.release(from);
-        self.adopt(host, root, stable_id, config)
+    /// Another window is a client of `workspace`, which one is already
+    /// ([`Self::adopt`]), and lets it go as that one does
+    /// ([`Self::release`]).
+    pub fn join(&self, workspace: &Arc<Workspace>) {
+        *self
+            .windows
+            .lock()
+            .unwrap()
+            .entry(workspace.id.clone())
+            .or_default() += 1;
     }
 
     /// Whether workspace `id` stays started without an editor window on
@@ -3068,15 +3040,21 @@ pub(crate) mod tests {
         );
     }
 
-    /// A window restored for a container's workspace is on this machine
-    /// until its plugin attaches it: the workspace sleeps on until then, so
-    /// the agents it keeps are not started outside the container.
+    /// A window restored for a container's workspace has its files at once,
+    /// and its programs on this machine until its plugin attaches it: the
+    /// agents the workspace keeps wait until then, and are kept however long
+    /// that is.
     #[test]
-    fn a_containers_workspace_is_not_started_on_this_machine() {
+    fn a_containers_agents_wait_for_the_container() {
         let d = tempfile::tempdir().unwrap();
         let orch = Orchestrator::new(None);
-        let container = HostSpec::Container { id: "dev-1".into() };
-        let mut meta = Meta::new(container.spec(Some(d.path())).unwrap().unwrap());
+        let kept = |id: &str| {
+            HostSpec::Container { id: id.into() }
+                .spec(Some(d.path()))
+                .unwrap()
+                .unwrap()
+        };
+        let mut meta = Meta::new(kept("dev-1"));
         meta.resume = vec!["an-agent".into()];
         let id = meta.stable_id.clone();
         let record = Record {
@@ -3089,42 +3067,38 @@ pub(crate) mod tests {
             .lock()
             .unwrap()
             .insert(id.clone(), (record, None));
-
-        let held = orch.adopt(
-            Arc::new(Authority::local()),
-            d.path().to_path_buf(),
-            &id,
-            Some(&Config::default()),
-        );
-        assert_ne!(held.id, id);
-        assert!(orch.workspace(&id).is_none(), "not started");
-        orch.release(&held);
-        assert_eq!(orch.asleep.lock().unwrap()[&id].0.meta.resume, ["an-agent"]);
-    }
-
-    /// Which backends take up a kept workspace.
-    #[test]
-    fn a_workspace_is_taken_up_on_its_own_host_only() {
-        let host = |spec: HostSpec| spec.spec(None).unwrap().unwrap().host();
-        let ssh = |target: &str| {
-            host(HostSpec::Ssh {
-                target: target.into(),
-                identity: None,
-                options: Vec::new(),
-            })
+        let window = |orch: &Orchestrator| {
+            orch.adopt(
+                Arc::new(Authority::local()),
+                d.path().to_path_buf(),
+                &id,
+                Some(&Config::default()),
+            )
         };
-        let container = |id: &str| host(HostSpec::Container { id: id.into() });
-        let here = HostId::THIS_COMPUTER;
-        assert!(here.takes_up(&here));
-        assert!(!here.takes_up(&container("a")));
-        assert!(!here.takes_up(&ssh("far")));
-        assert!(ssh("far").takes_up(&ssh("far")));
-        assert!(!ssh("far").takes_up(&ssh("other")));
-        assert!(!ssh("far").takes_up(&here));
-        assert!(container("a").takes_up(&container("a")));
-        assert!(container("rebuilt").takes_up(&container("a")));
-        assert!(container("a").takes_up(&here));
-        assert!(!container("a").takes_up(&ssh("far")));
+        let agents = |w: &Workspace| -> Vec<String> {
+            let terms = w.status()["terminals"].as_array().unwrap().clone();
+            terms
+                .iter()
+                .filter_map(|t| t["resume"].as_str().map(str::to_string))
+                .collect()
+        };
+
+        let opened = window(&orch);
+        assert_eq!(opened.id, id, "its own workspace");
+        assert_eq!(agents(&opened), Vec::<String>::new());
+        orch.release(&opened);
+        assert_eq!(orch.asleep.lock().unwrap()[&id].0.meta.resume, ["an-agent"]);
+
+        // Built again, it is another container.
+        let opened = window(&orch);
+        let SessionAuthoritySpec::Plugin(rebuilt) = kept("dev-2") else {
+            panic!("a container is a plugin's backend");
+        };
+        let host = opened.ws.authority.editor();
+        opened.run_programs(host.programs_for(Some(rebuilt)).unwrap());
+        assert_eq!(agents(&opened), ["an-agent"]);
+        assert_eq!(opened.meta().host, kept("dev-2"));
+        orch.shutdown();
     }
 
     /// A workspace is held started while a connected client works in it,
@@ -3195,7 +3169,7 @@ pub(crate) mod tests {
 
         orch.release(&old);
         let mut elsewhere = Authority::local().editor().share();
-        elsewhere.host = HostId::LocalAgent;
+        elsewhere.machine = Machine::LocalAgent;
         let elsewhere = Authority::adopted("elsewhere".into(), elsewhere, None);
         let new = orch.adopt(elsewhere, d.path().join("."), &id, Some(&Config::default()));
         assert_ne!(new.id, id, "the id is still the old workspace's");
@@ -4254,6 +4228,7 @@ pub(crate) mod tests {
         // from the document.
         let kept = crate::workspace::PersistedFileWorkspace::load_in(
             &dirs.data_dir,
+            &Machine::ThisComputer,
             &root.join("a.rs"),
             &[],
         )

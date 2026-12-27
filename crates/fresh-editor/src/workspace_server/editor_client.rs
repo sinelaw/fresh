@@ -36,7 +36,7 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 
 use crate::workspace_server::host::authority::HostEnv;
-use crate::workspace_server::host::docs::{HandedDoc, READ_CAP};
+use crate::workspace_server::host::docs::READ_CAP;
 use crate::workspace_server::host::orchestrator::Orchestrator;
 use crate::workspace_server::host::workspace::Workspace;
 use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe};
@@ -45,7 +45,7 @@ use anyhow::{anyhow, Context};
 use fresh_editor_core::model::buffer::LargeFileEncodingConfirmation;
 
 use crate::services::authority::{
-    Authority, CommandWrap, Connection, HostId, HostPty, Machine, PtyHost, TerminalWrapper,
+    Authority, CommandWrap, Connection, HostPty, Machine, Programs, PtyHost, TerminalWrapper,
 };
 use crate::services::env_provider::EnvProvider;
 use crate::services::remote::{
@@ -144,42 +144,7 @@ pub fn serve(
     window: &fresh_core::WindowId,
     config: Option<&crate::config::Config>,
 ) -> Arc<Connection> {
-    serve_from(None, connection, orch, root, window, config)
-}
-
-/// [`serve`] `connection` for a window that held `held` until now (its
-/// backend reconnected, or it moved to another): the window takes up its
-/// new workspace in place of the one `held` served it
-/// ([`Orchestrator::adopt_in_place_of`]).
-pub fn serve_in_place_of(
-    held: &Connection,
-    connection: Arc<Connection>,
-    orch: &Arc<Orchestrator>,
-    root: &Path,
-    window: &fresh_core::WindowId,
-    config: Option<&crate::config::Config>,
-) -> Arc<Connection> {
-    serve_from(take(held), connection, orch, root, window, config)
-}
-
-fn serve_from(
-    from: Option<Box<Served>>,
-    connection: Arc<Connection>,
-    orch: &Arc<Orchestrator>,
-    root: &Path,
-    window: &fresh_core::WindowId,
-    config: Option<&crate::config::Config>,
-) -> Arc<Connection> {
-    // The window's client leaves the workspace it had first (a clone of
-    // the client a task still holds does not keep it started for the
-    // window).
-    if let Some(from) = &from {
-        from.orch.leave(from.client.id(), &from.workspace.id);
-    }
     if connection.authority.shared_docs.is_some() {
-        if let Some(from) = from {
-            from.orch.release(&from.workspace);
-        }
         return connection;
     }
     // The workspace's host reaches the backend through the window's own
@@ -189,54 +154,81 @@ fn serve_from(
         connection.authority.share(),
         Some(Box::new(connection.clone())),
     );
-    let root = root.to_path_buf();
-    let session = match from {
-        Some(from) => orch.adopt_in_place_of(&from.workspace, host, root, window, config),
-        None => orch.adopt(host, root, window, config),
-    };
-    let client = Client::attach(orch.clone()).in_workspace(session.id.clone());
-    let mut authority = session.ws.authority.editor().share();
-    authority.terminal_wrapper.pty = Some(PtyHost(Arc::new(ServerPty::new(
+    let workspace = orch.adopt(host, root.to_path_buf(), window, config);
+    client_of(orch, workspace, connection)
+}
+
+/// `workspace` as window's connection: a client of its own, over `backend`.
+fn client_of(
+    orch: &Arc<Orchestrator>,
+    workspace: Arc<Workspace>,
+    backend: Arc<Connection>,
+) -> Arc<Connection> {
+    let client = Client::attach(orch.clone()).in_workspace(workspace.id.clone());
+    let mut authority = workspace.ws.authority.editor().share();
+    authority.pty = Some(PtyHost(Arc::new(ServerPty::new(
         client.clone(),
         authority.workspace_trust.clone(),
     ))));
     authority.shared_docs = Some(SharedDocs::new(
         client.clone(),
-        Some(Arc::downgrade(&session)),
+        Some(Arc::downgrade(&workspace)),
     ));
     Arc::new(Connection {
         authority,
         keepalive: std::sync::Mutex::new(Some(Box::new(Served {
             client,
             orch: orch.clone(),
-            workspace: session,
-            backend: connection,
+            workspace,
+            backend,
         }))),
     })
 }
 
-/// What serves `connection`, taken out of it: none for a connection that
-/// is not a client of the server, or was let go already.
-fn take(connection: &Connection) -> Option<Box<Served>> {
-    let mut kept = connection.keepalive.lock().unwrap();
-    if !kept.as_ref().is_some_and(|k| k.is::<Served>()) {
-        return None;
-    }
-    kept.take()?.downcast::<Served>().ok()
+/// The connection of another window on the workspace `connection` serves its
+/// own: the same files, documents and programs, by the same backend, for a
+/// client of its own. None for a connection not served by a workspace server
+/// in this process.
+pub fn beside(connection: &Connection) -> Option<Arc<Connection>> {
+    let kept = connection.keepalive.lock().unwrap();
+    let served = kept.as_ref()?.downcast_ref::<Served>()?;
+    served.orch.join(&served.workspace);
+    Some(client_of(
+        &served.orch,
+        served.workspace.clone(),
+        served.backend.clone(),
+    ))
 }
 
-/// The window lets `connection` go (it closes, or moves to another
-/// folder): its client leaves the workspace the server gave it (a clone
-/// of the client a task still holds does not keep the workspace started
-/// for a window that is gone), and the window lets the workspace go
-/// ([`Orchestrator::release`]). Hands back the backend the connection was
-/// served over, to serve again where the window goes; none for a
+/// The backend `connection` is served over, to serve another folder of its
+/// machine: itself, for one that is not a client of a server in this process.
+pub fn backend_of(connection: &Arc<Connection>) -> Arc<Connection> {
+    let kept = connection.keepalive.lock().unwrap();
+    match kept.as_ref().and_then(|k| k.downcast_ref::<Served>()) {
+        Some(served) => served.backend.clone(),
+        None => connection.clone(),
+    }
+}
+
+/// The window closes and lets `connection` go: its client leaves the
+/// workspace the server gave it (a clone of the client a task still holds
+/// does not keep the workspace started for a window that is gone), and the
+/// window lets the workspace go ([`Orchestrator::release`]). Nothing for a
 /// connection that is not a client of the server, or was let go already.
-pub fn release(connection: &Connection) -> Option<Arc<Connection>> {
-    let served = take(connection)?;
+pub fn release(connection: &Connection) {
+    let served = {
+        let mut kept = connection.keepalive.lock().unwrap();
+        match kept.take().map(|k| k.downcast::<Served>()) {
+            Some(Ok(served)) => served,
+            Some(Err(other)) => {
+                *kept = Some(other);
+                return;
+            }
+            None => return,
+        }
+    };
     served.orch.leave(served.client.id(), &served.workspace.id);
     served.orch.release(&served.workspace);
-    Some(served.backend)
 }
 
 /// The window `window` was saved under `label`: the server's registry
@@ -635,6 +627,12 @@ impl SharedDocs {
         self.client.id()
     }
 
+    /// The server's workspace these documents are in, when the server is in
+    /// this process.
+    pub(crate) fn workspace_here(&self) -> Option<Arc<Workspace>> {
+        self.servers.as_ref()?.upgrade()
+    }
+
     /// The server's workspace these documents are in: the one every
     /// request of this handle names.
     pub fn workspace(&self) -> Option<&msg::WindowId> {
@@ -773,34 +771,6 @@ impl SharedDocs {
             .map_err(|e| full_load_question(e, path))?;
         self.opened(info)
             .with_context(|| path.display().to_string())
-    }
-
-    /// Document `doc`, held here as of `version`, for this window to take to
-    /// its next workspace ([`Self::take_up`]). None when it cannot go: it has
-    /// edits not taken here yet, it is no file's, or the server is another
-    /// process's.
-    pub(crate) fn hand_over(&self, doc: u64, version: u64) -> Option<HandedDoc> {
-        let workspace = self.servers.as_ref()?.upgrade()?;
-        let handed = workspace.hand_over_doc(self.client.id(), doc, version)?;
-        self.client.unfollow(Route::Doc(doc));
-        Some(handed)
-    }
-
-    /// Take up a document handed over by the window's last workspace
-    /// ([`Self::hand_over`]): what it is here, and its events. Refused where
-    /// its file is not the one at its path here.
-    pub(crate) fn take_up(
-        &self,
-        handed: HandedDoc,
-    ) -> anyhow::Result<(msg::DocInfo, tokio::sync::mpsc::UnboundedReceiver<Event>)> {
-        let workspace = self
-            .servers
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| anyhow!("the workspace is not in this process"))?;
-        let info = workspace.take_up_doc(self.client.id(), handed)?;
-        let events = self.client.follow(Route::Doc(info.doc));
-        Ok((info, events))
     }
 
     /// Join untitled document `n`, which holds unsaved text no client shows
@@ -1601,11 +1571,8 @@ pub fn connect(
         probe: process_spawner.clone(),
         runtime: rt,
     });
-    let authority = Authority {
-        host: HostId::Machine(Machine::WorkspaceServer {
-            addr: addr.to_string(),
-        }),
-        filesystem: Arc::new(filesystem),
+    let programs = Programs {
+        plugin: None,
         process_spawner,
         long_running_spawner: long_running,
         // The user's shell on the server's host, as the server starts it;
@@ -1614,20 +1581,20 @@ pub fn connect(
             command: SERVER_SHELL.to_string(),
             args: Vec::new(),
             manages_cwd: true,
-            pty: Some(PtyHost(Arc::new(ServerPty::new(
-                client.clone(),
-                trust.clone(),
-            )))),
+            pty: None,
         },
         display_label: label,
         place_name: None,
         path_translation: None,
-        workspace_trust: trust,
-        env_provider: env,
         command_wrap: CommandWrap::Direct,
-        // Its language servers are not shared: the editor runs its own.
-        shared_docs: Some(SharedDocs::new(client.clone(), None)),
     };
+    let machine = Machine::WorkspaceServer {
+        addr: addr.to_string(),
+    };
+    let mut authority = Authority::new(machine, Arc::new(filesystem), programs, trust.clone(), env);
+    authority.pty = Some(PtyHost(Arc::new(ServerPty::new(client.clone(), trust))));
+    // Its language servers are not shared: the editor runs its own.
+    authority.shared_docs = Some(SharedDocs::new(client.clone(), None));
     Ok((
         authority,
         Keepalive {

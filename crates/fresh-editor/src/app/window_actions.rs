@@ -17,6 +17,13 @@ use fresh_core::WindowId;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// A window's label until the user gives it one: its folder's name.
+pub(crate) fn label_of_root(root: &std::path::Path) -> String {
+    root.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.to_string_lossy().into_owned())
+}
+
 /// The request id a window's own remote connect (a dive, a retry) is
 /// tracked under: derived from the window, well clear of the low-numbered
 /// JS callback ids, so a repeated switch finds the connect in flight.
@@ -84,63 +91,26 @@ impl crate::app::Editor {
         }
     }
 
-    /// Allocate a session id, insert a new `Session`, fire
-    /// `session_created`. Does not switch active.
-    ///
-    /// Caller is responsible for ensuring `root` is absolute. The
-    /// `PluginCommand::CreateWindow` dispatcher rejects relative
-    /// paths before reaching here.
-    ///
-    /// Find an existing window at `root`, if any. Backs the
-    /// one-session-per-dir invariant: opening a directory that already has a
-    /// window reuses it rather than creating a duplicate. A window's root is
-    /// kept as its own authority's filesystem spells it
+    /// The window at `root` on `machine`, if one is open, the active one
+    /// first. Backs the one-session-per-dir invariant: opening a directory
+    /// that already has a window reuses it rather than creating a duplicate.
+    /// The same path on two machines is two folders. A window's root is kept
+    /// as its own authority's filesystem spells it
     /// ([`path_key`](crate::app::path_utils::path_key)), and `root` has to be
     /// keyed by the filesystem it is meant for before it is looked up here.
-    pub(crate) fn find_window_by_root(&self, root: &std::path::Path) -> Option<WindowId> {
+    pub(crate) fn find_window_at(
+        &self,
+        machine: &crate::services::authority::Machine,
+        root: &std::path::Path,
+    ) -> Option<WindowId> {
+        let there = |w: &Window| w.root == root && w.machine() == *machine;
+        if self.windows.get(&self.active_window).is_some_and(there) {
+            return Some(self.active_window.clone());
+        }
         self.windows
             .iter()
-            .find(|(_, w)| w.root == root)
+            .find(|(_, w)| there(w))
             .map(|(id, _)| id.clone())
-    }
-
-    /// Attach `connection` to the project at `root` and make it the active
-    /// window. A window already at `root` is re-pointed in place and keeps its
-    /// buffers and layout; otherwise a new window opens. Other windows keep
-    /// the machines they were on.
-    pub(crate) fn attach_connection_at(
-        &mut self,
-        connection: std::sync::Arc<crate::services::authority::Connection>,
-        root: PathBuf,
-    ) -> WindowId {
-        let root = crate::app::path_utils::path_key(&*connection.authority.filesystem, &root);
-        // Prefer the active window: several windows can share a root, and
-        // `find_window_by_root` would pick whichever comes first.
-        let here = self.active_window.clone();
-        let at_root = |editor: &Self, id: fresh_core::WindowId| {
-            editor.windows.get(&id).is_some_and(|w| w.root == root)
-        };
-        let target = if at_root(self, here.clone()) {
-            Some(here)
-        } else {
-            self.find_window_by_root(&root)
-        };
-        let Some(existing) = target else {
-            let label = root
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| root.to_string_lossy().into_owned());
-            let id = self.create_window_with_authority(root, label, connection);
-            self.set_active_window(id.clone());
-            return id;
-        };
-        self.set_session_connection(existing.clone(), connection);
-        // Its terminals are still on the machine it just left; move them.
-        self.move_window_terminals_to_its_authority(existing.clone());
-        if self.active_window != existing {
-            self.set_active_window(existing.clone());
-        }
-        existing
     }
 
     /// Open the window for `root`, creating it if absent. Enforces
@@ -164,7 +134,8 @@ impl crate::app::Editor {
         self.ensure_all_workspaces_loaded();
         // One session per directory: reuse an existing window at this
         // root instead of spawning a colliding duplicate.
-        if let Some(existing) = self.find_window_by_root(&root) {
+        let here = crate::services::authority::Machine::ThisComputer;
+        if let Some(existing) = self.find_window_at(&here, &root) {
             return existing;
         }
         // A new window for `root` is its own local session with its **own**
@@ -181,10 +152,15 @@ impl crate::app::Editor {
         )
     }
 
-    /// Number of live windows whose canonical root matches `root` — the size
-    /// of a root's co-tenant session group.
-    pub(crate) fn windows_at_root_count(&self, root: &std::path::Path) -> usize {
-        self.windows.values().filter(|w| w.root == root).count()
+    /// Number of live windows at `root` on `machine` — the size of a root's
+    /// co-tenant session group.
+    fn windows_at_count(
+        &self,
+        machine: &crate::services::authority::Machine,
+        root: &std::path::Path,
+    ) -> usize {
+        let there = |w: &&Window| w.root == root && w.machine() == *machine;
+        self.windows.values().filter(there).count()
     }
 
     /// Create a **new** window co-tenanting `root` — a tab extracted into its
@@ -192,47 +168,35 @@ impl crate::app::Editor {
     /// this deliberately does **not** dedup onto an existing window at the root
     /// (multiple workspaces per root is the whole point). It:
     ///
-    /// - carries the `from` window's authority **configuration** (its backend
-    ///   spec) so a remote/container session is never silently downgraded to
-    ///   local. `Authority` is one-per-window and non-`Clone` (issue #2280) and
-    ///   `from` stays open, so the *spec* is carried, not the instance: a local
-    ///   source rebuilds a fresh local backend (the same backend), while a
-    ///   remote source's spec routes the reconnect-on-activate in
-    ///   [`Self::set_active_window`] to rebuild the same backend on a fresh
-    ///   connection;
+    /// - is on the `from` window's workspace, by the same backend
+    ///   ([`editor_client::beside`]): the same machine, container, trust and
+    ///   documents, whatever they are. Refused where that workspace is not in
+    ///   this process, or not there yet;
     /// - takes a **numbered** label (`proj`, `proj (2)`, …) so co-tenants are
     ///   distinguishable in the dock — the source already holds the root, so a
     ///   new co-tenant is at least the 2nd window there.
-    fn create_co_tenant_window(&mut self, root: PathBuf, from: WindowId) -> WindowId {
-        let base = root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root.to_string_lossy().into_owned());
-        let n = self.windows_at_root_count(&root);
+    ///
+    /// [`editor_client::beside`]: crate::workspace_server::editor_client::beside
+    fn create_co_tenant_window(&mut self, from: &WindowId) -> anyhow::Result<WindowId> {
+        let window = self
+            .windows
+            .get(from)
+            .ok_or_else(|| anyhow::anyhow!("the window is gone"))?;
+        let (root, spec) = (window.root.clone(), window.authority_spec.clone());
+        let machine = window.machine();
+        let connection = crate::workspace_server::editor_client::beside(window.connection())
+            .ok_or_else(|| anyhow::anyhow!("its workspace cannot have another window"))?;
+        let base = label_of_root(&root);
+        let n = self.windows_at_count(&machine, &root);
         let label = if n == 0 {
             base
         } else {
             format!("{base} ({})", n + 1)
         };
 
-        let spec = self
-            .windows
-            .get(&from)
-            .map(|w| w.authority_spec.clone())
-            .unwrap_or_default();
-        // Born under a fresh local authority scoped to the root (its own
-        // per-session trust/env). For a local source that IS the final backend;
-        // for a remote source it is a placeholder the reconnect re-points.
-        let authority = self.local_session_authority(&root);
-        let id = self.create_window_with_authority(
-            root,
-            label,
-            std::sync::Arc::new(crate::services::authority::Connection::plain(authority)),
-        );
-        if let Some(w) = self.windows.get_mut(&id) {
-            w.authority_spec = spec;
-        }
-        id
+        let id = self.create_window_with_authority(root, label, connection);
+        self.set_session_authority_spec(id.clone(), spec);
+        Ok(id)
     }
 
     /// Drop the throwaway `[No Name]` seed a freshly created window is born
@@ -272,11 +236,8 @@ impl crate::app::Editor {
     /// renderable immediately) and announced via `window_created`.
     ///
     /// Unlike [`Self::create_window_at`] this does **not** dedup by root or
-    /// mint a fresh local authority — the caller supplies the backend. That
-    /// lets Switch Project (`change_working_dir`) carry a remote window's
-    /// already-connected authority onto the new project so the new root opens
-    /// on the same container / SSH host, while local callers pass a fresh
-    /// [`Self::local_session_authority`].
+    /// mint a fresh local authority — the caller supplies the backend, which
+    /// the window is on for as long as it is open.
     pub(crate) fn create_window_with_authority(
         &mut self,
         root: PathBuf,
@@ -330,7 +291,8 @@ impl crate::app::Editor {
         id
     }
 
-    /// A fresh per-session execution scope (trust + env) for `root`
+    /// A fresh per-session execution scope (trust + env) for `root` on the
+    /// machine of `fs`
     /// ([`SessionScope::for_workspace`], the one blessed factory). Each call
     /// mints handles owned by exactly one session, so a trust decision or env
     /// activation in one window can never leak into another. Every
@@ -339,13 +301,10 @@ impl crate::app::Editor {
     /// [`SessionScope::for_workspace`]: crate::services::authority::SessionScope::for_workspace
     pub(crate) fn session_scope_for(
         &self,
+        fs: &dyn crate::model::filesystem::FileSystem,
         root: &std::path::Path,
     ) -> crate::services::authority::SessionScope {
-        crate::services::authority::SessionScope::for_workspace(
-            self.authority().filesystem.as_ref(),
-            &self.dir_context,
-            root,
-        )
+        crate::services::authority::SessionScope::for_workspace(fs, &self.dir_context, root)
     }
 
     /// A fresh local authority for a brand-new session rooted at `root`, with
@@ -358,7 +317,9 @@ impl crate::app::Editor {
         &self,
         root: &std::path::Path,
     ) -> crate::services::authority::Authority {
-        crate::services::authority::Authority::local_scoped(self.session_scope_for(root))
+        crate::services::authority::Authority::local_scoped(
+            self.session_scope_for(self.local_filesystem.as_ref(), root),
+        )
     }
 
     /// Atomic "create a new window seeded with an agent terminal"
@@ -438,7 +399,7 @@ impl crate::app::Editor {
         // session — captured so `adopt_active_window_authority` can tell
         // whether the active authority actually changed and skip the
         // hook/snapshot churn when it didn't.
-        let previous_authority_label = self.authority().display_label.clone();
+        let previous = self.active_window().connection().clone();
         // The window's id (the placeholder's it takes over, else a new one)
         // is its workspace's on the server when the window is the one that
         // brings it there.
@@ -552,7 +513,7 @@ impl crate::app::Editor {
                 // message — rather than vanishing out from under the user
                 // who is sitting in it.
                 if let Some(half_built) = self.windows.remove(&id) {
-                    self.release_connection(half_built.connection());
+                    crate::workspace_server::editor_client::release(half_built.connection());
                 }
                 // The half-built window's id is dead too — nothing will ever
                 // be described under it again.
@@ -598,7 +559,7 @@ impl crate::app::Editor {
         // file ops through the container. The window's own
         // `resources.authority` was already set above (local by default,
         // or the explicit remote backend for born-attached sessions).
-        self.adopt_active_window_authority(&previous_authority_label);
+        self.adopt_active_window_authority(&previous.authority);
 
         // Size the newly-created window's PTYs (mirrors
         // `set_active_window`'s post-dive resize so the seeded terminal
@@ -673,12 +634,12 @@ impl crate::app::Editor {
         // seed or a window with no splits — see `checkpoint_window_workspace`.)
         self.checkpoint_window_workspace(previous_id);
 
-        // Capture the outgoing backend label so we can tell, after the
+        // Hold the outgoing backend so we can tell, after the
         // switch, whether the active *authority* actually changed (most
         // window switches are between same-authority local sessions, where
         // it doesn't). Only then do we re-point editor-wide caches + fire
         // the `authority_changed` hook.
-        let previous_authority_label = self.authority().display_label.clone();
+        let previous = self.active_window().connection().clone();
 
         // The outgoing window keeps its editor mode, floating panel or not:
         // that slot is its buffer's (a window-scoped plugin mode; vi's is the
@@ -724,18 +685,8 @@ impl crate::app::Editor {
             }
         }
 
-        // Authority follows the active window. Each `Window` owns its
-        // `resources.authority`; the editor-wide `self.authority` cache (read
-        // by the 100+ filesystem/spawn/terminal call sites) must now reflect
-        // the window we just switched to, or a per-session remote/cloud
-        // backend would silently keep acting through the previous window's
-        // authority. This is the switch-time counterpart to
-        // `set_session_authority` (which mirrors on swap of the *active*
-        // window) — see `AUTHORITY_DESIGN.md` §"Evolution: per-session
-        // authority". Cheap for the common case: same-authority local windows
-        // share `Arc`s and the label is unchanged, so the hook below is
-        // skipped.
-        self.adopt_active_window_authority(&previous_authority_label);
+        // Quick Open and the plugins go by the active window's backend.
+        self.adopt_active_window_authority(&previous.authority);
 
         // Let this workspace claim its own unsaved work from the recovery
         // store — crash leftovers the workspace snapshot doesn't cover. Per
@@ -762,14 +713,6 @@ impl crate::app::Editor {
         {
             self.focus_split(focused_split, focused);
         }
-
-        // If we just switched to a remote session that came back from disk
-        // dormant (backend spec known, live authority still the local
-        // placeholder), start reconnecting its backend now — the per-window
-        // activation the per-session design calls for. SSH/k8s reconnect from
-        // core; the agent terminals re-run in the live backend once it lands.
-        #[cfg(feature = "plugins")]
-        self.reconnect_dormant_session_if_needed(id);
 
         // Refresh the plugin state snapshot so `getCwd()` (and every
         // other snapshot field) reflects the window we just switched
@@ -1058,14 +1001,18 @@ impl crate::app::Editor {
         // The tab lands in a NEW workspace co-tenanting the SAME project root,
         // not a directory guessed from the file path — you're peeling the tab
         // into its own window over the same project.
-        let root = self.active_window().root.clone();
-
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
 
-        let target = self.create_co_tenant_window(root, self.active_window.clone());
+        let target = match self.create_co_tenant_window(&self.active_window.clone()) {
+            Ok(target) => target,
+            Err(e) => {
+                self.set_status_message(format!("Cannot extract {name}: {e:#}"));
+                return;
+            }
+        };
         // A window that cannot take the document could never save the tab:
         // it stays where it is.
         let backing = match self.backing_in_window(buffer_id, &target) {
@@ -1124,15 +1071,19 @@ impl crate::app::Editor {
             self.set_status_message(t!("workspace.extract_terminal_dormant").to_string());
             return;
         }
-        let root = self.active_window().root.clone();
 
         // The tab title (OSC/explicit/fg-command derived) — captured before
         // the move while this window can still resolve it.
         let name = self.get_buffer_display_name(buffer_id);
 
+        let target = match self.create_co_tenant_window(&self.active_window.clone()) {
+            Ok(target) => target,
+            Err(e) => {
+                self.set_status_message(format!("Cannot extract {name}: {e:#}"));
+                return;
+            }
+        };
         self.retarget_leaves_off_buffer(buffer_id);
-
-        let target = self.create_co_tenant_window(root, self.active_window.clone());
         // Drop the co-tenant's birth `[No Name]` seed so the moved terminal is
         // its only tab, not a sibling of a stray empty buffer.
         self.discard_fresh_window_seed(target.clone());
@@ -1497,7 +1448,7 @@ impl crate::app::Editor {
             return false;
         };
         // The window lets its workspace on the server go.
-        self.release_connection(closed.connection());
+        crate::workspace_server::editor_client::release(closed.connection());
         // Its buffers go with it. A plugin that keyed state on one of them
         // (an outline, a diagnostics panel) learns that the way it learns of
         // any other close — before `window_closed`, so the buffer-level
@@ -1552,16 +1503,10 @@ impl crate::app::Editor {
     /// keyed by the window so it outlives editor rebuilds and is torn down on
     /// close.
     ///
-    /// Unlike the global `install_authority_with_keepalive` restart, existing
-    /// windows are left untouched — the remote session coexists with them, and
-    /// `set_active_window` (Gap A) retargets the active authority when the user
-    /// switches. The new window is born under `authority` because it is passed
-    /// straight to `create_window_with_terminal` as that window's backend, so
-    /// its filesystem, LSP spawner, and terminal wrapper all act in the backend
-    /// from birth (there are no stale local handles to invalidate — the caveat
-    /// that gates hot-swapping an *existing* window's authority doesn't apply
-    /// here). `create_window_with_terminal` adopts the new window's authority
-    /// into the editor-wide caches before returning.
+    /// Existing windows are left untouched — the remote session coexists with
+    /// them, and `set_active_window` retargets the active authority when the
+    /// user switches. `create_window_with_terminal` adopts the new window's
+    /// authority into the editor-wide caches before returning.
     pub(crate) fn create_remote_session_window(
         &mut self,
         connection: std::sync::Arc<crate::services::authority::Connection>,
@@ -1685,7 +1630,7 @@ impl crate::app::Editor {
         let workspace = crate::workspace::Workspace::load_by_id(
             &root,
             &id,
-            &descriptor.authority_spec.host().machine(),
+            &descriptor.authority_spec.machine(),
         )
         .ok()
         .flatten();
@@ -1717,8 +1662,8 @@ impl crate::app::Editor {
         // Captured before the insert below swaps the active window's
         // authority out from under `self.authority()` — only meaningful for
         // the already-active case, where it is the disconnected shell's
-        // placeholder label.
-        let previous_authority_label = self.authority().display_label.clone();
+        // placeholder.
+        let previous = self.active_window().connection().clone();
         let already_active = self.active_window == id;
         self.windows.insert(id.clone(), window);
 
@@ -1730,15 +1675,14 @@ impl crate::app::Editor {
             // authority into the editor caches, refresh the plugin snapshot,
             // re-sync terminal mode for the restored active buffer, and
             // relayout.
-            self.adopt_active_window_authority(&previous_authority_label);
+            self.adopt_active_window_authority(&previous.authority);
             #[cfg(feature = "plugins")]
             self.update_plugin_state_snapshot();
             self.sync_terminal_mode_to_active_buffer();
             self.relayout();
         } else {
             // Activate through the normal switch path: nothing to materialize
-            // (already restored), no reconnect re-trigger (keepalive now
-            // parked), and it adopts the new authority into the editor
+            // (already restored), and it adopts the new authority into the editor
             // caches, fires `active_window_changed`, and relayouts.
             self.set_active_window(id);
         }
@@ -1875,10 +1819,7 @@ impl crate::app::Editor {
         }
         // The normal switch path seeds the empty layout and fires
         // `active_window_changed`, so the dock keeps this session selected
-        // as the (now genuinely) active one. Its reconnect re-trigger is a
-        // no-op here: `reconnect_dormant_session_if_needed` skips
-        // descriptor-backed sessions, whose connects are owned by the dive
-        // gate (`bring_dormant_remote_online`).
+        // as the (now genuinely) active one.
         self.set_active_window(id);
     }
 }

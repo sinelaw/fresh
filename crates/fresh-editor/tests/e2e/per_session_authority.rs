@@ -1,200 +1,155 @@
-//! Per-session authority infrastructure (`Editor::set_session_authority`).
-//!
-//! The activation primitive the per-session authority model is built on
-//! (see `docs/internal/AUTHORITY_DESIGN.md` §"Evolution: per-session
-//! authority"). Unlike `set_boot_authority`, which fans one authority
-//! across every window at boot, `set_session_authority` swaps a *single*
-//! window's authority and only mirrors into the editor-wide cache when
-//! that window is the active one.
-//!
-//! These tests lock in:
-//!   1. swapping the active window's authority updates both the window's
-//!      own `authority()` and the editor-wide `authority()` the rest of
-//!      the editor reads;
-//!   2. targeting a non-active / unknown window does not disturb the
-//!      active authority — the guard that keeps distinct sessions from
-//!      stomping each other once multi-session is live.
+//! Each window's backend is its own: the connection it was made with, for as
+//! long as it is open, and where its programs run (`Editor::run_programs_in`,
+//! what attaching a container does).
 
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
+use crate::common::remote_fs::{open_far_window, RemoteFs};
 use fresh::services::authority::{
-    Authority, AuthorityPayload, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
+    AuthorityPayload, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
 };
+use fresh_core::WindowId;
 
-fn container_authority(label: &str) -> Authority {
-    Authority::from_plugin_payload(
-        AuthorityPayload {
-            filesystem: FilesystemSpec::Local,
-            spawner: SpawnerSpec::Local,
-            terminal_wrapper: TerminalWrapperSpec::HostShell,
-            display_label: label.to_string(),
-            place_name: None,
-            path_translation: None,
-        },
-        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
-        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
+fn container(label: &str) -> AuthorityPayload {
+    AuthorityPayload {
+        filesystem: FilesystemSpec::Local,
+        spawner: SpawnerSpec::Local,
+        terminal_wrapper: TerminalWrapperSpec::HostShell,
+        display_label: label.to_string(),
+        place_name: None,
+        path_translation: None,
+    }
+}
+
+fn harness_in(dir: &std::path::Path) -> anyhow::Result<EditorTestHarness> {
+    EditorTestHarness::create(
+        100,
+        30,
+        HarnessOptions::new().with_working_dir(dir.to_path_buf()),
     )
-    .expect("local-backed payload is valid")
 }
 
-#[test]
-fn set_session_authority_on_active_window_updates_window_and_editor() -> anyhow::Result<()> {
-    let temp = tempfile::tempdir()?;
-    let mut harness = EditorTestHarness::create(
-        100,
-        30,
-        HarnessOptions::new().with_working_dir(temp.path().to_path_buf()),
-    )?;
+/// A window of its own for the folder `name` in `dir`.
+fn window_at(harness: &mut EditorTestHarness, dir: &std::path::Path, name: &str) -> WindowId {
+    let root = dir.join(name);
+    std::fs::create_dir_all(&root).unwrap();
+    harness.editor_mut().create_window_at(root, name.into())
+}
 
-    // Boots local — empty display label.
-    assert_eq!(harness.editor_mut().authority().display_label, "");
-
-    let active = harness.editor_mut().active_window_id();
+fn attach(harness: &mut EditorTestHarness, window: &WindowId, label: &str) {
     harness
         .editor_mut()
-        .set_session_authority(active, container_authority("Container:abc"));
+        .run_programs_in(window, Some(container(label)))
+        .unwrap();
+}
 
-    // The editor-wide cache (read by the 100+ `self.authority` call sites)
-    // reflects the swap…
-    assert_eq!(
-        harness.editor_mut().authority().display_label,
-        "Container:abc"
+/// What says where `window`'s programs run.
+fn label_of(harness: &EditorTestHarness, window: &WindowId) -> String {
+    let window = harness.editor().session(window.clone()).unwrap();
+    window.authority().programs().display_label.clone()
+}
+
+/// Where the active window's programs run, as the rest of the editor sees it.
+fn active_label(harness: &EditorTestHarness) -> String {
+    harness
+        .editor()
+        .authority()
+        .programs()
+        .display_label
+        .clone()
+}
+
+/// A container attached to a window is that window's, and the editor's while
+/// it is active.
+#[test]
+fn a_container_is_the_windows_it_is_attached_to() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut harness = harness_in(temp.path())?;
+    let first = harness.editor().active_window_id();
+    let second = window_at(&mut harness, temp.path(), "second");
+    assert_eq!(active_label(&harness), "");
+
+    attach(&mut harness, &second, "Container:second");
+    assert_eq!(active_label(&harness), "", "the active window's is its own");
+    harness.editor_mut().set_active_window(second.clone());
+    assert_eq!(active_label(&harness), "Container:second");
+    harness.editor_mut().set_active_window(first.clone());
+    assert_eq!(active_label(&harness), "");
+
+    attach(&mut harness, &first, "Container:first");
+    assert_eq!(active_label(&harness), "Container:first");
+    assert_eq!(label_of(&harness, &second), "Container:second");
+
+    // A window that is gone changes nothing.
+    attach(
+        &mut harness,
+        &WindowId::from_string("ws-9999"),
+        "Container:gone",
     );
-    // …and so does the window's own per-session handle.
-    assert_eq!(
-        harness
-            .editor_mut()
-            .active_window()
-            .authority()
-            .display_label,
-        "Container:abc"
-    );
+    assert_eq!(active_label(&harness), "Container:first");
     Ok(())
 }
 
-/// Stands in for a remote backend's carrier bundle.
-struct KeepaliveProbe;
-
-/// A remote attach installs its connection on the window for that root.
+/// A window on another machine opens beside the others, on a connection of
+/// its own; every other window stays on its own.
 #[test]
-fn install_authority_with_keepalive_attaches_the_window_and_keeps_the_carrier() -> anyhow::Result<()>
-{
+fn another_machine_opens_in_a_window_of_its_own() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
-    let mut harness = EditorTestHarness::create(
-        100,
-        30,
-        HarnessOptions::new().with_working_dir(temp.path().to_path_buf()),
-    )?;
+    let mut harness = harness_in(temp.path())?;
+    let here = harness.editor().active_window_id();
+    let fs = RemoteFs::connected("dev@far");
 
-    let root = temp.path().to_path_buf();
-    harness.editor_mut().install_authority_with_keepalive(
-        container_authority("Container:ka"),
-        Box::new(KeepaliveProbe),
-        root,
-    );
+    let far = open_far_window(harness.editor_mut(), fs.clone(), temp.path());
+    assert_ne!(far, here, "the same path there is another folder");
+    assert_eq!(harness.editor().active_window_id(), far);
+    assert_eq!(harness.editor().session_count(), 2);
+    let host = |h: &EditorTestHarness, w: &WindowId| {
+        let window = h.editor().session(w.clone()).unwrap();
+        let fs = window.authority().filesystem.clone();
+        fs.remote_connection_info().map(str::to_string)
+    };
+    assert_eq!(host(&harness, &far).as_deref(), Some("dev@far"));
+    assert_eq!(host(&harness, &here), None);
 
-    assert_eq!(
-        harness.editor_mut().authority().display_label,
-        "Container:ka",
-        "the attach lands on the window, with no restart in between"
-    );
-    assert!(
-        harness
-            .editor_mut()
-            .open_connection_labels()
-            .contains(&"Container:ka".to_string()),
-        "and the connection is registered like any other"
-    );
+    // Opened again, it is the window that is open.
+    harness.editor_mut().set_active_window(here);
+    let again = open_far_window(harness.editor_mut(), fs, temp.path());
+    assert_eq!(again, far);
+    assert_eq!(harness.editor().active_window_id(), far);
+    assert_eq!(harness.editor().session_count(), 2);
     Ok(())
 }
 
+/// Disconnected, the window on the other machine closes, for one on this
+/// computer.
 #[test]
-fn active_authority_follows_the_active_window_on_switch() -> anyhow::Result<()> {
-    // Gap A: `set_active_window` must re-point the editor-wide authority at
-    // the window it switches to, so a per-session remote/cloud backend
-    // actually takes effect when its window becomes active (and the local
-    // backend is restored when switching back). Without this, switching
-    // windows moved the active *pointer* but left every filesystem/spawn call
-    // site reading the previous window's authority.
+fn leaving_another_machine_closes_its_window() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
-    let mut harness = EditorTestHarness::create(
-        100,
-        30,
-        HarnessOptions::new().with_working_dir(temp.path().to_path_buf()),
-    )?;
+    let mut harness = harness_in(temp.path())?;
+    let here = harness.editor().active_window_id();
+    let fs = RemoteFs::connected("dev@far");
+    let far = open_far_window(harness.editor_mut(), fs, temp.path());
 
-    let local = harness.editor_mut().active_window_id();
-    // Boots local — empty display label.
-    assert_eq!(harness.editor_mut().authority().display_label, "");
-
-    // A second window (at a distinct root so it doesn't collapse onto the
-    // first) carrying a container-labelled authority, set while it is *not*
-    // active: the editor-wide authority must stay local.
-    let remote_root = temp.path().join("remote");
-    std::fs::create_dir_all(&remote_root)?;
-    let remote = harness
-        .editor_mut()
-        .create_window_at(remote_root, "remote".to_string());
-    harness
-        .editor_mut()
-        .set_session_authority(remote.clone(), container_authority("Container:remote"));
-    assert_eq!(
-        harness.editor_mut().authority().display_label,
-        "",
-        "setting a non-active window's authority must not change the active one"
-    );
-
-    // Switching to it adopts its authority editor-wide…
-    harness.editor_mut().set_active_window(remote);
-    assert_eq!(
-        harness.editor_mut().authority().display_label,
-        "Container:remote",
-        "active authority follows the switched-to window"
-    );
-
-    // …and switching back restores the local authority.
-    harness.editor_mut().set_active_window(local);
-    assert_eq!(
-        harness.editor_mut().authority().display_label,
-        "",
-        "switching back to the local window restores the local authority"
-    );
+    harness.editor_mut().clear_authority();
+    assert!(harness.editor().session(far).is_none());
+    assert!(harness.editor().session(here).is_some());
+    let active = harness.editor().authority().filesystem.clone();
+    assert_eq!(active.remote_connection_info(), None);
     Ok(())
 }
 
+/// A container works on this computer's files: it is not attached to a
+/// window whose files are another machine's.
 #[test]
-fn set_session_authority_on_other_window_leaves_active_untouched() -> anyhow::Result<()> {
+fn a_container_is_not_attached_to_another_machine() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
-    let mut harness = EditorTestHarness::create(
-        100,
-        30,
-        HarnessOptions::new().with_working_dir(temp.path().to_path_buf()),
-    )?;
-
-    // Establish a known active authority first.
-    let active = harness.editor_mut().active_window_id();
-    harness
+    let mut harness = harness_in(temp.path())?;
+    let fs = RemoteFs::connected("dev@far");
+    let far = open_far_window(harness.editor_mut(), fs, temp.path());
+    let refused = harness
         .editor_mut()
-        .set_session_authority(active.clone(), container_authority("Container:active"));
-    assert_eq!(
-        harness.editor_mut().authority().display_label,
-        "Container:active"
-    );
-
-    // Target a window that isn't active (and, here, doesn't exist): the
-    // editor-wide active authority must be left alone. This is the guard
-    // that lets a background session's authority be swapped without
-    // disturbing the foreground one once multi-session is live.
-    let bogus = fresh_core::WindowId::from_string("ws-9999");
-    assert_ne!(bogus, active);
-    harness
-        .editor_mut()
-        .set_session_authority(bogus, container_authority("Container:background"));
-
-    assert_eq!(
-        harness.editor_mut().authority().display_label,
-        "Container:active",
-        "swapping a non-active window must not change the active authority"
-    );
+        .run_programs_in(&far, Some(container("Container:dc")));
+    assert!(refused.is_err());
+    assert_eq!(active_label(&harness), "");
     Ok(())
 }
 
@@ -236,14 +191,11 @@ fn new_local_session_is_born_with_its_own_local_authority() -> anyhow::Result<()
     harness.tick_and_render()?;
 
     // Attach: the active (working-dir) session now runs under a container
-    // authority — exactly the state after `editor.setAuthority(...)` +
-    // restart, which `set_boot_authority` mirrors inline.
+    // authority — the state after `editor.setAuthority(...)`.
     let owner = harness.editor_mut().active_window_id();
-    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
-        fresh::services::authority::Connection::plain(container_authority("Container:dc")),
-    ));
+    attach(&mut harness, &owner, "Container:dc");
     assert_eq!(
-        harness.editor_mut().authority().display_label,
+        harness.editor_mut().authority().programs().display_label,
         "Container:dc"
     );
 
@@ -275,7 +227,7 @@ fn new_local_session_is_born_with_its_own_local_authority() -> anyhow::Result<()
     // not the devcontainer's.
     assert_eq!(harness.editor().active_window_id(), new_win);
     assert_eq!(
-        harness.editor().authority().display_label,
+        harness.editor().authority().programs().display_label,
         "",
         "a new local session must not inherit the devcontainer authority"
     );
@@ -285,6 +237,7 @@ fn new_local_session_is_born_with_its_own_local_authority() -> anyhow::Result<()
             .session(new_win)
             .unwrap()
             .authority()
+            .programs()
             .display_label,
         "",
         "the new window's own authority must be local"
@@ -294,7 +247,7 @@ fn new_local_session_is_born_with_its_own_local_authority() -> anyhow::Result<()
     // the fix scopes the authority per-session, it doesn't drop it.
     harness.editor_mut().set_active_window(owner);
     assert_eq!(
-        harness.editor().authority().display_label,
+        harness.editor().authority().programs().display_label,
         "Container:dc",
         "switching back to the devcontainer session restores its authority"
     );
@@ -308,11 +261,6 @@ fn attach_does_not_leak_authority_onto_background_windows() -> anyhow::Result<()
     // active project leaked the container authority onto *every* window, so
     // switching to the background project via the dock kept acting through
     // the devcontainer.
-    //
-    // `set_boot_authority` is the inline stand-in for the `install_authority`
-    // restart (the same call every devcontainer e2e test uses); it must give
-    // the active/owning window the new authority and leave background windows
-    // on their own local backend.
     let temp = tempfile::tempdir()?;
     let mut harness = EditorTestHarness::create(
         100,
@@ -328,9 +276,7 @@ fn attach_does_not_leak_authority_onto_background_windows() -> anyhow::Result<()
         .create_window_at(bg_root, "projB".into());
 
     // Attach a devcontainer to the active project.
-    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
-        fresh::services::authority::Connection::plain(container_authority("Container:dc")),
-    ));
+    attach(&mut harness, &owner, "Container:dc");
 
     // The owner runs under the container; the background project does not.
     assert_eq!(
@@ -339,6 +285,7 @@ fn attach_does_not_leak_authority_onto_background_windows() -> anyhow::Result<()
             .session(owner)
             .unwrap()
             .authority()
+            .programs()
             .display_label,
         "Container:dc",
         "the attaching session owns the container authority"
@@ -349,6 +296,7 @@ fn attach_does_not_leak_authority_onto_background_windows() -> anyhow::Result<()
             .session(background.clone())
             .unwrap()
             .authority()
+            .programs()
             .display_label,
         "",
         "a background project must not inherit the devcontainer authority"
@@ -358,62 +306,10 @@ fn attach_does_not_leak_authority_onto_background_windows() -> anyhow::Result<()
     // not keep routing through the devcontainer — the reported bug.
     harness.editor_mut().set_active_window(background);
     assert_eq!(
-        harness.editor().authority().display_label,
+        harness.editor().authority().programs().display_label,
         "",
         "the switched-to project must use its own local authority"
     );
-    Ok(())
-}
-
-#[test]
-fn switching_to_a_dormant_remote_session_starts_reconnect() -> anyhow::Result<()> {
-    // A remote session restored from disk comes back *dormant*: its backend
-    // spec is remote but its live authority is still the local placeholder
-    // (no keepalive). Switching to it must kick off a reconnect — the
-    // per-window activation the per-session design calls for — surfaced
-    // synchronously as a "Connecting…" status before the async connect runs.
-    use fresh::services::authority::{RemoteAgentSpec, RemoteTransportSpec, SessionAuthoritySpec};
-
-    let temp = tempfile::tempdir()?;
-    let mut harness = EditorTestHarness::create(
-        100,
-        30,
-        HarnessOptions::new().with_working_dir(temp.path().to_path_buf()),
-    )?;
-
-    // A background session, made dormant-remote: a known SSH backend spec but
-    // no live connection (no keepalive), exactly the restored-from-disk state.
-    let bg_root = temp.path().join("remoteproj");
-    std::fs::create_dir_all(&bg_root)?;
-    let dormant = harness
-        .editor_mut()
-        .create_window_at(bg_root, "remoteproj".into());
-    harness.editor_mut().set_session_authority_spec(
-        dormant.clone(),
-        SessionAuthoritySpec::RemoteAgent(RemoteAgentSpec {
-            transport: RemoteTransportSpec::Ssh {
-                user: None,
-                host: "dormant-host.invalid".into(),
-                port: None,
-                identity_file: None,
-                remote_path: None,
-                extra_args: Vec::new(),
-            },
-            base_env: Vec::new(),
-            window: true,
-            label: None,
-            command: None,
-            adopt_window: None,
-        }),
-    );
-
-    // Switching to it starts the reconnect (the connect itself runs async on
-    // the editor runtime and will fail against the bogus host — we assert the
-    // synchronous initiation, not the outcome).
-    harness.editor_mut().set_active_window(dormant);
-    harness.render()?;
-    harness.assert_screen_contains("Connecting");
-
     Ok(())
 }
 
@@ -652,15 +548,11 @@ fn every_window_connection_is_registered_and_closing_one_closes_it() -> anyhow::
         "a new window opens its own connection rather than sharing the boot one"
     );
 
-    // The old connection has no references left, so the next prune closes it.
-    harness
-        .editor_mut()
-        .set_session_authority(second.clone(), container_authority("Container:second"));
+    attach(&mut harness, &second, "Container:second");
     assert_eq!(
         harness.editor_mut().open_connection_labels(),
         vec!["Container:second", "local"],
-        "the window's old connection closed when it let go of it — swapping a \
-         backend must not leave the previous one open"
+        "a container runs the programs of the connection the window has"
     );
 
     assert!(

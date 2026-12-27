@@ -726,7 +726,7 @@ impl Editor {
                 if changed {
                     window.terminal_manager.colors_changed();
                 }
-                if let Some(host) = &window.authority().terminal_wrapper.pty {
+                if let Some(host) = &window.authority().pty {
                     host.0.draw_in(colors);
                 }
             }

@@ -265,12 +265,9 @@ impl QuickOpenRegistry {
 
     /// Re-point the file provider's backends at the active authority's
     /// filesystem + process spawner. The `FileProvider` captures these at
-    /// construction, so an *in-place* authority swap (`set_boot_authority` /
-    /// `set_session_authority`, used by the test harness and devcontainer
-    /// attach, which simulate the restart inline) would otherwise leave
-    /// quick-open's `git ls-files` fast path running against the old backend —
-    /// listing the previous authority's files. Call this whenever the
-    /// authority changes without a full reconstruction.
+    /// construction, so a switch to a window on another machine, or a
+    /// container attached to the active one, would otherwise leave
+    /// quick-open's `git ls-files` fast path running against the old backend.
     pub fn set_file_backends(
         &mut self,
         filesystem: std::sync::Arc<dyn crate::model::filesystem::FileSystem + Send + Sync>,

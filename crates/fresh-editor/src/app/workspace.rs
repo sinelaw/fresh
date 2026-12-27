@@ -496,7 +496,7 @@ impl Editor {
         // sessions saved. Keep the stored entries beneath this session's.
         if !win.workspace_restored {
             if let Ok(Some(stored)) =
-                load_window_workspace(&win.root, &win.id, &win.authority_spec.host().machine())
+                load_window_workspace(&win.root, &win.id, &win.authority_spec.machine())
             {
                 workspace.histories = stored.histories.merged_with(&workspace.histories);
             }
@@ -522,7 +522,7 @@ impl Editor {
             && win.has_any_virtual_buffer()
         {
             let root = win.root.clone();
-            let machine = win.authority_spec.host().machine();
+            let machine = win.authority_spec.machine();
             let on_disk = Workspace::load_freshest(&root, Some(&machine))
                 .ok()
                 .flatten();
@@ -572,7 +572,7 @@ impl Editor {
         let Some((root, machine)) = self
             .windows
             .get(&id)
-            .map(|w| (w.root.clone(), w.authority_spec.host().machine()))
+            .map(|w| (w.root.clone(), w.authority_spec.machine()))
         else {
             return Ok(false);
         };
@@ -2525,6 +2525,7 @@ impl crate::app::window::Window {
         };
 
         PersistedFileWorkspace::save(
+            &self.machine(),
             &abs_path,
             file_state,
             &self.config().editor.ephemeral_file_patterns,

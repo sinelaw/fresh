@@ -58,7 +58,7 @@ where
         if start.elapsed() >= REAL_DEADLINE {
             panic!(
                 "[real-dc] gave up waiting for {what}. Authority: {:?}\nScreen:\n{}",
-                harness.editor().authority().display_label,
+                harness.editor().authority().programs().display_label,
                 harness.screen_to_string()
             );
         }
@@ -95,7 +95,7 @@ fn set_up_workspace() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn container_label(h: &EditorTestHarness) -> Option<String> {
-    let label = &h.editor().authority().display_label;
+    let label = &h.editor().authority().programs().display_label;
     label.starts_with("Container:").then(|| label.clone())
 }
 

@@ -3808,7 +3808,7 @@ fn run_server_command(args: &Args, web_addr: Option<String>) -> AnyhowResult<()>
     // and its browsers view (and open their files in) this workspace.
     // It is the workspace kept for the folder that the editor reopens there.
     let reopened = workspace_server
-        .reopened_at(&working_dir, &authority.host.machine())
+        .reopened_at(&working_dir, &authority.machine)
         .unwrap_or_else(fresh_core::WindowId::generate);
     let startup_authority = fresh::workspace_server::editor_client::serve(
         std::sync::Arc::new(fresh::services::authority::Connection::plain(authority)),
@@ -7464,10 +7464,8 @@ fn real_main() -> AnyhowResult<()> {
         tracing::info!("Creating editor instance...");
         // `Authority` is single-owner (non-`Clone`): move the current one into
         // the editor, leaving a per-project local placeholder for the next
-        // restart. An authority transition (`take_pending_authority` below)
-        // overwrites `current_authority`; otherwise each window's own backend
-        // spec drives restore/reconnect, so the placeholder only governs the
-        // active window's initial backend.
+        // restart. Each window's own backend spec drives restore/reconnect,
+        // so the placeholder only governs the active window's initial backend.
         let boot_authority = {
             let placeholder_root = current_working_dir
                 .clone()

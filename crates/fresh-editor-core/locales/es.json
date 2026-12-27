@@ -441,8 +441,6 @@
   "buffer.open_in_other_workspace": "Ya está abierto en el espacio de trabajo '%{workspace}'",
   "buffer.opened": "Abierto %{name}",
   "buffer.read_only_because": "%{name} es de solo lectura: %{reason}",
-  "buffer.on_other_machine": "está en %{host}, que esta ventana ha dejado",
-  "buffer.this_computer": "este equipo",
   "buffer.no_document": "el espacio de trabajo no lo ha abierto",
   "buffer.opened_binary": "Abierto %{name} [archivo binario, solo lectura]",
   "buffer.overwrite_confirm": "'%{name}' existe.",

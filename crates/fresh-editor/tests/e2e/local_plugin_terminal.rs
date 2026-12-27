@@ -12,7 +12,7 @@ use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
 use fresh::services::authority::{
-    Authority, AuthorityPayload, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
+    AuthorityPayload, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
 };
 use fresh_core::api::PluginCommand;
 use portable_pty::{native_pty_system, PtySize};
@@ -44,25 +44,25 @@ fn harness_with_remote_terminals(dir: &std::path::Path) -> EditorTestHarness {
             .without_empty_plugins_dir(),
     )
     .unwrap();
-    let remote = Authority::from_plugin_payload(
-        AuthorityPayload {
-            filesystem: FilesystemSpec::Local,
-            spawner: SpawnerSpec::Local,
-            terminal_wrapper: TerminalWrapperSpec::Explicit {
-                command: "sh".into(),
-                args: vec!["-c".into(), "echo IN-REMOTE-$((40+2)); exec sh".into()],
-                manages_cwd: true,
-            },
-            display_label: "Container:fake".to_string(),
-            place_name: None,
-            path_translation: None,
-        },
-        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
-        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
-    )
-    .expect("a local-backed payload is valid");
-    let window = harness.editor_mut().active_window_id();
-    harness.editor_mut().set_session_authority(window, remote);
+    let window = harness.editor().active_window_id();
+    harness
+        .editor_mut()
+        .run_programs_in(
+            &window,
+            Some(AuthorityPayload {
+                filesystem: FilesystemSpec::Local,
+                spawner: SpawnerSpec::Local,
+                terminal_wrapper: TerminalWrapperSpec::Explicit {
+                    command: "sh".into(),
+                    args: vec!["-c".into(), "echo IN-REMOTE-$((40+2)); exec sh".into()],
+                    manages_cwd: true,
+                },
+                display_label: "Container:fake".to_string(),
+                place_name: None,
+                path_translation: None,
+            }),
+        )
+        .unwrap();
     harness
 }
 

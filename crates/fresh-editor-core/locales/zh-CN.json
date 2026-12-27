@@ -441,8 +441,6 @@
   "buffer.open_in_other_workspace": "已在工作区 '%{workspace}' 中打开",
   "buffer.opened": "已打开%{name}",
   "buffer.read_only_because": "%{name} 为只读：%{reason}",
-  "buffer.on_other_machine": "它位于 %{host}，此窗口已不再连接到那里",
-  "buffer.this_computer": "这台计算机",
   "buffer.no_document": "工作区未打开它",
   "buffer.opened_binary": "已打开%{name} [二进制文件，只读]",
   "buffer.overwrite_confirm": "'%{name}' 已存在。",

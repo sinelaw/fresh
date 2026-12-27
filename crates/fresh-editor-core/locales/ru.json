@@ -441,8 +441,6 @@
   "buffer.open_in_other_workspace": "Уже открыт в рабочем пространстве '%{workspace}'",
   "buffer.opened": "Открыт %{name}",
   "buffer.read_only_because": "%{name} только для чтения: %{reason}",
-  "buffer.on_other_machine": "он на %{host}, а это окно больше к нему не подключено",
-  "buffer.this_computer": "этот компьютер",
   "buffer.no_document": "рабочее пространство его не открыло",
   "buffer.opened_binary": "Открыт %{name} [бинарный файл, только чтение]",
   "buffer.overwrite_confirm": "'%{name}' существует.",

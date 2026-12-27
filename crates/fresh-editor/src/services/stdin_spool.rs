@@ -203,6 +203,14 @@ impl FileSystem for SpoolFileSystem {
         self.inner.remote_reconnect_notify()
     }
 
+    fn retry_remote_connection(&self) {
+        self.inner.retry_remote_connection()
+    }
+
+    fn take_remote_retry_failure(&self) -> Option<String> {
+        self.inner.take_remote_retry_failure()
+    }
+
     // --- the ones the spool actually answers -----------------------------
 
     fn read_range(&self, path: &HostPath, offset: u64, len: usize) -> io::Result<Vec<u8>> {

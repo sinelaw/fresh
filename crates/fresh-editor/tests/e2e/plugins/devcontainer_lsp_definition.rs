@@ -280,10 +280,7 @@ fn wait_for_attach_popup(harness: &mut EditorTestHarness) {
         .unwrap();
 }
 
-/// Promote the plugin-staged authority to active. Same idiom as the
-/// existing devcontainer attach e2e — the harness has no main loop, so
-/// the test does the `take_pending_authority → set_boot_authority`
-/// swap inline. Waits indefinitely (CONTRIBUTING §3); nextest's outer
+/// Wait until the plugin attached the window (`setAuthority`). Waits indefinitely (CONTRIBUTING §3); nextest's outer
 /// timeout catches genuine hangs.
 fn wait_for_container_authority(harness: &mut EditorTestHarness) -> String {
     loop {
@@ -291,10 +288,16 @@ fn wait_for_container_authority(harness: &mut EditorTestHarness) -> String {
         if harness
             .editor()
             .authority()
+            .programs()
             .display_label
             .starts_with("Container:")
         {
-            return harness.editor().authority().display_label.clone();
+            return harness
+                .editor()
+                .authority()
+                .programs()
+                .display_label
+                .clone();
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
         harness.advance_time(std::time::Duration::from_millis(50));
@@ -682,7 +685,12 @@ fn arrange_attached_session_with_open_main_py() -> (
     // directly here narrows it to "this exact authority + this
     // exact command" so the panic message names the gap.
     {
-        let spawner = harness.editor().authority().long_running_spawner.clone();
+        let spawner = harness
+            .editor()
+            .authority()
+            .programs()
+            .long_running_spawner
+            .clone();
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime for command_exists probe");
         let exists = rt.block_on(async move { spawner.command_exists("fake-pylsp").await });
         drop(rt);

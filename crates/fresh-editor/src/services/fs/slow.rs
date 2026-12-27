@@ -202,6 +202,14 @@ impl FileSystem for SlowFileSystem {
         self.inner.remote_reconnect_notify()
     }
 
+    fn retry_remote_connection(&self) {
+        self.inner.retry_remote_connection()
+    }
+
+    fn take_remote_retry_failure(&self) -> Option<String> {
+        self.inner.take_remote_retry_failure()
+    }
+
     fn read_file(&self, path: &HostPath) -> io::Result<Vec<u8>> {
         self.add_delay(self.config.read_file_delay);
         self.metrics.read_file_calls.fetch_add(1, Ordering::SeqCst);

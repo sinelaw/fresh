@@ -299,7 +299,7 @@ impl Root {
     ) -> Result<()> {
         let cancel = AtomicBool::new(false);
         let mut seen = 0usize;
-        let spawner = self.authority.editor().process_spawner.clone();
+        let spawner = self.authority.editor().programs().process_spawner.clone();
         // The git listing runs `git` on a runtime: the request's own (a
         // server's requests run on its blocking pool), else the host's.
         // Only asked whether one is current, not kept.

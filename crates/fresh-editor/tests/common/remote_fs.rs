@@ -7,6 +7,11 @@ use fresh::model::filesystem::{
     DirEntry, FileMetadata, FilePermissions, FileReader, FileSearchOptions, FileSystem, FileWriter,
     SearchMatch, StdFileSystem,
 };
+use fresh::services::authority::{
+    Authority, Connection, Machine, RemoteAgentSpec, RemoteTransportSpec, SessionAuthoritySpec,
+};
+use fresh::services::env_provider::EnvProvider;
+use fresh::services::workspace_trust::WorkspaceTrust;
 use fresh_editor_core::model::host_path::{AsHostPath, HostPath, HostPathBuf};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +38,11 @@ impl RemoteFs {
         self.connected.store(false, Ordering::Relaxed);
     }
 
+    /// The same connection is there again.
+    pub fn reconnect(&self) {
+        self.connected.store(true, Ordering::Relaxed);
+    }
+
     /// What a lost connection answers.
     fn reached(&self) -> io::Result<()> {
         if self.is_remote_connected() {
@@ -43,6 +53,47 @@ impl RemoteFs {
             "connection lost",
         ))
     }
+}
+
+/// How the machine `dev@far` is reached.
+pub fn far() -> SessionAuthoritySpec {
+    SessionAuthoritySpec::RemoteAgent(RemoteAgentSpec {
+        transport: RemoteTransportSpec::Ssh {
+            user: Some("dev".into()),
+            host: "far".into(),
+            port: None,
+            identity_file: None,
+            remote_path: None,
+            extra_args: Vec::new(),
+        },
+        base_env: Vec::new(),
+        window: true,
+        label: None,
+        command: None,
+        adopt_window: None,
+    })
+}
+
+/// Open the project at `root` on the machine [`far`], whose files are read
+/// and written over `fs`, as a connected remote attach does.
+pub fn open_far_window(
+    editor: &mut fresh::app::Editor,
+    fs: Arc<RemoteFs>,
+    root: &std::path::Path,
+) -> fresh_core::WindowId {
+    let mut authority = Authority::local(
+        Arc::new(WorkspaceTrust::permissive()),
+        Arc::new(EnvProvider::inactive()),
+    );
+    authority.machine = Machine::Ssh {
+        user: Some("dev".into()),
+        host: "far".into(),
+        port: None,
+        extra_args: Vec::new(),
+    };
+    authority.filesystem = fs;
+    let connection = Arc::new(Connection::plain(authority));
+    editor.open_remote_window(connection, root.to_path_buf(), far())
 }
 
 impl FileSystem for RemoteFs {

@@ -202,8 +202,8 @@ fn attach_spec_payload_parses_and_connects_through_fake_kubectl() {
         ))
         .expect("connect from parsed attach spec");
 
-    assert!(authority.display_label.starts_with("k8s:"));
-    assert_eq!(authority.terminal_wrapper.command, "kubectl");
+    assert!(authority.programs().display_label.starts_with("k8s:"));
+    assert_eq!(authority.programs().terminal_wrapper.command, "kubectl");
 
     // The connected authority's filesystem works end to end.
     let f = ws.join("spec.txt");
@@ -239,8 +239,8 @@ fn kube_authority_spawns_one_shot_and_lsp_through_fake_kubectl() {
         .expect("connect_kube_authority over fake kubectl");
 
     // The authority is shaped correctly.
-    assert_eq!(authority.terminal_wrapper.command, "kubectl");
-    assert!(authority.display_label.starts_with("k8s:"));
+    assert_eq!(authority.programs().terminal_wrapper.command, "kubectl");
+    assert!(authority.programs().display_label.starts_with("k8s:"));
 
     // Filesystem (agent channel).
     let f = ws.join("a.txt");
@@ -250,7 +250,7 @@ fn kube_authority_spawns_one_shot_and_lsp_through_fake_kubectl() {
     // One-shot process spawn routes through the agent's `exec` (i.e. runs in
     // the "pod"). Use `sh -c` so it's robust across systems.
     let r = rt
-        .block_on(authority.process_spawner.spawn(
+        .block_on(authority.programs().process_spawner.spawn(
             "sh".to_string(),
             vec!["-c".to_string(), "printf one-shot-ok".to_string()],
             None,
@@ -262,12 +262,13 @@ fn kube_authority_spawns_one_shot_and_lsp_through_fake_kubectl() {
     // command_exists routes through a separate `kubectl exec` (the LSP
     // spawner), replaying base_env so PATH matches what a server would see.
     assert!(
-        rt.block_on(authority.long_running_spawner.command_exists("sh")),
+        rt.block_on(authority.programs().long_running_spawner.command_exists("sh")),
         "sh resolves in the pod"
     );
     assert!(
         !rt.block_on(
             authority
+                .programs()
                 .long_running_spawner
                 .command_exists("definitely-not-a-real-binary-xyz")
         ),
@@ -277,7 +278,7 @@ fn kube_authority_spawns_one_shot_and_lsp_through_fake_kubectl() {
     // Long-running (LSP-style) stdio spawn: env (base + per-call) and cwd must
     // be applied via the `sh -lc` wrapper, and stdin↔stdout must round-trip.
     let mut child = rt
-        .block_on(authority.long_running_spawner.spawn_stdio(
+        .block_on(authority.programs().long_running_spawner.spawn_stdio(
             "sh",
             &[
                 "-c".to_string(),
@@ -364,7 +365,7 @@ fn a_blocked_authority_reads_the_machine_but_runs_nothing_on_it() {
     );
 
     // The refusal is the trust gate, not a missing binary: `true` exists.
-    let spawned = rt.block_on(authority.process_spawner.spawn(
+    let spawned = rt.block_on(authority.programs().process_spawner.spawn(
         "true".to_string(),
         Vec::new(),
         None,

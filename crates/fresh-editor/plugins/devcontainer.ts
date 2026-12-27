@@ -3135,15 +3135,9 @@ let detectedCwd = editor.getCwd();
 /// session, so switching back and forth between workspaces doesn't re-ask.
 const attachOfferedIn = new Set<string>();
 
-// Decide whether to surface the attach prompt AFTER main.rs installs
-// the boot authority. When the plugin's top-level body runs, the
-// editor is still being constructed and `authority.display_label` is
-// whatever the default Authority carried during Editor construction —
-// which is empty even on the post-attach restart, because the real
-// container authority is only installed via `set_boot_authority`
-// (called right before `plugins_loaded` fires). Deferring to this
-// hook means `getAuthorityLabel()` reads the freshly-refreshed
-// snapshot and we don't re-prompt a user who already attached.
+// Decide whether to surface the attach prompt once the editor is there
+// (`plugins_loaded`): the plugin's top-level body runs while it is still
+// being constructed.
 function devcontainer_maybe_show_attach_prompt(): void {
   if (!config) return;
   const window = activeWindowRef();

@@ -495,7 +495,7 @@ impl Editor {
             }
             let file_uri = super::types::LspUri::from_host_path(
                 &new_path,
-                self.authority().path_translation.as_ref(),
+                self.authority().programs().path_translation.as_ref(),
             );
             let display_name = super::BufferMetadata::display_name_for_path(
                 &*self.authority().filesystem,

@@ -463,7 +463,11 @@ impl Editor {
 
         // The "not installed" copy says where it actually isn't: in the
         // container for container authorities, on the host otherwise.
-        let authority_is_container = self.authority().display_label.starts_with("Container:");
+        let authority_is_container = self
+            .authority()
+            .programs()
+            .display_label
+            .starts_with("Container:");
         let missing_label = if authority_is_container {
             "not installed in container"
         } else {
@@ -1431,7 +1435,7 @@ impl Editor {
         if action_key == "reconnect" || action_key == "retry_reconnect" {
             // Reconnect the active window's remote backend on explicit request:
             // the Disconnected popup's "Reconnect" row and the FailedAttach
-            // "Retry" row both land here. `force_reconnect_remote_session`
+            // "Retry" row both land here. `retry_remote_link`
             // clears any recorded error up front (so the indicator flips to
             // "Connecting"), forces the connect even for a *live* window whose
             // stale keepalive is still parked, and is a no-op for a non-remote
@@ -1439,7 +1443,7 @@ impl Editor {
             // are created through the orchestrator plugin), so this is a no-op
             // in a plugins-less build.
             #[cfg(feature = "plugins")]
-            self.force_reconnect_remote_session(self.active_window.clone());
+            self.retry_remote_link(self.active_window.clone());
             return;
         }
         if action_key == "cancel_popup" {

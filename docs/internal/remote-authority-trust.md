@@ -32,23 +32,26 @@ The four routing fields are the entire contract. The only code that names a back
 
 ### 1.3 `Authority` is **not `Clone`**, owned per `Window`
 
-`Authority` deliberately does not implement `Clone`. It is *moved* between slots, never copied. A session's backend/trust/env therefore cannot leak into another window — the isolation is a compile-time fact, not a runtime check. The per-window field already exists: `WindowResources` holds an `authority`, exposed via `Window::authority()`.
+`Authority` deliberately does not implement `Clone`. A window holds it in the `Connection` it was built with, exposed via `Window::authority()`, for as long as it is open. A session's backend/trust/env therefore cannot leak into another window — the isolation is a compile-time fact, not a runtime check.
 
-### 1.4 Transitions land in a window
+### 1.4 Files are fixed; programs can move
 
-`Editor::install_authority(new)` attaches the new backend to the window showing the project it is for: `attach_connection_at(connection, root)` re-points the window already at `root` — it keeps its buffers, splits and layout, and its terminals are respawned through the machine it is now on — or opens a new window there if none exists. `install_authority_with_keepalive` is the same thing for a backend that owns a live carrier, re-rooted at the remote workspace because the local path does not exist over there. `clear_authority` puts the active window back on a local backend in place. Every other window keeps the machine it was on.
+An `Authority` is two things:
 
-**This used to be a restart.** Installing an authority stashed it in `pending_authority`, set `should_quit`, and let the standalone loop or `EditorServer::rebuild_editor` drop the whole `Editor` and build a new one around the replacement. The rationale was cache invalidation: an in-place swap meant enumerating everything that had closed over the old filesystem or spawner, and a miss reads as "files save to the wrong place". Dropping the editor got that right by construction, at a cost paid once per attach.
+- its **files**, `machine` and `filesystem`, which never change: a path in a window names the same file for as long as the window is open;
+- its **programs** (`Programs`: the two spawners, the terminal and command wrappers, the label and path translation), in one cell shared by the window and its workspace.
 
-What made it unnecessary was windows owning their backends. A window holds an `Arc<Connection>` and re-points its own LSP, filesystem manager and terminals when that connection changes (`set_session_connection` → `reattach_window`); a window that was never attached keeps everything it had, because nothing about it changed. `change_working_dir` had already stopped restarting for the same reason — it re-homes onto the window at the new root, or opens one — so by the time the connection work landed, the restart existed solely for authority transitions. `pending_authority`, `request_restart`, `take_restart_dir` and `rebuild_editor` are gone, and `should_quit` means what it says.
+`Editor::run_programs_in(window, payload)` is what `setAuthority` does: it sets that cell, restarts the language servers there and respawns the terminals. A payload whose files are on another machine than the window's is refused. `None` runs the programs on the window's machine again (`clearAuthority`).
 
-**The contract that changed.** `setAuthority` used to promise the calling plugin a reload: "the plugin that sent this command will be re-loaded as part of the restart; follow-up work belongs in its post-restart init code." Nothing is torn down now, so nothing reloads. Follow-up work belongs in an `authority_changed` handler. In-tree: devcontainer re-registers its state-gated commands there already and now settles its attach breadcrumb there too (`settleAttachAttempt`); env-manager re-runs auto-activation from `authority_changed` as well as `active_window_changed`; the orchestrator was already on the born-attached window path and never depended on the reload.
+Another machine is another window: `Editor::open_remote_window(connection, root, spec)` opens one, or goes to the one already open there. `clearAuthority` in such a window closes it, for one on this computer. A link that drops is repaired inside its connection, by a new transport on the same agent channel, so nothing that holds the filesystem has to be told.
 
-**Daemon (session mode):** `fresh --session` / `fresh server` runs a long-lived `EditorServer`, which no longer has a rebuild path to mirror. `EditorServerConfig` keeps its `startup_authority` slot and an opaque session-keepalive slot for the backend the daemon boots into.
+Nothing is torn down by any of this, so no plugin is reloaded: follow-up work to `setAuthority` belongs in an `authority_changed` handler.
 
-### 1.5 Per-window authority
+**Daemon (session mode):** `fresh --session` / `fresh server` runs a long-lived `EditorServer`. `EditorServerConfig` has a `startup_authority` slot and an opaque session-keepalive slot for the backend the daemon boots into.
 
-`Editor::set_session_connection(window_id, connection)` is the primitive: it re-points one window's LSP backend and hands it the connection it reads through, mirroring into the editor-wide cache only when it is the active window. `set_session_authority` is the thin wrapper for a backend with nothing to keep alive. Every open connection lives in `Editor::connections`, a `ConnectionRegistry` that owns them; windows and plugin machine handles hold references into it, and a connection closes when the last reference goes (`prune`, called on window close and machine-handle close).
+### 1.5 The registry of connections
+
+Every open connection is known to `Editor::connections`, a `ConnectionRegistry`; windows and plugin machine handles hold references to it, and a connection closes when the last reference goes (`prune`, called on window close and machine-handle close). A window on another folder of the same machine has a connection of its own that keeps the first one's carrier (`Connection::for_project`).
 
 ### 1.6 `SessionScope` — minting trust+env together
 

@@ -986,7 +986,7 @@ impl Editor {
                     .mark_buffer_read_only(buffer_id, is_now_read_only);
                 if !is_now_read_only && self.active_window().is_file_without_document(buffer_id) {
                     let name = self.get_buffer_display_name(buffer_id);
-                    let reason = self.active_window().why_no_document(buffer_id);
+                    let reason = t!("buffer.no_document");
                     self.set_status_message(crate::app::shared_docs::read_only_because(
                         &name, &reason,
                     ));
@@ -2471,9 +2471,12 @@ impl Editor {
             set = true;
             if let Some((path, file_state)) = self.active_window().file_state_on_close_snapshot(id)
             {
+                let machine = self.active_window().machine();
                 let ephemeral = self.config().editor.ephemeral_file_patterns.clone();
                 self.spawn_off_loop_effect("paragraph_direction", move || {
-                    crate::workspace::PersistedFileWorkspace::save(&path, file_state, &ephemeral);
+                    crate::workspace::PersistedFileWorkspace::save(
+                        &machine, &path, file_state, &ephemeral,
+                    );
                 });
             }
         }

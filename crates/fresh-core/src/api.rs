@@ -7328,19 +7328,17 @@ pub enum PluginCommand {
         payload: JsonValue,
     },
 
-    /// Restore the default local authority. Same semantics as
-    /// `SetAuthority` with a local payload — triggers an editor
-    /// restart.
+    /// Leave where the active window's programs run, or its machine: a
+    /// window on this computer has its programs run here again, and one on
+    /// another machine closes, for one on this computer.
     ClearAuthority,
 
     /// Attach to a remote agent over a transport that requires a live
     /// connection (today: `kubectl exec` into a K8s pod). Unlike
-    /// `SetAuthority` — which builds a synchronously-constructible
-    /// backend and restarts immediately — this kicks off an *async*
-    /// connect (spawn the carrier, bootstrap the agent, await `ready`);
-    /// only on success does the editor install the resulting authority
-    /// and restart. On failure the editor surfaces the error and stays
-    /// put.
+    /// `SetAuthority`, whose backend is built at once, this kicks off an
+    /// *async* connect (spawn the carrier, bootstrap the agent, await
+    /// `ready`); only on success does the editor open a window on it. On
+    /// failure the editor surfaces the error and opens none.
     ///
     /// `payload` is opaque at the fresh-core boundary; the concrete
     /// schema (`RemoteAgentSpec`) lives in `fresh-editor` so core stays

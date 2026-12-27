@@ -16,8 +16,8 @@
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
 use crate::common::remote_fs::RemoteFs;
 use fresh::services::authority::{
-    Authority, AuthorityPayload, FilesystemSpec, RemoteAgentSpec, RemoteTransportSpec,
-    SessionAuthoritySpec, SpawnerSpec, TerminalWrapperSpec,
+    AuthorityPayload, FilesystemSpec, RemoteAgentSpec, RemoteTransportSpec, SessionAuthoritySpec,
+    SpawnerSpec, TerminalWrapperSpec,
 };
 use fresh::view::ui::status_bar::RemoteIndicatorOverride;
 use std::fs;
@@ -390,21 +390,18 @@ fn test_remote_indicator_popup_connected_container_offers_show_build_logs() -> a
     // a container authority — same path main.rs takes after a
     // `devcontainer up` succeeds. Display label is what the popup
     // branch keys off (`is_container = label.starts_with("Container:")`).
-    let authority = Authority::from_plugin_payload(
-        AuthorityPayload {
+    let window = harness.editor().active_window_id();
+    harness.editor_mut().run_programs_in(
+        &window,
+        Some(AuthorityPayload {
             filesystem: FilesystemSpec::Local,
             spawner: SpawnerSpec::Local,
             terminal_wrapper: TerminalWrapperSpec::HostShell,
             display_label: "Container:deadbeef".to_string(),
             place_name: None,
             path_translation: None,
-        },
-        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
-        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
+        }),
     )?;
-    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
-        fresh::services::authority::Connection::plain(authority),
-    ));
 
     harness.editor_mut().show_remote_indicator_popup();
     harness.render()?;
