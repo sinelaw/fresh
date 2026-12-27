@@ -1070,8 +1070,13 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
         // found: a row that draws none, empty or carrying only decoration, has
         // no text end of its own and must not inherit another row's.
         let mut row_text_end_x: Option<u16> = None;
+        // Once per row, for everything that asks where the row ends: the
+        // caret gate below, the trailing fill's byte, and the row's mapping.
+        // Each re-deriving it walked `view_line.text` again for the same
+        // answer, and a second derivation is where the fill and the mapping
+        // came to disagree (issue #4075).
+        let row_end = row_end(current_view_line, &state.buffer);
         if !line_spans.is_empty() {
-            let row_end = row_end(current_view_line, &state.buffer);
             if let Some(x) = locate_cursor_in_view_map(
                 &line_view_map,
                 primary_cursor_position,
@@ -1162,6 +1167,8 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             .last()
             .map(|prev: &ViewLineMapping| prev.line_end_byte)
             .unwrap_or(0);
+        let line_end_byte =
+            row_line_end_byte(current_view_line, prev_line_end_byte, state.buffer.len());
 
         // Paint trailing columns with the overlay-extend bg, or fall
         // back to the virtual-line bg. See `tail_fill` for the policy.
@@ -1174,11 +1181,9 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
                 syntax_extend_bg: cells.syntax_extend_bg,
                 first_line_byte_pos: cells.first_line_byte_pos,
                 last_line_byte_pos: cells.last_line_byte_pos,
-                row_end_byte: row_line_end_byte(
-                    current_view_line,
-                    prev_line_end_byte,
-                    state.buffer.len(),
-                ),
+                // The row's end, not the last position it drew: see
+                // `TailFillInput::row_end_byte`.
+                row_end_byte: row_end.map_or(line_end_byte, |end| end.position),
             }) {
                 push_span_with_map(
                     &mut line_spans,
@@ -1204,9 +1209,8 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             current_view_line,
             &line_view_map,
             gutter_width,
-            prev_line_end_byte,
-            state.buffer.len(),
-            &state.buffer,
+            line_end_byte,
+            row_end,
         ));
 
         lines.push(Line::from(line_spans));
@@ -1871,17 +1875,14 @@ fn build_view_line_mapping(
     view_line: &ViewLine,
     line_view_map: &[Option<usize>],
     gutter_width: usize,
-    prev_line_end_byte: usize,
-    buffer_len: usize,
-    buffer: &crate::model::buffer::Buffer,
+    line_end_byte: usize,
+    row_end: Option<RowEnd>,
 ) -> ViewLineMapping {
-    let line_end_byte = row_line_end_byte(view_line, prev_line_end_byte, buffer_len);
-
     // Split by who draws the row's end position: nobody (`end_exclusive`) or
     // the row below, as its first character (`contested_end`). Both are the
     // row's own end; they differ only in whether another row has a claim on
     // the byte, and so in what it takes for this row to show the caret there.
-    let row_end = row_end(view_line, buffer).filter(|end| end.position != line_end_byte);
+    let row_end = row_end.filter(|end| end.position != line_end_byte);
     let end_exclusive = row_end.filter(|end| !end.contested).map(|end| end.position);
     let contested_end = row_end.filter(|end| end.contested).map(|end| end.position);
 

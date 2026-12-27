@@ -86,6 +86,48 @@ fn bounded_line_start(buffer: &mut Buffer, byte: usize) -> Option<usize> {
     None
 }
 
+/// Where a visual row that continues into the row below ends, as an offset
+/// into `text` — the characters that row drew, with no line ending among
+/// them.
+///
+/// A soft wrap that fell on a separator leaves that separator as the row's
+/// last character, and the row ends **on** it: the position past it opens the
+/// row below. A wrap that split a run with no separator in it — CJK text, a
+/// long URL, a token longer than the row — ends the row **past** its last
+/// character, and that byte is the first character of the row below, which
+/// draws it. Two rows then claim one byte, and a cursor still aiming at or
+/// past this row's content end is on this one: that is where `End`, a click
+/// past the row's content and a vertical step leave it
+/// (`ViewLineMapping::contested_end`).
+///
+/// The same rule `render_line`'s `row_end` applies to a row it drew, for a row
+/// no frame drew: a page motion resolves its landing from the text alone
+/// ([`Viewport::byte_at_row_below`](crate::view::viewport::Viewport::byte_at_row_below)),
+/// and clamping it to the row's last *character* instead landed the caret on
+/// that character where every other motion goes past it (issue #4073).
+///
+/// The offset is a grapheme cluster boundary, so a row whose last glyph is a
+/// base plus the marks that share its cell ends past the whole cluster rather
+/// than between its codepoints.
+///
+/// A cluster counts as the consumed separator only when **all** of it is
+/// whitespace, which is what keeps this answer equal to `row_end`'s: that one
+/// tests the row's last `char`, and a whitespace character can carry a
+/// combining mark in the same cluster (UAX #29 GB9 joins `Extend` to any base,
+/// and `U+0020` is not `Control`, so `" \u{301}"` is one cluster). Asking
+/// whether the cluster *starts with* whitespace answered "on the space" there
+/// while `row_end` answered "past the mark" — the one input where measuring by
+/// cluster changes the answer, and the one where it disagreed with the rule
+/// this mirrors. All of it being whitespace cannot differ from the last `char`
+/// being whitespace, because whitespace is never `Extend` and so never
+/// continues a cluster.
+pub fn continued_row_end(text: &str) -> usize {
+    match crate::primitives::display_width::clusters(text).last() {
+        Some((at, cluster, _)) if cluster.chars().all(char::is_whitespace) => at,
+        _ => text.len(),
+    }
+}
+
 /// The carry a row starting at `byte` resumes with.
 ///
 /// A row boundary holds only continuation state and the hanging indent:
@@ -714,6 +756,60 @@ mod tests {
             rows_between(&mut buffer, whole[3], whole[80], rule, 10, NO_FOLDS),
             None
         );
+    }
+
+    /// A row a wrap broke inside a run ends past its last character — the
+    /// byte the row below draws — while a row the wrap broke on a separator
+    /// ends on that separator. Both are what the drawn row reports as its
+    /// end (`ViewLineMapping::row_end`), which is what a page motion's
+    /// landing is clamped to (issue #4073).
+    #[test]
+    fn a_continued_row_ends_past_its_last_character_unless_it_is_a_separator() {
+        // Broken inside a run: the end is past the row's last character.
+        assert_eq!(continued_row_end("abcdef"), 6);
+        // Broken on the space the wrap fell on: the row ends on it.
+        assert_eq!(continued_row_end("lorem ipsum "), 11);
+        // A tab is a separator too.
+        assert_eq!(continued_row_end("a\tb\t"), 3);
+        // Wide characters are bytes, not columns: four three-byte CJK
+        // characters end at byte 12, not at column 8.
+        assert_eq!(continued_row_end("あいうえ"), 12);
+        // An empty row has nothing past it.
+        assert_eq!(continued_row_end(""), 0);
+    }
+
+    /// A whitespace character that carries a combining mark is one cluster
+    /// with it, and the row does **not** end on it: `render_line`'s `row_end`
+    /// tests the row's last `char`, finds the mark, and puts the row's end
+    /// past the cluster. Measuring by cluster and asking only whether it
+    /// *began* with whitespace answered the cluster's start instead — two
+    /// characters short, which is the very placement #4073 is about.
+    ///
+    /// `U+0301` is `Extend` and `U+0020` is not `Control`, so UAX #29 GB9
+    /// joins them into one cluster; `U+0009` *is* `Control`, so GB4 breaks
+    /// after a tab and the mark is a cluster of its own there.
+    #[test]
+    fn a_whitespace_cluster_that_carries_a_mark_is_not_the_consumed_separator() {
+        let space_mark = "ab \u{301}";
+        assert_eq!(continued_row_end(space_mark), space_mark.len());
+        let tab_mark = "ab\t\u{301}";
+        assert_eq!(continued_row_end(tab_mark), tab_mark.len());
+        // The separator alone, with nothing combining onto it, still ends the
+        // row on itself.
+        assert_eq!(continued_row_end("ab "), 2);
+    }
+
+    /// The end is a cluster boundary: a row whose last glyph is a base plus
+    /// the marks that share its cell ends past the whole cluster, never
+    /// between its codepoints (issue #3996).
+    #[test]
+    fn a_continued_row_ends_on_a_grapheme_cluster_boundary() {
+        // "a" then "⚠" with VARIATION SELECTOR-16: one cell, two codepoints.
+        let text = "a\u{26a0}\u{fe0f}";
+        assert_eq!(continued_row_end(text), text.len());
+        // The variation selector alone is not whitespace, and neither is the
+        // cluster, so the row does not end before it.
+        assert!(continued_row_end(text) > "a\u{26a0}".len());
     }
 
     /// A line too long to search back through is walked from a byte count

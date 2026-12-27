@@ -268,6 +268,26 @@ mod view_line_mapping_tests {
         assert!(!mapping(&[Some(0), Some(1)], 2).claims_contested_end(2, goal(9)));
     }
 
+    /// The trailing cells a whole-row background is painted into (an
+    /// `extend_to_line_end` overlay, a diff row's wash) carry the row's end,
+    /// so they fall outside the row's content: a click on one is a click past
+    /// the row's text, which resolves to the row's end rather than back onto
+    /// its last character.
+    ///
+    /// They used to carry `line_end_byte`, which on a soft-wrapped row is that
+    /// last character's own byte and so compares as content — the row's content
+    /// end then covered its whole rendered width (issue #4075).
+    #[test]
+    fn content_end_col_leaves_out_the_cells_a_row_background_fills() {
+        // "ab|cd" wrapped after `b`, with two cells of fill past it carrying
+        // the row's end (byte 2, `c`'s, which the row below draws).
+        let row = wrapped_in_run(&[Some(0), Some(1), Some(2), Some(2)], 1);
+        assert_eq!(row.row_end(), 2);
+        assert_eq!(row.content_end_col(), 2);
+        // The fill is still navigable: a click on it resolves to the row's end.
+        assert_eq!(row.source_byte_at_visual_col(3), Some(2));
+    }
+
     /// Column 0 is where `Home`, a `Left` step and a click on the row below
     /// leave the cursor, so it never claims the byte — not even on a row that
     /// measures its own content end as 0. `contested_end` is derived from the

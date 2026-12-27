@@ -533,3 +533,4 @@ pub mod workboard;
 pub mod workspace;
 pub mod wrap_end_caret;
 pub mod wrap_hanging_indent_edges;
+pub mod wrap_overlay_tail_fill;

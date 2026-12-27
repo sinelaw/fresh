@@ -40,8 +40,18 @@ pub(super) struct TailFillInput<'a> {
     /// the virtual-line fallback instead).
     pub first_line_byte_pos: Option<usize>,
     pub last_line_byte_pos: Option<usize>,
-    /// The byte a click past the row's content lands on (its newline, or
-    /// the position after its last character): what the fill cells map to.
+    /// The row's end, as `ViewLineMapping::row_end` reports it: the byte a
+    /// click past the row's content lands on — its newline, or the position
+    /// after its last character on a row that ends on one. What the fill cells
+    /// map to.
+    ///
+    /// The row's *end*, not the last position it drew. On a row that ends on a
+    /// content character the two differ by that character, and a fill carrying
+    /// the character's own byte reads as a content cell to
+    /// `ViewLineMapping::content_end_col`, which counts cells whose byte is
+    /// before the row's end (issue #4075). On every other row — one ending at
+    /// its line ending, or one the wrap broke on a separator it consumed — the
+    /// two are the same byte and nothing changes.
     pub row_end_byte: usize,
 }
 
@@ -55,6 +65,10 @@ pub(super) struct TailFillResult {
     /// decoration to skip. For a line with text it is past the text, so
     /// a click on the fill lands at the end of the line as it does on a
     /// row without one, not at its start (issue #3689).
+    ///
+    /// Being the row's end rather than its last drawn position, it is also
+    /// the byte `click_geometry`'s past-the-content branch answers for the
+    /// same cell, so a click on the fill and a click further right agree.
     pub source_byte: Option<usize>,
 }
 

@@ -378,3 +378,93 @@ fn start_of_the_right_to_left_row_below_stays_on_that_row() {
         }
     }
 }
+
+/// One logical line long enough to page through, with no space in it: every
+/// row but the last is broken inside the run, so wherever a page lands it is
+/// one of them.
+fn long_token() -> String {
+    token().repeat(20)
+}
+
+/// Type `text`, go to its start, press `End` and render. Returns the harness
+/// and the column the text starts at — the caret is then past the first row's
+/// last character, aiming at the column every row's end is at.
+fn at_the_end_of_the_first_row(text: &str) -> (EditorTestHarness, u16) {
+    let mut h = harness();
+    h.type_text(text).unwrap();
+    h.send_key(KeyCode::Home, KeyModifiers::CONTROL).unwrap();
+    h.render().unwrap();
+    let origin = text_origin(&h, text);
+    let first = row_text(&h, origin.0, origin.1);
+    assert!(
+        first.len() < text.len(),
+        "the text does not wrap:\n{}",
+        h.screen_to_string()
+    );
+    press(&mut h, KeyCode::End);
+    assert_caret_past_the_first_row(&mut h, origin, &first);
+    (h, origin.0)
+}
+
+/// The caret sits one cell past the last character of the row it is drawn on,
+/// and a character typed there opens the row below — it went after that row's
+/// last character, not before it.
+fn assert_caret_past_its_own_row(h: &mut EditorTestHarness, x0: u16, what: &str) {
+    h.render().unwrap();
+    let (x, y) = h.screen_cursor_position();
+    let landed = row_text(h, x0, y);
+    let below = row_text(h, x0, y + 1);
+    let screen = h.screen_to_string();
+    assert!(
+        !landed.is_empty() && !below.is_empty(),
+        "{what} did not land on a wrapped row:\n{screen}"
+    );
+    assert_eq!(
+        x,
+        x0 + landed.width() as u16,
+        "{what} left the caret on the row's last character, not past it:\n{screen}"
+    );
+
+    h.type_text("X").unwrap();
+    h.render().unwrap();
+    let screen = h.screen_to_string();
+    assert_eq!(
+        row_text(h, x0, y),
+        landed,
+        "{what}: the row the caret was on changed:\n{screen}"
+    );
+    let head: String = below.chars().take(3).collect();
+    assert!(
+        row_text(h, x0, y + 1).starts_with(&format!("X{head}")),
+        "{what}: X does not open the row below:\n{screen}"
+    );
+}
+
+/// `PageDown` from the end of a row a wrap broke inside a run lands past the
+/// target row's last character, where that row's own `End`, a click past its
+/// content and a vertical step all go — not on that character (issue #4073).
+///
+/// The landing is resolved from the text rather than from the drawn rows,
+/// because the page the caret lands on has not been drawn yet; that walk
+/// clamped the column to the row's last character while every other motion
+/// had moved past it.
+#[test]
+fn page_down_lands_past_the_last_character_of_a_row_wrapped_inside_a_run() {
+    let (mut h, x0) = at_the_end_of_the_first_row(&long_token());
+    press(&mut h, KeyCode::PageDown);
+    assert_caret_past_its_own_row(&mut h, x0, "PageDown");
+}
+
+/// `PageUp` resolves its landing through the same walk, so it lands past the
+/// target row's last character too.
+#[test]
+fn page_up_lands_past_the_last_character_of_a_row_wrapped_inside_a_run() {
+    let (mut h, x0) = at_the_end_of_the_first_row(&long_token());
+    // Down the document first, so there is a page above to go back to. Each
+    // press keeps the column past the row's end, which is the column the page
+    // then lands at.
+    press(&mut h, KeyCode::PageDown);
+    press(&mut h, KeyCode::PageDown);
+    press(&mut h, KeyCode::PageUp);
+    assert_caret_past_its_own_row(&mut h, x0, "PageUp");
+}
