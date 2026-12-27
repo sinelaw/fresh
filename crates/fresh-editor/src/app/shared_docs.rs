@@ -24,8 +24,11 @@
 //! - Saving is the server's (`doc.save`, after every edit is sent);
 //!   closing releases the document.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+
+use fresh_i18n::t;
 
 use crate::model::ot::{rebase, Prim};
 use crate::workspace_server::protocol::msg::{self, Event};
@@ -36,6 +39,7 @@ use crate::model::cursor::{AfterReread, Reread};
 use crate::model::event::{BufferId, EditText};
 use crate::state::EditorState;
 use crate::workspace_server::editor_client::{holds_whole, Current, OpenedDoc, SharedDocs};
+use crate::workspace_server::host::docs::{machine_of, HandedDoc};
 
 /// How long a save waits for the edits before it to be acknowledged.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -55,6 +59,17 @@ pub(crate) struct DocSync {
     /// of it are elsewhere in the file now, and it takes them anew from the
     /// document once nothing of its own is unacknowledged.
     stale_view: bool,
+}
+
+/// The documents of a window's files on their way to its next connection:
+/// [`Editor::hand_over_documents`] takes them from the one it is on, and
+/// [`Window::take_up_documents`] gives them to the new one.
+#[derive(Default)]
+pub(crate) struct HandedDocs(HashMap<BufferId, HandedDoc>);
+
+/// What the status line says of a file that can only be read.
+pub(crate) fn read_only_because(name: &str, reason: &str) -> String {
+    t!("buffer.read_only_because", name = name, reason = reason).to_string()
 }
 
 impl DocSync {
@@ -204,6 +219,20 @@ impl Window {
         }
     }
 
+    /// Buffer `buffer`, a replica of an untitled document, is an untitled
+    /// buffer of the editor's own again, which keeps its text; it becomes a
+    /// document anew as it is saved.
+    fn leave_untitled_doc(&mut self, buffer: BufferId) {
+        let Some(sync) = self.buffers.take_doc(&buffer) else {
+            return;
+        };
+        sync.docs.close(sync.doc, true);
+        if let Some(state) = self.buffers.get_mut(&buffer) {
+            let unsaved = state.buffer.is_modified();
+            state.buffer.set_recovery_pending(unsaved);
+        }
+    }
+
     /// Give up every shared buffer's unsaved edits, which the user chose to
     /// throw away (a quit's Discard): their documents are let go with them,
     /// so the server keeps none of it, unless another client still holds
@@ -272,106 +301,70 @@ impl Window {
             .is_some_and(|m| m.auto_revert_enabled)
     }
 
-    /// Every file open here becomes a document of the window's server as it
-    /// is now: the window changed connections ([`Self::set_connection`]),
-    /// and the documents it had are the old one's client's, which is gone.
-    /// Unsaved edits go along. A file the new server cannot open stays,
-    /// read-only, as one it cannot open does anywhere.
-    pub(crate) fn rejoin_documents(&mut self) {
-        for buffer in self.buffers.take_docs().into_keys() {
-            // An untitled one is made a document again as it is saved.
-            let Some(path) = self
-                .buffers
-                .get(&buffer)
-                .and_then(|s| s.buffer.file_path().map(Path::to_path_buf))
-            else {
+    /// The window is on another connection ([`Self::set_connection`]): it
+    /// takes up the documents `handed` over for it, as they are.
+    ///
+    /// A file whose document stayed behind keeps its text, read-only: nothing
+    /// here could save it. With nothing unsaved, one of this connection's
+    /// machine is opened again ([`Self::pending_content_load`]).
+    pub(crate) fn take_up_documents(&mut self, handed: HandedDocs) {
+        let docs = self.authority().shared_docs.clone();
+        let fs = Arc::clone(&self.authority().filesystem);
+        let mut handed = handed.0;
+        for (buffer, old) in self.buffers.take_docs() {
+            let Some(state) = self.buffers.get_mut(&buffer) else {
                 continue;
             };
-            if let Err(e) = self.rejoin_document(buffer, &path) {
-                self.mark_buffer_read_only(buffer, true);
-                self.status_message = Some(format!("{}: read-only: {e:#}", path.display()));
+            let taken = docs
+                .as_ref()
+                .zip(handed.remove(&buffer))
+                .map(|(docs, doc)| (docs, docs.take_up(doc)));
+            if let Some((docs, Ok((info, events)))) = taken {
+                state.buffer.set_filesystem(Arc::clone(&fs));
+                let sync = DocSync {
+                    docs: Arc::clone(docs),
+                    doc: info.doc,
+                    version: info.version,
+                    inflight: None,
+                    pending: Vec::new(),
+                    events,
+                    stale_view: old.stale_view,
+                };
+                sync.set_auto_revert(self.auto_reverts(buffer));
+                self.buffers.set_doc(buffer, sync);
+                continue;
+            }
+            let Some(path) = state.buffer.file_path().map(Path::to_path_buf) else {
+                continue;
+            };
+            let reopens = docs.is_some()
+                && !state.buffer.is_modified()
+                && machine_of(state.buffer.filesystem()) == machine_of(&fs);
+            self.mark_buffer_read_only(buffer, true);
+            if reopens {
+                self.pending_content_load.push((buffer, path));
+            } else {
+                self.status_message = Some(read_only_because(
+                    &path.display().to_string(),
+                    &self.why_no_document(buffer),
+                ));
             }
         }
     }
 
-    fn rejoin_document(&mut self, buffer: BufferId, path: &Path) -> anyhow::Result<()> {
-        let auto_revert = self.auto_reverts(buffer);
-        let (mut fresh, mut sync) = self
-            .open_file_document(path, true)?
-            .ok_or_else(|| anyhow::anyhow!("not connected to the workspace"))?;
-        let state = self
+    /// Why buffer `buffer`, a file with no document, can only be read.
+    pub(crate) fn why_no_document(&self, buffer: BufferId) -> String {
+        let machine = self
             .buffers
-            .get_mut(&buffer)
-            .ok_or_else(|| anyhow::anyhow!("the buffer is gone"))?;
-        // Edits the old document was not sent: the buffer's text has them.
-        state.buffer.start_journal();
-        state.buffer.take_journal();
-        let modified = state.buffer.is_modified();
-        // The buffer's encoding may be one the user chose: the document
-        // reads the file in it too, or writes the unsaved text in it.
-        let encoding = state.buffer.encoding();
-        if encoding != fresh.encoding() && !modified && !fresh.is_large_file() {
-            sync.docs.reload_in(sync.doc, encoding.display_name())?;
-            let (info, current) = sync.docs.current(sync.doc)?;
-            let threshold = self.resources.config.editor.large_file_threshold_bytes as usize;
-            let fs = Arc::clone(fresh.filesystem());
-            (fresh, sync.version) = document_buffer(&info, current, path, threshold, fs);
-            fresh.start_journal();
-        }
-        let line_ending = state.buffer.line_ending();
-        if modified && (encoding != fresh.encoding() || line_ending != fresh.line_ending()) {
-            sync.docs.set(msg::DocSet {
-                doc: sync.doc,
-                line_ending: Some(line_ending.display_name().to_string()),
-                encoding: Some(encoding.display_name().to_string()),
-                language: None,
-            })?;
-        }
-        // A large file is read as it is viewed, through the connection that
-        // is gone: only its unsaved text is worth reading whole.
-        let whole = |b: &mut crate::model::buffer::Buffer| b.get_text_range_mut(0, b.len());
-        let kept = modified || !(state.buffer.is_large_file() || fresh.is_large_file());
-        let text = match kept.then(|| whole(&mut state.buffer)).transpose() {
-            Ok(text) => text,
-            Err(e) => {
-                sync.docs.close(sync.doc, false);
-                return Err(e);
+            .get(&buffer)
+            .map(|s| machine_of(s.buffer.filesystem()));
+        match machine {
+            Some(machine) if machine != machine_of(&self.authority().filesystem) => {
+                let host = machine.unwrap_or_else(|| t!("buffer.this_computer").to_string());
+                t!("buffer.on_other_machine", host = host).to_string()
             }
-        };
-        let same = match &text {
-            Some(text) => text.len() == fresh.len() && *text == whole(&mut fresh)?,
-            None => false,
-        };
-        match text {
-            Some(_) if same => {}
-            // The document takes the unsaved text, as one edit.
-            Some(text) if modified => {
-                if !fresh.is_empty() {
-                    sync.pending.push(Prim::Del {
-                        pos: 0,
-                        len: fresh.len(),
-                    });
-                }
-                if !text.is_empty() {
-                    sync.pending.push(Prim::Ins {
-                        pos: 0,
-                        text: text.into(),
-                    });
-                }
-            }
-            // The buffer takes the file as the server has it. Its undo
-            // history is of the old text.
-            _ => {
-                state.buffer = fresh;
-                state.highlighter.invalidate_all();
-                if let Some(log) = self.event_logs.get_mut(&buffer) {
-                    *log = crate::model::event::EventLog::new();
-                }
-            }
+            _ => t!("buffer.no_document").to_string(),
         }
-        sync.set_auto_revert(auto_revert);
-        self.buffers.set_doc(buffer, sync);
-        Ok(())
     }
 
     /// The server's document the file at `path` is open here as, if any.
@@ -470,6 +463,50 @@ impl Editor {
         }
         docs.write_recovery();
         true
+    }
+
+    /// Take the documents of window `window`'s files from the workspace it is
+    /// on, for it to go on with them on `next`: those of the machine `next`
+    /// reaches, as they are, their unsaved text with them.
+    ///
+    /// Another machine's stay: the same path there is another file, and must
+    /// never be saved over. Every edit made here is theirs before the window
+    /// leaves, so their unsaved text is kept where they are.
+    pub(crate) fn hand_over_documents(
+        &mut self,
+        window: &fresh_core::WindowId,
+        next: &crate::services::authority::Connection,
+    ) -> HandedDocs {
+        let mut handed = HandedDocs::default();
+        if !self.settle_shared_docs(window.clone()) {
+            tracing::warn!("Files left behind: the workspace server did not acknowledge the edits");
+        }
+        let Some(w) = self.windows.get_mut(window) else {
+            return handed;
+        };
+        let same_machine =
+            machine_of(&w.authority().filesystem) == machine_of(&next.authority.filesystem);
+        let held: Vec<BufferId> = w.buffers.docs().keys().copied().collect();
+        for buffer in held {
+            let is_file = w
+                .buffers
+                .get(&buffer)
+                .is_some_and(|s| s.buffer.file_path().is_some());
+            if !is_file {
+                w.leave_untitled_doc(buffer);
+                continue;
+            }
+            let doc = w
+                .buffers
+                .docs()
+                .get(&buffer)
+                .filter(|sync| same_machine && sync.settled())
+                .and_then(|sync| sync.docs.hand_over(sync.doc, sync.version));
+            if let Some(doc) = doc {
+                handed.0.insert(buffer, doc);
+            }
+        }
+        handed
     }
 
     /// Send every edit window `window`'s shared buffers hold and wait until
@@ -1256,9 +1293,9 @@ impl Editor {
             .windows
             .get(&window)
             .ok_or_else(|| anyhow::anyhow!("Cannot save: the window is gone"))?;
-        let (docs, doc) = w.shared_doc_of_buffer(buffer).ok_or_else(|| {
-            anyhow::anyhow!("Cannot save: the buffer is not one of the workspace's documents")
-        })?;
+        let (docs, doc) = w
+            .shared_doc_of_buffer(buffer)
+            .ok_or_else(|| anyhow::anyhow!("Cannot save: {}", w.why_no_document(buffer)))?;
         let deadline = std::time::Instant::now() + FLUSH_TIMEOUT;
         loop {
             self.sync_shared_doc(window.clone(), buffer);

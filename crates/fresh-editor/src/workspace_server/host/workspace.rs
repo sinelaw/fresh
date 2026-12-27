@@ -724,12 +724,7 @@ impl Workspace {
         followed: bool,
     ) -> Result<docs::DocInfo> {
         let path = self.ws.resolve(path);
-        if let Some(dir) = path.parent() {
-            // An editor sharing this trust has said by now how it opens it.
-            let known = self.trust().of_known(dir).other.is_some();
-            let fs = self.ws.authority.fs();
-            self.trust().opened(fs.as_ref(), dir, !followed && !known);
-        }
+        self.trust_opened(&path, followed);
         let mut docs = self.docs.lock().unwrap();
         let (id, new) = docs.load_with(&path, self.ws.fs(), full_load)?;
         if new {
@@ -751,6 +746,48 @@ impl Workspace {
             self.send_diagnostics(client, d);
         }
         Ok(d.info())
+    }
+
+    /// The file at `path` is opened here: its project's trust counts from
+    /// now on.
+    fn trust_opened(&self, path: &Path, followed: bool) {
+        if let Some(dir) = path.parent() {
+            // An editor sharing this trust has said by now how it opens it.
+            let known = self.trust().of_known(dir).other.is_some();
+            let fs = self.ws.authority.fs();
+            self.trust().opened(fs.as_ref(), dir, !followed && !known);
+        }
+    }
+
+    /// `client`, in this process, takes document `doc`, which it has as of
+    /// `version`, to another workspace ([`docs::Docs::hand_over`]).
+    pub fn hand_over_doc(&self, client: u64, doc: u64, version: u64) -> Option<docs::HandedDoc> {
+        let mut handed = self.docs.lock().unwrap().hand_over(client, doc, version)?;
+        self.lsp_close(&handed.doc);
+        self.forget_recovery(&mut handed.doc);
+        Some(handed)
+    }
+
+    /// `client`, in this process, takes up the document it was `handed`
+    /// ([`docs::Docs::take_up`]).
+    pub fn take_up_doc(&self, client: u64, handed: docs::HandedDoc) -> Result<docs::DocInfo> {
+        self.room.join(client)?;
+        if let Some(path) = handed.doc.origin.path() {
+            self.trust_opened(path, true);
+        }
+        let mut docs = self.docs.lock().unwrap();
+        let id = docs.take_up(client, handed, self.ws.fs())?;
+        let d = docs.get(id)?;
+        self.lsp_open(d)?;
+        self.lsp_wanted(d);
+        self.send_diagnostics(client, d);
+        let info = d.info();
+        // Its unsaved text is this workspace's to recover from now on.
+        d.buffer.set_recovery_pending(d.buffer.is_modified());
+        if let Some(recovery) = self.recovery.get() {
+            recovery.write(&mut docs);
+        }
+        Ok(info)
     }
 
     /// `client` lets document `doc` go; `discard` gives up its unsaved
@@ -2167,6 +2204,9 @@ impl Workspace {
                     now
                 }
             };
+            if now.is_none() && !root::is_gone(&fs, &path) {
+                continue;
+            }
             // The new text, when it may replace the document's.
             let fresh = (now.is_some() && would_reload)
                 .then(|| docs::Buffer::load_from_file_for_editing(&path, threshold, fs.clone()));
@@ -2244,9 +2284,10 @@ impl Workspace {
         now: Option<std::time::SystemTime>,
         len: Option<u64>,
     ) -> Result<()> {
-        if d.buffer.is_large_file() || fresh.is_large_file() {
-            // A huge file: a new buffer and a new log; clients fetch their
-            // windows again.
+        if d.buffer.is_large_file() || fresh.is_large_file() || d.buffer.is_binary() {
+            // A huge file, or a binary one, which takes no edits, now read as
+            // text: a new buffer and a new log; clients fetch their windows
+            // again.
             let lost = d.buffer.is_modified();
             self.lsp_close(d);
             self.forget_recovery(d);

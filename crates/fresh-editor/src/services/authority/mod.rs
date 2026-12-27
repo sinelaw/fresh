@@ -724,6 +724,19 @@ impl Authority {
         }
     }
 
+    /// The name of the host this backend reaches: what tells two backends
+    /// apart, so never `local` for another machine's. Its label, else the
+    /// connection its filesystem goes through (SSH, whose label is empty).
+    pub fn host_name(&self) -> String {
+        if !self.display_label.is_empty() {
+            return self.display_label.clone();
+        }
+        match self.filesystem.remote_connection_info() {
+            Some(target) => format!("ssh {target}"),
+            None => "local".to_string(),
+        }
+    }
+
     /// Build an SSH authority. The caller already holds the connection
     /// (and its keepalive resources) so we just wire the parts in. Label
     /// is left empty — the status bar falls back to the filesystem's own

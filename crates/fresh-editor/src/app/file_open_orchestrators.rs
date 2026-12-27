@@ -586,8 +586,28 @@ impl Editor {
 
         // The workspace server reads it again in the new encoding.
         self.reload_shared_doc_in(buffer_id, encoding)?;
-        if let Some(state) = self.buffers_mut().get_mut(&buffer_id) {
+        let is_text = self.buffers_mut().get_mut(&buffer_id).is_some_and(|state| {
             state.highlighter.invalidate_all();
+            !state.buffer.is_binary()
+        });
+        // Taken for a binary file until the user said what its text is in.
+        let window = self.active_window_mut();
+        let was_binary = window
+            .buffer_metadata
+            .get_mut(&buffer_id)
+            .filter(|_| is_text)
+            .is_some_and(|m| std::mem::take(&mut m.binary));
+        if was_binary {
+            if let Some(m) = window.buffer_metadata.get_mut(&buffer_id) {
+                m.enable_lsp();
+            }
+            let locked = window.resources.config.editor.auto_read_only
+                && window
+                    .buffers
+                    .get(&buffer_id)
+                    .and_then(|s| s.buffer.file_path())
+                    .is_some_and(|p| !window.authority().filesystem.is_writable(p.as_host()));
+            window.mark_buffer_read_only(buffer_id, locked);
         }
 
         // Reset cursor to start in the split view state

@@ -421,6 +421,11 @@ impl Room {
         Arc::new(ev)
     }
 
+    /// `client` works in this workspace from now on ([`Hub::join`]).
+    pub fn join(&self, client: u64) -> anyhow::Result<()> {
+        self.hub.join(client, &self.workspace)
+    }
+
     /// Whether `client` is registered and works in this workspace.
     pub fn has(&self, client: u64) -> bool {
         self.hub.works_in(client, &self.workspace)

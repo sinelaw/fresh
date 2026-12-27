@@ -600,47 +600,25 @@ impl Editor {
                 (id.clone(), w.root.clone(), local)
             })
             .collect();
-        let active_root = self.active_window().root.clone();
-        // (root → its own fresh local connection) for every background window.
-        let mut installs: Vec<(
-            fresh_core::WindowId,
-            std::sync::Arc<crate::services::authority::Connection>,
-        )> = Vec::with_capacity(bg_roots.len() + 1);
         for (id, root, local) in bg_roots {
             let scope = self.session_scope_for(&root);
             let connection = crate::services::authority::Connection::plain(
                 crate::services::authority::Authority::local_scoped(scope),
             );
+            if local {
+                self.move_window_to(&id, std::sync::Arc::new(connection));
+                continue;
+            }
             // A remote session not connected yet holds a placeholder until
             // it is (`promote_dormant_remote`, a reconnect).
             let held = std::sync::Arc::clone(self.windows[&id].connection());
-            let connection = if local {
-                self.adopt_connection_in_place_of(
-                    &held,
-                    std::sync::Arc::new(connection),
-                    &root,
-                    &id,
-                )
-            } else {
-                self.release_connection(&held);
-                self.open_connection(connection)
-            };
-            installs.push((id, connection));
-        }
-        let held = std::sync::Arc::clone(self.active_window().connection());
-        let active_connection = if std::sync::Arc::ptr_eq(&held, &connection) {
-            connection
-        } else {
-            self.adopt_connection_in_place_of(&held, connection, &active_root, &active_id)
-        };
-        drop(held);
-        installs.push((active_id, active_connection));
-        // Re-point each window's LSP backend, then give the window its connection.
-        for (id, connection) in installs {
+            self.release_connection(&held);
+            let placeholder = self.open_connection(connection);
             if let Some(w) = self.windows.get_mut(&id) {
-                w.set_connection(connection);
+                w.set_connection(placeholder, Default::default());
             }
         }
+        self.move_window_to(&active_id, connection);
         // Re-point quick-open's file provider at the now-active backend (the
         // provider captured the previous authority's filesystem + spawner).
         let (fs, sp) = {
@@ -724,23 +702,10 @@ impl Editor {
         window_id: fresh_core::WindowId,
         connection: std::sync::Arc<crate::services::authority::Connection>,
     ) {
-        let Some((root, held)) = self
-            .windows
-            .get(&window_id)
-            .map(|w| (w.root.clone(), std::sync::Arc::clone(w.connection())))
-        else {
-            return;
-        };
-        if std::sync::Arc::ptr_eq(&held, &connection) {
+        if !self.move_window_to(&window_id, connection) {
             return;
         }
-        let connection = self.adopt_connection_in_place_of(&held, connection, &root, &window_id);
-        // The window's is the last reference: the prune below closes it.
-        drop(held);
         let is_active = self.active_window == window_id;
-        if let Some(w) = self.windows.get_mut(&window_id) {
-            w.set_connection(connection);
-        }
         // Close what the window let go of, here so no call site can forget.
         self.prune_connections();
         if is_active {
@@ -761,6 +726,35 @@ impl Editor {
                 );
             }
         }
+    }
+
+    /// Move window `id` from the connection it is on to `connection`, as a
+    /// client of the editor's workspace server, its files' documents with it
+    /// ([`Self::hand_over_documents`]). Whether it moved: not when it is
+    /// gone, or on that connection already.
+    fn move_window_to(
+        &mut self,
+        id: &fresh_core::WindowId,
+        connection: std::sync::Arc<crate::services::authority::Connection>,
+    ) -> bool {
+        let Some((root, held)) = self
+            .windows
+            .get(id)
+            .map(|w| (w.root.clone(), std::sync::Arc::clone(w.connection())))
+        else {
+            return false;
+        };
+        if std::sync::Arc::ptr_eq(&held, &connection) {
+            return false;
+        }
+        let handed = self.hand_over_documents(id, &connection);
+        let connection = self.adopt_connection_in_place_of(&held, connection, &root, id);
+        // The window's is the last reference: a prune closes it.
+        drop(held);
+        if let Some(w) = self.windows.get_mut(id) {
+            w.set_connection(connection, handed);
+        }
+        true
     }
 
     /// How many connections this editor has open, shared ones counted once.

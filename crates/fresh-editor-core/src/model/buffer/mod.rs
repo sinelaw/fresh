@@ -388,6 +388,12 @@ impl TextBuffer {
         self.persistence.fs()
     }
 
+    /// Reach the buffer's file through `fs` from now on: another connection
+    /// to the machine the file is on.
+    pub fn set_filesystem(&mut self, fs: Arc<dyn FileSystem + Send + Sync>) {
+        self.persistence.set_fs(fs);
+    }
+
     #[inline]
     fn bump_version(&mut self) {
         self.version = self.version.wrapping_add(1);

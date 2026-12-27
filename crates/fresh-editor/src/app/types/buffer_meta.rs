@@ -406,6 +406,12 @@ impl BufferMetadata {
         self.lsp_enabled = false;
         self.lsp_disabled_reason = Some(reason);
     }
+
+    /// Undo [`Self::disable_lsp`]: its reason is gone.
+    pub fn enable_lsp(&mut self) {
+        self.lsp_enabled = true;
+        self.lsp_disabled_reason = None;
+    }
 }
 
 #[cfg(test)]

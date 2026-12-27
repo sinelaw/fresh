@@ -1004,4 +1004,91 @@ mod tests {
             self.0.walk(root, opts, cancel, on_entry)
         }
     }
+
+    /// `file` opened by `c`, with "UNSAVED " typed at its start: the
+    /// document, and its version with that edit.
+    fn unsaved(orch: &Orchestrator, c: &C, file: &Path) -> (u64, u64) {
+        let info = call(orch, c, "doc.open", json!({"path": file}));
+        let edited = call(
+            orch,
+            c,
+            "doc.edit",
+            json!({"doc": info["doc"], "base": info["version"], "ops": [{"t": "ins", "pos": 0, "text": ["UNSAVED "]}]}),
+        );
+        (
+            info["doc"].as_u64().unwrap(),
+            edited["version"].as_u64().unwrap(),
+        )
+    }
+
+    /// A window that moves to another workspace takes its document along:
+    /// the unsaved text is that workspace's to save and to recover, and the
+    /// workspace it left has the file open no more.
+    #[test]
+    fn a_document_handed_over_takes_its_unsaved_text_along() {
+        let (data, a, b) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let file = a.path().join("a.txt");
+        std::fs::write(&file, ORIGINAL).unwrap();
+        let orch = server(data.path());
+        let (from, to) = (client(&orch, a.path()), client(&orch, b.path()));
+        let (ws_a, ws_b) = (
+            orch.workspace(&from.ws).unwrap(),
+            orch.workspace(&to.ws).unwrap(),
+        );
+        let (doc, version) = unsaved(&orch, &from, &file);
+
+        assert!(
+            ws_a.hand_over_doc(from.id, doc, version - 1).is_none(),
+            "not to a client that lacks an edit of it"
+        );
+        let handed = ws_a.hand_over_doc(from.id, doc, version).unwrap();
+        let info = ws_b.take_up_doc(to.id, handed).unwrap();
+        assert_eq!(info.version, version);
+        let store = data.path().join("recovery");
+        assert_eq!(entries(&store).len(), 1);
+
+        let again = call(&orch, &from, "doc.open", json!({"path": file}));
+        assert_eq!(text(&orch, &from, &again), ORIGINAL, "not open here now");
+
+        call(&orch, &to, "doc.save", json!({"doc": info.doc}));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "UNSAVED original\n"
+        );
+        assert_eq!(entries(&store), Vec::<String>::new());
+        orch.shutdown();
+    }
+
+    /// A document another client holds stays where it is, and one is not
+    /// taken up where its file is open already: no text replaces another.
+    #[test]
+    fn a_document_others_hold_is_not_handed_over() {
+        let (data, a, b) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let file = a.path().join("a.txt");
+        std::fs::write(&file, ORIGINAL).unwrap();
+        let orch = server(data.path());
+        let (from, stays) = (client(&orch, a.path()), client(&orch, a.path()));
+        let to = client(&orch, b.path());
+        let ws_a = orch.workspace(&from.ws).unwrap();
+        let (doc, version) = unsaved(&orch, &from, &file);
+        let held = call(&orch, &stays, "doc.open", json!({"path": file}));
+        assert!(ws_a.hand_over_doc(from.id, doc, version).is_none());
+        assert_eq!(text(&orch, &stays, &held), "UNSAVED original\n");
+
+        call(&orch, &stays, "doc.close", json!({"doc": doc}));
+        let there = call(&orch, &to, "doc.open", json!({"path": file}));
+        let handed = ws_a.hand_over_doc(from.id, doc, version).unwrap();
+        let ws_b = orch.workspace(&to.ws).unwrap();
+        assert!(ws_b.take_up_doc(to.id, handed).is_err());
+        assert_eq!(text(&orch, &to, &there), ORIGINAL);
+        orch.shutdown();
+    }
 }

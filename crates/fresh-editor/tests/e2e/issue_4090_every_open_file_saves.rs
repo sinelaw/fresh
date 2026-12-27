@@ -5,10 +5,12 @@
 
 use crate::common::global_state::isolated_dir_context;
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
+use crate::common::remote_fs::RemoteFs;
+use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config_io::DirectoryContext;
 use fresh::services::authority::{
-    AuthorityPayload, FilesystemSpec, RemoteAgentSpec, RemoteTransportSpec, SessionAuthoritySpec,
-    SpawnerSpec, TerminalWrapperSpec,
+    Authority, AuthorityPayload, FilesystemSpec, RemoteAgentSpec, RemoteTransportSpec,
+    SessionAuthoritySpec, SpawnerSpec, TerminalWrapperSpec,
 };
 use std::path::{Path, PathBuf};
 
@@ -98,7 +100,6 @@ fn with_file(text: &[u8]) -> (EditorTestHarness, PathBuf) {
 }
 
 fn attach(harness: &mut EditorTestHarness) {
-    use fresh::services::authority::Authority;
     let (trust, env) = {
         let a = harness.editor().authority();
         (a.workspace_trust.clone(), a.env_provider.clone())
@@ -144,4 +145,104 @@ fn open_files_keep_their_chosen_encoding_as_a_container_attaches() {
     harness.editor_mut().clear_authority();
     harness.editor_mut().save().unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), b"\xC4caf\xE9\n");
+}
+
+/// The document goes along with what its file was when it was read: a change
+/// another program made to it since is not saved over unasked.
+#[test]
+fn a_change_from_outside_is_noticed_after_a_container_attaches() {
+    let (mut harness, file) = with_file(b"hello\n");
+    harness.type_text("one ").unwrap();
+    std::fs::write(&file, "written by another program\n").unwrap();
+    attach(&mut harness);
+    assert!(harness.editor().check_save_conflict().is_some());
+}
+
+/// What was typed before can be undone after.
+#[test]
+fn open_files_keep_their_history_as_a_container_attaches() {
+    let (mut harness, _) = with_file(b"hello\n");
+    harness.type_text("one").unwrap();
+    attach(&mut harness);
+    harness
+        .send_key(KeyCode::Char('z'), KeyModifiers::CONTROL)
+        .unwrap();
+    assert_eq!(harness.get_buffer_content().unwrap(), "hello\n");
+    assert!(!harness.editor().active_state().buffer.is_modified());
+}
+
+/// The window's files are read and written over `fs` from now on.
+fn move_to(harness: &mut EditorTestHarness, fs: std::sync::Arc<RemoteFs>) {
+    let (trust, env) = {
+        let a = harness.editor().authority();
+        (a.workspace_trust.clone(), a.env_provider.clone())
+    };
+    let mut authority = Authority::local(trust, env);
+    authority.filesystem = fs;
+    let window = harness.editor().active_window_id();
+    harness
+        .editor_mut()
+        .set_session_authority(window, authority);
+}
+
+/// On another machine, the same path is another file: one open from here is
+/// never saved there. It keeps its text, read-only; opened again once the
+/// window is back, it has its unsaved text and saves.
+#[test]
+fn a_file_is_never_saved_on_another_machine() {
+    let (mut harness, file) = with_file(b"hello\n");
+    harness.type_text("one ").unwrap();
+    move_to(&mut harness, RemoteFs::connected("dev@far"));
+    harness.type_text("two ").unwrap();
+    assert!(harness.editor_mut().save().is_err());
+    assert_eq!(harness.get_buffer_content().unwrap(), "one hello\n");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello\n");
+
+    harness.editor_mut().clear_authority();
+    let left = harness.editor().active_buffer_id();
+    harness.editor_mut().force_close_buffer(left).unwrap();
+    harness.open_file(&file).unwrap();
+    harness.type_text("three ").unwrap();
+    harness.editor_mut().save().unwrap();
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("three "), "{saved:?}");
+    assert_eq!(saved.replacen("three ", "", 1), "one hello\n");
+}
+
+/// The window reconnects to the machine it lost: its files are saved over
+/// the new connection, the text typed while there was none with them. No
+/// file is taken for changed or deleted for having been out of reach.
+#[test]
+fn open_files_save_after_a_reconnect() {
+    let (mut harness, _) = with_file(b"here\n");
+    let file = harness.project_dir().unwrap().join("remote.txt");
+    std::fs::write(&file, "hello\n").unwrap();
+    let lost = RemoteFs::connected("dev@far");
+    move_to(&mut harness, lost.clone());
+    harness.open_file(&file).unwrap();
+    harness.type_text("one ").unwrap();
+    lost.disconnect();
+    harness.editor_mut().check_disk_now();
+    assert!(harness.editor_mut().save().is_err());
+
+    move_to(&mut harness, RemoteFs::connected("dev@far"));
+    harness.type_text("two ").unwrap();
+    assert!(harness.editor().check_save_conflict().is_none());
+    harness.editor_mut().save().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one two hello\n");
+}
+
+/// A file taken for a binary one is text once the user says what it is in.
+#[test]
+fn a_file_taken_for_binary_saves_in_a_chosen_encoding() {
+    use fresh::model::buffer::Encoding;
+    let (mut harness, file) = with_file(b"caf\xE9\0\x01\n");
+    assert!(harness.editor().active_state().buffer.is_binary());
+    harness
+        .editor_mut()
+        .reload_with_encoding(Encoding::Latin1)
+        .unwrap();
+    harness.type_text("\u{e8}").unwrap();
+    harness.editor_mut().save().unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"\xE8caf\xE9\0\x01\n");
 }

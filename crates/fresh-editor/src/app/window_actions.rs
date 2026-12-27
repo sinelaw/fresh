@@ -1673,7 +1673,15 @@ impl crate::app::Editor {
         // terminals spawn over SSH/kube), or seed an empty layout when there is
         // no saved workspace. Either constructor takes the connection.
         // One store, whatever launched this editor — see `save_workspace_for`.
-        let workspace = crate::workspace::Workspace::load(&root).ok().flatten();
+        // Its own, not another's at the same path: this computer's folder
+        // there may have a workspace of its own.
+        let workspace = crate::workspace::Workspace::load_by_id(
+            &root,
+            &id,
+            descriptor.authority_spec.files_on_this_computer(),
+        )
+        .ok()
+        .flatten();
         let mut window = match workspace {
             Some(ws) => crate::app::window::Window::from_workspace(
                 id.clone(),

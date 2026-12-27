@@ -122,6 +122,22 @@ pub struct Doc {
     pub view: Option<crate::workspace::SerializedFileState>,
 }
 
+/// A file's document on its way from one workspace to another
+/// ([`Docs::hand_over`], [`Docs::take_up`]): the document itself, so nothing
+/// it knows is lost or read again — its text and version, its format, and
+/// the file as it last saw it, which is what a change on disk is told by.
+pub struct HandedDoc {
+    pub(super) doc: Doc,
+    /// The machine its file is on ([`machine_of`]).
+    machine: Option<String>,
+}
+
+/// The machine `fs` has its files on: none for this one. The same path on
+/// two machines names two files.
+pub fn machine_of(fs: &Fs) -> Option<String> {
+    fs.remote_connection_info().map(str::to_owned)
+}
+
 /// A document that followed a rename, with where it was.
 pub struct Moved {
     pub id: u64,
@@ -884,6 +900,47 @@ impl Docs {
     pub fn close(&mut self, client: u64, id: u64, discard: bool) -> Option<Doc> {
         self.docs.get_mut(&id)?.clients.remove(&client);
         self.drop_unheld(id, discard)
+    }
+
+    /// `client`, which has document `id` as of `version`, takes it to
+    /// another workspace ([`Self::take_up`]): it is open here no more. None
+    /// when it is not a file's, another client holds it too, or it has edits
+    /// this one does not have yet.
+    pub fn hand_over(&mut self, client: u64, id: u64, version: u64) -> Option<HandedDoc> {
+        let d = self.docs.get(&id)?;
+        let path = d.origin.path()?.to_path_buf();
+        if d.version != version || d.clients.len() != 1 || !d.clients.contains(&client) {
+            return None;
+        }
+        self.by_path.remove(&path);
+        let doc = self.docs.remove(&id)?;
+        let machine = machine_of(doc.buffer.filesystem());
+        Some(HandedDoc { doc, machine })
+    }
+
+    /// `client` takes up the document it was `handed`, whose file is reached
+    /// through `fs` here. Returns its id. Refused when that file is open here
+    /// already, or is another machine's: a document is saved to its path,
+    /// which names another file here.
+    pub fn take_up(&mut self, client: u64, handed: HandedDoc, fs: Fs) -> Result<u64> {
+        let HandedDoc { mut doc, machine } = handed;
+        let Some(path) = doc.origin.path().map(Path::to_path_buf) else {
+            fail!(BadRequest, "{} has no file", doc.display());
+        };
+        if machine != machine_of(&fs) {
+            fail!(BadRequest, "{} is on another machine", path.display());
+        }
+        if self.by_path(&path).is_some() {
+            fail!(Exists, "{} is open there already", path.display());
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        doc.id = id;
+        doc.clients = HashSet::from([client]);
+        doc.buffer.set_filesystem(fs);
+        self.by_path.insert(path, id);
+        self.docs.insert(id, doc);
+        Ok(id)
     }
 
     /// Drop `id` when no client holds it and it has nothing unsaved: a

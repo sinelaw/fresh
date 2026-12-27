@@ -1237,7 +1237,7 @@ impl Orchestrator {
             self.load(Some(&root));
         }
         let _joining = self.joining.lock().unwrap();
-        let same = self.open_at(&authority.name(), &authority.fs(), &root);
+        let same = self.open_at(&authority.name(), &authority.fs(), &root, |_| true);
         let asleep = match (&same, &kept) {
             (None, Some(host)) => self.asleep_at(host, &authority.fs(), &root),
             _ => None,
@@ -1311,8 +1311,15 @@ impl Orchestrator {
 
     /// The open workspace at `root` on the host named `host`, whose
     /// filesystem is `fs`: the same folder however its path is written
-    /// (a link to it, a trailing separator).
-    fn open_at(&self, host: &str, fs: &Fs, root: &Path) -> Option<Arc<Workspace>> {
+    /// (a link to it, a trailing separator). Only one that is `wanted`,
+    /// asked before its filesystem is.
+    fn open_at(
+        &self,
+        host: &str,
+        fs: &Fs,
+        root: &Path,
+        wanted: impl Fn(&Workspace) -> bool,
+    ) -> Option<Arc<Workspace>> {
         let canonical = |fs: &Fs, p: &Path| {
             fs.canonicalize(root::host(p).as_host_path())
                 .map(PathBuf::from)
@@ -1324,12 +1331,21 @@ impl Orchestrator {
             .lock()
             .unwrap()
             .values()
-            .filter(|s| s.ws.authority.name() == host)
+            .filter(|s| s.ws.authority.name() == host && wanted(s))
             .cloned()
             .collect();
         on_host
             .into_iter()
             .find(|s| canonical(&s.ws.authority.fs(), &s.ws.root) == root)
+    }
+
+    /// The workspace open at `root` on `host` for a window to join, which
+    /// reached that host itself: not one whose own connection to it is lost,
+    /// as the window's old one is when it reconnects.
+    fn joinable(&self, host: &Authority, root: &Path) -> Option<Arc<Workspace>> {
+        self.open_at(&host.name(), &host.fs(), root, |s| {
+            s.ws.fs().is_remote_connected()
+        })
     }
 
     /// The workspace at `root` on `host`, a backend an editor window already
@@ -1354,7 +1370,7 @@ impl Orchestrator {
     ) -> Arc<Workspace> {
         self.load(Some(&root));
         let _joining = self.joining.lock().unwrap();
-        if let Some(session) = self.open_at(&host.name(), &host.fs(), &root) {
+        if let Some(session) = self.joinable(&host, &root) {
             *self
                 .windows
                 .lock()
@@ -1423,7 +1439,7 @@ impl Orchestrator {
         stable_id: &WindowId,
         config: Option<&Config>,
     ) -> Arc<Workspace> {
-        if self.open_at(&host.name(), &host.fs(), &root).is_some() {
+        if self.joinable(&host, &root).is_some() {
             let session = self.adopt(host, root, stable_id, config);
             self.release(from);
             return session;

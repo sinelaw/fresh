@@ -1511,14 +1511,16 @@ fn point_lsp_at(
 
 impl Window {
     /// Put this window on `connection`: its backend, its language servers,
-    /// and the documents of the files open in it.
+    /// and the documents of its files, `handed` over by the connection it was
+    /// on ([`Editor::hand_over_documents`]).
     pub(crate) fn set_connection(
         &mut self,
         connection: std::sync::Arc<crate::services::authority::Connection>,
+        handed: crate::app::shared_docs::HandedDocs,
     ) {
         point_lsp_at(&mut self.lsp, &connection.authority, &self.bridge);
         self.connection = connection;
-        self.rejoin_documents();
+        self.take_up_documents(handed);
     }
 
     pub(crate) fn connection(&self) -> &std::sync::Arc<crate::services::authority::Connection> {

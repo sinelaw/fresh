@@ -1490,7 +1490,10 @@ impl Editor {
             // read, not edited: nothing but the server writes it.
             Err(e) => {
                 let state = window.build_workspace_file_state(&path, Some(content));
-                window.status_message = Some(format!("{}: read-only: {e:#}", path.display()));
+                window.status_message = Some(crate::app::shared_docs::read_only_because(
+                    &path.display().to_string(),
+                    &format!("{e:#}"),
+                ));
                 (state, None)
             }
         };

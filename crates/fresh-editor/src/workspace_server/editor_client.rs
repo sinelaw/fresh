@@ -36,7 +36,7 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 
 use crate::workspace_server::host::authority::HostEnv;
-use crate::workspace_server::host::docs::READ_CAP;
+use crate::workspace_server::host::docs::{HandedDoc, READ_CAP};
 use crate::workspace_server::host::orchestrator::Orchestrator;
 use crate::workspace_server::host::workspace::Workspace;
 use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe};
@@ -182,15 +182,10 @@ fn serve_from(
         }
         return connection;
     }
-    let name = if connection.authority.display_label.is_empty() {
-        "local".to_string()
-    } else {
-        connection.authority.display_label.clone()
-    };
     // The workspace's host reaches the backend through the window's own
     // objects, and keeps its connection (carrier, reconnect tasks) alive.
     let host = crate::workspace_server::host::authority::Authority::adopted(
-        name,
+        connection.authority.host_name(),
         connection.authority.share(),
         Some(Box::new(connection.clone())),
     );
@@ -778,6 +773,34 @@ impl SharedDocs {
             .map_err(|e| full_load_question(e, path))?;
         self.opened(info)
             .with_context(|| path.display().to_string())
+    }
+
+    /// Document `doc`, held here as of `version`, for this window to take to
+    /// its next workspace ([`Self::take_up`]). None when it cannot go: it has
+    /// edits not taken here yet, it is no file's, or the server is another
+    /// process's.
+    pub(crate) fn hand_over(&self, doc: u64, version: u64) -> Option<HandedDoc> {
+        let workspace = self.servers.as_ref()?.upgrade()?;
+        let handed = workspace.hand_over_doc(self.client.id(), doc, version)?;
+        self.client.unfollow(Route::Doc(doc));
+        Some(handed)
+    }
+
+    /// Take up a document handed over by the window's last workspace
+    /// ([`Self::hand_over`]): what it is here, and its events. Refused where
+    /// its file is not the one at its path here.
+    pub(crate) fn take_up(
+        &self,
+        handed: HandedDoc,
+    ) -> anyhow::Result<(msg::DocInfo, tokio::sync::mpsc::UnboundedReceiver<Event>)> {
+        let workspace = self
+            .servers
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or_else(|| anyhow!("the workspace is not in this process"))?;
+        let info = workspace.take_up_doc(self.client.id(), handed)?;
+        let events = self.client.follow(Route::Doc(info.doc));
+        Ok((info, events))
     }
 
     /// Join untitled document `n`, which holds unsaved text no client shows

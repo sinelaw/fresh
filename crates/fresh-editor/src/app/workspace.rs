@@ -85,14 +85,16 @@ pub(super) const GLOBAL_PROMPT_HISTORIES: [&str; 3] = ["search", "replace", "got
 /// from — the one lookup both restore and the unrestored-save history merge
 /// use, so they agree on which file is "this window's".
 ///
-/// One store, whatever launched this editor — see `save_workspace_for`.
+/// `here`: the window's folder is this computer's. One store, whatever
+/// launched this editor — see `save_workspace_for`.
 fn load_window_workspace(
     root: &Path,
     id: &fresh_core::WindowId,
+    here: bool,
 ) -> Result<Option<Workspace>, WorkspaceError> {
     // THIS window's own identity, not merely the freshest file for the
     // root — several co-tenant workspaces may share the root.
-    Workspace::load_by_id(root, id)
+    Workspace::load_by_id(root, id, here)
 }
 
 /// Where a dead terminal's last screen is in its restored transcript: the
@@ -493,7 +495,11 @@ impl Editor {
         // history — writing its rings as they are would erase what earlier
         // sessions saved. Keep the stored entries beneath this session's.
         if !win.workspace_restored {
-            if let Ok(Some(stored)) = load_window_workspace(&win.root, &win.id) {
+            if let Ok(Some(stored)) = load_window_workspace(
+                &win.root,
+                &win.id,
+                win.authority_spec.files_on_this_computer(),
+            ) {
                 workspace.histories = stored.histories.merged_with(&workspace.histories);
             }
         }
@@ -518,7 +524,8 @@ impl Editor {
             && win.has_any_virtual_buffer()
         {
             let root = win.root.clone();
-            let on_disk = Workspace::load(&root).ok().flatten();
+            let here = win.authority_spec.files_on_this_computer();
+            let on_disk = Workspace::load_freshest(&root, Some(here)).ok().flatten();
             if let Some(existing) = on_disk {
                 if !existing.has_no_preservable_content() {
                     tracing::info!(
@@ -562,10 +569,14 @@ impl Editor {
         &mut self,
         id: fresh_core::WindowId,
     ) -> Result<bool, WorkspaceError> {
-        let Some(root) = self.windows.get(&id).map(|w| w.root.clone()) else {
+        let Some((root, here)) = self
+            .windows
+            .get(&id)
+            .map(|w| (w.root.clone(), w.authority_spec.files_on_this_computer()))
+        else {
             return Ok(false);
         };
-        let Some(workspace) = load_window_workspace(&root, &id)? else {
+        let Some(workspace) = load_window_workspace(&root, &id, here)? else {
             tracing::debug!("No workspace found for {:?}", root);
             // No workspace record for this directory: either none was ever
             // saved, or its file could not be parsed and was moved aside.

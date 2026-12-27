@@ -48,7 +48,9 @@ when it closes (`editor_client::release`, which `Editor::close_window`
 calls) or takes up another in its place (`Editor::set_session_connection`,
 `editor_client::serve_in_place_of`): it joins the new one first when its
 new backend reaches a workspace already open there (a reconnect to the same
-host), and otherwise lets the old one go first, so its own id is free.
+host), and otherwise lets the old one go first, so its own id is free. One
+whose own connection to that host is lost is not joined: the reconnected
+window gets a new one.
 Letting go names the workspace the window was given, not an id
 (`Orchestrator::release`): one that is no longer started is untouched.
 When its last window lets it go, the workspace stops, unless a client of
@@ -118,6 +120,21 @@ over the edits made since and broadcasts the result (`doc.ops`), the sender's
 included, which is how a client learns its edit landed. The terminal editor
 keeps one edit in flight per document, and applies other clients' edits to
 its buffer without recording them for undo, so undo stays the user's own.
+
+Nothing but the server writes a file, so a file is open for editing only
+while its window holds the server's document of it: every buffer is put in a
+window with its `Backing` (`app/window/buffers.rs`), and a file without a
+document is read-only.
+
+A window that takes up another workspace takes its files' documents along
+(`Editor::hand_over_documents`, `Window::take_up_documents`; on the server
+`Docs::hand_over` and `Docs::take_up`): the document itself, with its unsaved
+text, its line endings and encoding, and what its file was on disk when read.
+A document stays behind when another client holds it, when its file is open
+in the new workspace already, or when the new workspace is on another machine
+(`docs::machine_of`), where the same path is another file. Its tab keeps its
+text, read-only, until the file is opened again; one with nothing unsaved is
+opened again at once on the same machine.
 
 ### Unsaved text: hot exit and interrupted saves
 
