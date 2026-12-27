@@ -15,7 +15,7 @@ test.describe("Export…", () => {
     await ed.command("Export…");
     const dialog = ed.page.locator(".float-box", { has: ed.page.locator(".float-title", { hasText: /^Export / }) });
     await expect(dialog).toBeVisible();
-    await expect(dialog.locator(".wimage img")).toBeVisible({ timeout: 30_000 });
+    await expect(dialog.locator(".wimage img")).toBeVisible();
     return dialog;
   }
   const choose = (dialog, option) => dialog.locator(".wradio-option", { hasText: new RegExp(`^${option}$`) }).click();
@@ -55,7 +55,7 @@ test.describe("Export…", () => {
     const again = await openDialog(ed);
     await choose(again, "PDF");
     await again.locator("button.wbutton.primary").click();
-    await expect(ed.status).toContainText("doc.pdf", { timeout: 30_000 });
+    await expect(ed.status).toContainText("doc.pdf");
     expect(server().readBytes("doc.pdf").subarray(0, 5).toString()).toBe("%PDF-");
     expect(ed.consoleErrors).toEqual([]);
   });

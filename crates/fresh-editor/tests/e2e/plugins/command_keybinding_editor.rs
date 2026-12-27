@@ -6,39 +6,6 @@
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::model::filesystem::Canonical;
-use std::time::Duration;
-
-/// Helper: write a plugin file, open it, and load it from buffer.
-/// Returns the harness after the plugin is loaded.
-fn load_plugin_from_buffer(harness: &mut EditorTestHarness, filename: &str, source: &str) {
-    let project_dir = harness.project_dir().unwrap();
-    let plugin_file = project_dir.join(filename);
-    std::fs::write(&plugin_file, source).unwrap();
-    harness.open_file(&plugin_file).unwrap();
-    harness.render().unwrap();
-
-    // Trigger "Load Plugin from Buffer" via command palette
-    harness
-        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
-        .unwrap();
-    harness.render().unwrap();
-    harness.type_text("Load Plugin from Buffer").unwrap();
-    for _ in 0..3 {
-        harness.process_async_and_render().unwrap();
-        harness.sleep(Duration::from_millis(50));
-    }
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-
-    // Wait for plugin to load
-    for _ in 0..10 {
-        harness.process_async_and_render().unwrap();
-        harness.sleep(Duration::from_millis(50));
-    }
-
-    harness.assert_no_plugin_errors();
-}
 
 /// Test that a plugin-registered command appears in the keybinding editor
 /// when searching by action name.
@@ -57,7 +24,9 @@ editor.registerCommand(
 editor.setStatus("zqw-plugin loaded");
 "#;
 
-    load_plugin_from_buffer(&mut harness, "zqw_plugin.ts", plugin_source);
+    harness
+        .load_plugin_from_buffer("zqw_plugin.ts", plugin_source, "zqw-plugin loaded")
+        .unwrap();
 
     // Open the keybinding editor
     harness.editor_mut().open_keybinding_editor();
@@ -102,7 +71,9 @@ editor.registerCommand(
 editor.setStatus("npb-plugin loaded");
 "#;
 
-    load_plugin_from_buffer(&mut harness, "npb_plugin.ts", plugin_source);
+    harness
+        .load_plugin_from_buffer("npb_plugin.ts", plugin_source, "npb-plugin loaded")
+        .unwrap();
 
     // Open the keybinding editor
     harness.editor_mut().open_keybinding_editor();
@@ -147,7 +118,9 @@ editor.registerCommand(
 editor.setStatus("crd-plugin loaded");
 "#;
 
-    load_plugin_from_buffer(&mut harness, "crd_plugin.ts", plugin_source);
+    harness
+        .load_plugin_from_buffer("crd_plugin.ts", plugin_source, "crd-plugin loaded")
+        .unwrap();
 
     // Open the keybinding editor
     harness.editor_mut().open_keybinding_editor();
@@ -194,7 +167,9 @@ editor.registerCommand(
 editor.setStatus("let-plugin loaded");
 "#;
 
-    load_plugin_from_buffer(&mut harness, "let_plugin.ts", plugin_source);
+    harness
+        .load_plugin_from_buffer("let_plugin.ts", plugin_source, "let-plugin loaded")
+        .unwrap();
 
     // Open the keybinding editor
     harness.editor_mut().open_keybinding_editor();

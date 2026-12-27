@@ -324,6 +324,41 @@ export class Editor {
   }
 }
 
+/**
+ * The page's requests to the server, those `holds` (given a request's body)
+ * says held on their way, as a slow server would: `held`, the ones waiting;
+ * `sent`, the body of each request since; `release()` sends the held ones
+ * on, back once each is answered, and holds no more.
+ *
+ * The route stays until the page closes. Do not `unroute` in a test: the
+ * page sends requests of its own at any time (its plugins' timers), and one
+ * sent as Chromium stops intercepting may never leave the browser. It is
+ * then never answered, and the page waits for it (it does not switch
+ * workspaces with a plugin's work in flight).
+ */
+export async function holdRequests(page, holds) {
+  /** @type {{op: string, workspace?: string | null}[]} */
+  const sent = [];
+  /** @type {import("@playwright/test").Route[]} */
+  const held = [];
+  let holding = true;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    if (holding && holds(body)) held.push(route);
+    else await route.continue();
+  });
+  const release = async () => {
+    holding = false;
+    for (const route of held.splice(0)) {
+      const answered = page.waitForResponse((r) => r.request() === route.request());
+      await route.continue();
+      await answered;
+    }
+  };
+  return { sent, held, release };
+}
+
 /** `page` fails its test on any uncaught error in it; `editor` drives it
  * against the spec file's server (`useServer`). */
 export const test = base.extend({

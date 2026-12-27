@@ -1,6 +1,6 @@
 /**
- * Where to get the programs the built-in renderer tools run: each one's
- * official site, which says how to install it on every system. A program a
+ * Where to get the programs the built-in renderer tools run, and the one
+ * Check Spelling does (`spell_check.ts`): each one's official site, which says how to install it on every system. A program a
  * user's own tool runs, not listed here, is named with the plain advice to
  * put it on the PATH.
  *
@@ -23,6 +23,7 @@ export const PROGRAM_SITES: Record<string, string> = {
   lean: "https://lean-lang.org/install",
   lilypond: "https://lilypond.org/download.html",
   kitten: "https://sw.kovidgoyal.net/kitty/",
+  "harper-ls": "https://writewithharper.com/docs/integrations/language-server",
 };
 
 /** A program's name, by its command (a path's last part names it). */

@@ -10,7 +10,8 @@
  * with this computer's programs. So the platform is this computer's: its OS
  * as the editor reports it, and on Linux the distribution named by
  * `/etc/os-release` (`ID`, then `ID_LIKE`). When either can't be learned,
- * nothing is suggested.
+ * nothing is suggested. (Harper, which checks spelling, is a language server
+ * and runs where the window's files are, so its platform is that machine's.)
  *
  * A method is kept only when it is one command and the package name was
  * checked against the platform's own package index (December 2026); each
@@ -33,7 +34,7 @@ export type InstallTarget =
   | "linux"
   | "any";
 
-/** This computer, as far as the install help needs to know it. */
+/** The computer to install on, as far as the install help needs to know it. */
 export interface HostPlatform {
   /** As the editor reports it: "linux", "macos", "windows" or "other". */
   os: string;
@@ -178,6 +179,19 @@ export const INSTALL_METHODS: Record<string, Partial<Record<InstallTarget, strin
     // Homebrew cask `kitty`: wraps kitty.app's kitten as bin/kitten.
     macos: "brew install --cask kitty",
     // kitty doesn't run on Windows (Chocolatey's `kitty` is KiTTY, a PuTTY fork).
+  },
+  "harper-ls": {
+    // archlinux.org: /usr/bin/harper-ls in extra/harper.
+    arch: "sudo pacman -S harper",
+    // nixpkgs pkgs/by-name/ha/harper builds harper-ls.
+    nixos: "nix-env -iA nixos.harper",
+    // Homebrew core formula `harper`; Harper's site: `brew install harper`.
+    macos: "brew install harper",
+    // Scoop Main bucket `harper`: harper-ls.exe is on its bin list.
+    windows: "scoop install harper",
+    // Harper's site, for anywhere else (Debian, Fedora and openSUSE don't
+    // package it, and Alpine only in edge's testing repository).
+    any: "cargo install harper-ls --locked",
   },
 };
 

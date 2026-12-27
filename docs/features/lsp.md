@@ -4,7 +4,7 @@ Fresh has native support for the Language Server Protocol (LSP), providing featu
 
 *   **Real-time diagnostics:** See errors and warnings in your code as you type.
 *   **Code completion:** Auto-imports are applied when you accept a completion. Fresh also provides [basic buffer-word completions](./editing.md#basic-completions) without an LSP.
-*   **Code actions:** Quick fixes and refactorings, including ones that create or rename files, all through a single popup that merges actions from every configured server. A server is never allowed to delete a file or overwrite an existing one; such a request is refused and reported in the status bar.
+*   **Code actions:** Quick fixes and refactorings, including ones that create or rename files, all through a single popup that merges actions from every configured server. Right-clicking text a server has marked opens it too. A server is never allowed to delete a file or overwrite an existing one; such a request is refused and reported in the status bar.
 *   **Navigation:** Go to Definition (`F12`), Find References (`Shift+F12`), and Go to Implementation (`Ctrl+F12`).
 *   **Hover, rename, and signature help.**
 *   **Formatting:** "Format Buffer" from the command palette formats the whole file with the configured external formatter, falling back to LSP formatting when none is set. With an active selection it formats only that range via the language server's range formatting (`textDocument/rangeFormatting`) when the server supports it, matching VS Code's "Format Selection".

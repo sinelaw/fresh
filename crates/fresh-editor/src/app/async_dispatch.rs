@@ -238,9 +238,10 @@ impl Editor {
                 AsyncMessage::LspDiagnostics {
                     uri,
                     diagnostics,
+                    language,
                     server_name,
                 } => {
-                    self.handle_lsp_diagnostics(uri, diagnostics, server_name);
+                    self.handle_lsp_diagnostics(uri, diagnostics, (language, server_name));
                 }
                 AsyncMessage::LspInitialized {
                     language,
@@ -361,6 +362,7 @@ impl Editor {
                 AsyncMessage::LspPulledDiagnostics {
                     request_id: _,
                     uri,
+                    language,
                     server_name,
                     result_id,
                     diagnostics,
@@ -368,7 +370,7 @@ impl Editor {
                 } => {
                     self.handle_lsp_pulled_diagnostics(
                         uri,
-                        server_name,
+                        (language, server_name),
                         result_id,
                         diagnostics,
                         unchanged,

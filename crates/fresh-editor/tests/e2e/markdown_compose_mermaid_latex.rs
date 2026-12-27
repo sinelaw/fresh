@@ -48,6 +48,14 @@ fn harness_with_settings(
     md: &str,
     settings: serde_json::Value,
 ) -> (EditorTestHarness, tempfile::TempDir) {
+    harness_with_plugins(md, &["markdown_compose"], settings)
+}
+
+fn harness_with_plugins(
+    md: &str,
+    plugins: &[&str],
+    settings: serde_json::Value,
+) -> (EditorTestHarness, tempfile::TempDir) {
     init_tracing_from_env();
 
     let temp_dir = tempfile::TempDir::new().unwrap();
@@ -55,7 +63,9 @@ fn harness_with_settings(
     std::fs::create_dir(&project_root).unwrap();
     let plugins_dir = project_root.join("plugins");
     std::fs::create_dir(&plugins_dir).unwrap();
-    copy_plugin(&plugins_dir, "markdown_compose");
+    for plugin in plugins {
+        copy_plugin(&plugins_dir, plugin);
+    }
     copy_plugin_lib(&plugins_dir);
 
     let md_path = project_root.join("test.md");
@@ -313,6 +323,67 @@ fn install_help_lists_the_built_in_programs_and_copies_their_commands() {
             h.screen_to_string()
         );
     }
+}
+
+/// Check Spelling without Harper installed offers the same help as the
+/// renderers': its site, and the command that probably installs it here,
+/// typed into a new terminal without running it.
+#[test]
+fn check_spelling_offers_harpers_install_command_for_this_system() {
+    let on_path = std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path)
+            .any(|dir| dir.join("harper-ls").is_file() || dir.join("harper-ls.exe").is_file())
+    });
+    if on_path {
+        eprintln!("skipped: harper-ls is installed, so there is no install help to show");
+        return;
+    }
+    // What a system's row can say: one command, but on Linux it depends on
+    // the distribution.
+    let commands: &[&str] = if cfg!(target_os = "macos") {
+        &["brew install harper"]
+    } else if cfg!(windows) {
+        &["scoop install harper"]
+    } else if cfg!(target_os = "linux") {
+        &[
+            "cargo install harper-ls --locked",
+            "sudo pacman -S harper",
+            "nix-env -iA nixos.harper",
+        ]
+    } else {
+        return;
+    };
+    let (mut h, _tmp) = harness_with_plugins(
+        "Title\n",
+        &["markdown_compose", "spell_check"],
+        serde_json::json!({}),
+    );
+    run(&mut h, "Check Spelling");
+    h.wait_until(|h| screen_has(h, "harper-ls - Maybe: "))
+        .unwrap();
+    assert!(
+        screen_has(&h, "harper-ls - Copy URL: https://writewithharper.com/docs"),
+        "{}",
+        h.screen_to_string()
+    );
+    let command = *commands
+        .iter()
+        .find(|c| screen_has(&h, &format!("harper-ls - Maybe: {c}")))
+        .unwrap_or_else(|| panic!("no command of ours:\n{}", h.screen_to_string()));
+    click_text(&mut h, &format!("harper-ls - Maybe: {command}"));
+    // At the end of a line of the terminal's pane, not only in the status
+    // bar, which names it too.
+    h.wait_until(|h| {
+        let screen = h.screen_to_string();
+        let rows: Vec<&str> = screen.lines().collect();
+        h.get_status_bar()
+            .contains("Typed into a new terminal, not run")
+            && !screen_has(h, "harper-ls - Maybe: ")
+            && rows[..rows.len().saturating_sub(1)]
+                .iter()
+                .any(|r| r.trim_end().ends_with(command))
+    })
+    .unwrap();
 }
 
 /// The popup has buttons that put it away: "Don't show again" stops it

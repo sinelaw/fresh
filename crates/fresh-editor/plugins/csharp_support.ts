@@ -371,7 +371,7 @@ editor.on("lsp_status_clicked", (data) => {
   editor.showActionPopup({
     id: "csharp-lsp-help",
     title: "C# Language Server Not Found",
-    message: `"${csharpLspError.serverCommand}" provides code completion, diagnostics, and navigation for C# files. Requires .NET SDK. Copy the command below to install it.`,
+    message: "Needs the .NET SDK.",
     actions: [
       { id: "copy_dotnet", label: `Copy: ${INSTALL_COMMAND}` },
       { id: "disable", label: "Disable C# LSP" },
