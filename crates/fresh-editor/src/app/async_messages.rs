@@ -184,7 +184,7 @@ impl Editor {
         // bridge may still contain queued messages from a server that was stopped
         // between the time it sent the notification and when we drain the channel.
         if let Some(lsp) = self.lsp() {
-            if !lsp.has_server_named(&server_name) {
+            if !self.server_runs_for_uri(&uri, &server_name) {
                 tracing::debug!(
                     "Dropping diagnostics from stopped server '{}' for {}",
                     server_name,
@@ -258,15 +258,13 @@ impl Editor {
     ) {
         // Drop reports from servers that have since been shut down, matching
         // the push path — queued messages can outlive the server.
-        if let Some(lsp) = self.lsp() {
-            if !lsp.has_server_named(&server_name) {
-                tracing::debug!(
-                    "Dropping pulled diagnostics from stopped server '{}' for {}",
-                    server_name,
-                    uri
-                );
-                return;
-            }
+        if !self.server_runs_for_uri(&uri, &server_name) {
+            tracing::debug!(
+                "Dropping pulled diagnostics from stopped server '{}' for {}",
+                server_name,
+                uri
+            );
+            return;
         }
 
         // Store result_id (per-server) even on an unchanged report so the
@@ -311,13 +309,36 @@ impl Editor {
         self.merge_and_apply_diagnostics(&uri);
     }
 
-    /// Clear all diagnostics originating from a specific server.
+    /// The language of the open buffer showing `uri`, if any.
+    fn language_of_uri(&self, uri: &str) -> Option<String> {
+        let id = self.find_buffer_by_uri(uri)?;
+        Some(self.buffers().get(&id)?.language.clone())
+    }
+
+    /// Whether the server that reported on `uri` as `server_name` still runs.
+    /// Another language's server may have the name, so an open file is asked
+    /// about in its own language; for one that isn't open, the name is all
+    /// there is to go by.
+    fn server_runs_for_uri(&self, uri: &str, server_name: &str) -> bool {
+        let Some(lsp) = self.lsp() else {
+            return true;
+        };
+        match self.language_of_uri(uri) {
+            Some(language) => lsp.has_server(&language, server_name),
+            None => lsp.has_server_named(server_name),
+        }
+    }
+
+    /// Clear all diagnostics originating from `language`'s server called
+    /// `server_name`. While another server of that name runs (the same
+    /// program, for another language), what it reported on its own files
+    /// stays.
     ///
     /// Removes the server's entries from both `stored_push_diagnostics`
     /// and `stored_pull_diagnostics` (plus its per-server result_id), then
     /// re-merges and re-applies diagnostics for every affected URI so that
     /// overlays on screen are updated immediately.
-    pub(crate) fn clear_diagnostics_for_server(&mut self, server_name: &str) {
+    pub(crate) fn clear_diagnostics_for_server(&mut self, language: &str, server_name: &str) {
         // Collect URIs that have push or pull diagnostics from this server.
         let mut affected_uris: Vec<String> = {
             let win = self.active_window();
@@ -335,6 +356,18 @@ impl Editor {
             );
             uris.into_iter().collect()
         };
+        if language != crate::services::lsp::manager::UNIVERSAL_LABEL {
+            affected_uris.retain(|uri| {
+                self.language_of_uri(uri).is_none_or(|of| {
+                    // Its own language's file, or one no running server of
+                    // the name reports on any more.
+                    of == language
+                        || self
+                            .lsp()
+                            .is_none_or(|lsp| !lsp.has_server(&of, server_name))
+                })
+            });
+        }
         affected_uris.sort();
 
         if affected_uris.is_empty() {
@@ -1031,7 +1064,7 @@ impl Editor {
             .get_mut(&__active_id)
             .map(|w| &mut w.lsp)
             .is_some_and(|lsp| {
-                lsp.apply_dynamic_capabilities(&server_name, register, &registrations)
+                lsp.apply_dynamic_capabilities(&language, &server_name, register, &registrations)
             });
 
         // Only re-issue requests on a net-new capability; an unregister or a
@@ -1231,7 +1264,7 @@ impl Editor {
                 let scope = self
                     .lsp()
                     .as_ref()
-                    .and_then(|lsp| lsp.server_scope(&server_name_ref).cloned());
+                    .and_then(|lsp| lsp.server_scope(&language, &server_name_ref).cloned());
                 use crate::services::lsp::manager::LanguageScope;
                 match scope {
                     Some(LanguageScope::Universal) => {
@@ -1275,7 +1308,7 @@ impl Editor {
             if was_running {
                 // Clear stale diagnostics from the crashed server so they
                 // don't linger on screen while we wait for a restart.
-                self.clear_diagnostics_for_server(&server_name_ref);
+                self.clear_diagnostics_for_server(&language, &server_name_ref);
 
                 let __active_id = self.active_window.clone();
 

@@ -4334,7 +4334,7 @@ impl Window {
                     return true;
                 }
                 self.lsp
-                    .server_scope(server_name)
+                    .server_scope(lang, server_name)
                     .map(|scope| scope.accepts(language))
                     .unwrap_or(false)
             })

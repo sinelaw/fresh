@@ -201,9 +201,125 @@ impl Editor {
         );
     }
 
+    /// A right press on text a language server marked — a misspelled word, an
+    /// unused variable — opens the code actions for it, the menu
+    /// `lsp_code_actions` opens at the caret. The caret goes to the pressed
+    /// text first: the request, the menu's place and the edit it makes are
+    /// all about where the caret is. A right press on anything else is left
+    /// alone, caret and all.
+    pub(crate) fn offer_fixes_at_press(
+        &mut self,
+        pane: crate::model::event::LeafId,
+        byte: Option<usize>,
+        col: u16,
+        row: u16,
+    ) -> AnyhowResult<()> {
+        let (Some(byte), Some(buffer_id), Some(content_rect)) = (
+            byte,
+            self.active_window().pane_buffer(pane),
+            self.pane_content_rect(pane),
+        ) else {
+            return Ok(());
+        };
+        if self.pane_panel_is_described(buffer_id)
+            || self.active_window().is_composite_buffer(buffer_id)
+            || !self.press_is_on_text(pane, buffer_id, content_rect, col, row)
+            || !self.lsp_diagnostic_covers(buffer_id, byte)
+        {
+            return Ok(());
+        }
+
+        self.focus_split(pane, buffer_id);
+        self.active_window_mut().key_context = crate::input::keybindings::KeyContext::Normal;
+        self.place_caret_for_fixes(byte);
+        self.request_code_actions()
+    }
+
+    /// Whether the cell is one of the rows' own characters: not the gutter,
+    /// not the room past a line's end or below the last line, whose presses
+    /// answer the nearest byte.
+    fn press_is_on_text(
+        &self,
+        pane: crate::model::event::LeafId,
+        buffer_id: BufferId,
+        content_rect: ratatui::layout::Rect,
+        col: u16,
+        row: u16,
+    ) -> bool {
+        let gutter_width = self.pane_gutter_width(pane, buffer_id);
+        let (compose_width, view_mode) = self
+            .active_window()
+            .split_view_states()
+            .get(&pane)
+            .map(|vs| {
+                let tab = vs.buffer_tab_state();
+                (tab.compose_width, tab.view_mode.clone())
+            })
+            .unwrap_or_default();
+        let content_col = super::click_geometry::logical_content_col(
+            col,
+            content_rect,
+            gutter_width,
+            compose_width,
+            &view_mode,
+        );
+        content_col >= gutter_width
+            && self
+                .active_window()
+                .pane_view(pane)
+                .and_then(|v| {
+                    v.click_target(
+                        col.saturating_sub(content_rect.x),
+                        row.saturating_sub(content_rect.y),
+                    )
+                })
+                .is_some_and(|t| t.col_overshoot == 0 && t.row_overshoot == 0)
+    }
+
+    /// Move the caret to `byte` as a plain click does: the other cursors go,
+    /// the rows on screen stay. A selection the byte is in is kept, so the
+    /// actions offered are those for the selection.
+    fn place_caret_for_fixes(&mut self, byte: usize) {
+        use crate::model::event::Event;
+        let primary = *self.active_cursors().primary();
+        if primary
+            .selection_range()
+            .is_some_and(|range| range.contains(&byte))
+        {
+            return;
+        }
+        let (cursor_id, mut events) = self.active_cursors().collapse_to_oldest();
+        let cursor = self
+            .active_cursors()
+            .get(cursor_id)
+            .copied()
+            .unwrap_or(primary);
+        let moved = Event::MoveCursor {
+            cursor_id,
+            old_position: cursor.position,
+            new_position: byte,
+            old_anchor: cursor.anchor,
+            new_anchor: None,
+            old_sticky_column: cursor.sticky_column,
+            new_sticky_column: None,
+        };
+        let event = if events.is_empty() {
+            moved.clone()
+        } else {
+            events.push(moved.clone());
+            Event::Batch {
+                events,
+                description: "Click".to_string(),
+            }
+        };
+        self.active_event_log_mut().append(event.clone());
+        self.apply_event_to_active_buffer(&event);
+        self.track_cursor_movement(&moved);
+    }
+
     /// A right or middle press on a pane's content: the `mouse_click` hook
-    /// hears it, as its documentation promises, and nothing else changes —
-    /// the press is not the pane's to act on (`UiFact::PaneContentAuxPress`).
+    /// hears it, as its documentation promises. What a right press on marked
+    /// text does besides is [`Self::offer_fixes_at_press`].
     pub(crate) fn aux_press_pane_content(
         &self,
         pane: crate::model::event::LeafId,

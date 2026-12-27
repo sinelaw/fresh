@@ -20,17 +20,15 @@ use crate::common::harness::EditorTestHarness;
 use crate::common::tracing::init_tracing_from_env;
 use crossterm::event::{KeyCode, KeyModifiers};
 
-#[test]
-#[cfg_attr(
-    target_os = "windows",
-    ignore = "FakeLspServer uses a Bash script which is not available on Windows"
-)]
-fn test_code_action_request_includes_overlapping_diagnostic() -> anyhow::Result<()> {
+/// An editor on `let x = 5;` with the server's diagnostic on the `x` in.
+/// The server and the folder live as long as the returned guards.
+fn editor_on_a_diagnostic() -> anyhow::Result<(EditorTestHarness, FakeLspServer, tempfile::TempDir)>
+{
     init_tracing_from_env();
     fresh::services::signal_handler::install_signal_handlers();
 
     let temp_dir = tempfile::tempdir()?;
-    let _fake_server = FakeLspServer::spawn_with_diagnostic_gated_code_actions(temp_dir.path())?;
+    let fake_server = FakeLspServer::spawn_with_diagnostic_gated_code_actions(temp_dir.path())?;
 
     let test_file = temp_dir.path().join("test.rs");
     // "let x = 5;" — the fake LSP flags the `x` at col 4..5.
@@ -79,6 +77,16 @@ fn test_code_action_request_includes_overlapping_diagnostic() -> anyhow::Result<
             .values()
             .any(|v| !v.is_empty())
     })?;
+    Ok((harness, fake_server, temp_dir))
+}
+
+#[test]
+#[cfg_attr(
+    target_os = "windows",
+    ignore = "FakeLspServer uses a Bash script which is not available on Windows"
+)]
+fn test_code_action_request_includes_overlapping_diagnostic() -> anyhow::Result<()> {
+    let (mut harness, _fake_server, _temp_dir) = editor_on_a_diagnostic()?;
 
     // Cursor starts at (0, 0). Move it to (0, 4) — on the diagnostic.
     for _ in 0..4 {
@@ -96,5 +104,37 @@ fn test_code_action_request_includes_overlapping_diagnostic() -> anyhow::Result<
     // With the fix, the diagnostic-gated quickfix appears.
     harness.wait_for_screen_contains("Remove unused variable")?;
 
+    Ok(())
+}
+
+/// A right-click on text a server marked opens the code actions for it,
+/// from wherever the caret was; one on unmarked text, in the gutter or past
+/// the line's end does nothing.
+#[test]
+#[cfg_attr(
+    target_os = "windows",
+    ignore = "FakeLspServer uses a Bash script which is not available on Windows"
+)]
+fn right_click_on_a_diagnostic_offers_its_code_actions() -> anyhow::Result<()> {
+    let (mut harness, _fake_server, _temp_dir) = editor_on_a_diagnostic()?;
+    harness.render()?;
+    let (col, row) = harness
+        .find_text_on_screen("let x")
+        .expect("the file is on screen");
+
+    // The `l` of `let`, the gutter, and well past `5;`.
+    for elsewhere in [col, 0, col + 40] {
+        harness.mouse_right_click(elsewhere, row)?;
+        assert_eq!(harness.cursor_position(), 0, "the caret stays put");
+        assert!(harness
+            .editor()
+            .active_window()
+            .pending_code_actions_requests
+            .is_empty());
+    }
+
+    harness.mouse_right_click(col + 4, row)?;
+    assert_eq!(harness.cursor_position(), 4, "the caret is on the `x`");
+    harness.wait_for_screen_contains("Remove unused variable")?;
     Ok(())
 }

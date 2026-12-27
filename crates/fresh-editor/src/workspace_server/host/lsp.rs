@@ -571,14 +571,15 @@ impl Shared {
                 }
             }
             AsyncMessage::LspDynamicCapabilities {
+                language,
                 server_name,
                 register,
                 registrations,
-                ..
             } => {
                 // Kept here already (`server_request`); the client's own
                 // summary follows too.
                 self.manager.lock().unwrap().apply_dynamic_capabilities(
+                    &language,
                     &server_name,
                     register,
                     &registrations,

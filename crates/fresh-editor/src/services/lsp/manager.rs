@@ -925,6 +925,26 @@ impl LspManager {
         }
     }
 
+    /// The handle of `language`'s server called `server_name`.
+    ///
+    /// A server is known by the pair, never by its name alone: one program
+    /// may serve several languages under one name (Check Spelling's Harper
+    /// is a server of Markdown, of plain text and of Typst), and each is a
+    /// process of its own. A universal server answers for every language,
+    /// and for the label it is reported under; a language's own server of
+    /// the same name comes before it.
+    fn position_of(&self, language: &str, server_name: &str) -> Option<usize> {
+        let named = |sh: &ServerHandle| sh.name == server_name;
+        self.handles
+            .iter()
+            .position(|sh| named(sh) && sh.is_server_for(language))
+            .or_else(|| {
+                self.handles
+                    .iter()
+                    .position(|sh| named(sh) && sh.handle.scope().is_universal())
+            })
+    }
+
     /// Apply dynamic capability (un)registrations to the named server's stored
     /// capabilities. Each entry is `(method, register_options)`. Returns `true`
     /// if any recognized feature flag changed, so the caller can re-issue
@@ -936,13 +956,15 @@ impl LspManager {
     /// these merge on top of the static summary rather than racing it.
     pub fn apply_dynamic_capabilities(
         &mut self,
+        language: &str,
         server_name: &str,
         register: bool,
         registrations: &[(String, Option<serde_json::Value>)],
     ) -> bool {
-        let Some(sh) = self.handles.iter_mut().find(|sh| sh.name == server_name) else {
+        let Some(idx) = self.position_of(language, server_name) else {
             return false;
         };
+        let sh = &mut self.handles[idx];
         let mut changed = false;
         for (method, options) in registrations {
             if sh
@@ -1274,14 +1296,13 @@ impl LspManager {
             .collect()
     }
 
-    /// Get the language scope for a server by name.
+    /// Get the scope of the server called `server_name` that `language` (or
+    /// the universal label) is reported under.
     ///
     /// Returns `None` if the server is not found.
-    pub fn server_scope(&self, server_name: &str) -> Option<&LanguageScope> {
-        self.handles
-            .iter()
-            .find(|sh| sh.name == server_name)
-            .map(|sh| sh.handle.scope())
+    pub fn server_scope(&self, language: &str, server_name: &str) -> Option<&LanguageScope> {
+        self.position_of(language, server_name)
+            .map(|idx| self.handles[idx].handle.scope())
     }
 
     /// Check if any handles (language-specific or universal) exist for a language.
@@ -1308,7 +1329,13 @@ impl LspManager {
             .count()
     }
 
-    /// Check if a server with the given name exists.
+    /// Whether `language` has a running server called `server_name`, its own
+    /// or a universal one.
+    pub fn has_server(&self, language: &str, server_name: &str) -> bool {
+        self.position_of(language, server_name).is_some()
+    }
+
+    /// Check if a server with the given name exists, whatever its language.
     pub fn has_server_named(&self, server_name: &str) -> bool {
         self.handles.iter().any(|sh| sh.name == server_name)
     }
@@ -2012,8 +2039,9 @@ impl LspManager {
         self.disabled_languages.remove(language);
         self.allowed_languages.insert(language.to_string());
 
-        // Find and shut down just the named server
-        if let Some(idx) = self.handles.iter().position(|sh| sh.name == server_name) {
+        // Find and shut down just the named server: this language's, not
+        // another language's server of the same name.
+        if let Some(idx) = self.position_of(language, server_name) {
             let sh = self.handles.remove(idx);
             fire_and_forget(sh.handle.shutdown());
         }
@@ -2175,7 +2203,7 @@ impl LspManager {
     /// Returns true if the server was found and shut down.
     /// If this was the last server for the language, marks the language as disabled.
     pub fn shutdown_server_by_name(&mut self, language: &str, server_name: &str) -> bool {
-        let Some(idx) = self.handles.iter().position(|sh| sh.name == server_name) else {
+        let Some(idx) = self.position_of(language, server_name) else {
             tracing::warn!(
                 "No running LSP server named '{}' found for {}",
                 server_name,

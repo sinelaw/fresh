@@ -2748,6 +2748,11 @@ impl Editor {
                 };
                 let mods = crate::view::shell::input::crossterm_mods(mods);
                 self.aux_press_pane_content(pane, byte, x, y, button, mods);
+                if button == "right" && mods.is_empty() {
+                    if let Err(e) = self.offer_fixes_at_press(pane, byte, x, y) {
+                        tracing::warn!("code actions at the pointer failed: {e}");
+                    }
+                }
             }
             // **The content leaf holds the pointer its press captured.** A
             // move is the drag the press armed, if any — the buffer's text

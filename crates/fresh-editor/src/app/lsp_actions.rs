@@ -1013,7 +1013,7 @@ impl Editor {
                 .remove(&(language.to_string(), name.clone()));
             // Clear diagnostics this server published so overlays clear
             // from every buffer it touched (not just the active one).
-            self.clear_diagnostics_for_server(name);
+            self.clear_diagnostics_for_server(language, name);
         }
 
         // Clear any in-flight `$/progress` entries for this language
@@ -1058,7 +1058,7 @@ impl Editor {
             self.active_window_mut()
                 .lsp_server_statuses
                 .remove(&(language.clone(), name.clone()));
-            self.clear_diagnostics_for_server(name);
+            self.clear_diagnostics_for_server(language, name);
         }
         if !stopped.is_empty() {
             self.active_window_mut().lsp_progress.clear();
