@@ -195,10 +195,8 @@ struct ConnectedClient {
     env: std::collections::HashMap<String, Option<String>>,
     id: u64,
     input_parser: ClientInputParser,
-    /// Where this client is as far as frames go, and what it is owed there:
-    /// waiting on a `--wait`, suspended, attached, or coming back from a
-    /// suspend and owed its terminal setup.
-    lifecycle: Lifecycle,
+    /// Where this client is as far as frames go, and what it is owed there.
+    render: RenderState,
     /// The client's Hello said it stops on SuspendClient and says Resumed
     /// when back (`ClientHello::can_suspend`). A capability, not a state:
     /// only such a client is ever suspended, since nothing else would say
@@ -221,11 +219,16 @@ struct ConnectedClient {
     bidi_terminal: crate::services::terminal_modes::BidiTerminal,
     /// What this client's terminal was last told about bidi, and nothing
     /// more: the cache, not the intent. What its next frame has to tell the
-    /// terminal comes from `bidi_wanted` and the client's `lifecycle`
-    /// (`send_frame`), so the two cannot come apart for a client no frame
-    /// reaches (#4076). A suspend records here that the client's own
-    /// teardown handed the terminal its own bidi back — a fact about the
-    /// terminal, not a flag asking for a switch.
+    /// terminal comes from `bidi_wanted` and the client's `phase`
+    /// (`send_frame`), so a client no frame reaches is never left asking
+    /// for a switch it cannot be sent (#4076). A suspend records here that
+    /// the client's own teardown handed the terminal its own bidi back — a
+    /// fact about the terminal, not a flag asking for a switch.
+    ///
+    /// It is still written before the write that carries it, so a frame
+    /// `try_write` drops takes a bidi switch down with it while this says
+    /// the terminal was told. That ordering is master's and is left alone
+    /// here; it is reported on #4076 rather than fixed in a refactor.
     bidi_applied: crate::services::terminal_modes::BidiSetup,
     /// Per-workspace capability token presented in this client's `Hello`
     /// (from `$FRESH_CMD_TOKEN`). Authorizes `RunScript` against the token's
@@ -508,7 +511,16 @@ impl EditorServer {
                         // logs the request and keeps its terminal as it is,
                         // so it is neither withheld from nor set up again,
                         // and its bidi setup still stands.
-                        if self.clients[idx].can_suspend && self.clients[idx].lifecycle.suspend() {
+                        //
+                        // `SuspendClient` goes out above whatever the phase
+                        // says, as it did before: a client that does not stop
+                        // on it is the case this guard is for. A waiting
+                        // client refuses the phase change where the old
+                        // `suspended` flag would have taken it — it sends no
+                        // input, so it is never `last_input_client` and never
+                        // reaches here.
+                        if self.clients[idx].can_suspend && self.clients[idx].render.phase.suspend()
+                        {
                             self.clients[idx].note_terminal_kept_its_own_bidi();
                         }
                     }
@@ -579,7 +591,7 @@ impl EditorServer {
                                 .unwrap_or_default();
                             #[allow(clippy::let_underscore_must_use)]
                             let _ = client.conn.write_control(&msg);
-                            client.lifecycle.wait_completed();
+                            client.render.phase.wait_completed();
                         }
                     }
                 }
@@ -986,7 +998,7 @@ impl EditorServer {
             // The setup sequences were just written above, so the client is
             // attached rather than owed them; the first frame is a whole
             // screen.
-            lifecycle: Lifecycle::attached(),
+            render: RenderState::attached(),
             can_suspend: hello.can_suspend,
             gpm_pointer: false,
             cell_px: None,
@@ -1019,7 +1031,7 @@ impl EditorServer {
                 Ok(0) => {
                     tracing::debug!("[server] Client {} data stream closed (EOF)", client.id);
                     // Don't disconnect waiting clients on data EOF - they're not sending data
-                    if client.lifecycle.wait_id().is_none() {
+                    if client.render.phase.wait_id().is_none() {
                         disconnected.push(idx);
                     }
                     data_eof = true;
@@ -1150,7 +1162,7 @@ impl EditorServer {
                     if let Some(client) = self.clients.get_mut(idx) {
                         // Ignore duplicates: another setup would push kitty
                         // flags twice for just one suspend teardown.
-                        if client.lifecycle.resumed() {
+                        if client.render.resumed() {
                             resize_occurred = true; // force a fresh full paint
                         }
                     }
@@ -1236,10 +1248,19 @@ impl EditorServer {
                                 .clients
                                 .iter()
                                 .enumerate()
-                                .any(|(i, c)| i != idx && c.lifecycle.wait_id().is_none());
+                                .any(|(i, c)| i != idx && c.render.phase.wait_id().is_none());
                             if let Some(client) = self.clients.get_mut(idx) {
+                                // Recorded whatever the phase, so the
+                                // completion reaches the client even if it
+                                // was in one that keeps the phase it has.
                                 self.waiting_clients.insert(wait_id, client.id);
-                                client.lifecycle.wait_for(wait_id);
+                                if !client.render.phase.wait_for(wait_id) {
+                                    tracing::warn!(
+                                        "Client {} asked to wait from {:?}; keeping that phase",
+                                        client.id,
+                                        client.render.phase
+                                    );
+                                }
                                 if !viewed {
                                     tracing::info!(
                                         "OpenFiles --wait on a daemon with no viewer; telling the client"
@@ -1347,7 +1368,7 @@ impl EditorServer {
         for idx in disconnected.into_iter().rev() {
             let client = self.clients.remove(idx);
             // Clean up --wait tracking if this client was waiting
-            if let Some(wait_id) = client.lifecycle.wait_id() {
+            if let Some(wait_id) = client.render.phase.wait_id() {
                 self.waiting_clients.remove(&wait_id);
                 // Also clean up editor wait_tracking for this wait_id
                 if let Some(ref mut editor) = self.editor {
@@ -1479,7 +1500,7 @@ impl EditorServer {
 
         if full_redraw_requested {
             for client in &mut self.clients {
-                client.lifecycle.owed_mut().full_render = true;
+                client.render.owed.full_render = true;
             }
             needs_render = true;
         }
@@ -1545,17 +1566,18 @@ impl EditorServer {
         // Check if any client needs a full render (e.g., newly connected).
         // Deliberately not `writable`: the daemon has no tty of its own, so
         // it clears and repaints for any client that is owed a whole screen,
-        // reachable or not. See `Lifecycle::owes_full_render_even_if_unreachable`.
+        // reachable or not. See
+        // `RenderState::owes_full_render_even_if_unreachable`.
         let any_needs_full = self
             .clients
             .iter()
-            .any(|c| c.lifecycle.owes_full_render_even_if_unreachable());
+            .any(|c| c.render.owes_full_render_even_if_unreachable());
         if any_needs_full {
             tracing::info!(
                 "Full render requested for {} client(s)",
                 self.clients
                     .iter()
-                    .filter(|c| c.lifecycle.owed().full_render)
+                    .filter(|c| c.render.owed.full_render)
                     .count()
             );
             // Force full redraw by invalidating terminal state
@@ -1593,10 +1615,10 @@ impl EditorServer {
                 .or_else(|| needs_full.then(|| editor.current_window_title()).flatten())
         };
         for client in &mut self.clients {
-            if client.lifecycle.terminal_is_the_clients_own() {
+            if client.render.phase.terminal_is_the_clients_own() {
                 continue;
             }
-            if let Some(title) = title_for(client.lifecycle.owed().full_render) {
+            if let Some(title) = title_for(client.render.owed.full_render) {
                 let msg = serde_json::to_string(&ServerControl::SetTitle {
                     title: title.to_string(),
                 })
@@ -1687,20 +1709,22 @@ impl EditorServer {
 /// mouse reporting and pops the kitty keyboard flags. None of that comes back
 /// on its own, so the daemon re-sends exactly what a new connection gets.
 fn client_output(
-    needs_terminal_setup: bool,
+    setup: TerminalSetup,
     mouse_hover_enabled: bool,
     keyboard: &crate::services::terminal_modes::KeyboardConfig,
     bidi: crate::services::terminal_modes::BidiSetup,
     cursor_style: crate::config::CursorStyle,
     frame: &[u8],
 ) -> Vec<u8> {
-    if !needs_terminal_setup {
-        return frame.to_vec();
+    match setup {
+        TerminalSetup::Ready => frame.to_vec(),
+        TerminalSetup::Owed => {
+            let mut out = terminal_setup_sequences(mouse_hover_enabled, keyboard, bidi);
+            out.extend_from_slice(cursor_style.to_escape_sequence());
+            out.extend_from_slice(frame);
+            out
+        }
     }
-    let mut out = terminal_setup_sequences(mouse_hover_enabled, keyboard, bidi);
-    out.extend_from_slice(cursor_style.to_escape_sequence());
-    out.extend_from_slice(frame);
-    out
 }
 
 /// Whether an input event means its terminal is the one in use, and so takes
@@ -1745,7 +1769,7 @@ fn client_graphics_reply(client: &mut ConnectedClient, event: &Event) -> bool {
             if terminal != client.bidi_terminal {
                 // Repainted after the switch, which reaches it with the
                 // next frame (`render_and_broadcast`).
-                client.lifecycle.owed_mut().full_render = true;
+                client.render.owed.full_render = true;
             }
             client.bidi_terminal = terminal;
         }
@@ -1763,7 +1787,7 @@ fn claims_session_size(event: &Event) -> bool {
 }
 
 /// What a client is owed on its next frame.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FrameDebt {
     /// The whole screen rather than only what changed: the client has just
     /// attached or come back from a suspend, or a frame it missed left it
@@ -1787,83 +1811,55 @@ enum TerminalSetup {
     Owed,
 }
 
-/// Where a connected client is, as far as frames go, and what it is owed
-/// there.
+/// Where a connected client is, as far as frames go.
 ///
 /// The broadcast loop writes to `Attached` and `Resuming` and to nothing
-/// else, and [`Lifecycle::writable`] is the one place that says so: the
-/// loop's own skip, the work it then does, and every scan that arms a
-/// render on a client's behalf all ask it. A new reason not to write to a
-/// client is a variant here rather than a condition each of them has to
-/// remember.
+/// else, and [`ClientPhase::writable`] is the one place that says so: the
+/// loop's own skip, the work it then does, and the scans that arm a render
+/// on a client's behalf all ask it. A new reason not to write to a client
+/// is a variant here rather than a condition each of them has to remember.
+/// The one scan that deliberately does not ask is
+/// [`RenderState::owes_full_render_even_if_unreachable`], which is the
+/// daemon's own capture terminal and says so where it is defined.
 ///
 /// Those coming apart is a spin, not a cosmetic slip (#3603): the main
 /// loop's `needs_render` is re-armed from those scans on every iteration
 /// and cleared only by a render, so a debt the render skips keeps the
 /// daemon drawing a frame every `FRAME_DURATION` and polling at
 /// `ACTIVE_POLL` for as long as the client stays away.
+///
+/// What a client is owed is *not* in here. Every phase can carry any debt
+/// — which is what `a_debt_survives_a_state_no_frame_reaches` pins — so the
+/// debt is `ConnectedClient::owed` beside this, not a field repeated in
+/// four variants. This models only what is genuinely exclusive.
 #[derive(Debug)]
-enum Lifecycle {
+enum ClientPhase {
     /// Waiting for a `--wait` completion signal. Takes no frames: such a
     /// client reads its control socket and nothing else (`fresh --wait`
     /// never leaves that loop), so it neither sends input nor draws a
-    /// frame. What it is owed is kept for when the wait completes.
-    Waiting { wait_id: u64, owed: FrameDebt },
+    /// frame.
+    Waiting { wait_id: u64 },
     /// `SuspendClient` was sent and the client stopped. Takes no frames
-    /// until it says `Resumed`; what it is owed is kept for then.
-    Suspended { owed: FrameDebt },
+    /// until it says `Resumed`.
+    Suspended,
     /// Taking frames, its terminal set up.
-    Attached { owed: FrameDebt },
+    Attached,
     /// Taking frames, and the next one has to carry the terminal setup
     /// again, because the client's own suspend teardown undid it.
-    Resuming { owed: FrameDebt },
+    Resuming,
 }
 
-impl Lifecycle {
-    /// A client whose terminal the server has just set up, owed its first
-    /// whole screen.
-    fn attached() -> Self {
-        Lifecycle::Attached {
-            owed: FrameDebt {
-                full_render: true,
-                lost_frame: false,
-            },
-        }
-    }
-
-    /// Whether the broadcast loop writes to a client in this state, and what
+impl ClientPhase {
+    /// Whether the broadcast loop writes to a client in this phase, and what
     /// its next frame has to carry.
     ///
     /// This is the one definition of "the loop writes to this client".
     fn writable(&self) -> Option<TerminalSetup> {
         match self {
-            Lifecycle::Attached { .. } => Some(TerminalSetup::Ready),
-            Lifecycle::Resuming { .. } => Some(TerminalSetup::Owed),
-            Lifecycle::Waiting { .. } | Lifecycle::Suspended { .. } => None,
+            ClientPhase::Attached => Some(TerminalSetup::Ready),
+            ClientPhase::Resuming => Some(TerminalSetup::Owed),
+            ClientPhase::Waiting { .. } | ClientPhase::Suspended => None,
         }
-    }
-
-    /// What this client is owed, borrowed so a frame can pay it, and what
-    /// that frame has to carry — `None` for a state [`Self::writable`] says
-    /// the loop does not write to, so a debt no frame can pay cannot be
-    /// taken out of one.
-    fn frame(&mut self) -> Option<(&mut FrameDebt, TerminalSetup)> {
-        let setup = self.writable()?;
-        Some((self.owed_mut(), setup))
-    }
-
-    /// Whether this client is owed a full render, whether or not a frame
-    /// can reach it to pay for one.
-    ///
-    /// This is not the question [`Self::writable`] answers, and nothing may
-    /// arm a render from it. Only the daemon's own capture terminal asks:
-    /// it has no tty to clear, so it clears and repaints on behalf of any
-    /// client that is owed a whole screen. A waiting client's debt is
-    /// counted here and paid by no frame — see this type's own docs and
-    /// #4076; closing that would change what the daemon draws, so it
-    /// stands, named.
-    fn owes_full_render_even_if_unreachable(&self) -> bool {
-        !self.terminal_is_the_clients_own() && self.owed().full_render
     }
 
     /// Whether the client has stopped and its terminal is its own again, so
@@ -1873,106 +1869,149 @@ impl Lifecycle {
     /// This is not [`Self::writable`]: a waiting client's terminal is still
     /// ours and still hears about the title, it simply draws no frames.
     fn terminal_is_the_clients_own(&self) -> bool {
-        matches!(self, Lifecycle::Suspended { .. })
+        matches!(self, ClientPhase::Suspended)
     }
 
     /// The wait this client is on, if it is on one.
     fn wait_id(&self) -> Option<u64> {
         match self {
-            Lifecycle::Waiting { wait_id, .. } => Some(*wait_id),
+            ClientPhase::Waiting { wait_id } => Some(*wait_id),
             _ => None,
         }
     }
 
-    /// This client is now waiting for `wait_id`. It keeps what it is owed,
-    /// which it will still be owed when the wait completes.
-    fn wait_for(&mut self, wait_id: u64) {
-        *self = Lifecycle::Waiting {
-            wait_id,
-            owed: *self.owed(),
-        };
+    /// This client is now waiting for `wait_id`. Returns whether it took the
+    /// wait.
+    ///
+    /// Only an attached client does. A wait arrives on the data socket of
+    /// the client that asked for it, and `fresh --wait` is a one-shot
+    /// process of its own that does the handshake and then reads its
+    /// control socket, so in practice it is always a freshly attached
+    /// client that lands here. The guard is for the shapes that would
+    /// otherwise be overwritten: a `Resuming` client's next frame still
+    /// owes its terminal the setup, and a `Suspended` client's terminal is
+    /// its own — facts that a bare assignment would drop, leaving a frame
+    /// to reach a terminal that was never set up again. A client already on
+    /// a wait keeps the wait it has.
+    ///
+    /// Refusing the phase does not drop the wait: the caller records it in
+    /// `waiting_clients` either way, so the completion still reaches the
+    /// client.
+    fn wait_for(&mut self, wait_id: u64) -> bool {
+        if !matches!(self, ClientPhase::Attached) {
+            return false;
+        }
+        *self = ClientPhase::Waiting { wait_id };
+        true
     }
 
     /// The wait this client was on has completed, so it takes frames again.
     fn wait_completed(&mut self) {
-        if let Lifecycle::Waiting { owed, .. } = self {
-            *self = Lifecycle::Attached { owed: *owed };
+        if matches!(self, ClientPhase::Waiting { .. }) {
+            *self = ClientPhase::Attached;
         }
     }
 
     /// The client has been told to suspend and can do it, so nothing more
     /// reaches it until it says `Resumed`. Returns whether it was in a
-    /// state that suspends at all: a waiting client is not, and cannot be
+    /// phase that suspends at all: a waiting client is not, and cannot be
     /// (it sends no input, so it is never the client a suspend request came
     /// from).
     fn suspend(&mut self) -> bool {
         match self {
-            Lifecycle::Attached { owed } | Lifecycle::Resuming { owed } => {
-                *self = Lifecycle::Suspended { owed: *owed };
+            ClientPhase::Attached | ClientPhase::Resuming => {
+                *self = ClientPhase::Suspended;
                 true
             }
-            Lifecycle::Waiting { .. } | Lifecycle::Suspended { .. } => false,
+            ClientPhase::Waiting { .. } | ClientPhase::Suspended => false,
         }
     }
 
-    /// The client says it is back. Its next frame carries the setup its own
-    /// teardown undid, and the whole screen with it. Returns whether it was
-    /// suspended: a duplicate `Resumed` must not push the kitty flags a
-    /// second time for one suspend.
+    /// The client says it is back, so its next frame carries the setup its
+    /// own teardown undid. Returns whether it was suspended: a duplicate
+    /// `Resumed` must not push the kitty flags a second time for one
+    /// suspend. The whole screen that comes with it is the caller's to
+    /// mark, since the debt lives beside this.
     fn resumed(&mut self) -> bool {
-        let Lifecycle::Suspended { owed } = self else {
+        if !matches!(self, ClientPhase::Suspended) {
             return false;
-        };
-        *self = Lifecycle::Resuming {
-            owed: FrameDebt {
-                full_render: true,
-                lost_frame: owed.lost_frame,
-            },
-        };
+        }
+        *self = ClientPhase::Resuming;
         true
     }
 
     /// The setup a frame carried has reached the client's terminal.
     fn setup_delivered(&mut self) {
-        if let Lifecycle::Resuming { owed } = self {
-            *self = Lifecycle::Attached { owed: *owed };
-        }
-    }
-
-    /// The debt whatever the state. Marking a new one is fine from
-    /// anywhere; *paying* one, or arming a render from one, goes through
-    /// [`Self::frame`] and [`Self::writable`], which is what keeps a debt
-    /// no frame can pay from waking the loop.
-    fn owed(&self) -> &FrameDebt {
-        match self {
-            Lifecycle::Waiting { owed, .. }
-            | Lifecycle::Suspended { owed }
-            | Lifecycle::Attached { owed }
-            | Lifecycle::Resuming { owed } => owed,
-        }
-    }
-
-    /// As [`Self::owed`], to be written to.
-    fn owed_mut(&mut self) -> &mut FrameDebt {
-        match self {
-            Lifecycle::Waiting { owed, .. }
-            | Lifecycle::Suspended { owed }
-            | Lifecycle::Attached { owed }
-            | Lifecycle::Resuming { owed } => owed,
+        if matches!(self, ClientPhase::Resuming) {
+            *self = ClientPhase::Attached;
         }
     }
 }
 
-impl ConnectedClient {
-    /// Whether the broadcast loop writes to this client at all.
-    fn takes_frames(&self) -> bool {
-        self.lifecycle.writable().is_some()
+/// A connected client's render state: where it is as far as frames go, and
+/// what it is owed there.
+///
+/// This is the whole of what used to be six independent `bool`s and a
+/// `wait_id` on `ConnectedClient` (#4076). The phase is a [`ClientPhase`]
+/// because its four states are genuinely exclusive; the debt is one
+/// [`FrameDebt`] beside it because every phase can carry any debt, which is
+/// what `a_debt_survives_a_phase_no_frame_reaches` pins.
+#[derive(Debug)]
+struct RenderState {
+    phase: ClientPhase,
+    owed: FrameDebt,
+}
+
+impl RenderState {
+    /// A client whose terminal the server has just set up, owed its first
+    /// whole screen.
+    fn attached() -> Self {
+        RenderState {
+            phase: ClientPhase::Attached,
+            owed: FrameDebt {
+                full_render: true,
+                lost_frame: false,
+            },
+        }
     }
 
+    /// Whether the broadcast loop writes to this client, and what its next
+    /// frame has to carry. See [`ClientPhase::writable`], which this is.
+    fn writable(&self) -> Option<TerminalSetup> {
+        self.phase.writable()
+    }
+
+    /// Whether this client is owed a full render, whether or not a frame
+    /// can reach it to pay for one.
+    ///
+    /// This is not the question [`Self::writable`] answers, and nothing may
+    /// arm a render from it. Only the daemon's own capture terminal asks: it
+    /// has no tty to clear, so it clears and repaints on behalf of any
+    /// client that is owed a whole screen. A waiting client's debt is
+    /// counted here and paid by no frame — see #4076; closing that would
+    /// change what the daemon draws, so it stands, named.
+    fn owes_full_render_even_if_unreachable(&self) -> bool {
+        !self.phase.terminal_is_the_clients_own() && self.owed.full_render
+    }
+
+    /// The client says it is back: its next frame carries the setup its own
+    /// teardown undid, and the whole screen with it. Returns whether it was
+    /// suspended, so a duplicate `Resumed` neither pushes the kitty flags a
+    /// second time for one suspend nor re-arms a repaint for it.
+    fn resumed(&mut self) -> bool {
+        if !self.phase.resumed() {
+            return false;
+        }
+        self.owed.full_render = true;
+        true
+    }
+}
+
+impl ConnectedClient {
     /// Whether this client is owed the terminal setup and a frame can carry
     /// it to it.
     fn owes_deliverable_setup(&self) -> bool {
-        self.lifecycle.writable() == Some(TerminalSetup::Owed)
+        self.render.writable() == Some(TerminalSetup::Owed)
     }
 
     /// What this client's terminal should be told about bidi, from the
@@ -1991,7 +2030,7 @@ impl ConnectedClient {
     /// differing from the intent for as long as it stays away; asking
     /// `writable` first is what keeps that out of the arming.
     fn owes_deliverable_bidi_switch(&self) -> bool {
-        self.takes_frames() && self.bidi_wanted() != self.bidi_applied
+        self.render.writable().is_some() && self.bidi_wanted() != self.bidi_applied
     }
 
     /// The client's own suspend teardown handed its terminal back whatever
@@ -2005,10 +2044,9 @@ impl ConnectedClient {
     /// Write one rendered frame to this client, and nothing at all to a
     /// client the broadcast loop does not write to.
     ///
-    /// This is the work the render-arming scans are armed for, and it takes
-    /// what the client is owed out of the lifecycle, through the same
-    /// [`Lifecycle::writable`] those scans ask. A state they pass over is a
-    /// `None` here that the loop cannot forget to handle.
+    /// This is the work the render-arming scans are armed for, and it asks
+    /// the same [`ClientPhase::writable`] those scans ask. A phase they pass
+    /// over is a `None` here that the loop cannot forget to handle.
     fn send_frame(
         &mut self,
         pending_sequences: &[u8],
@@ -2024,13 +2062,13 @@ impl ConnectedClient {
         // `bidi.enter()` inside that setup, so it takes no switch here.
         let bidi = self.bidi_wanted();
         let Self {
-            lifecycle,
+            render: RenderState { phase, owed },
             data_writer,
             bidi_applied,
             id,
             ..
         } = self;
-        let Some((owed, setup)) = lifecycle.frame() else {
+        let Some(setup) = phase.writable() else {
             return;
         };
         let bidi_switch = match setup {
@@ -2046,7 +2084,7 @@ impl ConnectedClient {
         // sequences go first, on the client's own stream, so the paint
         // lands on the alternate screen it has just re-entered.
         let frame = client_output(
-            setup == TerminalSetup::Owed,
+            setup,
             mouse_hover_enabled,
             keyboard,
             bidi,
@@ -2066,7 +2104,7 @@ impl ConnectedClient {
                 owed.full_render = true;
             }
             // And its terminal now has the setup this frame carried.
-            lifecycle.setup_delivered();
+            phase.setup_delivered();
         } else {
             tracing::warn!("Client {} output buffer full, dropping frame", id);
             owed.lost_frame = true;
@@ -2436,7 +2474,7 @@ mod terminal_setup_on_resume_tests {
     //! of that back on the client's next frame, or Ctrl+Shift+<letter> stops
     //! working after a Ctrl+Z / fg.
 
-    use super::{client_output, FrameDebt, Lifecycle, TerminalSetup};
+    use super::{client_output, ClientPhase, FrameDebt, RenderState, TerminalSetup};
     use crate::config::CursorStyle;
     use crate::services::terminal_modes::{sequences, BidiSetup, BidiTerminal, KeyboardConfig};
 
@@ -2450,7 +2488,14 @@ mod terminal_setup_on_resume_tests {
     fn a_resumed_client_gets_the_setup_its_teardown_undid() {
         let keyboard = KeyboardConfig::default();
         let paint = b"painted frame";
-        let out = client_output(true, true, &keyboard, bidi(), CursorStyle::Default, paint);
+        let out = client_output(
+            TerminalSetup::Owed,
+            true,
+            &keyboard,
+            bidi(),
+            CursorStyle::Default,
+            paint,
+        );
 
         assert!(out.ends_with(paint), "the paint has to come last");
         assert!(
@@ -2477,7 +2522,14 @@ mod terminal_setup_on_resume_tests {
     fn a_client_that_did_not_suspend_gets_only_the_frame() {
         let keyboard = KeyboardConfig::default();
         assert_eq!(
-            client_output(false, true, &keyboard, bidi(), CursorStyle::Default, b"x"),
+            client_output(
+                TerminalSetup::Ready,
+                true,
+                &keyboard,
+                bidi(),
+                CursorStyle::Default,
+                b"x"
+            ),
             b"x",
             "an ordinary frame must not carry setup sequences"
         );
@@ -2499,7 +2551,14 @@ mod terminal_setup_on_resume_tests {
             !enter.is_empty(),
             "this setup does tell the terminal something"
         );
-        let out = client_output(true, true, &keyboard, bidi, CursorStyle::Default, b"x");
+        let out = client_output(
+            TerminalSetup::Owed,
+            true,
+            &keyboard,
+            bidi,
+            CursorStyle::Default,
+            b"x",
+        );
         assert!(
             out.windows(enter.len()).any(|w| w == enter.as_slice()),
             "the setup has to carry the bidi the per-frame switch no longer sends, got {out:?}"
@@ -2516,7 +2575,14 @@ mod terminal_setup_on_resume_tests {
             report_alternate_keys: false,
             report_all_keys_as_escape_codes: false,
         };
-        let out = client_output(true, true, &none, bidi(), CursorStyle::Default, b"x");
+        let out = client_output(
+            TerminalSetup::Owed,
+            true,
+            &none,
+            bidi(),
+            CursorStyle::Default,
+            b"x",
+        );
         // The setup also asks the terminal for its name, which starts the same
         // way as a push but pushes nothing.
         let out = String::from_utf8_lossy(&out).replace("\x1b[>q", "");
@@ -2539,68 +2605,44 @@ mod terminal_setup_on_resume_tests {
     /// which a suspended client never leaves. The rule is what can be pinned.
     #[test]
     fn a_frame_reaches_only_a_client_the_loop_writes_to() {
-        let owed = FrameDebt::default();
         assert_eq!(
-            Lifecycle::Attached { owed }.writable(),
+            ClientPhase::Attached.writable(),
             Some(TerminalSetup::Ready),
             "an attached client takes frames, and its terminal is set up"
         );
         assert_eq!(
-            Lifecycle::Resuming { owed }.writable(),
+            ClientPhase::Resuming.writable(),
             Some(TerminalSetup::Owed),
             "a resuming client takes frames, and the next one carries its setup"
         );
         assert_eq!(
-            Lifecycle::Suspended { owed }.writable(),
+            ClientPhase::Suspended.writable(),
             None,
             "a suspended client takes no frame, so it must not arm a render"
         );
         assert_eq!(
-            Lifecycle::Waiting { wait_id: 7, owed }.writable(),
+            ClientPhase::Waiting { wait_id: 7 }.writable(),
             None,
             "a waiting client takes no frame, so it must not arm a render"
         );
     }
 
-    /// What a client is owed can only be taken out of a state a frame
-    /// reaches. `Lifecycle::frame` is how the broadcast loop reaches a
-    /// debt, so a debt it hands out is always one that frame can pay.
-    #[test]
-    fn only_a_client_the_loop_writes_to_hands_out_its_debt() {
-        let owed = FrameDebt {
-            full_render: true,
-            lost_frame: true,
-        };
-        for mut state in [
-            Lifecycle::Attached { owed },
-            Lifecycle::Resuming { owed },
-            Lifecycle::Suspended { owed },
-            Lifecycle::Waiting { wait_id: 7, owed },
-        ] {
-            assert_eq!(
-                state.frame().is_some(),
-                state.writable().is_some(),
-                "{state:?} answers the two questions differently"
-            );
-        }
-    }
-
-    /// Suspending and coming back is a round trip through the states, and a
+    /// Suspending and coming back is a round trip through the phases, and a
     /// client comes back owed its whole screen and its terminal setup —
     /// which is what its own teardown undid.
     #[test]
     fn a_client_comes_back_owed_its_setup_and_its_screen() {
-        let mut state = Lifecycle::attached();
-        assert!(state.owed().full_render, "a new client is owed its screen");
+        let mut state = RenderState::attached();
+        assert!(state.owed.full_render, "a new client is owed its screen");
 
-        state.setup_delivered();
-        state.owed_mut().full_render = false;
+        state.phase.setup_delivered();
+        state.owed.full_render = false;
         assert_eq!(state.writable(), Some(TerminalSetup::Ready));
 
-        assert!(state.suspend(), "an attached client suspends");
+        assert!(state.phase.suspend(), "an attached client suspends");
         assert_eq!(state.writable(), None, "and then takes no frames");
         assert!(
-            state.terminal_is_the_clients_own(),
+            state.phase.terminal_is_the_clients_own(),
             "its terminal is its own, so not even a title goes to it"
         );
 
@@ -2610,15 +2652,20 @@ mod terminal_setup_on_resume_tests {
             Some(TerminalSetup::Owed),
             "and its next frame carries the setup its teardown undid"
         );
-        assert!(state.owed().full_render, "with the whole screen");
+        assert!(state.owed.full_render, "with the whole screen");
 
+        state.owed.full_render = false;
         assert!(
             !state.resumed(),
             "a duplicate Resumed changes nothing, or one suspend would push \
              the kitty flags twice"
         );
+        assert!(
+            !state.owed.full_render,
+            "and would re-arm a repaint for the same suspend"
+        );
 
-        state.setup_delivered();
+        state.phase.setup_delivered();
         assert_eq!(
             state.writable(),
             Some(TerminalSetup::Ready),
@@ -2632,44 +2679,78 @@ mod terminal_setup_on_resume_tests {
     /// than losing the wait it is on.
     #[test]
     fn a_waiting_client_keeps_its_wait() {
-        let mut state = Lifecycle::attached();
-        state.wait_for(7);
-        assert_eq!(state.wait_id(), Some(7));
+        let mut phase = ClientPhase::Attached;
+        assert!(phase.wait_for(7), "an attached client takes a wait");
+        assert_eq!(phase.wait_id(), Some(7));
         assert!(
-            !state.suspend(),
-            "a waiting client is not in a state that suspends"
+            !phase.suspend(),
+            "a waiting client is not in a phase that suspends"
         );
-        assert_eq!(state.wait_id(), Some(7), "and keeps its wait");
-        assert!(!state.resumed(), "nor one that resumes");
+        assert_eq!(phase.wait_id(), Some(7), "and keeps its wait");
+        assert!(!phase.resumed(), "nor one that resumes");
 
-        state.wait_completed();
-        assert_eq!(state.wait_id(), None);
+        phase.wait_completed();
+        assert_eq!(phase.wait_id(), None);
         assert_eq!(
-            state.writable(),
+            phase.writable(),
             Some(TerminalSetup::Ready),
             "a completed wait takes frames again"
         );
     }
 
-    /// What a client is owed survives the states a frame cannot reach, so
-    /// the screen it missed is painted once it can be reached again.
+    /// Only an attached client takes a wait. A bare assignment would drop
+    /// what the other phases are: a resuming client's next frame still owes
+    /// its terminal the setup, and a suspended client's terminal is its
+    /// own — so a wait must not overwrite either, or a frame would reach a
+    /// terminal that was never set up again.
     #[test]
-    fn a_debt_survives_a_state_no_frame_reaches() {
-        let goes_away: [&dyn Fn(&mut Lifecycle); 2] = [
-            &|state: &mut Lifecycle| {
-                assert!(state.suspend());
+    fn a_wait_does_not_overwrite_a_phase_that_owes_its_terminal() {
+        let mut resuming = ClientPhase::Resuming;
+        assert!(!resuming.wait_for(7), "a resuming client refuses the wait");
+        assert_eq!(
+            resuming.writable(),
+            Some(TerminalSetup::Owed),
+            "and still owes its terminal the setup"
+        );
+
+        let mut suspended = ClientPhase::Suspended;
+        assert!(!suspended.wait_for(7), "a suspended client refuses it too");
+        assert!(
+            suspended.terminal_is_the_clients_own(),
+            "and its terminal is still its own"
+        );
+
+        let mut waiting = ClientPhase::Waiting { wait_id: 7 };
+        assert!(
+            !waiting.wait_for(9),
+            "a waiting client keeps the wait it has"
+        );
+        assert_eq!(waiting.wait_id(), Some(7));
+    }
+
+    /// What a client is owed survives the phases a frame cannot reach, so
+    /// the screen it missed is painted once it can be reached again. That
+    /// the debt is the same in every phase is why it is one field beside
+    /// [`ClientPhase`] rather than a field in each of its variants.
+    #[test]
+    fn a_debt_survives_a_phase_no_frame_reaches() {
+        let goes_away: [&dyn Fn(&mut ClientPhase); 2] = [
+            &|phase: &mut ClientPhase| {
+                assert!(phase.suspend());
             },
-            &|state: &mut Lifecycle| state.wait_for(7),
+            &|phase: &mut ClientPhase| {
+                assert!(phase.wait_for(7));
+            },
         ];
         for away in goes_away {
-            let mut state = Lifecycle::attached();
-            state.setup_delivered();
-            state.owed_mut().full_render = false;
-            state.owed_mut().lost_frame = true;
-            away(&mut state);
+            let mut state = RenderState::attached();
+            state.phase.setup_delivered();
+            state.owed.full_render = false;
+            state.owed.lost_frame = true;
+            away(&mut state.phase);
             assert_eq!(state.writable(), None);
             assert!(
-                state.owed().lost_frame,
+                state.owed.lost_frame,
                 "the frame it never got is still owed to it"
             );
         }
@@ -2686,14 +2767,21 @@ mod terminal_setup_on_resume_tests {
             full_render: true,
             lost_frame: false,
         };
-        let waiting = Lifecycle::Waiting { wait_id: 7, owed };
+        let waiting = RenderState {
+            phase: ClientPhase::Waiting { wait_id: 7 },
+            owed,
+        };
         assert_eq!(waiting.writable(), None, "no frame reaches it");
         assert!(
             waiting.owes_full_render_even_if_unreachable(),
             "and the capture terminal still clears on its behalf"
         );
+        let suspended = RenderState {
+            phase: ClientPhase::Suspended,
+            owed,
+        };
         assert!(
-            !Lifecycle::Suspended { owed }.owes_full_render_even_if_unreachable(),
+            !suspended.owes_full_render_even_if_unreachable(),
             "a suspended client's terminal is its own, so nothing is drawn for it"
         );
     }
