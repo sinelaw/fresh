@@ -7,6 +7,9 @@
 //! not jump to the next row, and a character typed there landed before the
 //! row's last character instead of after it.
 //!
+//! On a right-to-left row (Arabic, Hebrew) that position is at the left of the
+//! row's text.
+//!
 //! Everything is read off the screen: the rows as drawn, where a typed
 //! character shows up in them, and where the caret is drawn.
 
@@ -293,4 +296,85 @@ fn a_drag_past_the_rows_content_draws_the_caret_where_a_click_does() {
     h.mouse_drag(origin.0, origin.1, width - 2, origin.1)
         .unwrap();
     assert_caret_past_the_first_row(&mut h, origin, &first);
+}
+
+/// Right-to-left texts longer than a row, each broken by the wrap inside a
+/// run with no space in it: Arabic, Hebrew, and a Latin token in an Arabic
+/// line.
+fn right_to_left_texts() -> [String; 3] {
+    [
+        "ابتثجحخدذر".repeat(5),
+        "אבגדהוזחטי".repeat(5),
+        format!("مرحبا {}", token()),
+    ]
+}
+
+/// Type a right-to-left `text`, go to its start and render. Returns the
+/// harness, the cell of the text's first character (the right end of its
+/// first row) and the column of the first row's leftmost cell.
+fn typed_right_to_left(text: &str) -> (EditorTestHarness, (u16, u16), u16) {
+    let mut h = harness();
+    h.type_text(text).unwrap();
+    h.send_key(KeyCode::Home, KeyModifiers::CONTROL).unwrap();
+    h.render().unwrap();
+    let (right, y) = h.screen_cursor_position();
+    // The gutter's separator is the last one on the row.
+    let separator = (0..right).rev().find(|&x| cell(&h, x, y) == "│").unwrap();
+    let left = (separator + 1..right)
+        .find(|&x| !cell(&h, x, y).trim().is_empty())
+        .unwrap();
+    assert!(
+        !cell(&h, right, y + 1).trim().is_empty(),
+        "the text does not wrap:\n{}",
+        h.screen_to_string()
+    );
+    (h, (right, y), left)
+}
+
+/// On a right-to-left row the text ends on the left, so that is where the
+/// caret goes, not over the row's first character on the right.
+#[test]
+fn end_of_a_wrapped_right_to_left_row_is_left_of_its_text() {
+    for text in right_to_left_texts() {
+        let (mut h, (_, y), left) = typed_right_to_left(&text);
+        press(&mut h, KeyCode::End);
+        h.render().unwrap();
+        assert_eq!(
+            h.screen_cursor_position(),
+            (left - 1, y),
+            "End:\n{}",
+            h.screen_to_string()
+        );
+
+        // Down goes to the next row's end; Up comes back to this one's.
+        press(&mut h, KeyCode::Down);
+        press(&mut h, KeyCode::Up);
+        h.render().unwrap();
+        assert_eq!(
+            h.screen_cursor_position(),
+            (left - 1, y),
+            "Down and Up:\n{}",
+            h.screen_to_string()
+        );
+    }
+}
+
+/// The byte past the first row's last character is also the second row's
+/// first: a cursor that reached it from the second row stays there, on the
+/// right.
+#[test]
+fn start_of_the_right_to_left_row_below_stays_on_that_row() {
+    for text in right_to_left_texts() {
+        let (mut h, (right, y), _) = typed_right_to_left(&text);
+        press(&mut h, KeyCode::Down);
+        press(&mut h, KeyCode::End);
+        press(&mut h, KeyCode::Home);
+        h.render().unwrap();
+        let (x, row) = h.screen_cursor_position();
+        assert_eq!(row, y + 1, "{}", h.screen_to_string());
+        // A Latin token on that row reads left to right.
+        if !text.ends_with('j') {
+            assert_eq!(x, right, "{}", h.screen_to_string());
+        }
+    }
 }
