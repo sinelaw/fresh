@@ -15,13 +15,18 @@
  * language has; turned off, it takes it out again. The setting is the
  * truth, so the choice outlives the session and Settings shows it. Before
  * turning it on, it looks for the program, and offers the ways to install
- * it when it isn't there, rather than leave a server that fails to start.
+ * it when it isn't there (its site, and the command that probably installs
+ * it, as for Markdown's renderers: `markdown_compose/install_methods.ts`),
+ * rather than leave a server that fails to start.
  * When Harper fails to start all the same (on another computer, or once
  * uninstalled), the same help answers a click on the status bar's LSP
  * indicator, with a row to try again and one to stop checking; the
  * language's own install help (lsp_help.ts) is for its own server.
  */
 
+import { installRows } from "./markdown_compose/install.ts";
+import { installCommand } from "./markdown_compose/install_methods.ts";
+import { machinePlatform, typeInTerminal } from "./markdown_compose/install_terminal.ts";
 import { hasChecker, serverList, withChecker } from "./spell_check/servers.ts";
 
 const editor = getEditor();
@@ -75,11 +80,8 @@ const HARPER_PRESENTATION: [string, unknown][] = [
 /** The menu-context key the Edit menu's row is checked by. */
 const CONTEXT = "spell-check";
 const INSTALL_POPUP = "spell-check-install";
-const INSTALL = [
-  { id: "copy_brew", value: "brew install harper" },
-  { id: "copy_cargo", value: "cargo install harper-ls --locked" },
-  { id: "copy_guide", value: "https://writewithharper.com/docs/integrations/language-server" },
-];
+/** What the rows of the install popup on screen copy or type. */
+let installTexts: string[] = [];
 
 // The config is null until the editor has one, as when plugins load alone.
 const serversOf = (language: string) => serverList(editor.getConfig()?.lsp?.[language]);
@@ -123,8 +125,20 @@ function setChecking(on: boolean): void {
 }
 
 /** The ways to install Harper: before it is turned on, or (`failed`) once
- * it has failed to start, with a row to try again and one to stop. */
-function showInstallHelp(failedToStart: boolean): void {
+ * it has failed to start, with a row to try again and one to stop. The
+ * command suggested is for the window's machine, where Harper runs. */
+async function showInstallHelp(failedToStart: boolean): Promise<void> {
+  const machine = await machinePlatform(editor, { kind: "window" });
+  const install = installRows(
+    [{ program: COMMAND, languages: LANGUAGES }],
+    {
+      copyUrl: (program, url) => editor.t("install.copy_url", { program, url }),
+      maybe: (program, command) => editor.t("install.maybe", { program, command }),
+      notOnPath: "",
+    },
+    (program) => installCommand(program, machine),
+  );
+  installTexts = install.texts;
   const rows = failedToStart
     ? [
         { id: "retry", label: editor.t("failed.retry") },
@@ -136,7 +150,7 @@ function showInstallHelp(failedToStart: boolean): void {
     title: editor.t(failedToStart ? "failed.title" : "install.title"),
     message: editor.t(failedToStart ? "failed.message" : "install.message"),
     actions: [
-      ...INSTALL.map((c) => ({ id: c.id, label: editor.t("install.copy", { value: c.value }) })),
+      ...install.rows,
       ...rows,
       { id: "dismiss", label: editor.t("install.dismiss") },
     ],
@@ -149,7 +163,7 @@ async function checkSpelling(): Promise<void> {
     return;
   }
   if (!(await installed())) {
-    showInstallHelp(false);
+    await showInstallHelp(false);
     return;
   }
   setChecking(true);
@@ -163,7 +177,7 @@ editor.on("lsp_server_error", (data) => {
 
 editor.on("lsp_status_clicked", (data) => {
   if (!checking() || !(failed || data.missing_servers.includes(COMMAND))) return;
-  showInstallHelp(true);
+  showInstallHelp(true).catch((e) => editor.error(`spell check: ${e}`));
 });
 
 editor.on("action_popup_result", (data) => {
@@ -177,10 +191,16 @@ editor.on("action_popup_result", (data) => {
     setChecking(false);
     return;
   }
-  const copy = INSTALL.find((c) => c.id === data.action_id);
-  if (!copy) return;
-  editor.setClipboard(copy.value);
-  editor.setStatus(editor.t("install.copied", { value: copy.value }));
+  const [kind, n] = data.action_id.split(":");
+  const text = installTexts[Number(n)];
+  if (text === undefined) return;
+  if (kind === "copy") {
+    editor.setClipboard(text);
+    editor.setStatus(editor.t("install.copied", { command: text }));
+  } else if (kind === "type") {
+    // Where the window's terminals open: Harper runs there.
+    void typeInTerminal(editor, text, false);
+  }
 });
 
 registerHandler("spellCheckToggle", () => {

@@ -57,6 +57,15 @@ async function visit(ed) {
   await expect(ed.page.locator(".pane.active .tab").first()).toBeVisible();
 }
 
+/** The page loaded again, and git refused in the project once more: what
+ * has a page ask where the question has no answer yet. Nothing waits for
+ * one (`wanted`, what a page asks about). */
+async function reloadRefused(ed) {
+  await ed.reload();
+  expect((await runToExit(ed.server, "git", ["status"])).code).toBeNull();
+  expect((await trustOf(ed.server)).wanted).toEqual([]);
+}
+
 test.describe("a folder nobody has trusted, kept restricted", () => {
   const server = useServer({}, null, null, { trusted: false });
 
@@ -72,8 +81,7 @@ test.describe("a folder nobody has trusted, kept restricted", () => {
     await expect(ed.prompt).toBeHidden();
     await expect.poll(() => trustOf(server())).toEqual({ level: "restricted", chosen: true, wanted: [] });
     // Answered: a page opened again is not asked.
-    await ed.reload();
-    await page.waitForTimeout(1500);
+    await reloadRefused(ed);
     await expect(ed.prompt).toBeHidden();
     expect(ed.consoleErrors).toEqual([]);
   });
@@ -89,8 +97,7 @@ test.describe("a folder nobody has trusted, the question put off", () => {
     await ed.press("Escape");
     await expect(ed.prompt).toBeHidden();
     await expect.poll(() => trustOf(server())).toEqual({ level: "restricted", chosen: false, wanted: [] });
-    await ed.reload();
-    await page.waitForTimeout(1500);
+    await reloadRefused(ed);
     await expect(ed.prompt).toBeHidden();
 
     const menu = await ed.openMenu("File");

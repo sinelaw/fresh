@@ -13,6 +13,7 @@ use crate::services::async_bridge::{
     LspMessageType, LspProgressValue, LspSemanticTokensResponse, LspServerStatus,
 };
 use crate::services::lsp::diagnostics::AnchoredDiagnostic;
+use crate::services::lsp::manager::ServerKey;
 use crate::state::{SemanticTokenSpan, SemanticTokenStore};
 use crate::view::file_tree::{FileTreeView, NodeId};
 use fresh_i18n::t;
@@ -178,20 +179,21 @@ impl Editor {
         &mut self,
         uri: String,
         diagnostics: Vec<Diagnostic>,
-        server_name: String,
+        server: ServerKey,
     ) {
+        let (language, server_name) = &server;
         // Discard diagnostics from servers that have been shut down.  The async
         // bridge may still contain queued messages from a server that was stopped
         // between the time it sent the notification and when we drain the channel.
         if let Some(lsp) = self.lsp() {
-            if !lsp.has_server_named(&server_name) {
+            let Some(sh) = lsp.server(language, server_name) else {
                 tracing::debug!(
                     "Dropping diagnostics from stopped server '{}' for {}",
                     server_name,
                     uri
                 );
                 return;
-            }
+            };
 
             // Drop diagnostics from a server whose copy of the document we know
             // has diverged from the buffer: it computed them from text the user
@@ -203,11 +205,7 @@ impl Editor {
                 .parse::<lsp_types::Uri>()
                 .ok()
                 .map(|u| PathBuf::from(u.path().as_str()))
-                .is_some_and(|path| {
-                    lsp.all_handles()
-                        .iter()
-                        .any(|sh| sh.name == server_name && sh.handle.needs_full_resync(&path))
-                });
+                .is_some_and(|path| sh.handle.needs_full_resync(&path));
             if desynced {
                 tracing::debug!(
                     "Dropping diagnostics from '{}' for {}: its copy of the \
@@ -233,7 +231,7 @@ impl Editor {
             .entry(uri.clone())
             .or_default();
         if anchored.is_empty() {
-            server_map.remove(&server_name);
+            server_map.remove(&server);
             // Clean up empty outer entry
             if server_map.is_empty() {
                 self.active_window_mut()
@@ -241,7 +239,7 @@ impl Editor {
                     .remove(&uri);
             }
         } else {
-            server_map.insert(server_name, anchored);
+            server_map.insert(server, anchored);
         }
 
         self.merge_and_apply_diagnostics(&uri);
@@ -251,22 +249,24 @@ impl Editor {
     pub(super) fn handle_lsp_pulled_diagnostics(
         &mut self,
         uri: String,
-        server_name: String,
+        server: ServerKey,
         result_id: Option<String>,
         diagnostics: Vec<Diagnostic>,
         unchanged: bool,
     ) {
         // Drop reports from servers that have since been shut down, matching
         // the push path — queued messages can outlive the server.
-        if let Some(lsp) = self.lsp() {
-            if !lsp.has_server_named(&server_name) {
-                tracing::debug!(
-                    "Dropping pulled diagnostics from stopped server '{}' for {}",
-                    server_name,
-                    uri
-                );
-                return;
-            }
+        let (language, server_name) = &server;
+        if self
+            .lsp()
+            .is_some_and(|lsp| lsp.server(language, server_name).is_none())
+        {
+            tracing::debug!(
+                "Dropping pulled diagnostics from stopped server '{}' for {}",
+                server_name,
+                uri
+            );
+            return;
         }
 
         // Store result_id (per-server) even on an unchanged report so the
@@ -276,7 +276,7 @@ impl Editor {
                 .diagnostic_result_ids
                 .entry(uri.clone())
                 .or_default()
-                .insert(server_name.clone(), result_id);
+                .insert(server.clone(), result_id);
         }
 
         if unchanged {
@@ -298,39 +298,42 @@ impl Editor {
             .entry(uri.clone())
             .or_default();
         if anchored.is_empty() {
-            server_map.remove(&server_name);
+            server_map.remove(&server);
             if server_map.is_empty() {
                 self.active_window_mut()
                     .stored_pull_diagnostics
                     .remove(&uri);
             }
         } else {
-            server_map.insert(server_name, anchored);
+            server_map.insert(server, anchored);
         }
 
         self.merge_and_apply_diagnostics(&uri);
     }
 
-    /// Clear all diagnostics originating from a specific server.
+    /// Clear all diagnostics originating from `language`'s server called
+    /// `server_name`; what another language's server of that name reported
+    /// stays.
     ///
     /// Removes the server's entries from both `stored_push_diagnostics`
     /// and `stored_pull_diagnostics` (plus its per-server result_id), then
     /// re-merges and re-applies diagnostics for every affected URI so that
     /// overlays on screen are updated immediately.
-    pub(crate) fn clear_diagnostics_for_server(&mut self, server_name: &str) {
+    pub(crate) fn clear_diagnostics_for_server(&mut self, language: &str, server_name: &str) {
+        let server: ServerKey = (language.to_string(), server_name.to_string());
         // Collect URIs that have push or pull diagnostics from this server.
         let mut affected_uris: Vec<String> = {
             let win = self.active_window();
             let mut uris: std::collections::HashSet<String> = win
                 .stored_push_diagnostics
                 .iter()
-                .filter(|(_, sm)| sm.contains_key(server_name))
+                .filter(|(_, sm)| sm.contains_key(&server))
                 .map(|(uri, _)| uri.clone())
                 .collect();
             uris.extend(
                 win.stored_pull_diagnostics
                     .iter()
-                    .filter(|(_, sm)| sm.contains_key(server_name))
+                    .filter(|(_, sm)| sm.contains_key(&server))
                     .map(|(uri, _)| uri.clone()),
             );
             uris.into_iter().collect()
@@ -353,13 +356,13 @@ impl Editor {
                 .stored_pull_diagnostics
                 .get_mut(uri)
             {
-                server_map.remove(server_name);
+                server_map.remove(&server);
                 if server_map.is_empty() {
                     self.active_window_mut().stored_pull_diagnostics.remove(uri);
                 }
             }
             if let Some(id_map) = self.active_window_mut().diagnostic_result_ids.get_mut(uri) {
-                id_map.remove(server_name);
+                id_map.remove(&server);
                 if id_map.is_empty() {
                     self.active_window_mut().diagnostic_result_ids.remove(uri);
                 }
@@ -369,7 +372,7 @@ impl Editor {
                 .stored_push_diagnostics
                 .get_mut(uri)
             {
-                server_map.remove(server_name);
+                server_map.remove(&server);
                 if server_map.is_empty() {
                     self.active_window_mut().stored_push_diagnostics.remove(uri);
                 }
@@ -1031,7 +1034,7 @@ impl Editor {
             .get_mut(&__active_id)
             .map(|w| &mut w.lsp)
             .is_some_and(|lsp| {
-                lsp.apply_dynamic_capabilities(&server_name, register, &registrations)
+                lsp.apply_dynamic_capabilities(&language, &server_name, register, &registrations)
             });
 
         // Only re-issue requests on a net-new capability; an unregister or a
@@ -1231,7 +1234,7 @@ impl Editor {
                 let scope = self
                     .lsp()
                     .as_ref()
-                    .and_then(|lsp| lsp.server_scope(&server_name_ref).cloned());
+                    .and_then(|lsp| lsp.server_scope(&language, &server_name_ref).cloned());
                 use crate::services::lsp::manager::LanguageScope;
                 match scope {
                     Some(LanguageScope::Universal) => {
@@ -1275,7 +1278,7 @@ impl Editor {
             if was_running {
                 // Clear stale diagnostics from the crashed server so they
                 // don't linger on screen while we wait for a restart.
-                self.clear_diagnostics_for_server(&server_name_ref);
+                self.clear_diagnostics_for_server(&language, &server_name_ref);
 
                 let __active_id = self.active_window.clone();
 

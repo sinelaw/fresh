@@ -143,6 +143,11 @@ pub enum AsyncMessage {
     LspDiagnostics {
         uri: String,
         diagnostics: Vec<Diagnostic>,
+        /// The language the server runs for (or the universal label), which
+        /// need not be the file's: rust-analyzer reports on `Cargo.toml`.
+        /// Servers of several languages may share a name, so the two
+        /// together say which one it was.
+        language: String,
         /// Name of the server that sent these diagnostics (for per-server tracking)
         server_name: String,
     },
@@ -267,6 +272,8 @@ pub enum AsyncMessage {
     LspPulledDiagnostics {
         request_id: u64,
         uri: String,
+        /// The language the server runs for, as in `LspDiagnostics`.
+        language: String,
         /// Name of the server that produced this pull report. Pull
         /// diagnostics are tracked per-server (several servers can
         /// pull-serve the same URI), so the response must say who it
@@ -956,6 +963,7 @@ mod tests {
             .send(AsyncMessage::LspDiagnostics {
                 uri: "file:///test.rs".to_string(),
                 diagnostics: diagnostics.clone(),
+                language: "rust".to_string(),
                 server_name: "rust-analyzer".to_string(),
             })
             .unwrap();
@@ -967,11 +975,13 @@ mod tests {
             AsyncMessage::LspDiagnostics {
                 uri,
                 diagnostics: diags,
+                language,
                 server_name,
             } => {
                 assert_eq!(uri, "file:///test.rs");
                 assert_eq!(diags.len(), 1);
                 assert_eq!(diags[0].message, "test error");
+                assert_eq!(language, "rust");
                 assert_eq!(server_name, "rust-analyzer");
             }
             _ => panic!("Expected LspDiagnostics message"),

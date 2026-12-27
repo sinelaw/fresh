@@ -2,7 +2,7 @@
 // opens on a start that names no file, as a page the page's widget
 // runtime draws (scrolled by the keys none of its controls takes), and its
 // entries run what they name.
-import { test, expect, useServer, Editor } from "./fixtures.mjs";
+import { test, expect, useServer, holdRequests, Editor } from "./fixtures.mjs";
 
 const server = useServer({ "a.txt": "alpha\n" });
 
@@ -73,12 +73,7 @@ test("its Help entry opens the editor's manual, which q closes", async ({ page }
   // Help from the menu bar, with it open: the same tab. The server is slow
   // to answer for the manual from here on: a key pressed after Help acts
   // on the manual it showed, and no late answer opens it again.
-  /** @type {import("@playwright/test").Route[]} */
-  const held = [];
-  await page.route("**/api", async (route) => {
-    if (route.request().postDataJSON().op === "help.manual") held.push(route);
-    else await route.continue();
-  });
+  const { release } = await holdRequests(page, (body) => body.op === "help.manual");
   const menu = await ed.openMenu("Help");
   await ed.menuItem(menu, "Show Fresh Manual").click();
   await expect(manual).toHaveCount(1);
@@ -88,12 +83,7 @@ test("its Help entry opens the editor's manual, which q closes", async ({ page }
   await expect(manual).toHaveCount(0);
   // Any answer held is given now, and has arrived (and the page has drawn
   // what it did with it) before the menu bar opens again.
-  for (const route of held.splice(0)) {
-    const answered = page.waitForResponse((r) => r.request() === route.request());
-    await route.continue();
-    await answered;
-  }
-  await page.unroute("**/api");
+  await release();
   const again = await ed.openMenu("Help");
   await expect(again).toBeVisible();
   await ed.press("Escape");

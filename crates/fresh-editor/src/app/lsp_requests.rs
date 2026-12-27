@@ -1654,7 +1654,7 @@ impl Editor {
                     && (lang == &language
                         || window
                             .lsp
-                            .server_scope(&record.server_name)
+                            .server_scope(lang, &record.server_name)
                             .map(|scope| scope.accepts(&language))
                             .unwrap_or(false))
             })
@@ -1966,6 +1966,30 @@ impl Editor {
                 signature_help.signatures.len()
             );
         }
+    }
+
+    /// Whether a language server's finding covers the text at `byte` of
+    /// `buffer_id`.
+    pub(crate) fn lsp_diagnostic_covers(
+        &self,
+        buffer_id: crate::model::event::BufferId,
+        byte: usize,
+    ) -> bool {
+        let window = self.active_window();
+        let (Some(state), Some(diagnostics)) = (
+            window.buffers.get(&buffer_id),
+            window
+                .buffer_metadata
+                .get(&buffer_id)
+                .and_then(|m| m.file_uri())
+                .and_then(|uri| window.stored_diagnostics.get(uri.as_str())),
+        ) else {
+            return false;
+        };
+        let (line, character) = state.buffer.position_to_lsp_position(byte);
+        diagnostics
+            .iter()
+            .any(|d| lsp_range_contains(&d.range, line as u32, character as u32))
     }
 
     /// Request LSP code actions at current cursor position.
