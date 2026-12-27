@@ -16,7 +16,7 @@
 
 use crate::services::authority::{
     connect_kube_authority, connect_ssh_authority, Authority as EditorAuthority, AuthorityPayload,
-    CommandWrap, Connection, FilesystemSpec, RemoteAgentSpec, RemoteTransportSpec,
+    CommandWrap, Connection, FilesystemSpec, HostId, RemoteAgentSpec, RemoteTransportSpec,
     SessionAuthoritySpec, SpawnerSpec, TerminalWrapper, TerminalWrapperSpec,
 };
 use crate::services::env_provider::EnvProvider;
@@ -88,6 +88,11 @@ impl Authority {
     /// The editor's authority this host is.
     pub fn editor(&self) -> &EditorAuthority {
         &self.conn.authority
+    }
+
+    /// Which host this is: what is compared to tell it from another.
+    pub fn id(&self) -> &HostId {
+        &self.conn.authority.host
     }
 
     /// A short name for the host, shown to the user.
@@ -482,6 +487,7 @@ pub fn connect(
             let rfs = crate::services::remote::RemoteFileSystem::new(channel, "agent".into());
             rt.block_on(rfs.prime_sys_info())?;
             let mut authority = EditorAuthority::local(with.trust.clone(), with.env.clone());
+            authority.host = HostId::LocalAgent;
             authority.filesystem = Arc::new(rfs);
             Ok(Arc::new(Authority::new(
                 "agent".into(),

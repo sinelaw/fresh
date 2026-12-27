@@ -381,6 +381,8 @@ impl Connection {
 /// runtime check (issue #2280). It is *moved* between slots
 /// (`set_session_authority`, `set_boot_authority`, restore), never copied.
 pub struct Authority {
+    /// The host it reaches: what tells it from another, by comparison.
+    pub host: HostId,
     pub filesystem: Arc<dyn FileSystem + Send + Sync>,
     pub process_spawner: Arc<dyn ProcessSpawner>,
     /// Spawner for long-lived stdio processes — LSP servers today, tool
@@ -530,6 +532,7 @@ impl Authority {
     /// server workspace's own. Carries no shared documents.
     pub fn share(&self) -> Authority {
         Authority {
+            host: self.host.clone(),
             filesystem: self.filesystem.clone(),
             process_spawner: self.process_spawner.clone(),
             long_running_spawner: self.long_running_spawner.clone(),
@@ -723,6 +726,7 @@ impl Authority {
         env: Arc<crate::services::env_provider::EnvProvider>,
     ) -> Self {
         Self {
+            host: HostId::THIS_COMPUTER,
             filesystem: Arc::new(StdFileSystem),
             process_spawner: Arc::new(LocalProcessSpawner::new(
                 Arc::clone(&env),
@@ -744,9 +748,9 @@ impl Authority {
         }
     }
 
-    /// The name of the host this backend reaches: what tells two backends
-    /// apart, so never `local` for another machine's. Its label, else the
-    /// connection its filesystem goes through (SSH, whose label is empty).
+    /// The name of the host this backend reaches, for the user: its label,
+    /// else the connection its filesystem goes through (SSH, whose label is
+    /// empty). [`Self::host`] is what tells two apart.
     pub fn host_name(&self) -> String {
         if !self.display_label.is_empty() {
             return self.display_label.clone();
@@ -785,6 +789,7 @@ impl Authority {
             filesystem,
             process_spawner,
             long_running_spawner,
+            host: HostId::Machine(params.into()),
             terminal_wrapper: TerminalWrapper::ssh(params, remote_dir),
             display_label: String::new(),
             place_name: None,
@@ -826,6 +831,7 @@ impl Authority {
             filesystem,
             process_spawner,
             long_running_spawner,
+            host: HostId::Machine(target.into()),
             terminal_wrapper: TerminalWrapper::kube(target, base_env),
             display_label: target.display(),
             place_name: None,
@@ -899,6 +905,7 @@ impl Authority {
         trust: Arc<WorkspaceTrust>,
         env: Arc<crate::services::env_provider::EnvProvider>,
     ) -> Result<Self, AuthorityPayloadError> {
+        let host = HostId::Plugin(Box::new(payload.clone()));
         let filesystem: Arc<dyn FileSystem + Send + Sync> = match payload.filesystem {
             FilesystemSpec::Local => Arc::new(StdFileSystem),
         };
@@ -988,6 +995,7 @@ impl Authority {
         });
 
         Ok(Self {
+            host,
             filesystem,
             process_spawner,
             long_running_spawner,
@@ -1080,13 +1088,6 @@ impl SessionAuthoritySpec {
     /// i.e. one that must be reconnected (not just rebuilt) on restore.
     pub fn is_remote(&self) -> bool {
         !matches!(self, Self::Local)
-    }
-
-    /// Whether this session's files are this computer's: a local one's, or a
-    /// container's, whose workspace is mounted from here. A remote agent's
-    /// are another machine's, where the same path is another folder.
-    pub fn files_on_this_computer(&self) -> bool {
-        !matches!(self, Self::RemoteAgent(_))
     }
 
     /// Reduce this backend spec to the [`fresh_core::api::RemoteBackendInfo`]
@@ -1522,9 +1523,11 @@ pub enum AuthorityPayloadError {
 }
 
 mod docker_spawner;
+mod host_id;
 mod kube_spawner;
 mod registry;
 
+pub use host_id::{HostId, Machine};
 pub use registry::{ConnectionId, ConnectionRegistry};
 
 pub(crate) use kube_spawner::KubectlLongRunningSpawner;

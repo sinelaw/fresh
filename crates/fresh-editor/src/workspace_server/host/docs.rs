@@ -12,6 +12,7 @@
 //! in text it never fetched.
 
 use crate::model::ot::{self, transform_seqs, Prim};
+use crate::services::authority::Machine;
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::languages::{self, Language};
 use crate::workspace_server::host::root::{host, mtime, mtime_and_len, Fs};
@@ -128,14 +129,8 @@ pub struct Doc {
 /// the file as it last saw it, which is what a change on disk is told by.
 pub struct HandedDoc {
     pub(super) doc: Doc,
-    /// The machine its file is on ([`machine_of`]).
-    machine: Option<String>,
-}
-
-/// The machine `fs` has its files on: none for this one. The same path on
-/// two machines names two files.
-pub fn machine_of(fs: &Fs) -> Option<String> {
-    fs.remote_connection_info().map(str::to_owned)
+    /// The machine its file is on.
+    machine: Machine,
 }
 
 /// A document that followed a rename, with where it was.
@@ -902,11 +897,18 @@ impl Docs {
         self.drop_unheld(id, discard)
     }
 
-    /// `client`, which has document `id` as of `version`, takes it to
-    /// another workspace ([`Self::take_up`]): it is open here no more. None
+    /// `client`, which has document `id` as of `version`, takes it from here,
+    /// a workspace on `machine`, to another one ([`Self::take_up`]): it is
+    /// open here no more. None
     /// when it is not a file's, another client holds it too, or it has edits
     /// this one does not have yet.
-    pub fn hand_over(&mut self, client: u64, id: u64, version: u64) -> Option<HandedDoc> {
+    pub fn hand_over(
+        &mut self,
+        client: u64,
+        id: u64,
+        version: u64,
+        machine: Machine,
+    ) -> Option<HandedDoc> {
         let d = self.docs.get(&id)?;
         let path = d.origin.path()?.to_path_buf();
         if d.version != version || d.clients.len() != 1 || !d.clients.contains(&client) {
@@ -914,20 +916,25 @@ impl Docs {
         }
         self.by_path.remove(&path);
         let doc = self.docs.remove(&id)?;
-        let machine = machine_of(doc.buffer.filesystem());
         Some(HandedDoc { doc, machine })
     }
 
     /// `client` takes up the document it was `handed`, whose file is reached
-    /// through `fs` here. Returns its id. Refused when that file is open here
-    /// already, or is another machine's: a document is saved to its path,
+    /// through `fs` on the machine `here`. Returns its id. Refused when that
+    /// file is open here already, or is another machine's: a document is saved to its path,
     /// which names another file here.
-    pub fn take_up(&mut self, client: u64, handed: HandedDoc, fs: Fs) -> Result<u64> {
+    pub fn take_up(
+        &mut self,
+        client: u64,
+        handed: HandedDoc,
+        fs: Fs,
+        here: &Machine,
+    ) -> Result<u64> {
         let HandedDoc { mut doc, machine } = handed;
         let Some(path) = doc.origin.path().map(Path::to_path_buf) else {
             fail!(BadRequest, "{} has no file", doc.display());
         };
-        if machine != machine_of(&fs) {
+        if machine != *here {
             fail!(BadRequest, "{} is on another machine", path.display());
         }
         if self.by_path(&path).is_some() {

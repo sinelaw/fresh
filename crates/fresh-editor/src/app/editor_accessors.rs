@@ -13,6 +13,7 @@
 use super::*;
 use crate::app::board_motion::BoardMotions as _;
 use crate::app::tree_move_preview::TreeMovePreviews as _;
+use crate::services::authority::Machine;
 
 impl Editor {
     /// Get a reference to the async bridge (if available)
@@ -596,7 +597,7 @@ impl Editor {
             .iter()
             .filter(|(id, _)| **id != active_id)
             .map(|(id, w)| {
-                let local = w.authority_spec.files_on_this_computer();
+                let local = w.authority_spec.host().machine() == Machine::ThisComputer;
                 (id.clone(), w.root.clone(), local)
             })
             .collect();

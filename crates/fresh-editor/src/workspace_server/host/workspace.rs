@@ -766,9 +766,15 @@ impl Workspace {
     /// `client`, in this process, takes document `doc`, which it has as of
     /// `version`, to another workspace ([`docs::Docs::hand_over`]).
     pub fn hand_over_doc(&self, client: u64, doc: u64, version: u64) -> Option<docs::HandedDoc> {
-        let mut handed = self.docs.lock().unwrap().hand_over(client, doc, version)?;
+        let mut docs = self.docs.lock().unwrap();
+        if let Some(recovery) = self.recovery.get() {
+            recovery.write(&mut docs);
+        }
+        let mut handed = docs.hand_over(client, doc, version, self.ws.authority.id().machine())?;
+        if let Some(recovery) = self.recovery.get() {
+            recovery.let_go(&mut handed.doc);
+        }
         self.lsp_close(&handed.doc);
-        self.forget_recovery(&mut handed.doc);
         Some(handed)
     }
 
@@ -780,18 +786,21 @@ impl Workspace {
             self.trust_opened(path, true);
         }
         let mut docs = self.docs.lock().unwrap();
-        let id = docs.take_up(client, handed, self.ws.fs())?;
+        let id = docs.take_up(
+            client,
+            handed,
+            self.ws.fs(),
+            &self.ws.authority.id().machine(),
+        )?;
         let d = docs.get(id)?;
+        match self.recovery.get() {
+            Some(recovery) => recovery.take_over(d),
+            None => d.recovery = None,
+        }
         self.lsp_open(d)?;
         self.lsp_wanted(d);
         self.send_diagnostics(client, d);
-        let info = d.info();
-        // Its unsaved text is this workspace's to recover from now on.
-        d.buffer.set_recovery_pending(d.buffer.is_modified());
-        if let Some(recovery) = self.recovery.get() {
-            recovery.write(&mut docs);
-        }
-        Ok(info)
+        Ok(d.info())
     }
 
     /// `client` lets document `doc` go; `discard` gives up its unsaved

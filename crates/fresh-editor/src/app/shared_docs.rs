@@ -37,9 +37,10 @@ use crate::app::window::{Backing, Window};
 use crate::app::Editor;
 use crate::model::cursor::{AfterReread, Reread};
 use crate::model::event::{BufferId, EditText};
+use crate::services::authority::Machine;
 use crate::state::EditorState;
 use crate::workspace_server::editor_client::{holds_whole, Current, OpenedDoc, SharedDocs};
-use crate::workspace_server::host::docs::{machine_of, HandedDoc};
+use crate::workspace_server::host::docs::HandedDoc;
 
 /// How long a save waits for the edits before it to be acknowledged.
 const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -301,13 +302,15 @@ impl Window {
             .is_some_and(|m| m.auto_revert_enabled)
     }
 
-    /// The window is on another connection ([`Self::set_connection`]): it
-    /// takes up the documents `handed` over for it, as they are.
+    /// The window is on another connection ([`Self::set_connection`]), and
+    /// was on one to the machine `left`: it takes up the documents `handed`
+    /// over for it, as they are.
     ///
     /// A file whose document stayed behind keeps its text, read-only: nothing
     /// here could save it. With nothing unsaved, one of this connection's
-    /// machine is opened again ([`Self::pending_content_load`]).
-    pub(crate) fn take_up_documents(&mut self, handed: HandedDocs) {
+    /// machine is opened again ([`Self::pending_content_load`]), whichever
+    /// change of connection left it.
+    pub(crate) fn take_up_documents(&mut self, handed: HandedDocs, left: &Machine) {
         let docs = self.authority().shared_docs.clone();
         let fs = Arc::clone(&self.authority().filesystem);
         let mut handed = handed.0;
@@ -337,31 +340,39 @@ impl Window {
             let Some(path) = state.buffer.file_path().map(Path::to_path_buf) else {
                 continue;
             };
-            let reopens = docs.is_some()
-                && !state.buffer.is_modified()
-                && machine_of(state.buffer.filesystem()) == machine_of(&fs);
+            self.buffers.leave_behind(buffer, left.clone());
             self.mark_buffer_read_only(buffer, true);
-            if reopens {
-                self.pending_content_load.push((buffer, path));
-            } else {
+            if !self.reopens_here(buffer) {
                 self.status_message = Some(read_only_because(
                     &path.display().to_string(),
                     &self.why_no_document(buffer),
                 ));
             }
         }
+        let reopened: Vec<_> = self
+            .buffers
+            .left_behind()
+            .keys()
+            .filter(|b| self.reopens_here(**b))
+            .filter_map(|b| Some((*b, self.buffers.get(b)?.buffer.file_path()?.to_path_buf())))
+            .collect();
+        self.pending_content_load.extend(reopened);
+    }
+
+    /// Whether the left-behind file `buffer` is opened again by itself: it
+    /// is of this connection's machine, with nothing unsaved.
+    fn reopens_here(&self, buffer: BufferId) -> bool {
+        let here = self.authority();
+        here.shared_docs.is_some()
+            && self.buffers.left_behind().get(&buffer) == Some(&here.host.machine())
+            && (self.buffers.get(&buffer)).is_some_and(|s| !s.buffer.is_modified())
     }
 
     /// Why buffer `buffer`, a file with no document, can only be read.
     pub(crate) fn why_no_document(&self, buffer: BufferId) -> String {
-        let machine = self
-            .buffers
-            .get(&buffer)
-            .map(|s| machine_of(s.buffer.filesystem()));
-        match machine {
-            Some(machine) if machine != machine_of(&self.authority().filesystem) => {
-                let host = machine.unwrap_or_else(|| t!("buffer.this_computer").to_string());
-                t!("buffer.on_other_machine", host = host).to_string()
+        match self.buffers.left_behind().get(&buffer) {
+            Some(machine) if *machine != self.authority().host.machine() => {
+                t!("buffer.on_other_machine", host = machine.to_string()).to_string()
             }
             _ => t!("buffer.no_document").to_string(),
         }
@@ -484,8 +495,7 @@ impl Editor {
         let Some(w) = self.windows.get_mut(window) else {
             return handed;
         };
-        let same_machine =
-            machine_of(&w.authority().filesystem) == machine_of(&next.authority.filesystem);
+        let same_machine = w.authority().host.machine() == next.authority.host.machine();
         let held: Vec<BufferId> = w.buffers.docs().keys().copied().collect();
         for buffer in held {
             let is_file = w

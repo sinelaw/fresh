@@ -1446,6 +1446,17 @@ impl Editor {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("remote buffer {buffer_id:?} content load failed: {e}");
+                if let Some(window) = self.windows.get_mut(&window_id) {
+                    let path = window
+                        .buffers
+                        .get(&buffer_id)
+                        .and_then(|s| s.buffer.file_path())
+                        .map(|p| p.display().to_string());
+                    if let Some(path) = path {
+                        window.status_message =
+                            Some(crate::app::shared_docs::read_only_because(&path, &e));
+                    }
+                }
                 return;
             }
         };
@@ -1461,7 +1472,14 @@ impl Editor {
                 state.buffer.file_path().map(|p| p.to_path_buf()),
             )
         };
-        if modified {
+        // Opened by the user in the meantime, or edited, or the window has
+        // left the machine it was read on.
+        let here = window.authority().host.machine();
+        let left = window.buffers.left_behind().get(&buffer_id);
+        if modified
+            || window.buffers.docs().contains_key(&buffer_id)
+            || left.is_some_and(|machine| *machine != here)
+        {
             return;
         }
         let Some(path) = path else {

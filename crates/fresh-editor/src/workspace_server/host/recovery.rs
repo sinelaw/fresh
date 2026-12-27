@@ -184,6 +184,42 @@ impl Recovery {
         }
     }
 
+    /// `d` leaves for another workspace: its entry, if any, stays as unsaved
+    /// work nobody holds until that one takes it over ([`Self::take_over`]),
+    /// so the text is kept if it never does.
+    pub fn let_go(&self, d: &mut Doc) {
+        d.buffer.clear_hot_exit_entry();
+        let Some(id) = &d.recovery else {
+            return;
+        };
+        if let Err(e) = self.service.lock().unwrap().release(id) {
+            tracing::warn!("Could not let go of recovery entry {id}: {e}");
+        }
+    }
+
+    /// `d` came from another workspace, which let its entry go: this one
+    /// keeps it from now on, or writes a new one when it cannot.
+    pub fn take_over(&self, d: &mut Doc) {
+        let Some(id) = d.recovery.take() else {
+            return;
+        };
+        let mut service = self.service.lock().unwrap();
+        let entry = service
+            .list_recoverable(None, Some(self.host.as_deref()))
+            .into_iter()
+            .find(|e| e.id == id);
+        match entry.map(|e| service.claim(&e)) {
+            Some(Ok(Some(entry))) => {
+                d.buffer.set_backed_by(entry.handle());
+                d.recovery = Some(id);
+            }
+            other => {
+                tracing::warn!("Could not take over recovery entry {id}: {other:?}");
+                d.buffer.set_recovery_pending(d.buffer.is_modified());
+            }
+        }
+    }
+
     /// `d` has no unsaved text to keep any more (saved, reloaded, given
     /// up): its entry is deleted.
     pub fn forget(&self, d: &mut Doc) {
@@ -1089,6 +1125,8 @@ mod tests {
         let ws_b = orch.workspace(&to.ws).unwrap();
         assert!(ws_b.take_up_doc(to.id, handed).is_err());
         assert_eq!(text(&orch, &to, &there), ORIGINAL);
+        let store = data.path().join("recovery");
+        assert_eq!(entries(&store).len(), 1, "the unsaved text is kept");
         orch.shutdown();
     }
 }

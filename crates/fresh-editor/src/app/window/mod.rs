@@ -1519,8 +1519,8 @@ impl Window {
         handed: crate::app::shared_docs::HandedDocs,
     ) {
         point_lsp_at(&mut self.lsp, &connection.authority, &self.bridge);
-        self.connection = connection;
-        self.take_up_documents(handed);
+        let left = std::mem::replace(&mut self.connection, connection);
+        self.take_up_documents(handed, &left.authority.host.machine());
     }
 
     pub(crate) fn connection(&self) -> &std::sync::Arc<crate::services::authority::Connection> {

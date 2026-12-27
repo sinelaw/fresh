@@ -45,7 +45,7 @@ use anyhow::{anyhow, Context};
 use fresh_editor_core::model::buffer::LargeFileEncodingConfirmation;
 
 use crate::services::authority::{
-    Authority, CommandWrap, Connection, HostPty, PtyHost, TerminalWrapper,
+    Authority, CommandWrap, Connection, HostId, HostPty, Machine, PtyHost, TerminalWrapper,
 };
 use crate::services::env_provider::EnvProvider;
 use crate::services::remote::{
@@ -1602,6 +1602,9 @@ pub fn connect(
         runtime: rt,
     });
     let authority = Authority {
+        host: HostId::Machine(Machine::WorkspaceServer {
+            addr: addr.to_string(),
+        }),
         filesystem: Arc::new(filesystem),
         process_spawner,
         long_running_spawner: long_running,

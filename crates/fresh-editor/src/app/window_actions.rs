@@ -1685,7 +1685,7 @@ impl crate::app::Editor {
         let workspace = crate::workspace::Workspace::load_by_id(
             &root,
             &id,
-            descriptor.authority_spec.files_on_this_computer(),
+            &descriptor.authority_spec.host().machine(),
         )
         .ok()
         .flatten();

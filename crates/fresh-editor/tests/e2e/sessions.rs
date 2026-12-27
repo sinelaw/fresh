@@ -65,6 +65,8 @@ fn active_session_has_non_empty_label() {
 // session-state semantics.
 // ---------------------------------------------------------------------------
 
+use fresh::model::filesystem::{FileSystem, StdFileSystem};
+use fresh_editor_core::model::host_path::AsHostPath;
 use std::path::PathBuf;
 
 /// `openFileInBackground({sessionId})` for an inactive session loads
@@ -119,7 +121,9 @@ fn open_file_in_background_targets_inactive_session() {
         .iter()
         .map(|(_, state)| state.buffer.file_path().map(|p| p.to_path_buf()))
         .collect();
-    assert_eq!(alpha_files, [Some(f.canonicalize().unwrap())]);
+    // The editor's spelling of the path (no `\\?\` on Windows).
+    let opened = StdFileSystem.canonicalize(f.as_host()).unwrap();
+    assert_eq!(alpha_files, [Some(opened.into_path_buf())]);
 
     // Alpha's splits stash now has the buffer ready to render
     // on next dive.

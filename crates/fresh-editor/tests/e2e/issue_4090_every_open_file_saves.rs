@@ -9,8 +9,8 @@ use crate::common::remote_fs::RemoteFs;
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config_io::DirectoryContext;
 use fresh::services::authority::{
-    Authority, AuthorityPayload, FilesystemSpec, RemoteAgentSpec, RemoteTransportSpec,
-    SessionAuthoritySpec, SpawnerSpec, TerminalWrapperSpec,
+    Authority, AuthorityPayload, FilesystemSpec, HostId, Machine, RemoteAgentSpec,
+    RemoteTransportSpec, SessionAuthoritySpec, SpawnerSpec, TerminalWrapperSpec,
 };
 use std::path::{Path, PathBuf};
 
@@ -178,6 +178,12 @@ fn move_to(harness: &mut EditorTestHarness, fs: std::sync::Arc<RemoteFs>) {
         (a.workspace_trust.clone(), a.env_provider.clone())
     };
     let mut authority = Authority::local(trust, env);
+    authority.host = HostId::Machine(Machine::Ssh {
+        user: Some("dev".into()),
+        host: "far".into(),
+        port: None,
+        extra_args: Vec::new(),
+    });
     authority.filesystem = fs;
     let window = harness.editor().active_window_id();
     harness
@@ -214,6 +220,42 @@ fn a_file_is_never_saved_on_another_machine() {
     assert_eq!(saved.replacen("three ", "", 1), "one hello\n");
 }
 
+/// Opened again on the other machine, the path is that machine's file, in
+/// the tab the window came with; the one from here is not shown for it.
+#[test]
+fn a_tab_left_from_another_machine_is_opened_anew() {
+    let (mut harness, file) = with_file(b"a longer text, from here\n");
+    harness
+        .send_key(KeyCode::End, KeyModifiers::CONTROL)
+        .unwrap();
+    move_to(&mut harness, RemoteFs::connected("dev@far"));
+    std::fs::write(&file, "there\n").unwrap();
+    harness.open_file(&file).unwrap();
+    assert_eq!(harness.get_buffer_content().unwrap(), "there\n");
+    harness
+        .send_key(KeyCode::Home, KeyModifiers::CONTROL)
+        .unwrap();
+    harness.type_text("one ").unwrap();
+    harness.editor_mut().save().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one there\n");
+}
+
+/// Left behind with nothing unsaved, a tab is editable again once the window
+/// is back on its machine, without being opened again.
+#[test]
+fn a_tab_with_nothing_unsaved_comes_back_with_its_machine() {
+    let (mut harness, file) = with_file(b"hello\n");
+    move_to(&mut harness, RemoteFs::connected("dev@far"));
+    assert!(harness.editor().active_state().editing_disabled);
+    harness.editor_mut().clear_authority();
+    harness
+        .wait_until(|h| !h.editor().active_state().editing_disabled)
+        .unwrap();
+    harness.type_text("one ").unwrap();
+    harness.editor_mut().save().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one hello\n");
+}
+
 /// The window reconnects to the machine it lost: its files are saved over
 /// the new connection, the text typed while there was none with them. No
 /// file is taken for changed or deleted for having been out of reach.
@@ -225,8 +267,8 @@ fn open_files_save_after_a_reconnect() {
     let lost = RemoteFs::connected("dev@far");
     move_to(&mut harness, lost.clone());
     harness.open_file(&file).unwrap();
-    harness.type_text("one ").unwrap();
     lost.disconnect();
+    harness.type_text("one ").unwrap();
     harness.editor_mut().check_disk_now();
     assert!(harness.editor_mut().save().is_err());
 

@@ -1463,7 +1463,7 @@ impl Editor {
         let picked_active = crate::workspace_server::host::registry::pick_active_window_for_cwd(
             persisted_env.as_ref(),
             &working_dir,
-            connection.authority.session_spec().files_on_this_computer(),
+            &connection.authority.host.machine(),
         );
         let (active_window_id, _active_window_root) = picked_active
             .map(|w| (w.id.clone(), w.root.clone()))

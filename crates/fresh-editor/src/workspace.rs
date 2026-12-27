@@ -31,6 +31,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::input::input_history::get_data_dir;
 use crate::model::filesystem::Canonical;
+use crate::services::authority::{Machine, SessionAuthoritySpec};
 
 /// Current workspace file format version
 pub const WORKSPACE_VERSION: u32 = 1;
@@ -1457,8 +1458,8 @@ struct WorkspaceFileIdentity {
     path: PathBuf,
     saved_at: u64,
     stable_id: Option<fresh_core::WindowId>,
-    /// Its files are this computer's, not another machine's at that path.
-    on_this_computer: bool,
+    /// The machine its folder is on; none when its backend can't be read.
+    machine: Option<Machine>,
 }
 
 /// All workspace files claiming `working_dir`: the legacy root-keyed name
@@ -1554,10 +1555,12 @@ fn candidate_files_in(dir: &Path, working_dir: &Path) -> io::Result<Vec<Workspac
                 .get("stable_id")
                 .and_then(|v| v.as_str())
                 .map(fresh_core::WindowId::from_string),
-            on_this_computer: val.get("authority_spec").is_none_or(|spec| {
-                crate::services::authority::SessionAuthoritySpec::deserialize(spec)
-                    .is_ok_and(|spec| spec.files_on_this_computer())
-            }),
+            machine: match val.get("authority_spec") {
+                None => Some(Machine::ThisComputer),
+                Some(spec) => SessionAuthoritySpec::deserialize(spec)
+                    .ok()
+                    .map(|spec| spec.host().machine()),
+            },
         });
     }
     Ok(found)
@@ -1588,13 +1591,15 @@ pub fn find_workspace_file_by_root(working_dir: &Path) -> io::Result<Option<Path
     freshest_file_for_root(working_dir, None)
 }
 
-/// [`find_workspace_file_by_root`]; with `here`, only of this computer's
-/// folder, or only of another machine's: the same path there is another
-/// folder (#4090).
-fn freshest_file_for_root(working_dir: &Path, here: Option<bool>) -> io::Result<Option<PathBuf>> {
+/// [`find_workspace_file_by_root`]; with `machine`, only of its folder: the
+/// same path on another is another folder (#4090).
+fn freshest_file_for_root(
+    working_dir: &Path,
+    machine: Option<&Machine>,
+) -> io::Result<Option<PathBuf>> {
     let mut best: Option<WorkspaceFileIdentity> = None;
     for ident in candidate_files_for_root(working_dir)? {
-        if here.is_some_and(|here| here != ident.on_this_computer) {
+        if machine.is_some() && machine != ident.machine.as_ref() {
             continue;
         }
         let newer = match &best {
@@ -1684,14 +1689,13 @@ impl Workspace {
         Self::load_freshest(working_dir, None)
     }
 
-    /// [`Self::load`]; with `here`, for a window on this computer's folder,
-    /// or for one on another machine's: a workspace at the same path on the
-    /// other side is not its own.
+    /// [`Self::load`]; with `machine`, for a window on its folder: a
+    /// workspace at the same path on another is not its own.
     pub(crate) fn load_freshest(
         working_dir: &Path,
-        here: Option<bool>,
+        machine: Option<&Machine>,
     ) -> Result<Option<Workspace>, WorkspaceError> {
-        let Some(path) = freshest_file_for_root(working_dir, here)? else {
+        let Some(path) = freshest_file_for_root(working_dir, machine)? else {
             tracing::debug!("No workspace file found for {:?}", working_dir);
             return Ok(None);
         };
@@ -1704,11 +1708,11 @@ impl Workspace {
     /// co-tenant — the way each window restores *its own* persisted layout when
     /// several workspaces share a root. Falls back to the root-keyed lookup
     /// when the id-keyed file is absent (a legacy snapshot the window adopts):
-    /// `here`, one of this computer's folder, else one of another machine's.
+    /// one of the folder on `machine`.
     pub fn load_by_id(
         working_dir: &Path,
         stable_id: &fresh_core::WindowId,
-        here: bool,
+        machine: &Machine,
     ) -> Result<Option<Workspace>, WorkspaceError> {
         let path = workspace_path_for(working_dir, stable_id)?;
         if path.exists() {
@@ -1716,7 +1720,7 @@ impl Workspace {
         }
         // No id-keyed file yet: the window may be adopting a legacy root-keyed
         // snapshot (its next save re-keys it under this id).
-        Self::load_freshest(working_dir, Some(here))
+        Self::load_freshest(working_dir, Some(machine))
     }
 
     /// Read, parse, and validate a workspace file at `path`, checking it
@@ -2498,8 +2502,9 @@ mod tests {
         let _guard = DataDirGuard::new(temp.path());
         let root = temp.path().join("project");
         let new_window = generate_stable_id();
-        let found = |here| {
-            Workspace::load_by_id(&root, &new_window, here)
+        let here = Machine::ThisComputer;
+        let found = |machine: &Machine| {
+            Workspace::load_by_id(&root, &new_window, machine)
                 .unwrap()
                 .and_then(|w| w.stable_id)
         };
@@ -2522,14 +2527,22 @@ mod tests {
             adopt_window: None,
         });
         remote.save().unwrap();
-        assert_eq!(found(true), None);
-        assert_eq!(found(false), remote.stable_id);
+        let far = remote.authority_spec.host().machine();
+        let other = Machine::Ssh {
+            user: None,
+            host: "other.invalid".into(),
+            port: None,
+            extra_args: Vec::new(),
+        };
+        assert_eq!(found(&here), None);
+        assert_eq!(found(&other), None);
+        assert_eq!(found(&far), remote.stable_id);
 
         let mut local = Workspace::new(root.clone());
         local.stable_id = Some(generate_stable_id());
         local.save().unwrap();
-        assert_eq!(found(true), local.stable_id);
-        assert_eq!(found(false), remote.stable_id);
+        assert_eq!(found(&here), local.stable_id);
+        assert_eq!(found(&far), remote.stable_id);
     }
 
     /// #3787: a worktree workspace under a deep path saves and loads again,
@@ -2550,7 +2563,7 @@ mod tests {
         assert!(name.len() + 4 <= 255, "{} bytes: {name}", name.len());
         assert!(path.exists());
 
-        let loaded = Workspace::load_by_id(&root, &id, true)
+        let loaded = Workspace::load_by_id(&root, &id, &Machine::ThisComputer)
             .unwrap()
             .expect("found by id");
         assert_eq!(loaded.working_dir, root);

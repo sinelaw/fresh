@@ -132,9 +132,16 @@ A window that takes up another workspace takes its files' documents along
 text, its line endings and encoding, and what its file was on disk when read.
 A document stays behind when another client holds it, when its file is open
 in the new workspace already, or when the new workspace is on another machine
-(`docs::machine_of`), where the same path is another file. Its tab keeps its
-text, read-only, until the file is opened again; one with nothing unsaved is
-opened again at once on the same machine.
+(`Machine`), where the same path is another file. Its tab keeps its
+text, read-only; with nothing unsaved, opening the file again fills the tab
+anew, which happens by itself on the same machine. Unsaved text left behind
+stays in the recovery store, and comes back once the tab is closed and the
+file opened again. A workspace may refuse a document handed to it (its file
+was opened there first): the same goes for that one.
+
+A container's window is on this machine until its plugin attaches it. Its
+registry workspace sleeps on until then (`Orchestrator::adopt`), so the
+agents it keeps are not started outside the container.
 
 ### Unsaved text: hot exit and interrupted saves
 

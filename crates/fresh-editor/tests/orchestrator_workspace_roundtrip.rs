@@ -550,7 +550,7 @@ mod stable_id {
         );
         // ...but `load_by_id` returns each specific identity.
         assert_eq!(
-            Workspace::load_by_id(&project, &fresh_core::WindowId::from_string("ws-a"), true)
+            Workspace::load_by_id(&project, &fresh_core::WindowId::from_string("ws-a"), &fresh::services::authority::Machine::ThisComputer)
                 .unwrap()
                 .unwrap()
                 .label
@@ -558,7 +558,7 @@ mod stable_id {
             Some("alpha")
         );
         assert_eq!(
-            Workspace::load_by_id(&project, &fresh_core::WindowId::from_string("ws-b"), true)
+            Workspace::load_by_id(&project, &fresh_core::WindowId::from_string("ws-b"), &fresh::services::authority::Machine::ThisComputer)
                 .unwrap()
                 .unwrap()
                 .label
