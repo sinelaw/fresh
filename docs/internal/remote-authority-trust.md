@@ -14,15 +14,24 @@ This doc is the as-built companion to the `Authority` abstraction design, the pe
 
 The struct carries:
 
+- `machine: Machine` — which machine its files are on: what two backends are compared by.
 - `filesystem: Arc<dyn FileSystem + Send + Sync>` — local `StdFileSystem` or `RemoteFileSystem`.
+
+and, in the `Programs` it runs (`programs()`, see 1.4):
+
+- `plugin: Option<AuthorityPayload>` — the plugin's payload they run by, if they do.
 - `process_spawner: Arc<dyn ProcessSpawner>` — one-shot "run and collect" (plugin spawn, git, find-in-files).
 - `long_running_spawner: Arc<dyn LongRunningSpawner>` — long-lived stdio children (LSP servers; future tool agents). Routing LSP through here is what gives a container authority in-container LSP with no special-case in `LspHandle`.
 - `terminal_wrapper: TerminalWrapper` — how the integrated terminal is launched.
 - `display_label: String` — status-bar/explorer label (empty = render nothing; SSH leaves it empty and lets the filesystem's `remote_connection_info()` annotate disconnect).
 - `path_translation: Option<PathTranslation>` — host↔remote workspace path mapping (container only).
+- `command_wrap: CommandWrap` — how an interactive agent argv is composed to run *inside* the backend.
+
+and, for both:
+
 - `workspace_trust: Arc<WorkspaceTrust>` — mandatory execution gate, shared with every spawner.
 - `env_provider: Arc<EnvProvider>` — live activated env, shared with every spawner.
-- `command_wrap: CommandWrap` — how an interactive agent argv is composed to run *inside* the backend.
+- `pty: Option<PtyHost>` and `shared_docs: Option<Arc<SharedDocs>>` — the workspace server a window is a client of: it opens the terminals and holds the documents.
 
 Constructors (all unit-testable in isolation): `Authority::local`, `Authority::ssh`, `Authority::kube` / `kube_from_connection`, `Authority::from_plugin_payload`.
 
@@ -43,7 +52,7 @@ An `Authority` is two things:
 
 `Editor::run_programs_in(window, payload)` is what `setAuthority` does: it sets that cell, restarts the language servers there and respawns the terminals. A payload whose files are on another machine than the window's is refused. `None` runs the programs on the window's machine again (`clearAuthority`).
 
-Another machine is another window: `Editor::open_remote_window(connection, root, spec)` opens one, or goes to the one already open there. `clearAuthority` in such a window closes it, for one on this computer. A link that drops is repaired inside its connection, by a new transport on the same agent channel, so nothing that holds the filesystem has to be told.
+Another machine is another window: `Editor::open_remote_window(connection, root, spec)` opens one, or goes to the one already open there, or takes up the one the registry keeps for that folder. `clearAuthority` in such a window closes it, for one on this computer; it stays in the registry. A folder on another editor's server (`--workspace-server`) is not kept there: its address names no machine in another run. A link that drops is repaired inside its connection, by a new transport on the same agent channel, so nothing that holds the filesystem has to be told.
 
 Nothing is torn down by any of this, so no plugin is reloaded: follow-up work to `setAuthority` belongs in an `authority_changed` handler.
 
@@ -152,7 +161,7 @@ A remote authority needs three live resources kept alive for as long as the conn
 
 Three small plugin ops: `editor.setAuthority(payload)`, `editor.clearAuthority()`, `editor.spawnHostProcess(...)` (runs on the host regardless of the active authority — needed by a plugin to run `devcontainer up` *before* the authority it wants exists). `setAuthority` is fire-and-forget: it queues a command and returns before the authority lands, so an attach's outcome arrives on `authority_changed`, not on its return.
 
-`AuthorityPayload` is a tagged, additive shape: `filesystem` (currently only `Local` — containers bind-mount, so paths coincide), `spawner` (`Local` or `DockerExec { container_id, user?, workspace?, env }`), `terminal_wrapper` (`HostShell` or `Explicit`), `display_label`, and optional `path_translation`. `Authority::from_plugin_payload` is the *only* place "kind + params" becomes concrete `Arc<dyn …>`. serde's tagged-enum representation means old payloads keep parsing as new kinds are added.
+`AuthorityPayload` is a tagged, additive shape: `filesystem` (currently only `Local` — containers bind-mount, so paths coincide), `spawner` (`Local` or `DockerExec { container_id, user?, workspace?, env }`), `terminal_wrapper` (`HostShell` or `Explicit`), `display_label`, and optional `path_translation`. `Programs::from_plugin_payload` is the *only* place "kind + params" becomes concrete `Arc<dyn …>`. serde's tagged-enum representation means old payloads keep parsing as new kinds are added.
 
 Env is deliberately **not** expressed in `SpawnerSpec` — it is a live provider set via `setEnv`/`clearEnv`, because a serializable `setAuthority` payload cannot carry the live SSH `AgentChannel`. `SpawnerSpec` is for *backend selection* only.
 
@@ -264,7 +273,8 @@ The shipped-code gap analysis confirms the architectural divergences are **inten
 | Per-session trust + env (`SessionScope`, `for_session`) | Implemented |
 | Trust asked on use (single prompt, names what wants to run) | Implemented |
 | Live env provider + delta capture (local/SSH) | Implemented |
-| `set_session_connection` single-window swap | Implemented — the production attach path |
+| Attaching a container in place (`run_programs_in`) | Implemented |
+| Another machine in a window of its own (`open_remote_window`) | Implemented |
 | Live multi-session / warm background sessions / per-window keepalive | Planned |
 | Reconnect after pod reschedule (pod-name re-resolution) | Planned |
 | K8s EBS-live + S3-sync storage | Planned (design only) |

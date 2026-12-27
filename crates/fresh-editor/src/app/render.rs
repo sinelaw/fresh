@@ -6470,7 +6470,7 @@ impl Editor {
         // FailedAttach indicator for a dormant remote workspace).
         let remote_reconnect_error = self.active_window().remote_reconnect_error.clone();
         // The active window is a remote session whose window-derived
-        // connect (dive / retry; see `start_remote_reconnect`'s request-id
+        // connect (dive / retry; see `bring_dormant_remote_online`'s request-id
         // scheme) is still in flight — its shell shows `Connecting`.
         let remote_connecting = self.remote_attach_inflight.contains(
             &crate::app::window_actions::reconnect_request_id(&self.active_window_id()),

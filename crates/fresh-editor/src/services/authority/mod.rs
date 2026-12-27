@@ -394,7 +394,7 @@ impl Connection {
         let backend = crate::workspace_server::editor_client::backend_of(self);
         Ok(Arc::new(Connection {
             authority: self.authority.for_project(root, scope)?,
-            keepalive: std::sync::Mutex::new(Some(Box::new(backend))),
+            keepalive: std::sync::Mutex::new(Some(backend)),
         }))
     }
 }
@@ -659,8 +659,8 @@ impl Authority {
     }
 
     /// This machine and its files, for the project at `root`: its programs
-    /// run as they do here, from its own folder and by the trust and
-    /// environment of `scope`.
+    /// run as they do here, by the trust and environment of `scope`; another
+    /// machine's from the project's folder, a plugin's as its payload says.
     fn for_project(&self, root: &Path, scope: SessionScope) -> anyhow::Result<Authority> {
         let SessionScope { trust, env } = scope;
         let programs = self.programs();
@@ -711,10 +711,9 @@ impl Authority {
                 )
             }
             CommandWrap::Direct | CommandWrap::Prefix(_) => {
-                let here = Programs::local(trust.clone(), env.clone());
-                let authority = Self::new(self.machine.clone(), filesystem, here, trust, env);
-                authority.set_programs(authority.programs_for(programs.plugin.clone())?);
-                authority
+                let programs =
+                    self.programs_by(programs.plugin.clone(), trust.clone(), env.clone())?;
+                Self::new(self.machine.clone(), filesystem, programs, trust, env)
             }
         })
     }
@@ -765,13 +764,23 @@ impl Authority {
         &self,
         payload: Option<AuthorityPayload>,
     ) -> Result<Programs, AuthorityPayloadError> {
+        let (trust, env) = (self.workspace_trust.clone(), self.env_provider.clone());
+        self.programs_by(payload, trust, env)
+    }
+
+    /// [`Self::programs_for`], gated by `trust` and `env`.
+    fn programs_by(
+        &self,
+        payload: Option<AuthorityPayload>,
+        trust: Arc<WorkspaceTrust>,
+        env: Arc<crate::services::env_provider::EnvProvider>,
+    ) -> Result<Programs, AuthorityPayloadError> {
         let on = payload
             .as_ref()
             .map_or(Machine::ThisComputer, AuthorityPayload::machine);
         if self.machine != on {
             return Err(AuthorityPayloadError::AnotherMachine);
         }
-        let (trust, env) = (self.workspace_trust.clone(), self.env_provider.clone());
         Ok(match payload {
             None => Programs::local(trust, env),
             Some(payload) => {
@@ -1260,6 +1269,14 @@ impl SessionAuthoritySpec {
         !matches!(self, Self::Local)
     }
 
+    /// The plugin's payload its programs run by, if they do.
+    pub fn plugin(&self) -> Option<&AuthorityPayload> {
+        match self {
+            Self::Plugin(payload) => Some(payload),
+            Self::Local | Self::RemoteAgent(_) => None,
+        }
+    }
+
     /// Reduce this backend spec to the [`fresh_core::api::RemoteBackendInfo`]
     /// facet the dock and the dormant-shell page render (`None` for local
     /// sessions, and for plugin-managed backends whose facet the owning
@@ -1275,7 +1292,7 @@ impl SessionAuthoritySpec {
         let (kind, detail) = match &agent.transport {
             RemoteTransportSpec::Ssh { user, host, .. } => (
                 "ssh",
-                match user.as_deref().filter(|u| !u.is_empty()) {
+                match user {
                     Some(user) => format!("{user}@{host}"),
                     None => host.clone(),
                 },
@@ -1349,8 +1366,9 @@ pub enum RemoteTransportSpec {
     /// open an SSH session as a born-attached window.
     Ssh {
         /// Login user. Optional — omit for `host` / `ssh://host`, letting ssh
-        /// resolve the user from its own config or the current local user.
-        #[serde(default)]
+        /// resolve the user from its own config or the current local user. An
+        /// empty one is none.
+        #[serde(default, deserialize_with = "none_if_empty")]
         user: Option<String>,
         host: String,
         #[serde(default)]
@@ -1365,6 +1383,11 @@ pub enum RemoteTransportSpec {
         #[serde(default)]
         extra_args: Vec<String>,
     },
+}
+
+/// An optional name, an empty one read as none.
+fn none_if_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.filter(|s| !s.is_empty()))
 }
 
 impl RemoteAgentSpec {

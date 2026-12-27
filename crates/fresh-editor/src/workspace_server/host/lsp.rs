@@ -1435,6 +1435,9 @@ impl Slot {
     }
 }
 
+/// Which programs a look at the host found there, once it was looked at.
+type Looked = Option<HashMap<String, bool>>;
+
 /// The servers, one per language, started on first use, on the
 /// workspace's host, by the editor's client the workspace hosts.
 pub struct Lsp {
@@ -1443,7 +1446,10 @@ pub struct Lsp {
     /// Which of the configured servers' programs are on the host: the
     /// configured ones probed at once, the first time it is asked (with
     /// one command each), one configured later when it is asked about.
-    installed: Mutex<Option<HashMap<String, bool>>>,
+    /// Looking takes as long as the host does, so it is only a look's own
+    /// cell that is held for it: forgetting what is known (another cell)
+    /// never waits for one, whose answers go with the old cell.
+    installed: Mutex<Arc<Mutex<Looked>>>,
 }
 
 impl Lsp {
@@ -1496,7 +1502,7 @@ impl Lsp {
         let lsp = Lsp {
             ws,
             shared,
-            installed: Mutex::new(None),
+            installed: Mutex::default(),
         };
         lsp.run_where_programs_run();
         lsp
@@ -1515,7 +1521,7 @@ impl Lsp {
         for slot in old {
             slot.stop();
         }
-        *self.installed.lock().unwrap() = None;
+        *self.installed.lock().unwrap() = Arc::default();
     }
 
     fn run_where_programs_run(&self) {
@@ -1580,8 +1586,9 @@ impl Lsp {
 
     /// Whether `program` is on the host (see `installed`).
     fn installed(&self, program: &str) -> bool {
-        let mut installed = self.installed.lock().unwrap();
-        let known = installed.get_or_insert_with(|| {
+        let looked = self.installed.lock().unwrap().clone();
+        let mut looked = looked.lock().unwrap();
+        let known = looked.get_or_insert_with(|| {
             let mut programs: Vec<String> = self
                 .configured()
                 .iter()
@@ -1623,7 +1630,7 @@ impl Lsp {
     /// Whether the host was probed for servers yet.
     #[cfg(test)]
     pub fn probed(&self) -> bool {
-        self.installed.lock().unwrap().is_some()
+        self.installed.lock().unwrap().lock().unwrap().is_some()
     }
 
     /// The languages whose server is installed on the host.
@@ -1752,7 +1759,7 @@ impl Lsp {
             .unwrap()
             .set_language_configs(language.to_string(), configs);
         // Its probe of the programs on the host is taken again.
-        *self.installed.lock().unwrap() = None;
+        *self.installed.lock().unwrap() = Arc::default();
     }
 
     /// `language`'s server `server_name` crashed: the client's own crash

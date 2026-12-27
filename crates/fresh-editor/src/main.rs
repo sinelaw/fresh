@@ -7413,10 +7413,7 @@ fn real_main() -> AnyhowResult<()> {
     // Track whether this is the first run (for session restore, file open, etc.)
 
     // Authority that will drive the next `Editor` constructed in the
-    // loop. Starts from the startup authority (local or SSH); when a
-    // plugin calls `editor.setAuthority(...)` the previous Editor
-    // stashes the new authority in its `pending_authority` slot, which
-    // we consume right before dropping it below.
+    // loop: the startup one (local or SSH).
     // The startup session's keepalive travels with its connection.
     let mut current_authority = std::sync::Arc::new(fresh::services::authority::Connection {
         authority: startup_authority,

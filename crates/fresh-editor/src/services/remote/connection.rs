@@ -443,7 +443,6 @@ where
                             .await;
                         // After the swap, so the process let go of is the one no longer in use.
                         _installed = carrier.process;
-                        channel.forget_retry().await;
                         break;
                     }
                     Err(e) => {
@@ -458,6 +457,7 @@ where
                     }
                 }
             }
+            channel.forget_retry().await;
         }
     })
 }

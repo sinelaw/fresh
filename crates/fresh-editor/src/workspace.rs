@@ -997,8 +997,16 @@ impl PersistedFileWorkspace {
     }
 
     /// The state file path for a source file on `machine`, under the data
-    /// directory `data_dir`.
-    fn state_file_path_in(data_dir: &Path, machine: &Machine, source_path: &Path) -> PathBuf {
+    /// directory `data_dir`; none for a machine nothing is kept for
+    /// ([`Machine::is_named_for_good`]).
+    fn state_file_path_in(
+        data_dir: &Path,
+        machine: &Machine,
+        source_path: &Path,
+    ) -> Option<PathBuf> {
+        if !machine.is_named_for_good() {
+            return None;
+        }
         let states = Self::states_dir_in(data_dir);
         let (dir, canonical) = match machine {
             Machine::ThisComputer => {
@@ -1017,7 +1025,7 @@ impl PersistedFileWorkspace {
         // so this one key finds both what older releases wrote and new files.
         let encoded = encode_path_for_filename(&canonical);
         let filename = format!("{}.json", workspace_root_key(&encoded, ".json"));
-        dir.join(filename)
+        Some(dir.join(filename))
     }
 
     /// Load the state for the file at an absolute path on `machine` (from disk).
@@ -1042,7 +1050,7 @@ impl PersistedFileWorkspace {
         if is_ephemeral_file(path, ephemeral_patterns) {
             return None;
         }
-        Self::read_state(&Self::state_file_path_in(data_dir, machine, path))
+        Self::read_state(&Self::state_file_path_in(data_dir, machine, path)?)
     }
 
     /// The state kept in the file `state_path` (none there, unreadable, or
@@ -1087,7 +1095,8 @@ impl PersistedFileWorkspace {
     }
 
     /// [`Self::save`] into the data directory `data_dir`, saying why it
-    /// could not be written. An ephemeral file's state is not kept (`Ok`).
+    /// could not be written. An ephemeral file's state is not kept (`Ok`),
+    /// nor one on a machine nothing is kept for.
     pub fn save_in(
         data_dir: &Path,
         machine: &Machine,
@@ -1098,7 +1107,10 @@ impl PersistedFileWorkspace {
         if is_ephemeral_file(path, ephemeral_patterns) {
             return Ok(());
         }
-        Self::write_state(&Self::state_file_path_in(data_dir, machine, path), state)
+        match Self::state_file_path_in(data_dir, machine, path) {
+            Some(file) => Self::write_state(&file, state),
+            None => Ok(()),
+        }
     }
 
     /// Keep `state` in the file `state_path`, atomically.
@@ -1411,13 +1423,14 @@ pub fn unnamed_refs_for_root(
     refs
 }
 
-/// The files the saved workspaces on `root` other than `except` place in
+/// The files the saved workspaces on `root` of `machine` other than `except` place in
 /// their layouts, as absolute paths (canonical where the file exists): the
 /// files whose unsaved work those workspaces come back with, which another
 /// workspace on the root leaves to them, as it does their unnamed buffers
 /// ([`unnamed_refs_for_root`]).
 pub fn files_placed_for_root(
     root: &Path,
+    machine: &Machine,
     except: &fresh_core::WindowId,
 ) -> std::collections::HashSet<PathBuf> {
     let canonical_root = root.canonical().unwrap_or_else(|_| root.to_path_buf());
@@ -1432,6 +1445,9 @@ pub fn files_placed_for_root(
         let Ok(Some(workspace)) = Workspace::load_from_path(&path, root) else {
             continue;
         };
+        if workspace.authority_spec.machine() != *machine {
+            continue;
+        }
         let tabs = workspace.split_states.values().flat_map(|split| {
             split
                 .open_tabs
@@ -2629,7 +2645,8 @@ mod tests {
             .expect("saved and found");
         assert_eq!(loaded.cursor.position, 7);
         let name =
-            PersistedFileWorkspace::state_file_path_in(temp.path(), &Machine::ThisComputer, &deep);
+            PersistedFileWorkspace::state_file_path_in(temp.path(), &Machine::ThisComputer, &deep)
+                .unwrap();
         let name = name.file_name().unwrap().to_str().unwrap();
         assert!(name.len() + 4 <= 255, "{} bytes: {name}", name.len());
 
@@ -2659,6 +2676,13 @@ mod tests {
         assert_eq!(kept(&far("a")).unwrap().cursor.position, 5);
         assert!(kept(&far("b")).is_none());
         assert_eq!(kept(&Machine::ThisComputer).unwrap().cursor.position, 3);
+
+        // Whose files a server's address names, another run can't tell.
+        let server = Machine::WorkspaceServer {
+            addr: "127.0.0.1:4000".into(),
+        };
+        PersistedFileWorkspace::save(&server, &shallow, state(6), &[]);
+        assert!(kept(&server).is_none());
     }
 
     /// The fold only touches names that could not be saved: a name an earlier

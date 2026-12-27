@@ -30,7 +30,7 @@
 //! why, to retry or dismiss.
 
 use crate::config::Config;
-use crate::services::authority::{Machine, SessionAuthoritySpec};
+use crate::services::authority::{AuthorityPayload, Machine, SessionAuthoritySpec};
 use crate::workspace_server::host::authority::{self, Authority, HostSpec};
 use crate::workspace_server::host::detection::Detection;
 use crate::workspace_server::host::error::{err, Code};
@@ -1241,7 +1241,10 @@ impl Orchestrator {
             self.load(Some(&root));
         }
         let _joining = self.joining.lock().unwrap();
-        let same = self.open_at(&authority, &root, |_| true);
+        // Its agents run in it now: not one whose programs wait for their
+        // container.
+        let plugin = authority.editor().programs().plugin.clone();
+        let same = self.open_at(&authority, plugin, &root, |s| s.ws.authority.is(&authority));
         let asleep = match (&same, &kept) {
             (None, Some(host)) => self.asleep_at(host, &authority.fs(), &root),
             _ => None,
@@ -1313,12 +1316,14 @@ impl Orchestrator {
         Ok((session, agent))
     }
 
-    /// The open workspace at `root` on `host`: the same folder however its
+    /// The open workspace at `root` on `host`'s machine whose programs are
+    /// run by `plugin` ([`Workspace::plugin`]): the same folder however its
     /// path is written (a link to it, a trailing separator). Only one that is
     /// `wanted`, asked before its filesystem is.
     fn open_at(
         &self,
         host: &Authority,
+        plugin: Option<AuthorityPayload>,
         root: &Path,
         wanted: impl Fn(&Workspace) -> bool,
     ) -> Option<Arc<Workspace>> {
@@ -1333,7 +1338,8 @@ impl Orchestrator {
             .lock()
             .unwrap()
             .values()
-            .filter(|s| s.ws.authority.is(host) && wanted(s))
+            .filter(|s| s.ws.authority.editor().machine == host.editor().machine)
+            .filter(|s| s.plugin() == plugin && wanted(s))
             .cloned()
             .collect();
         on_host
@@ -1343,8 +1349,13 @@ impl Orchestrator {
 
     /// The workspace open at `root` on `host` for a window to join, which
     /// reached that host itself: not one whose own connection to it is lost.
-    fn joinable(&self, host: &Authority, root: &Path) -> Option<Arc<Workspace>> {
-        self.open_at(host, root, |s| s.ws.fs().is_remote_connected())
+    fn joinable(
+        &self,
+        host: &Authority,
+        plugin: Option<AuthorityPayload>,
+        root: &Path,
+    ) -> Option<Arc<Workspace>> {
+        self.open_at(host, plugin, root, |s| s.ws.fs().is_remote_connected())
     }
 
     /// The workspace at `root` on `host`, a backend an editor window already
@@ -1372,21 +1383,32 @@ impl Orchestrator {
     ) -> Arc<Workspace> {
         self.load(Some(&root));
         let _joining = self.joining.lock().unwrap();
-        if let Some(session) = self.joinable(&host, &root) {
-            self.join(&session);
-            return session;
-        }
         let asleep = self
             .asleep
             .lock()
             .unwrap()
             .get(stable_id)
-            .map(|(r, _)| r.meta.host.machine());
+            .map(|(r, _)| r.meta.host.clone());
         // One whose folder is on another machine sleeps on, and the window
         // has one of its own.
         let elsewhere = asleep
             .as_ref()
-            .is_some_and(|kept| *kept != host.editor().machine);
+            .is_some_and(|kept| kept.machine() != host.editor().machine);
+        // A container's window has its container only once its plugin has
+        // attached it. Its own workspace, asleep or started already (for a
+        // browser, or its agents), says that it is the container's before
+        // that too: it shares none with a window whose programs run here.
+        let own = asleep
+            .clone()
+            .or_else(|| self.workspace(stable_id).map(|s| s.meta().host))
+            .filter(|kept| kept.machine() == host.editor().machine);
+        let spec = host.editor().session_spec();
+        let plugin = own.as_ref().and_then(|kept| kept.plugin());
+        let plugin = plugin.or(spec.plugin());
+        if let Some(session) = self.joinable(&host, plugin.cloned(), &root) {
+            self.join(&session);
+            return session;
+        }
         if asleep.is_some() && !elsewhere {
             let id = stable_id;
             match self.wake(id, Waker::Window(host.clone(), config)) {
@@ -1403,7 +1425,7 @@ impl Orchestrator {
             authority: host,
         });
         let seq = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut meta = Meta::new(SessionAuthoritySpec::Local);
+        let mut meta = Meta::new(spec);
         let taken = elsewhere || self.workspaces.lock().unwrap().contains_key(stable_id);
         meta.stable_id = if taken {
             WindowId::generate()
@@ -3091,6 +3113,13 @@ pub(crate) mod tests {
 
         // Built again, it is another container.
         let opened = window(&orch);
+        let here = orch.adopt(
+            Arc::new(Authority::local()),
+            d.path().to_path_buf(),
+            &WindowId::generate(),
+            Some(&Config::default()),
+        );
+        assert_ne!(here.id, id, "a window whose programs run here has its own");
         let SessionAuthoritySpec::Plugin(rebuilt) = kept("dev-2") else {
             panic!("a container is a plugin's backend");
         };
@@ -3098,6 +3127,7 @@ pub(crate) mod tests {
         opened.run_programs(host.programs_for(Some(rebuilt)).unwrap());
         assert_eq!(agents(&opened), ["an-agent"]);
         assert_eq!(opened.meta().host, kept("dev-2"));
+        assert_eq!(here.meta().host, SessionAuthoritySpec::Local);
         orch.shutdown();
     }
 

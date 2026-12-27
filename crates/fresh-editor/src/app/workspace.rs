@@ -460,6 +460,11 @@ impl Editor {
         let Some(win) = self.windows.get_mut(&id) else {
             return Ok(());
         };
+        // Another editor's server keeps the workspace it gave the window:
+        // here it would be found by nobody, or by a window on another server.
+        if !win.machine().is_named_for_good() {
+            return Ok(());
+        }
         win.sync_terminal_backing_files();
         let Some(win) = self.windows.get(&id) else {
             return Ok(());
@@ -495,9 +500,7 @@ impl Editor {
         // history — writing its rings as they are would erase what earlier
         // sessions saved. Keep the stored entries beneath this session's.
         if !win.workspace_restored {
-            if let Ok(Some(stored)) =
-                load_window_workspace(&win.root, &win.id, &win.authority_spec.machine())
-            {
+            if let Ok(Some(stored)) = load_window_workspace(&win.root, &win.id, &win.machine()) {
                 workspace.histories = stored.histories.merged_with(&workspace.histories);
             }
         }
@@ -522,7 +525,7 @@ impl Editor {
             && win.has_any_virtual_buffer()
         {
             let root = win.root.clone();
-            let machine = win.authority_spec.machine();
+            let machine = win.machine();
             let on_disk = Workspace::load_freshest(&root, Some(&machine))
                 .ok()
                 .flatten();
@@ -569,10 +572,7 @@ impl Editor {
         &mut self,
         id: fresh_core::WindowId,
     ) -> Result<bool, WorkspaceError> {
-        let Some((root, machine)) = self
-            .windows
-            .get(&id)
-            .map(|w| (w.root.clone(), w.authority_spec.machine()))
+        let Some((root, machine)) = self.windows.get(&id).map(|w| (w.root.clone(), w.machine()))
         else {
             return Ok(false);
         };
@@ -614,10 +614,6 @@ impl Editor {
                 .get_mut(&id)
                 .expect("window present for restore");
             win.apply_workspace_layout(&workspace, session.as_deref());
-            // Restore the workspace's backend spec so a dormant remote
-            // workspace knows what to reconnect to (the live authority is still
-            // the local placeholder until reconnect).
-            win.authority_spec = workspace.authority_spec.clone();
         } else {
             // Never-seeded shell: rebuild the window from the workspace via
             // the `Window::from_workspace` factory, carrying over the shell's
@@ -629,6 +625,9 @@ impl Editor {
                 .remove(&id)
                 .expect("window present for restore");
             let connection = std::sync::Arc::clone(old.connection());
+            // Not the file's: its programs may have moved since it was saved
+            // (`Editor::run_programs_in`).
+            let authority_spec = old.authority_spec.clone();
             let (label, root2, authority, resources, tw, th, pstate) = (
                 old.label,
                 old.root,
@@ -649,7 +648,7 @@ impl Editor {
             built.terminal_width = tw;
             built.terminal_height = th;
             built.plugin_state = pstate;
-            built.authority_spec = workspace.authority_spec.clone();
+            built.authority_spec = authority_spec;
             self.windows.insert(id.clone(), built);
         }
 

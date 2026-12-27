@@ -11,6 +11,7 @@ use fresh_i18n::t;
 
 use crate::services::async_bridge::AsyncMessage;
 use crate::view::prompt::PromptType;
+use crate::workspace_server::host::docs::ReadAs;
 
 use super::Editor;
 
@@ -1466,7 +1467,7 @@ impl Editor {
         // A window that works through a workspace server builds the buffer
         // from the server's document of the file instead, so it holds what
         // the server holds, not this read of it.
-        let (state, shared) = match window.open_file_document(&path, false) {
+        let (state, shared) = match window.open_file_document(&path, ReadAs::Detected) {
             Ok(Some((buffer, sync))) => (
                 window.build_workspace_file_state_from(&path, buffer),
                 Some(sync),

@@ -15,6 +15,9 @@ use fresh_editor_core::model::host_path::{AsHostPath, HostPathBuf};
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::services::authority::Machine;
+use crate::workspace_server::host::docs::ReadAs;
+
 use fresh_i18n::t;
 
 use crate::app::window::Backing;
@@ -107,7 +110,7 @@ impl Editor {
             .and_then(|state| state.buffer.file_path())
             .is_some_and(|file| file == canonical.as_path());
         // Locks cover local files only
-        if already_own || window.host_key().is_some() {
+        if already_own || window.machine() != Machine::ThisComputer {
             return None;
         }
         match self.recovery_service.lock().unwrap().lock_file(&canonical) {
@@ -123,18 +126,18 @@ impl Editor {
         }
     }
 
-    /// The first window other than `except`, on the same authority, with a
+    /// The first window other than `except`, on the same machine, with a
     /// tab on the file at canonical `path`.
     fn window_with_file(
         &self,
         path: &Path,
         except: fresh_core::WindowId,
     ) -> Option<OpenInAnotherWorkspace> {
-        let host = self.windows.get(&except).map(|w| w.host_key());
+        let machine = self.windows.get(&except)?.machine();
         let mut others: Vec<_> = self
             .windows
             .iter()
-            .filter(|(id, w)| **id != except && Some(w.host_key()) == host)
+            .filter(|(id, w)| **id != except && w.machine() == machine)
             .collect();
         // The same answer every time a file is open in more than one
         others.sort_by_key(|(id, _)| *id);
@@ -157,11 +160,11 @@ impl Editor {
             return;
         };
         let canonical = active.resolve_open_path(path).canonical_path;
-        let host = active.host_key();
+        let machine = active.machine();
         let copies: Vec<(fresh_core::WindowId, BufferId)> = self
             .windows
             .iter()
-            .filter(|(id, w)| **id != self.active_window && w.host_key() == host)
+            .filter(|(id, w)| **id != self.active_window && w.machine() == machine)
             .flat_map(|(id, w)| {
                 w.file_buffers(true)
                     .filter(|(buffer_id, file)| {
@@ -290,6 +293,14 @@ impl Editor {
         self.open_file_with_kind(path, OpenKind::Commit)
     }
 
+    /// Show a file where it is open, in another workspace; its buffer there.
+    fn go_to_open_file(&mut self, open: OpenInAnotherWorkspace) -> BufferId {
+        self.set_active_window(open.window);
+        self.set_active_buffer(open.buffer);
+        self.reveal_active_split_if_hidden_by_maximize();
+        open.buffer
+    }
+
     /// `open_file` with explicit [`OpenKind`]. `open_file_preview` uses
     /// `OpenKind::Preview` to route through all of `open_file`'s
     /// cross-cutting concerns (focus, language detection, status, the
@@ -314,11 +325,7 @@ impl Editor {
             if kind == OpenKind::Preview {
                 return Err(elsewhere.into());
             }
-            let buffer_id = elsewhere.buffer;
-            self.set_active_window(elsewhere.window);
-            self.set_active_buffer(buffer_id);
-            self.reveal_active_split_if_hidden_by_maximize();
-            return Ok(buffer_id);
+            return Ok(self.go_to_open_file(elsewhere));
         }
 
         self.close_hidden_copies_elsewhere(path);
@@ -538,15 +545,15 @@ impl Editor {
     /// Open a file with a specific encoding, whatever its detected one.
     ///
     /// Used when the user disables auto-detection in the file browser
-    /// and selects a specific encoding to use. Opened as any file is, then
-    /// read again in `encoding` unless it already is in it: the document is
-    /// the workspace server's, which reads and writes its file.
+    /// and selects a specific encoding to use, or picks one for a large file
+    /// that is read only whole in its own. One open already is read again in
+    /// `encoding`, unless it is in it.
     pub fn open_file_with_encoding(
         &mut self,
         path: &Path,
         encoding: crate::model::buffer::Encoding,
     ) -> anyhow::Result<BufferId> {
-        let buffer_id = self.open_file(path)?;
+        let buffer_id = self.open_file_read_as(path, ReadAs::In(encoding))?;
         if self.active_state().buffer.encoding() != encoding {
             self.reload_with_encoding(encoding)?;
         }
@@ -630,6 +637,16 @@ impl Editor {
     /// Called after user confirms they want to load a large file with an encoding like
     /// GB18030, GBK, Shift-JIS, or EUC-KR that requires loading the entire file into memory.
     pub fn open_file_large_encoding_confirmed(&mut self, path: &Path) -> anyhow::Result<BufferId> {
+        self.open_file_read_as(path, ReadAs::DetectedWhole)
+    }
+
+    /// Open a file and show it, read as `read` says when it is not open yet.
+    fn open_file_read_as(&mut self, path: &Path, read: ReadAs) -> anyhow::Result<BufferId> {
+        if let Some(elsewhere) = self.file_open_in_other_window(path) {
+            return Ok(self.go_to_open_file(elsewhere));
+        }
+        self.close_hidden_copies_elsewhere(path);
+
         // Use the same base directory logic as open_file
         let base_dir = self.working_dir().to_path_buf();
 
@@ -662,22 +679,31 @@ impl Editor {
             return Ok(id);
         }
 
-        // Create new buffer with forced full loading
         let buffer_id = self.alloc_buffer_id();
 
-        // Load buffer with forced full loading (bypasses the large file
-        // encoding check): the workspace server's document of it, read
-        // whole there, when the window works through a server.
-        let (buffer, backing) = match self.active_window().open_file_document(path, true)? {
+        // The workspace server's document of it, read there, when the
+        // window works through a server.
+        let (buffer, backing) = match self.active_window().open_file_document(path, read)? {
             Some((buffer, sync)) => (buffer, Backing::Document(sync)),
-            None => (
-                crate::model::buffer::Buffer::load_large_file_confirmed(
-                    path,
-                    self.config.editor.large_file_threshold_bytes as usize,
-                    Arc::clone(&self.authority().filesystem),
-                )?,
-                Backing::ReadOnlyFile,
-            ),
+            None => {
+                use crate::model::buffer::{Buffer, BufferConfig};
+                let threshold = self.config.editor.large_file_threshold_bytes as usize;
+                let fs = Arc::clone(&self.authority().filesystem);
+                let buffer = match read {
+                    ReadAs::Detected => Buffer::load_from_file_for_editing(path, threshold, fs)?,
+                    ReadAs::DetectedWhole => {
+                        Buffer::load_large_file_confirmed(path, threshold, fs)?
+                    }
+                    ReadAs::In(encoding) => {
+                        let config = BufferConfig {
+                            estimated_line_length: self.config.editor.estimated_line_length,
+                            large_file_threshold: Some(threshold),
+                        };
+                        Buffer::load_from_file_with_encoding(path, encoding, fs, config)?
+                    }
+                };
+                (buffer, Backing::ReadOnlyFile)
+            }
         };
         let first_line = buffer.first_line_lossy();
         // Create editor state with the buffer
@@ -769,6 +795,8 @@ impl Editor {
 
         self.active_window_mut().status_message =
             Some(t!("buffer.opened", name = display_name).to_string());
+        // Read-only if another editor has it open
+        self.sync_file_locks();
 
         Ok(buffer_id)
     }
@@ -1249,22 +1277,18 @@ impl crate::app::window::Window {
         self.authority_spec.remote_backend_info(false).is_none()
     }
 
-    /// Which authority this window's files are on: `None` for this machine,
-    /// the host for a remote one. The same path under two is two files.
-    ///
-    /// A remote workspace not connected yet runs on a local placeholder; its
-    /// files are still the remote host's, so it is keyed by the backend it
-    /// will reconnect to — never as this machine.
-    pub(crate) fn host_key(&self) -> Option<String> {
-        if let Some(host) = self.authority().filesystem.remote_connection_info() {
-            return Some(host.to_owned());
+    /// The host the recovery store keeps this window's unsaved work under:
+    /// `None` for this computer, else what its connection calls it. A window
+    /// not connected yet has none there: a name no work is kept under.
+    pub(crate) fn recovery_host(&self) -> Option<String> {
+        let machine = self.machine();
+        if machine == Machine::ThisComputer {
+            return None;
         }
-        self.authority_spec.is_remote().then(|| {
-            format!(
-                "unconnected:{}",
-                serde_json::to_string(&self.authority_spec).unwrap_or_default()
-            )
-        })
+        match self.authority().filesystem.remote_connection_info() {
+            Some(host) => Some(host.to_owned()),
+            None => Some(format!("unconnected:{machine:?}")),
+        }
     }
 
     /// This window's file buffers that have a tab, with their files: what a
@@ -1453,7 +1477,7 @@ impl crate::app::window::Window {
         // built from when the window works through a server: the file is
         // read there, once, never here as well.
         let mut refused = None;
-        let (document, shared) = match self.open_file_document(&canonical_path, false) {
+        let (document, shared) = match self.open_file_document(&canonical_path, ReadAs::Detected) {
             Ok(Some((buffer, sync))) => (Some(buffer), Some(sync)),
             Ok(None) => {
                 refused = Some(anyhow::anyhow!("not connected to the workspace"));

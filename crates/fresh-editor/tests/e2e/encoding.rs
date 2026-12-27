@@ -2280,12 +2280,10 @@ fn test_large_file_encoding_selector_sync_no_prompt() {
         "Should NOT show confirmation prompt for UTF-8 (synchronizable). Screen:\n{}",
         screen_after
     );
-    // Should show UTF-8 in status bar (file is open)
-    assert!(
-        screen_after.contains("UTF-8"),
-        "File should be opened with UTF-8 encoding. Screen:\n{}",
-        screen_after
-    );
+    let buffer = &harness.editor().active_state().buffer;
+    let open = buffer.file_path().and_then(|p| p.file_name());
+    assert_eq!(open, file_path.file_name(), "Screen:\n{screen_after}");
+    assert_eq!(buffer.encoding(), fresh::model::buffer::Encoding::Utf8);
 }
 
 // ============================================================================

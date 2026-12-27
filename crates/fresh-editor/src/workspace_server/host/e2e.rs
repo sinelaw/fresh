@@ -161,6 +161,7 @@ fn two_clients_edit_one_document_concurrently_and_converge() {
             path: Some(path),
             untitled: None,
             full_load: false,
+            encoding: None,
             followed: false,
         };
         let da = a.call(&open).await.unwrap();
@@ -404,12 +405,7 @@ fn the_editors_terminals_run_on_the_server() {
     use std::io::Read;
     let s = Server::start(&[]);
     let (auth, _keep) = s.editor_authority();
-    let pty = auth
-        .programs()
-        .terminal_wrapper
-        .pty
-        .clone()
-        .expect("terminals open on the server");
+    let pty = auth.pty.clone().expect("terminals open on the server");
     let (pair, _colors) = pty
         .0
         .openpty(
@@ -499,6 +495,7 @@ fn the_editor_and_another_client_share_a_document() {
             path: Some(path.to_string_lossy().into_owned()),
             untitled: None,
             full_load: false,
+            encoding: None,
             followed: false,
         }))
         .unwrap()

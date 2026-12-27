@@ -400,7 +400,7 @@ registerHandler("env_auto_activate_on_session", () => {
   if (!editor.envActive()) maybeAutoActivate();
 });
 editor.on("active_window_changed", "env_auto_activate_on_session");
-// A window that changes machine (attach, detach, reconnect) needs its
+// A window whose programs run elsewhere now (attach, detach) needs its
 // environment re-decided, and this is the only signal that it happened.
 editor.on("authority_changed", "env_auto_activate_on_session");
 

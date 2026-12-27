@@ -1277,6 +1277,10 @@ pub struct DocOpen {
     /// `needs_full_load`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub full_load: bool,
+    /// Read in this encoding, whole, instead of the detected one, unless it
+    /// is open already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
     /// Opened by going to a definition in it, not by the person: they are
     /// not asked to trust its project.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

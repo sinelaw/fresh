@@ -528,7 +528,10 @@ impl Editor {
         };
         let authority = &connection.authority;
         let programs = authority.programs_for(payload)?;
-        if programs.plugin.is_none() && authority.programs().plugin.is_none() {
+        // A container's window not attached yet has its programs here, but is
+        // still the container's until it leaves it.
+        let kept = self.windows.get(id).and_then(|w| w.authority_spec.plugin());
+        if programs.plugin.is_none() && authority.programs().plugin.is_none() && kept.is_none() {
             return Ok(());
         }
         let workspace = authority
@@ -558,7 +561,9 @@ impl Editor {
     }
 
     /// Open the project at `root` on the machine `connection` reaches, and
-    /// show it: in a window of its own, or in the one that has it open.
+    /// show it: in the window that has it open (tried again now where its own
+    /// link is lost), else in the one last used of those the registry keeps
+    /// for it, with its layout and unsaved work, else in a new one.
     pub fn open_remote_window(
         &mut self,
         connection: std::sync::Arc<crate::services::authority::Connection>,
@@ -566,14 +571,30 @@ impl Editor {
         spec: crate::services::authority::SessionAuthoritySpec,
     ) -> fresh_core::WindowId {
         let authority = &connection.authority;
+        let machine = authority.machine.clone();
         let root = crate::app::path_utils::path_key(&*authority.filesystem, &root);
-        if let Some(open) = self.find_window_at(&authority.machine, &root) {
-            if self.dormant_remote.contains_key(&open) {
-                self.promote_dormant_remote(open.clone(), connection);
-            } else {
-                self.set_active_window(open.clone());
+        self.ensure_all_workspaces_loaded();
+        let open = self
+            .find_window_at(&machine, &root)
+            .filter(|id| !self.dormant_remote.contains_key(id));
+        if let Some(open) = open {
+            self.set_active_window(open.clone());
+            #[cfg(feature = "plugins")]
+            if !self.authority().filesystem.is_remote_connected() {
+                self.retry_remote_link(open.clone());
             }
             return open;
+        }
+        let kept = self
+            .dormant_remote
+            .values()
+            .filter(|w| w.root == root && w.authority_spec.machine() == machine)
+            .max_by_key(|w| (w.last_focused_at, &w.id))
+            .map(|w| w.id.clone());
+        if let Some(kept) = kept {
+            self.promote_dormant_remote(kept.clone(), connection);
+            self.set_session_authority_spec(kept.clone(), spec);
+            return kept;
         }
         let label = crate::app::window_actions::label_of_root(&root);
         let id = self.create_window_with_authority(root, label, connection);
@@ -585,8 +606,9 @@ impl Editor {
     /// Leave where the active window's programs run, or its machine: a
     /// window on this computer has its programs run here again, and one on
     /// another machine closes, for this computer's window at the folder the
-    /// editor was started in. Its layout and unsaved work are kept for the
-    /// next time it is opened.
+    /// editor was started in. It stays in the registry, with its layout and
+    /// unsaved work, for the next time its folder is opened there (unless
+    /// this run saves no workspaces: `fresh FILE`, `--no-restore`).
     pub fn clear_authority(&mut self) {
         let left = self.active_window.clone();
         if self.active_window().machine() == Machine::ThisComputer {
@@ -605,10 +627,12 @@ impl Editor {
         if let Err(e) = self.save_workspace_for(left.clone()) {
             tracing::warn!("Could not save the workspace of window {left}: {e}");
         }
+        let root = self.active_window().root.clone();
         let label = crate::app::window_actions::label_of_root(&here);
         let local = self.create_window_at(here, label);
         self.set_active_window(local);
-        self.close_window(left);
+        self.close_window(left.clone());
+        self.add_registered_window(&root, &left);
     }
 
     /// The backend the editor acts on changed: another window's now, or

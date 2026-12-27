@@ -178,6 +178,33 @@ fn a_file_is_saved_on_the_machine_it_was_opened_on() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "one hello\n");
 }
 
+/// Left and reached again, another machine's folder comes back as it was,
+/// its unsaved text with it.
+#[test]
+fn a_machine_left_and_reached_again_has_its_unsaved_text() {
+    let temp = tempfile::tempdir().unwrap();
+    let (dir_context, _pin) = isolated_dir_context(temp.path());
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let file = project.join("a.txt");
+    std::fs::write(&file, "hello\n").unwrap();
+    let mut harness = launch(&project, &dir_context);
+    let reach = |harness: &mut EditorTestHarness| {
+        let link = RemoteFs::connected("dev@far");
+        open_far_window(harness.editor_mut(), link, &project)
+    };
+    let far = reach(&mut harness);
+    harness.open_file(&file).unwrap();
+    harness.type_text("one ").unwrap();
+
+    harness.editor_mut().clear_authority();
+    assert!(harness.editor().session(far.clone()).is_none());
+    assert_eq!(reach(&mut harness), far);
+    assert_eq!(harness.get_buffer_content().unwrap(), "one hello\n");
+    harness.editor_mut().save().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one hello\n");
+}
+
 /// The link to the window's machine is lost and comes back: its files are
 /// saved over it, the text typed in between with them. No file is taken for
 /// changed or deleted for having been out of reach.

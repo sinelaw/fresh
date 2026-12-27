@@ -30,6 +30,7 @@ use std::sync::Arc;
 use fresh_i18n::t;
 
 use crate::model::ot::{rebase, Prim};
+use crate::workspace_server::host::docs::ReadAs;
 use crate::workspace_server::protocol::msg::{self, Event};
 
 use crate::app::window::{Backing, Window};
@@ -155,12 +156,12 @@ impl Window {
     /// document, recording its changes from now on. None in a window not on
     /// a server yet (a remote session's placeholder); an error when the
     /// server cannot open it — [`crate::model::buffer::LargeFileEncodingConfirmation`]
-    /// for a large file read only whole, in its encoding, unless
-    /// `full_load` (the user agreed).
+    /// for a large file read only whole, in its detected encoding, until the
+    /// user agreed (see [`ReadAs`]).
     pub(crate) fn open_file_document(
         &self,
         path: &Path,
-        full_load: bool,
+        read: ReadAs,
     ) -> anyhow::Result<Option<(crate::model::buffer::Buffer, DocSync)>> {
         let Some(docs) = self.authority().shared_docs.clone() else {
             return Ok(None);
@@ -170,7 +171,7 @@ impl Window {
             text,
             changes,
             events,
-        } = docs.open(path, full_load)?;
+        } = docs.open(path, read)?;
         let current = match (text, changes) {
             (Some(text), _) => Current::Text(text),
             (None, Some((at, changes))) => Current::Changes(at, changes),
@@ -1110,7 +1111,7 @@ impl Editor {
             .filter(|docs| docs.workspace() == from.workspace())
             .ok_or_else(|| anyhow::anyhow!("the new workspace is not connected to its files"))?;
         // Its size was agreed to when the buffer was opened.
-        let opened = docs.open(path, true)?;
+        let opened = docs.open(path, ReadAs::DetectedWhole)?;
         // The new client hears of every edit after the version it opened at,
         // so the buffer is brought there first.
         if let Err(e) = self.settle_shared_doc_at(source.clone(), buffer, opened.info.version) {

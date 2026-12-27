@@ -137,6 +137,23 @@ fn leaving_another_machine_closes_its_window() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A machine reached again while its window's own link is lost: that window
+/// is shown, and its link tried again now.
+#[test]
+fn reaching_a_machine_again_retries_its_windows_lost_link() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut harness = harness_in(temp.path())?;
+    let link = RemoteFs::connected("dev@far");
+    let far = open_far_window(harness.editor_mut(), link.clone(), temp.path());
+    link.disconnect();
+
+    let again = RemoteFs::connected("dev@far");
+    let shown = open_far_window(harness.editor_mut(), again, temp.path());
+    assert_eq!(shown, far);
+    assert_eq!(link.retries(), 1);
+    Ok(())
+}
+
 /// A container works on this computer's files: it is not attached to a
 /// window whose files are another machine's.
 #[test]

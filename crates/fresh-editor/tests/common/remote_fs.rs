@@ -11,16 +11,17 @@ use fresh::services::authority::{
     Authority, Connection, Machine, RemoteAgentSpec, RemoteTransportSpec, SessionAuthoritySpec,
 };
 use fresh::services::env_provider::EnvProvider;
-use fresh::services::workspace_trust::WorkspaceTrust;
+use fresh::services::workspace_trust::{TrustLevel, WorkspaceTrust};
 use fresh_editor_core::model::host_path::{AsHostPath, HostPath, HostPathBuf};
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 pub struct RemoteFs {
     inner: StdFileSystem,
     target: String,
     connected: AtomicBool,
+    retries: AtomicUsize,
 }
 
 impl RemoteFs {
@@ -30,12 +31,18 @@ impl RemoteFs {
             inner: StdFileSystem,
             target: target.to_string(),
             connected: AtomicBool::new(true),
+            retries: AtomicUsize::new(0),
         })
     }
 
     /// The connection is lost.
     pub fn disconnect(&self) {
         self.connected.store(false, Ordering::Relaxed);
+    }
+
+    /// How often a lost connection was asked for again.
+    pub fn retries(&self) -> usize {
+        self.retries.load(Ordering::Relaxed)
     }
 
     /// The same connection is there again.
@@ -75,7 +82,8 @@ pub fn far() -> SessionAuthoritySpec {
 }
 
 /// Open the project at `root` on the machine [`far`], whose files are read
-/// and written over `fs`, as a connected remote attach does.
+/// and written over `fs`, as a connected remote attach does. The folder is
+/// trusted, so no question about it takes the keys a test sends.
 pub fn open_far_window(
     editor: &mut fresh::app::Editor,
     fs: Arc<RemoteFs>,
@@ -93,7 +101,10 @@ pub fn open_far_window(
     };
     authority.filesystem = fs;
     let connection = Arc::new(Connection::plain(authority));
-    editor.open_remote_window(connection, root.to_path_buf(), far())
+    let window = editor.open_remote_window(connection, root.to_path_buf(), far());
+    let trust = editor.authority().workspace_trust.clone();
+    trust.set_level(TrustLevel::Trusted);
+    window
 }
 
 impl FileSystem for RemoteFs {
@@ -243,5 +254,8 @@ impl FileSystem for RemoteFs {
     }
     fn is_remote_connected(&self) -> bool {
         self.connected.load(Ordering::Relaxed)
+    }
+    fn retry_remote_connection(&self) {
+        self.retries.fetch_add(1, Ordering::Relaxed);
     }
 }

@@ -170,7 +170,8 @@ fn save_and_expect(harness: &mut EditorTestHarness, path: &std::path::Path, text
         !screen.contains("Failed to save"),
         "an extracted tab should save, got screen:\n{screen}"
     );
-    assert_eq!(fs::read_to_string(path).unwrap(), text);
+    let saved = fs::read_to_string(path).unwrap();
+    assert_eq!(saved, text, "got screen:\n{screen}");
 }
 
 /// An extracted tab saves, the edits made before the extraction included

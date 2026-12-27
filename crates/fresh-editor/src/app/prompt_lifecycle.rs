@@ -683,6 +683,14 @@ impl Editor {
         let new_path = crate::app::path_utils::path_key(&*self.authority().filesystem, &new_path);
         let old_id = self.active_window.clone();
         let machine = self.active_window().machine();
+        // Not connected yet: nothing there can be opened.
+        if self.authority().machine != machine {
+            self.set_status_message(format!(
+                "Cannot open {}: not connected yet",
+                new_path.display()
+            ));
+            return;
+        }
         let open = self.find_window_at(&machine, &new_path);
 
         // Already showing this root in the active window — nothing to do.

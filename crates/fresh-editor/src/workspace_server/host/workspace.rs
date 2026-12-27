@@ -436,10 +436,8 @@ impl Workspace {
         host: &crate::services::authority::SessionAuthoritySpec,
         kept: Vec<String>,
     ) {
-        use crate::services::authority::SessionAuthoritySpec;
         *self.waiting_agents.lock().unwrap() = kept;
-        let in_container = matches!(host, SessionAuthoritySpec::Plugin(_));
-        if !in_container || self.ws.authority.editor().programs().plugin.is_some() {
+        if host.plugin().is_none() || self.ws.authority.editor().programs().plugin.is_some() {
             self.start_waiting_agents();
         }
     }
@@ -561,6 +559,12 @@ impl Workspace {
 
     pub fn meta(&self) -> Meta {
         self.meta.lock().unwrap().clone()
+    }
+
+    /// The plugin's payload its programs run by; for a container's workspace
+    /// a window took up again, from before its plugin has attached it.
+    pub fn plugin(&self) -> Option<crate::services::authority::AuthorityPayload> {
+        self.meta().host.plugin().cloned()
     }
 
     pub fn edit_meta(&self, f: impl FnOnce(&mut Meta)) {
@@ -788,13 +792,13 @@ impl Workspace {
         &self,
         client: u64,
         path: &str,
-        full_load: bool,
+        read: docs::ReadAs,
         followed: bool,
     ) -> Result<docs::DocInfo> {
         let path = self.ws.resolve(path);
         self.trust_opened(&path, followed);
         let mut docs = self.docs.lock().unwrap();
-        let (id, new) = docs.load_with(&path, self.ws.fs(), full_load)?;
+        let (id, new) = docs.load_with(&path, self.ws.fs(), read)?;
         if new {
             // Its unsaved text kept, before the client holds it: it reads
             // it with the rest.
@@ -3323,7 +3327,17 @@ impl Op for msg::DocOpen {
         match (self.untitled, self.path) {
             // An untitled document kept for its unsaved text.
             (Some(n), _) => w.doc_join_untitled(client, n),
-            (None, Some(path)) => w.doc_open(client, &path, self.full_load, self.followed),
+            (None, Some(path)) => {
+                let read = match self.encoding {
+                    Some(name) => match docs::encoding_named(&name) {
+                        Some(encoding) => docs::ReadAs::In(encoding),
+                        None => fail!(BadRequest, "no encoding {name}"),
+                    },
+                    None if self.full_load => docs::ReadAs::DetectedWhole,
+                    None => docs::ReadAs::Detected,
+                };
+                w.doc_open(client, &path, read, self.followed)
+            }
             (None, None) => fail!(BadRequest, "doc.open: a path or an untitled number"),
         }
     }

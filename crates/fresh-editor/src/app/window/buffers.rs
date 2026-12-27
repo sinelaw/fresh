@@ -93,15 +93,12 @@ impl WindowBuffers {
         self.docs.get_mut(id)
     }
 
-    /// Buffer `id`, which is in the window, is document `sync` from now on:
-    /// an untitled one being saved.
-    /// Whether it is in the window.
-    pub(crate) fn set_doc(&mut self, id: BufferId, sync: DocSync) -> bool {
-        let here = self.map.contains_key(&id);
-        if here {
+    /// Buffer `id` is document `sync` from now on: an untitled one being
+    /// saved. Nothing for a buffer that is not in the window.
+    pub(crate) fn set_doc(&mut self, id: BufferId, sync: DocSync) {
+        if self.map.contains_key(&id) {
             self.docs.insert(id, sync);
         }
-        here
     }
 
     /// Buffer `id` is closing: its document, for the caller to release.
@@ -109,7 +106,7 @@ impl WindowBuffers {
         self.docs.remove(id)
     }
 
-    /// Every document, for the caller to release or replace.
+    /// Every document, for the caller to release.
     pub(crate) fn take_docs(&mut self) -> HashMap<BufferId, DocSync> {
         std::mem::take(&mut self.docs)
     }

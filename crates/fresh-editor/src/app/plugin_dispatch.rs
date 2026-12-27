@@ -5894,7 +5894,7 @@ impl Editor {
             } => {
                 let _ = base_env; // SSH probes its own env on the remote host.
                 let params = crate::services::remote::ConnectionParams {
-                    user: user.clone().filter(|u| !u.is_empty()),
+                    user,
                     host: host.clone(),
                     port,
                     identity_file: identity_file.map(std::path::PathBuf::from),

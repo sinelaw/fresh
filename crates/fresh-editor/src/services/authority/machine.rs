@@ -27,12 +27,29 @@ pub enum Machine {
         pod: String,
         container: Option<String>,
     },
-    /// Whatever machine the workspace server at this address is on.
+    /// Whatever machine the workspace server at this address is on, for this
+    /// run ([`Self::is_named_for_good`]).
     WorkspaceServer {
         addr: String,
     },
     /// The remote agent, run on this computer without `ssh`.
     LocalAgent,
+}
+
+impl Machine {
+    /// Whether the machine has the same name in another run of the editor,
+    /// so what is kept for its folders and files is found again under it.
+    /// Not a workspace server's: its address changes from run to run, and
+    /// another server's can be the same.
+    pub fn is_named_for_good(&self) -> bool {
+        match self {
+            Machine::WorkspaceServer { .. } => false,
+            Machine::ThisComputer
+            | Machine::Ssh { .. }
+            | Machine::Kube { .. }
+            | Machine::LocalAgent => true,
+        }
+    }
 }
 
 impl From<&ConnectionParams> for Machine {
@@ -136,5 +153,12 @@ mod tests {
         assert_eq!(spec.machine(), Machine::from(&params));
         assert_ne!(spec.machine(), Machine::ThisComputer);
         assert_eq!(SessionAuthoritySpec::Local.machine(), Machine::ThisComputer);
+
+        let ssh = |user: serde_json::Value| -> SessionAuthoritySpec {
+            let transport = serde_json::json!({"kind": "ssh", "user": user, "host": "far"});
+            let spec = serde_json::json!({"RemoteAgent": {"transport": transport}});
+            serde_json::from_value(spec).unwrap()
+        };
+        assert_eq!(ssh("".into()), ssh(serde_json::Value::Null));
     }
 }
