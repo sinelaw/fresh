@@ -15,7 +15,8 @@ import {
 import { abcMarks, abcTranslation } from "./markdown_compose/abc.ts";
 import { createTrustNotice } from "./markdown_compose/trust.ts";
 import { installRows, type Needed, programSite } from "./markdown_compose/install.ts";
-import { type HostPlatform, hostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
+import { type HostPlatform, installCommand } from "./markdown_compose/install_methods.ts";
+import { machinePlatform, THIS_COMPUTER, typeInTerminal } from "./markdown_compose/install_terminal.ts";
 import { createTypstDialect } from "./markdown_compose/typst.ts";
 import { type HtmlImage, loneImages, rawHtmlEnd } from "./markdown_compose/html_image.ts";
 import {
@@ -1453,27 +1454,7 @@ let installPopupState: { needed: Needed[]; texts: string[] } | null = null;
  * os-release that say which install command to suggest. */
 let hostPlatformPromise: Promise<HostPlatform | null> | null = null;
 function thisComputer(): Promise<HostPlatform | null> {
-  hostPlatformPromise ??= hostPlatform({
-    localOs: async () => {
-      try {
-        const machine = await editor.openMachine({
-          filesystem: { kind: "local" },
-          spawner: { kind: "local" },
-          terminal_wrapper: { kind: "host-shell" },
-        });
-        const os = machine.platform;
-        await machine.close();
-        return os;
-      } catch {
-        return null;
-      }
-    },
-    readLocalFile: async (path) => {
-      const text = await editor.readFileAsync(editor.localPath(path));
-      return typeof text === "string" ? text : null;
-    },
-  })
-    .catch(() => null)
+  hostPlatformPromise ??= machinePlatform(editor, THIS_COMPUTER)
     .then((host) => {
       // Not learned (the machine didn't open): ask again next time.
       if (host === null) hostPlatformPromise = null;
@@ -1569,56 +1550,14 @@ editor.on("action_popup_result", (data) => {
     }
   } else if (id.startsWith("type:")) {
     const command = state.texts[Number(id.slice("type:".length))];
-    if (command !== undefined) void typeInTerminal(command);
+    // On this computer, where the renderer programs run.
+    if (command !== undefined) void typeInTerminal(editor, command, true);
   } else if (id.startsWith("unknown:")) {
     editor.setStatus(editor.t("install.unknown", { program: id.slice("unknown:".length) }));
   } else if (id === "hide" || id === "unhide") {
     setProgramsHidden(state.needed.map((n) => n.program), id === "hide");
   }
 });
-
-/** Type an install command into a new terminal, below the document, without
- * running it: the user reads it, and presses Enter there to run it (or
- * edits it, or closes the terminal). The renderer programs run on this
- * computer, so the terminal does too (`local`), even in a window whose
- * terminals otherwise open on an SSH host or in a container. The command is
- * copied instead when the terminal can't be opened. */
-async function typeInTerminal(command: string): Promise<void> {
-  const copy = () => {
-    editor.setClipboard(command);
-    editor.setStatus(editor.t("install.copied", { command }));
-  };
-  let terminal: TerminalResult;
-  try {
-    terminal = await editor.createTerminal({ direction: "horizontal", ratio: 0.65, focus: true, local: true });
-  } catch {
-    copy();
-    return;
-  }
-  // Input sent before the shell reads its line can be echoed twice, or
-  // land above the prompt: wait (a few seconds at most) until the screen
-  // shows something and then stops changing — the prompt, after whatever
-  // the shell's startup files print.
-  let last = "";
-  let steadySince = 0;
-  for (let waited = 0; waited < 4000; waited += 50) {
-    const screens = await editor.getTerminalScreens();
-    const screen = screens.find((s) => s.bufferId === terminal.bufferId);
-    const text = screen ? screen.lines.join("\n").trimEnd() : "";
-    if (text !== last) {
-      last = text;
-      steadySince = waited;
-    } else if (text !== "" && waited - steadySince >= 300) {
-      break;
-    }
-    await editor.delay(50);
-  }
-  if (editor.sendTerminalInput(terminal.terminalId, command)) {
-    editor.setStatus(editor.t("install.typed", { command }));
-  } else {
-    copy();
-  }
-}
 
 /** Stop the notice naming `programs` (`hide`), or let it again. */
 function setProgramsHidden(programs: string[], hide: boolean): void {

@@ -361,6 +361,8 @@ fn spelling_already_on_gets_the_newer_settings() {
     let plugins = root.join("plugins");
     std::fs::create_dir_all(&plugins).unwrap();
     copy_plugin(&plugins, "spell_check");
+    // Its install help is Markdown's renderers'.
+    copy_plugin(&plugins, "markdown_compose");
     copy_plugin_lib(&plugins);
     let mut config = fresh::config::Config::default();
     config.lsp.insert(
