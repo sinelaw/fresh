@@ -5,6 +5,7 @@
 //! events to the active buffer. Pure decision logic for smart-home lives
 //! in `super::smart_home`; these methods are the cross-cutting drivers.
 
+use crate::config::{CommentStyle, LanguageConfig};
 use crate::model::cursor::GoalColumn;
 use fresh_i18n::t;
 
@@ -221,19 +222,16 @@ impl Editor {
 
     /// Toggle comment on the current line or selection
     pub(super) fn toggle_comment(&mut self) {
-        // Determine comment prefix from language config
-        // If no language detected or no comment prefix configured, do nothing
+        // The language's line comment, or the pair it has instead (CSS,
+        // HTML); nothing to do when it has neither.
         let language = &self.active_state().language;
-        let comment_prefix = self
+        let Some(style) = self
             .config
             .languages
             .get(language)
-            .and_then(|lang_config| lang_config.comment_prefix.clone());
-
-        let comment_prefix: String = match comment_prefix {
-            // With a trailing space, for consistent formatting.
-            Some(prefix) => fresh_core::line_edit::comment_prefix(&prefix),
-            None => return, // No comment prefix for this language, do nothing
+            .and_then(LanguageConfig::comment_style)
+        else {
+            return;
         };
 
         let estimated_line_length = self.config.editor.estimated_line_length;
@@ -257,14 +255,22 @@ impl Editor {
             (line_start, cursor.position)
         };
 
-        // Find all line starts in the range
+        // Find all line starts in the range, and how long each line is
+        // without its line break (what the block comment's closing marker
+        // goes before).
         let buffer_len = state.buffer.len();
         let mut line_starts = Vec::new();
+        let mut line_lens = Vec::new();
         let mut iter = state.buffer.line_iterator(start_pos, estimated_line_length);
         let mut current_pos = iter.current_position();
         line_starts.push(current_pos);
 
         while let Some((_, content)) = iter.next_line() {
+            // This is the line whose start went in last, and it gets one
+            // length, so `line_lens[i]` stays the line of `line_starts[i]`.
+            if line_lens.len() < line_starts.len() {
+                line_lens.push(content.trim_end_matches('\n').trim_end_matches('\r').len());
+            }
             current_pos += content.len();
             if current_pos >= end_pos || current_pos >= buffer_len {
                 break;
@@ -282,18 +288,60 @@ impl Editor {
         }
 
         // Comment them, or uncomment them when all are (fresh-core
-        // `line_edit::toggle_comment`, which the browser's Toggle Comment
-        // runs too), from the start of each line.
+        // `line_edit`, which the browser's Toggle Comment runs too), from
+        // the start of each line.
+        const HEAD: usize = fresh_core::line_edit::COMMENT_HEAD;
         let heads: Vec<Vec<u8>> = line_starts
             .iter()
             .map(|&line_start| {
-                state.buffer.slice_bytes(
-                    line_start..buffer_len.min(line_start + fresh_core::line_edit::COMMENT_HEAD),
-                )
+                state
+                    .buffer
+                    .slice_bytes(line_start..buffer_len.min(line_start + HEAD))
             })
             .collect();
-        let head_refs: Vec<&[u8]> = heads.iter().map(Vec::as_slice).collect();
-        let toggle = fresh_core::line_edit::toggle_comment(&comment_prefix, &head_refs);
+        let toggle = match &style {
+            CommentStyle::Line(prefix) => {
+                let head_refs: Vec<&[u8]> = heads.iter().map(Vec::as_slice).collect();
+                fresh_core::line_edit::toggle_comment(prefix, &head_refs)
+            }
+            CommentStyle::Block { start, end } => {
+                // How long each line is without its line break. A line the
+                // line iterator did not reach (the one line of an empty
+                // buffer) is as long as its head's own first line.
+                let lens: Vec<usize> = heads
+                    .iter()
+                    .enumerate()
+                    .map(|(line, head)| {
+                        line_lens.get(line).copied().unwrap_or_else(|| {
+                            let text = String::from_utf8_lossy(head);
+                            text.find(['\n', '\r']).unwrap_or(text.len())
+                        })
+                    })
+                    .collect();
+                // Each line's own bytes, from its start and from its end.
+                let tails: Vec<Vec<u8>> = line_starts
+                    .iter()
+                    .zip(&lens)
+                    .map(|(&line_start, &len)| {
+                        let content_end = line_start + len;
+                        state.buffer.slice_bytes(
+                            content_end.saturating_sub(HEAD).max(line_start)..content_end,
+                        )
+                    })
+                    .collect();
+                let block: Vec<fresh_core::line_edit::BlockLine> = heads
+                    .iter()
+                    .zip(&tails)
+                    .zip(&lens)
+                    .map(|((head, tail), &len)| fresh_core::line_edit::BlockLine {
+                        head: &head[..head.len().min(len)],
+                        tail,
+                        len,
+                    })
+                    .collect();
+                fresh_core::line_edit::toggle_block_comment(start, end, &block)
+            }
+        };
         let all_commented = toggle.uncomment;
 
         let mut events = Vec::new();

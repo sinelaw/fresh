@@ -1760,6 +1760,22 @@
           ],
           "default": null
         },
+        "block_comment_start": {
+          "description": "Block comment opening (e.g. \"/*\"). Toggle Comment wraps each line in\nthis and `block_comment_end` when the language has no\n`comment_prefix`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "block_comment_end": {
+          "description": "Block comment closing (e.g. \"*/\"). Only used together with\n`block_comment_start`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "auto_indent": {
           "description": "Auto-indent new lines. `null` uses `editor.auto_indent`.",
           "type": [
