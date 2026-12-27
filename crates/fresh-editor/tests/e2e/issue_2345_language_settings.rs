@@ -180,9 +180,10 @@ fn issue_2345_inherited_auto_surround_shows_neutral_chip() {
 /// that one field to inherited, without touching its siblings.
 #[test]
 fn issue_2345_per_field_inherit_button_reverts_single_field() {
-    // 34 rows: the dialog lists fields alphabetically and the assertion below
-    // needs the "Line Wrap" row on screen ("Edit Rules" and "Indentation
-    // Guide" sit above it).
+    // The dialog lists fields alphabetically and its field list is capped, so
+    // the assertions below only use rows near the top of it: "Line Wrap" fell
+    // past the cap when `block_comment_start` / `block_comment_end` were added
+    // to a language, and no terminal height brings it back.
     let mut harness = EditorTestHarness::with_config(120, 34, html_only_config()).unwrap();
     harness.render().unwrap();
 
@@ -210,9 +211,9 @@ fn issue_2345_per_field_inherit_button_reverts_single_field() {
     );
     // A sibling the user never touched stays inherited.
     assert!(
-        row_with(&harness, "Line Wrap").contains("(Inherited)"),
+        row_with(&harness, "Auto Close").contains("(Inherited)"),
         "untouched sibling must stay inherited; row: {:?}",
-        row_with(&harness, "Line Wrap")
+        row_with(&harness, "Auto Close")
     );
 
     // Click the [Inherit] button — only Auto Surround is overriding, so it's the
