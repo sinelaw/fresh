@@ -3051,14 +3051,16 @@ pub fn configured_edit_rules(
 /// HTML — with the pair of markers it is wrapped in. A language with
 /// neither has no `CommentStyle` at all, and a block comment's two markers
 /// cannot come apart from each other.
+///
+/// Both variants carry the markers as the language writes them. The spaces
+/// Toggle Comment puts between a marker and the line's text are `fresh-core`
+/// `line_edit`'s to add, the same way the web client's bridge hands it a
+/// prefix off the wire and lets it do that.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommentStyle {
-    /// The line comment's prefix, with the space Toggle Comment writes
-    /// after it (`fresh_core::line_edit::comment_prefix`).
+    /// The line comment's prefix.
     Line(String),
-    /// The block comment's markers as the language writes them, without the
-    /// spaces Toggle Comment puts between them and the line's text
-    /// (`fresh_core::line_edit::block_comment_markers`).
+    /// The block comment's opening and closing markers.
     Block { start: String, end: String },
 }
 
@@ -3066,24 +3068,30 @@ impl LanguageConfig {
     /// How Toggle Comment comments this language's lines: its line comment
     /// where it has one, else the block comment it has instead, else
     /// nothing. A `block_comment_start` without a `block_comment_end`, or
-    /// the other way about, is no block comment, and neither is an empty
-    /// marker.
+    /// the other way about, is no block comment.
+    ///
+    /// A marker of nothing but whitespace is no marker, and the same test
+    /// decides it for all three. An empty `comment_prefix` would otherwise
+    /// be a prefix of one space, which comments a line with a space and
+    /// uncomments anything indented; worse, it would shadow a perfectly good
+    /// pair, so a `"comment_prefix": ""` override meaning "this language has
+    /// no line comment" is read as exactly that and the pair is used.
     pub fn comment_style(&self) -> Option<CommentStyle> {
+        fn marker(value: &Option<String>) -> Option<&str> {
+            value.as_deref().filter(|marker| !marker.trim().is_empty())
+        }
+        if let Some(prefix) = marker(&self.comment_prefix) {
+            return Some(CommentStyle::Line(prefix.to_string()));
+        }
         match (
-            &self.comment_prefix,
-            &self.block_comment_start,
-            &self.block_comment_end,
+            marker(&self.block_comment_start),
+            marker(&self.block_comment_end),
         ) {
-            (Some(prefix), _, _) => Some(CommentStyle::Line(
-                fresh_core::line_edit::comment_prefix(prefix),
-            )),
-            (None, Some(start), Some(end)) if !start.is_empty() && !end.is_empty() => {
-                Some(CommentStyle::Block {
-                    start: start.clone(),
-                    end: end.clone(),
-                })
-            }
-            (None, _, _) => None,
+            (Some(start), Some(end)) => Some(CommentStyle::Block {
+                start: start.to_string(),
+                end: end.to_string(),
+            }),
+            _ => None,
         }
     }
 
@@ -9418,7 +9426,9 @@ mod tests {
         };
         assert_eq!(
             of(Some("//"), Some("/*"), Some("*/")),
-            Some(CommentStyle::Line("// ".to_string()))
+            Some(CommentStyle::Line("//".to_string())),
+            "a line comment wins, and keeps the marker as the language \
+             writes it"
         );
         assert_eq!(
             of(None, Some("/*"), Some("*/")),
@@ -9430,8 +9440,40 @@ mod tests {
         assert_eq!(of(None, Some("/*"), None), None, "an opening marker alone");
         assert_eq!(of(None, Some(""), Some("*/")), None, "an empty marker");
         assert_eq!(of(None, Some("/*"), Some("")), None, "an empty marker");
+        assert_eq!(of(None, Some(" "), Some("*/")), None, "a blank marker");
         assert_eq!(of(None, None, Some("*/")), None, "a closing marker alone");
         assert_eq!(of(None, None, None), None, "plain text");
+    }
+
+    /// An empty or blank `comment_prefix` is no line comment, so it neither
+    /// becomes a prefix of one space — which would comment a line with a
+    /// space and uncomment anything indented — nor shadows a pair the
+    /// language does have. Writing `"comment_prefix": ""` over a CSS
+    /// override is how someone says "no line comment here".
+    #[test]
+    fn a_blank_line_comment_is_no_line_comment() {
+        use super::{CommentStyle, LanguageConfig};
+        let of = |prefix: &str| {
+            LanguageConfig {
+                comment_prefix: Some(prefix.to_string()),
+                block_comment_start: Some("/*".to_string()),
+                block_comment_end: Some("*/".to_string()),
+                ..Default::default()
+            }
+            .comment_style()
+        };
+        let pair = Some(CommentStyle::Block {
+            start: "/*".to_string(),
+            end: "*/".to_string(),
+        });
+        assert_eq!(of(""), pair, "an empty prefix falls through to the pair");
+        assert_eq!(of("   "), pair, "and so does a blank one");
+        assert_eq!(of("\t"), pair, "whatever the whitespace is");
+        assert_eq!(
+            of("//"),
+            Some(CommentStyle::Line("//".to_string())),
+            "a real prefix still wins"
+        );
     }
 
     /// The languages whose comments only come in pairs carry that pair, so

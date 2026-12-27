@@ -272,6 +272,12 @@ behind. A language whose comments only come in pairs — CSS, HTML — sets
 wraps each line in them. A prefix wins where a language has both, and both
 markers of a pair are needed for either to be used.
 
+A marker of nothing but whitespace is no marker, so setting
+`"comment_prefix": ""` on a language that has a pair says "no line comment
+here" and leaves the pair in use. A line already wrapped in the pair is left
+as it is when its neighbours are being wrapped, since `/* */` and `<!-- -->`
+do not nest; the next toggle takes the pair off all of them.
+
 ```json
 {
   "languages": {

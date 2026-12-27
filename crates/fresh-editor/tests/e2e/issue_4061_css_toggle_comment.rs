@@ -155,3 +155,70 @@ fn ctrl_slash_still_uses_the_line_comment_where_there_is_one() {
         "a language with a line comment is unchanged by the fallback"
     );
 }
+
+/// A block comment takes two patches to a line — the opening marker after
+/// its indentation and the closing one at its end — so a selection restored
+/// after the toggle has to be shifted by each at the offset that patch
+/// really edits. Crediting both to the line's start walks any endpoint past
+/// that start further right than its text went: typing over the restored
+/// selection is where that shows.
+#[test]
+fn a_selection_across_css_lines_comes_back_on_the_same_text() {
+    let (_dir, mut harness) = open("a.css", "abcdef\nghijkl\n");
+
+    // From the fourth column of the first line to the fourth of the second.
+    harness.send_key(KeyCode::Home, KeyModifiers::NONE).unwrap();
+    for _ in 0..3 {
+        harness
+            .send_key(KeyCode::Right, KeyModifiers::NONE)
+            .unwrap();
+    }
+    harness
+        .send_key(KeyCode::Down, KeyModifiers::SHIFT)
+        .unwrap();
+    harness
+        .send_key(KeyCode::Char('/'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.render().unwrap();
+
+    // Typing replaces whatever the selection now holds, which is the only
+    // way to read back where it landed from the screen alone.
+    harness
+        .send_key(KeyCode::Char('X'), KeyModifiers::NONE)
+        .unwrap();
+    harness.render().unwrap();
+
+    assert_eq!(
+        text_rows(&harness, 1),
+        ["/* abcXjkl */"],
+        "the selection still holds the text it held, three columns into each \
+         line, rather than the closing marker's width further on"
+    );
+}
+
+/// A line already wrapped in the pair is left as it is while its neighbours
+/// are wrapped: `/* */` does not nest, and nesting it would end the comment
+/// at the inner closing marker and strand the outer one as a parse error.
+#[test]
+fn ctrl_slash_does_not_nest_a_pair_in_a_css_line_that_has_one() {
+    let (_dir, mut harness) = open("a.css", ".foo {\n    /* size */\n    width: 1px;\n}\n");
+
+    harness
+        .send_key(KeyCode::Char('a'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness
+        .send_key(KeyCode::Char('/'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.render().unwrap();
+
+    assert_eq!(
+        text_rows(&harness, 4),
+        [
+            "/* .foo { */",
+            "    /* size */",
+            "    /* width: 1px; */",
+            "/* } */"
+        ],
+        "the line that was already wrapped keeps the one pair it had"
+    );
+}

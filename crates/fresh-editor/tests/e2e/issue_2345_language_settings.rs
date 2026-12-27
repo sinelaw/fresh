@@ -180,11 +180,13 @@ fn issue_2345_inherited_auto_surround_shows_neutral_chip() {
 /// that one field to inherited, without touching its siblings.
 #[test]
 fn issue_2345_per_field_inherit_button_reverts_single_field() {
-    // The dialog lists fields alphabetically and its field list is capped, so
-    // the assertions below only use rows near the top of it: "Line Wrap" fell
-    // past the cap when `block_comment_start` / `block_comment_end` were added
-    // to a language, and no terminal height brings it back.
-    let mut harness = EditorTestHarness::with_config(120, 34, html_only_config()).unwrap();
+    // The dialog lists its fields alphabetically in a scrolling viewport
+    // (`view::shell::entry` sizes the box at ninety percent of the height),
+    // so a field is on screen only while the box is tall enough to reach it.
+    // "Line Wrap" is two rows further down since `block_comment_start` and
+    // `block_comment_end` were added to a language, so the terminal is tall
+    // enough here to keep the whole list in view rather than scroll to it.
+    let mut harness = EditorTestHarness::with_config(120, 60, html_only_config()).unwrap();
     harness.render().unwrap();
 
     open_html_language_dialog(&mut harness);
@@ -209,11 +211,13 @@ fn issue_2345_per_field_inherit_button_reverts_single_field() {
         "an overriding field shows its value plus a clickable [Inherit] button; row: {:?}",
         row
     );
-    // A sibling the user never touched stays inherited.
+    // A sibling the user never touched stays inherited. `line_wrap` is the
+    // field #2345 is about — a spurious `line_wrap: false` override — so it
+    // is the sibling worth watching here.
     assert!(
-        row_with(&harness, "Auto Close").contains("(Inherited)"),
+        row_with(&harness, "Line Wrap").contains("(Inherited)"),
         "untouched sibling must stay inherited; row: {:?}",
-        row_with(&harness, "Auto Close")
+        row_with(&harness, "Line Wrap")
     );
 
     // Click the [Inherit] button — only Auto Surround is overriding, so it's the
