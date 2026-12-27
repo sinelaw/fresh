@@ -139,8 +139,6 @@ async function showInstallHelp(failedToStart: boolean): Promise<void> {
     (program) => installCommand(program, machine),
   );
   installTexts = install.texts;
-  const message = [editor.t(failedToStart ? "failed.message" : "install.message")];
-  if (install.rows.some((r) => r.id.startsWith("type:"))) message.push(editor.t("install.guess"));
   const rows = failedToStart
     ? [
         { id: "retry", label: editor.t("failed.retry") },
@@ -150,7 +148,7 @@ async function showInstallHelp(failedToStart: boolean): Promise<void> {
   editor.showActionPopup({
     id: INSTALL_POPUP,
     title: editor.t(failedToStart ? "failed.title" : "install.title"),
-    message: message.join(" "),
+    message: editor.t(failedToStart ? "failed.message" : "install.message"),
     actions: [
       ...install.rows,
       ...rows,
