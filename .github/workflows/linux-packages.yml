@@ -712,7 +712,26 @@ jobs:
           mkdir -p "$STAGE"
           # Copy everything except the obvious junk and the staging dir itself.
           # (cp -a inside the source tree to a target outside; .git is huge and unneeded.)
+          #
+          # vendor/ is copied whole, before any --exclude below can be consulted.
+          # An rsync pattern without a leading slash matches at every depth, and
+          # vendor/ is cargo's checksummed tree: dropping one file from a crate
+          # makes `cargo build --frozen` fail on it, because the path is still
+          # listed in that crate's .cargo-checksum.json. That is #4033 --
+          # --exclude='target/' took vendor/cc/src/target/ out of the 0.5.13
+          # orig tarball along with the root build directory. Anchoring that one
+          # pattern would fix that one crate; every other pattern here is the
+          # same hazard (inferno ships flamegraph.svg, crates with JS tooling
+          # ship node_modules), so the vendored tree is fenced off instead.
+          #
+          # Outside vendor/ the patterns stay unanchored on purpose: no tracked
+          # path in this repo has a target/, node_modules/, .worktrees/,
+          # perf.data* or flamegraph.svg component, and build and dependency
+          # directories at depth are exactly what should not ship (the tree has
+          # a second cargo workspace in spikes/debian-quickjs, and homepage/,
+          # desktop/ and the plugins each have their own node_modules).
           rsync -a --delete \
+            --filter='+ /vendor/***' \
             --exclude='.git/' \
             --exclude='target/' \
             --exclude='node_modules/' \
@@ -720,6 +739,21 @@ jobs:
             --exclude='perf.data*' \
             --exclude='flamegraph.svg' \
             ./ "$STAGE/$DIR/"
+
+          # The staged vendor/ must be the vendor/ cargo produced, file for
+          # file, or the source package does not rebuild offline. Compare the
+          # paths rather than the contents: rsync -a copies contents faithfully,
+          # what this guards against is a filter rule dropping an entry.
+          if [ -d vendor ]; then
+            ( cd vendor && find . | sort ) > /tmp/vendor-source.list
+            ( cd "$STAGE/$DIR/vendor" && find . | sort ) > /tmp/vendor-staged.list
+            if ! diff -u /tmp/vendor-source.list /tmp/vendor-staged.list; then
+              echo "ERROR: staging dropped vendored files (see diff above);"
+              echo "cargo build --frozen will fail on the first missing path."
+              exit 1
+            fi
+            echo "vendor/ staged intact: $(wc -l < /tmp/vendor-staged.list) entries"
+          fi
 
           # Build the orig tarball from the staged tree (excluding debian/,
           # which lives in the .debian.tar.xz component).
