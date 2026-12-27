@@ -156,11 +156,10 @@ fn fixture() -> anyhow::Result<Fixture> {
 #[cfg_attr(target_os = "windows", ignore)] // fake server is a POSIX script
 fn a_language_packs_server_is_told_of_edits_and_saves() -> anyhow::Result<()> {
     // The languages are one table per process, built from the first
-    // configuration a workspace server is given; this test's are the pack's,
-    // so it takes the pin that owns the config globals and forgets whatever
-    // a neighbouring test left behind.
+    // configuration a workspace server is given; this test's must be the
+    // pack's, so it takes the pin that owns the config globals, which
+    // forgets the table at both ends.
     let _pinned = pin_config_globals();
-    fresh::workspace_server::host::languages::forget();
 
     let fx = fixture()?;
     let server = server_holding(&fx.dirs, &fx.root);

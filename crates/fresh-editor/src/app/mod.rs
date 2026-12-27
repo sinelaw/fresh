@@ -5102,6 +5102,12 @@ pub(crate) struct SessionLanguages {
     pub pack_lsp: Vec<(String, crate::types::LspServerConfig)>,
 }
 
+/// What [`SessionLanguages::installed`] has scanned, by configuration
+/// directory: one entry per directory a process reads, which is one in all
+/// but a test binary.
+static SCANNED_PACKAGES: std::sync::RwLock<Vec<(std::path::PathBuf, Arc<SessionLanguages>)>> =
+    std::sync::RwLock::new(Vec::new());
+
 impl SessionLanguages {
     /// The languages and language servers a package scan found.
     pub(crate) fn of_scan(scan: &crate::services::packages::PackageScanResult) -> Self {
@@ -5112,16 +5118,51 @@ impl SessionLanguages {
     }
 
     /// The languages and language servers the packages installed under
-    /// `config_dir` declare, scanned now.
+    /// `config_dir` declare.
     ///
     /// For a reader of the editor's configuration that does its own scan
     /// rather than taking the editor's: the workspace server reads the
     /// configuration from the files, which hold no pack's languages
     /// (#4002).
-    pub(crate) fn installed(config_dir: &Path) -> Self {
-        Self::of_scan(&crate::services::packages::scan_installed_packages(
-            config_dir,
-        ))
+    ///
+    /// Scanned once for each `config_dir`, and kept: the scan walks three
+    /// package directories and parses every manifest in them, and the
+    /// workspace server reads a configuration on many of its requests, down
+    /// to `view_state.get`. What it finds is a package *installation*, which
+    /// an editor picks up once at startup too, so holding it here gives up
+    /// nothing a restart does not already settle.
+    pub(crate) fn installed(config_dir: &Path) -> Arc<Self> {
+        let found = |scanned: &[(std::path::PathBuf, Arc<SessionLanguages>)]| {
+            scanned
+                .iter()
+                .find(|(dir, _)| dir == config_dir)
+                .map(|(_, languages)| languages.clone())
+        };
+        // Poison says nothing about a scan: the directory is read again.
+        if let Some(languages) = found(&SCANNED_PACKAGES.read().unwrap_or_else(|e| e.into_inner()))
+        {
+            return languages;
+        }
+        let mut scanned = SCANNED_PACKAGES.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(languages) = found(&scanned) {
+            return languages;
+        }
+        let languages = Arc::new(Self::of_scan(
+            &crate::services::packages::scan_installed_packages(config_dir),
+        ));
+        scanned.push((config_dir.to_path_buf(), languages.clone()));
+        languages
+    }
+
+    /// Forget what [`Self::installed`] scanned, so the next call scans the
+    /// directory again. For a test that installs packages of its own; see
+    /// [`crate::workspace_server::host::languages::forget`], which calls
+    /// this.
+    pub(crate) fn forget_installed() {
+        SCANNED_PACKAGES
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     /// Lay these languages under `config`, freshly resolved from disk.

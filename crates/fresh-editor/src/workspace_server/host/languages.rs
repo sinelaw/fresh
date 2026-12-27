@@ -35,16 +35,23 @@ impl Table {
 
 static TABLE: RwLock<Option<Arc<Table>>> = RwLock::new(None);
 
+/// The table's lock, poison and all. A panic under it (building a table, or
+/// a test's own failure while the pin holds it) says nothing about the
+/// table, which is rebuilt from a configuration either way — and `forget`
+/// runs from a guard's `Drop`, where panicking a second time would abort
+/// the process and take a test binary's other results with it.
+fn held<T>(lock: std::sync::LockResult<T>) -> T {
+    lock.unwrap_or_else(|e| e.into_inner())
+}
+
 /// The table, from the configuration given to [`configure`], else the
 /// user's for the folder the server runs in ([`config_at`]), else the
 /// defaults.
 fn table() -> Arc<Table> {
-    if let Some(table) = TABLE.read().unwrap().as_ref() {
+    if let Some(table) = held(TABLE.read()).as_ref() {
         return table.clone();
     }
-    TABLE
-        .write()
-        .unwrap()
+    held(TABLE.write())
         .get_or_insert_with(|| {
             let config = crate::config_io::DirectoryContext::from_system()
                 .map(|dirs| config_at(&dirs, &std::env::current_dir().unwrap_or_default()))
@@ -54,16 +61,20 @@ fn table() -> Arc<Table> {
         .clone()
 }
 
-/// Forget the languages, so the next [`configure`] builds them again.
+/// Forget the languages, and the packages they were scanned from, so the
+/// next [`configure`] builds them again.
 ///
 /// For a test that installs languages of its own (a language pack under a
 /// config folder of its own): the table is one per process and the
 /// integration tests share a process, so a test whose languages must be
-/// the server's forgets whatever a neighbour left behind — under the same
-/// pin that owns the other config globals (`tests/common/global_state.rs`).
+/// the server's would otherwise keep a neighbour's — and leave its own,
+/// built from a directory it then deletes, to every test after it. The pin
+/// that owns the other config globals calls this at both ends, so no test
+/// has to remember (`tests/common/global_state.rs`).
 #[doc(hidden)]
 pub fn forget() {
-    *TABLE.write().unwrap() = None;
+    *held(TABLE.write()) = None;
+    crate::app::SessionLanguages::forget_installed();
 }
 
 /// Lay the languages and language servers of the packages installed under
@@ -78,10 +89,16 @@ pub fn forget() {
 /// without an editor window of its own had no command to start one with
 /// (#4002).
 ///
-/// Laid *under*, so a language or server the user configured still wins,
-/// and a configuration that already carries them (an editor's) is
-/// unchanged.
-pub fn with_installed_packages(dirs: &crate::config_io::DirectoryContext, config: &mut Config) {
+/// Laid *under*: a language the user's own configuration names at all is
+/// left as it is, whole, and so is a server already configured for one, so
+/// a configuration that carries the packs already (an editor's) comes back
+/// unchanged. A `languages.<id>` block of the user's therefore replaces the
+/// pack's entry rather than merging with it, which is how the editor has
+/// always laid its own packs ([`crate::app::SessionLanguages::reapply`]).
+pub(crate) fn with_installed_packages(
+    dirs: &crate::config_io::DirectoryContext,
+    config: &mut Config,
+) {
     crate::app::SessionLanguages::installed(&dirs.config_dir).reapply(config);
 }
 
@@ -89,7 +106,7 @@ pub fn with_installed_packages(dirs: &crate::config_io::DirectoryContext, config
 /// server reads it: the editor's layers (system, user, the project's) as the
 /// editor loads them for that folder, with the installed packages'
 /// languages and language servers under them.
-pub fn config_at(dirs: &crate::config_io::DirectoryContext, root: &Path) -> Config {
+pub(crate) fn config_at(dirs: &crate::config_io::DirectoryContext, root: &Path) -> Config {
     let mut config = Config::load_with_layers(dirs, root);
     with_installed_packages(dirs, &mut config);
     config
@@ -106,10 +123,7 @@ pub fn grammars() -> Arc<GrammarRegistry> {
 pub fn configure(config: &Config) {
     // Set once per process: a second server keeps the first's languages,
     // and builds no table only to drop it.
-    TABLE
-        .write()
-        .unwrap()
-        .get_or_insert_with(|| Arc::new(Table::new(config)));
+    held(TABLE.write()).get_or_insert_with(|| Arc::new(Table::new(config)));
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
