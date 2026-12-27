@@ -90,12 +90,18 @@ thread_local! {
 ///
 /// The returned guard resets the locale to `"en"` on drop — and the pin
 /// itself is taken with the locale already reset — so the next test starts
-/// from the default regardless of what this one selected.
+/// from the default regardless of what this one selected. The workspace
+/// server's language table is forgotten at both ends too: it is built once
+/// per process from whichever configuration reached it first, so a test
+/// that installs languages of its own must neither inherit a neighbour's
+/// nor leave its own — built from a directory it is about to delete —
+/// behind.
 pub fn pin_config_globals() -> impl Drop {
     struct Guard(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>);
     impl Drop for Guard {
         fn drop(&mut self) {
             fresh::i18n::set_locale("en");
+            fresh::workspace_server::host::languages::forget();
             PINNED_BY_THIS_THREAD.with(|p| p.set(false));
         }
     }
@@ -112,6 +118,7 @@ pub fn pin_config_globals() -> impl Drop {
     let guard = CONFIG_GLOBALS.write().unwrap_or_else(|e| e.into_inner());
     PINNED_BY_THIS_THREAD.with(|p| p.set(true));
     fresh::i18n::set_locale("en");
+    fresh::workspace_server::host::languages::forget();
     Guard(guard)
 }
 
