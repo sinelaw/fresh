@@ -926,8 +926,9 @@ impl Viewport {
 
     /// The byte a page motion lands the caret on: on the row `rows` rows
     /// below the row that starts at `from` (the new top row), at visual
-    /// column `goal_col` of that row, or at the row's last position when the
-    /// row is shorter.
+    /// column `goal_col` of that row, or at the row's end when the row is
+    /// shorter — past its last character on a row a wrap broke inside a run,
+    /// where `End` and a click past the row's content leave the cursor too.
     ///
     /// Walks the rows the frame draws (`row_walk`, over the same collapsed
     /// folds), so the caret lands on the screen row asked for. Plugin soft
@@ -975,14 +976,19 @@ impl Viewport {
             // next row draws the byte it starts with.
             None => (text, next_row.is_some()),
         };
-        let last = if row_continues {
-            text.char_indices().last().map_or(0, |(i, _)| i)
+        // Where the row ends: past its last character, except where the wrap
+        // consumed a separator there (`row_walk::continued_row_end`). Clamping
+        // to the last character's own byte instead left a page motion ON that
+        // character while `End`, a click past the row and a vertical step all
+        // go past it (issue #4073).
+        let row_end = if row_continues {
+            row_walk::continued_row_end(text)
         } else {
             text.len()
         };
         let indent = row_walk::carry_at(buffer, row_start, rule).line_indent;
         let offset = byte_offset_at_visual_column(text, goal_col.saturating_sub(indent));
-        row_start + offset.min(last)
+        row_start + offset.min(row_end)
     }
 
     /// Scroll by `delta` visual rows using the wrap index — the whole of wheel
