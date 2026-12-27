@@ -11,9 +11,11 @@ const editor = getEditor();
 
 // Whether a workspace's spawned agent gets a capability token at all. Passed to
 // the host as `allowScript` on *every* workspace creation, which mints a
-// `FRESH_CMD_TOKEN` bound to the new window — the token is always present; the
-// "Teach Fresh CLI" toggle only controls whether the agent is *told* about it
-// (the system-prompt injection).
+// `FRESH_CMD_TOKEN` bound to the new window — so asking is unconditional and
+// the "Teach Fresh CLI" toggle only controls whether the agent is *told* about
+// it (the system-prompt injection). The host declines to mint one for a
+// terminal that runs on another machine, which has no way to reach the socket
+// the token is presented to (fresh#4057).
 //
 // The grant is all-or-nothing: a script can call anything the plugin API
 // exposes, so there is no narrower honest setting. What bounds an agent is the

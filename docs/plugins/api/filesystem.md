@@ -865,6 +865,26 @@ authority changes, it already reports the new label.
 getAuthorityLabel(): string;
 ```
 
+### `terminalsRunElsewhere`
+
+Whether a terminal this workspace opens runs on another machine — an
+SSH host, a container — rather than on the computer the editor runs on.
+`false` for an ordinary local workspace.
+
+Ask before handing a terminal's child anything that only means
+something here: a path on this computer, or the editor's own control
+socket. A terminal that runs elsewhere is given no `FRESH_SESSION`,
+`FRESH_BIN` or `FRESH_CMD_TOKEN`, so a program started in it cannot
+drive this editor through the `fresh` CLI, and telling it to try only
+sends it after a socket and a binary its machine does not have.
+
+Answers for the active workspace. A terminal created with `local` runs
+here whatever this says.
+
+```typescript
+terminalsRunElsewhere(): boolean;
+```
+
 ### `setAuthority`
 
 Install a new authority via an opaque payload.

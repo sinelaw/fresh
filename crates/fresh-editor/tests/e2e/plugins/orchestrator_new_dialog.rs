@@ -1812,6 +1812,92 @@ fn flip_to_here(harness: &mut EditorTestHarness) {
         .unwrap();
 }
 
+/// Open the form in a workspace whose terminals are **relayed** to another
+/// machine. The filesystem stays local so the orchestrator still loads from
+/// disk: what the dialogue reads is where terminals run, and that is what this
+/// sets. See [`crate::common::relayed_authority`] for what the stand-in stands
+/// in for, and why it has to carry a label.
+fn open_form_on_relayed(workspace: &Path) -> EditorTestHarness {
+    let mut harness =
+        EditorTestHarness::with_working_dir(160, 50, workspace.to_path_buf()).unwrap();
+    harness.tick_and_render().unwrap();
+    wait_for_new_session_command(&mut harness);
+
+    crate::common::relayed_authority::attach_relaying_authority(
+        harness.editor_mut(),
+        "Host: build-01",
+        &["-l"],
+    );
+
+    open_new_session_form(&mut harness);
+    harness
+}
+
+/// Walk the agent selector round to `claude` — an agent with a system-prompt
+/// injection, which is what discloses the "Teach Fresh CLI" toggle.
+fn choose_claude(harness: &mut EditorTestHarness) {
+    focus_agent_preset_stop(harness);
+    let mut guard = 0;
+    while !focused_line(&harness.screen_to_string()).contains("claude") {
+        harness
+            .send_key(KeyCode::Right, KeyModifiers::NONE)
+            .unwrap();
+        harness.tick_and_render().unwrap();
+        guard += 1;
+        assert!(
+            guard < 8,
+            "cycling the agent dropdown never reached `claude`. Screen:\n{}",
+            harness.screen_to_string(),
+        );
+    }
+}
+
+/// "Teach Fresh CLI" must not be offered for an agent that will run on another
+/// machine (fresh#4057).
+///
+/// The toggle injects a contract telling the agent to drive this editor through
+/// `"$FRESH_BIN" --cmd …`, and the host hands those variables only to a
+/// terminal that runs where the editor does — so in a remote workspace the
+/// contract points at a socket and a binary that are not on the agent's host.
+/// The dialogue used to gate this on the backend *it* was about to create,
+/// which says nothing about the workspace the "Here" shape launches into: that
+/// one's backend was chosen when it was opened, often by `fresh <host>:<dir>`
+/// with no dialogue involved.
+///
+/// Both shapes are checked from the same relayed workspace, because the fix is
+/// not "hide it here": creating a *new, local* workspace from a remote one
+/// still gets an agent that can drive the editor, and must still offer it.
+#[test]
+fn teach_fresh_cli_toggle_hidden_for_an_agent_that_will_run_elsewhere() {
+    let (_temp, workspace) = set_up_workspace();
+    let mut harness = open_form_on_relayed(&workspace);
+
+    // "Here": the agent runs in this workspace, whose terminals are relayed.
+    flip_to_here(&mut harness);
+    choose_claude(&mut harness);
+    assert!(
+        !harness.screen_to_string().contains("Teach Fresh CLI"),
+        "an agent launched into a workspace whose terminals run on another \
+         machine cannot reach this editor's CLI, so the toggle must not be \
+         offered. Screen:\n{}",
+        harness.screen_to_string(),
+    );
+
+    // The same dialogue, same relayed workspace, switched back to creating a
+    // *new* local workspace: that agent does run here, so the toggle is back.
+    focus_stop(&mut harness, "Here ·");
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains(FORM_TITLE))
+        .unwrap();
+    assert!(
+        harness.screen_to_string().contains("Teach Fresh CLI"),
+        "creating a new local workspace from a remote one still launches its \
+         agent where the editor runs, so the toggle must stay. Screen:\n{}",
+        harness.screen_to_string(),
+    );
+}
+
 /// The agent list ends in "custom…", whose whole purpose is to let the user
 /// type an arbitrary command — so picking it has to reveal the Agent Command
 /// field, focused, in the current-workspace shape too.

@@ -38,10 +38,21 @@ export async function launchAgentInCurrentWorkspace(
   const trimmedCmd = cmd.trim();
   const cwd = editor.getCwd();
   const entry = agentEntryForCmd(trimmedCmd);
-  // "Teach Fresh CLI": inject the CLI contract on launch. The capability token
-  // is minted regardless (see `allowScript` below) — `teach` only gates the
-  // contract.
-  const teach = opts.teachFreshCli && entry?.systemPrompt ? entry.systemPrompt : null;
+  // "Teach Fresh CLI": inject the CLI contract on launch. Asking for the
+  // capability token is unconditional (see `allowScript` below) — `teach` only
+  // gates the contract.
+  //
+  // Never in a workspace whose terminals run on another machine. The contract
+  // tells the agent to drive the editor through `"$FRESH_BIN" --cmd …`, and
+  // the host hands those variables only to a terminal that runs where the
+  // editor does, so on an SSH host or in a container there is no binary and no
+  // socket behind them. Worse than useless: the contract reads a failure to
+  // reach the socket as "you are sandboxed, run it outside the sandbox", so a
+  // remote agent keeps chasing a channel it can never have (fresh#4057). The
+  // dialogue hides the toggle there (`teachApplies`); this is the gate for
+  // every caller, the plugin API's `runAgent` included.
+  const teachable = !!opts.teachFreshCli && !editor.terminalsRunElsewhere();
+  const teach = teachable && entry?.systemPrompt ? entry.systemPrompt : null;
   const argv = splitAgentCmd(trimmedCmd);
   // Keep the resume argv: it is what lets a finished agent be picked back up
   // (status-bar "Resume claude", or a workspace restore) instead of relaunching
@@ -60,10 +71,12 @@ export async function launchAgentInCurrentWorkspace(
       relaunch,
       resumeRequires: transcript && (await isLocalDir(cwd)) ? transcript(cwd) : undefined,
       title: launch.length > 0 ? editor.pathBasename(launch[0]) || launch[0] : undefined,
-      // Always mint the capability token bound to THIS window + allowlist, so
-      // `fresh --cmd ...` from inside the terminal is authorised — matching the
-      // dialogue, where the token is always present and only the prompt is
-      // gated by "Teach Fresh CLI".
+      // Always ask for the capability token bound to THIS window + allowlist,
+      // so `fresh --cmd ...` from inside the terminal is authorised — matching
+      // the dialogue, where asking is unconditional and only the prompt is
+      // gated by "Teach Fresh CLI". The host withholds it from a terminal that
+      // runs on another machine, where there would be no socket to present it
+      // to; that decision is the host's, not something to second-guess here.
       allowScript: FRESH_CLI_ALLOW_SCRIPT,
       focus: true,
     });

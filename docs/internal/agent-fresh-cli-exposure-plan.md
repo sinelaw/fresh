@@ -74,8 +74,19 @@ door would need its own audit.
   focused. This is a plugin-wide problem, not a script-channel one.
 - **No execution guards.** No interrupt handler or memory cap, so a runaway
   script wedges the plugin thread until the process exits.
-- **Not propagated across remote wrappers.** `FRESH_SESSION` is only set for
-  local shells; a docker/ssh/kubectl pane's agent has no handle to the parent.
+- **Not propagated across remote wrappers.** `FRESH_SESSION`, `FRESH_BIN` and
+  `FRESH_CMD_TOKEN` are set only for a terminal whose shell runs on the
+  editor's own machine; an agent in a docker/ssh/kubectl pane has no handle to
+  the parent, and is not taught the CLI either (the launcher asks
+  `editor.terminalsRunElsewhere()` first). That is deliberate rather than an
+  oversight: all three name this computer — a path in its filesystem, a socket
+  under its runtime dir, an entry in this process's token table — so on another
+  host they address nothing, and the token, whose only bound is that it never
+  leaves the pane's own machine, would be shipped across a machine boundary for
+  no gain. They used to ride along regardless, which is how an agent on a
+  remote host came to be briefed to drive the editor through a socket and a
+  binary that were only on the client (fresh#4057). Making them *mean*
+  something there is Phase 3 below, not a bug fix.
 - **`aider` can't shell autonomously.** Unlike claude/codex/opencode, aider has
   no general shell tool — it only *proposes* commands for user confirmation, so
   it cannot be relied on to run `fresh …` on its own.

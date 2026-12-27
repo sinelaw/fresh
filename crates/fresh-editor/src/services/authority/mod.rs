@@ -617,6 +617,26 @@ impl Authority {
         matches!(self.command_wrap, CommandWrap::Direct)
     }
 
+    /// Whether a terminal this authority opens runs on **this computer**, in
+    /// this process's environment — so a path or a socket this process names
+    /// means the same thing to the terminal's child.
+    ///
+    /// Both ways a terminal is started have to stay here for that to hold: the
+    /// interactive shell ([`TerminalWrapper::manages_cwd`] marks a wrapper that
+    /// relays it to another host — `ssh …`, `docker exec -w …`) and an explicit
+    /// argv ([`Self::env_is_this_process`], false once
+    /// [`Authority::terminal_command`] wraps the argv for a backend). A payload
+    /// can set the two independently, so this is the conjunction rather than
+    /// either one: the editor's own handles belong only in a child that is
+    /// wholly here.
+    ///
+    /// This is what decides whether a terminal is advertised `FRESH_SESSION` /
+    /// `FRESH_BIN` / `FRESH_CMD_TOKEN`; see
+    /// [`crate::app::terminal::agent_command_env`].
+    pub fn terminals_run_here(&self) -> bool {
+        self.env_is_this_process() && !self.terminal_wrapper.manages_cwd
+    }
+
     /// Build a [`TerminalWrapper`] that runs `argv` as an interactive PTY
     /// child **inside this authority's backend**, rooted at the session's
     /// workspace dir. Local runs it directly; container/remote authorities wrap

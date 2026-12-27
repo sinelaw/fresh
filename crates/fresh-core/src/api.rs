@@ -2049,6 +2049,14 @@ pub struct EditorStateSnapshot {
     /// attached" without having to track state across editor restarts.
     #[serde(default)]
     pub authority_label: String,
+    /// Whether a terminal the active window opens runs on another machine
+    /// (an SSH host, a container) rather than on this computer.
+    ///
+    /// `false` for the local default, so a snapshot that has not been filled
+    /// in reads as "here". Plugins read it via
+    /// `editor.terminalsRunElsewhere()`.
+    #[serde(default)]
+    pub terminals_run_elsewhere: bool,
     /// Current Workspace Trust level for the active project: `"restricted"`,
     /// `"trusted"`, or `"blocked"`. Empty when trust state is unavailable
     /// (e.g. the default local authority before a guarded one is installed).
@@ -2320,6 +2328,7 @@ impl EditorStateSnapshot {
             windows: Vec::new(),
             active_window_id: None,
             authority_label: String::new(),
+            terminals_run_elsewhere: false,
             workspace_trust_level: String::new(),
             workspace_trust_chosen: false,
             project_trust: Vec::new(),
@@ -8949,6 +8958,14 @@ pub struct CreateTerminalOptions {
     /// The grant is all-or-nothing on purpose: a script can call
     /// anything the plugin API exposes, so a narrower list would
     /// describe a boundary that isn't there.
+    ///
+    /// Nothing is minted or injected — whatever this is set to — when
+    /// the terminal will run on another machine, because the token,
+    /// `FRESH_SESSION` and `FRESH_BIN` all name this computer and mean
+    /// nothing there. Ask for it unconditionally and let the host
+    /// decide; `editor.terminalsRunElsewhere()` is the same answer, for
+    /// a plugin that needs to know in advance. Setting `local` brings
+    /// the terminal back to this computer, so it is granted again.
     #[serde(default, rename = "allowScript")]
     #[ts(optional, rename = "allowScript")]
     pub allow_script: Option<bool>,
@@ -9052,6 +9069,11 @@ pub struct CreateWindowWithTerminalOptions {
     /// The grant is all-or-nothing on purpose: a script can call
     /// anything the plugin API exposes, so a narrower list would
     /// describe a boundary that isn't there.
+    ///
+    /// Nothing is minted or injected — whatever this is set to — when
+    /// the new window's backend runs its terminals on another machine,
+    /// because the token, `FRESH_SESSION` and `FRESH_BIN` all name this
+    /// computer and mean nothing there.
     #[serde(default, rename = "allowScript")]
     #[ts(optional, rename = "allowScript")]
     pub allow_script: Option<bool>,

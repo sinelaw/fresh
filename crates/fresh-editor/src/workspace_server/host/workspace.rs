@@ -549,6 +549,10 @@ impl Workspace {
             // Its host as the editor's window names it (`getAuthorityLabel`;
             // `""` for this computer).
             "authority_label": self.ws.authority.editor().display_label,
+            // Whether a terminal of this workspace runs on another machine
+            // than the one serving it (`editor.terminalsRunElsewhere`): such a
+            // terminal is told nothing of the editor's own socket or binary.
+            "terminals_run_elsewhere": !self.ws.authority.editor().terminals_run_here(),
             "trusted": trusted,
             // The level as the editor's plugins read it
             // (`workspaceTrustLevel`), and whether a person chose it
