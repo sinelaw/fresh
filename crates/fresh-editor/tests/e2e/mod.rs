@@ -284,6 +284,7 @@ pub mod lsp_toggle_desync;
 pub mod lsp_unified_code_actions;
 pub mod lsp_unified_hover;
 pub mod lsp_unresponsive_capability_does_not_block;
+pub mod lsp_workspace_server_language_pack;
 pub mod macros;
 pub mod mark_mode_actions;
 pub mod markdown_compose;

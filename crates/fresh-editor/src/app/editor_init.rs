@@ -1350,10 +1350,7 @@ impl Editor {
 
         // Apply the packages' language and LSP configs (the user's config
         // takes priority), by the rule a reload re-applies them with.
-        let session_languages = super::SessionLanguages {
-            packs: scan_result.language_configs.clone(),
-            pack_lsp: scan_result.lsp_configs.clone(),
-        };
+        let session_languages = super::SessionLanguages::of_scan(&scan_result);
         session_languages.reapply(&mut config);
 
         let theme_registry = Arc::new(theme_loader.load_all(&scan_result.bundle_theme_dirs));

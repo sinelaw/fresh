@@ -8,7 +8,7 @@ use fresh_editor_core::primitives::detected_language::DetectedLanguage;
 use fresh_editor_core::primitives::grammar::{GrammarEntry, GrammarRegistry};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, RwLock};
 
 /// The languages as the user's configuration has them: the editor's
 /// grammars with the user's language settings applied (their file globs
@@ -33,19 +33,66 @@ impl Table {
     }
 }
 
-static TABLE: OnceLock<Table> = OnceLock::new();
+static TABLE: RwLock<Option<Arc<Table>>> = RwLock::new(None);
 
 /// The table, from the configuration given to [`configure`], else the
-/// user's (as the editor loads it), else the defaults.
-fn table() -> &'static Table {
-    TABLE.get_or_init(|| {
-        let config = crate::config_io::DirectoryContext::from_system()
-            .map(|dirs| {
-                Config::load_with_layers(&dirs, &std::env::current_dir().unwrap_or_default())
-            })
-            .unwrap_or_default();
-        Table::new(&config)
-    })
+/// user's for the folder the server runs in ([`config_at`]), else the
+/// defaults.
+fn table() -> Arc<Table> {
+    if let Some(table) = TABLE.read().unwrap().as_ref() {
+        return table.clone();
+    }
+    TABLE
+        .write()
+        .unwrap()
+        .get_or_insert_with(|| {
+            let config = crate::config_io::DirectoryContext::from_system()
+                .map(|dirs| config_at(&dirs, &std::env::current_dir().unwrap_or_default()))
+                .unwrap_or_default();
+            Arc::new(Table::new(&config))
+        })
+        .clone()
+}
+
+/// Forget the languages, so the next [`configure`] builds them again.
+///
+/// For a test that installs languages of its own (a language pack under a
+/// config folder of its own): the table is one per process and the
+/// integration tests share a process, so a test whose languages must be
+/// the server's forgets whatever a neighbour left behind — under the same
+/// pin that owns the other config globals (`tests/common/global_state.rs`).
+#[doc(hidden)]
+pub fn forget() {
+    *TABLE.write().unwrap() = None;
+}
+
+/// Lay the languages and language servers of the packages installed under
+/// `dirs` beneath `config`, as the editor lays them under its own at
+/// startup ([`crate::app::SessionLanguages`]).
+///
+/// A language pack declares its file extensions and its language server in
+/// its own manifest, and no configuration file holds either. So a
+/// configuration the workspace server reads from the files knew nothing of
+/// the pack: its files resolved to no language, which left their documents'
+/// edits and saves going to no server at all, and a workspace opened
+/// without an editor window of its own had no command to start one with
+/// (#4002).
+///
+/// Laid *under*, so a language or server the user configured still wins,
+/// and a configuration that already carries them (an editor's) is
+/// unchanged.
+pub fn with_installed_packages(dirs: &crate::config_io::DirectoryContext, config: &mut Config) {
+    crate::app::SessionLanguages::installed(&dirs.config_dir).reapply(config);
+}
+
+/// The editor's configuration for a workspace at `root`, as the workspace
+/// server reads it: the editor's layers (system, user, the project's) as the
+/// editor loads them for that folder, with the installed packages'
+/// languages and language servers under them.
+pub fn config_at(dirs: &crate::config_io::DirectoryContext, root: &Path) -> Config {
+    let mut config = Config::load_with_layers(dirs, root);
+    with_installed_packages(dirs, &mut config);
+    config
 }
 
 /// The grammar catalog the languages are found in: the editor's grammars
@@ -59,7 +106,10 @@ pub fn grammars() -> Arc<GrammarRegistry> {
 pub fn configure(config: &Config) {
     // Set once per process: a second server keeps the first's languages,
     // and builds no table only to drop it.
-    TABLE.get_or_init(|| Table::new(config));
+    TABLE
+        .write()
+        .unwrap()
+        .get_or_insert_with(|| Arc::new(Table::new(config)));
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,72 +124,106 @@ pub struct Language {
     pub comment: Option<String>,
 }
 
-impl Language {
+impl Table {
     /// `entry`'s language for a file at `path` (an untitled document has
     /// none): a dialect grammar registered for the file's extension, such as
     /// TypeScriptReact for `.tsx`, is the one it is highlighted with.
-    fn of_entry(entry: &GrammarEntry, path: Option<&Path>) -> Self {
+    fn of_entry(&self, entry: &GrammarEntry, path: Option<&Path>) -> Language {
         let syntax = path
             .map_or(entry.engines.syntect, |p| entry.syntect_for_path(p))
-            .map(|index| table().registry.syntax_set().syntaxes()[index].name.clone());
+            .map(|index| self.registry.syntax_set().syntaxes()[index].name.clone());
         Language {
             id: entry.language_id.clone(),
             syntax,
-            comment: table()
+            comment: self
                 .config
                 .get(&entry.language_id)
                 .and_then(|config| config.comment_prefix.clone()),
         }
     }
-}
 
-/// The language the editor's detection gives: its id (a `[languages]` key
-/// when the user's configuration has one for it), its grammar's syntax
-/// and comment prefix; none for plain text.
-fn of_detected(d: &DetectedLanguage, path: Option<&Path>) -> Option<Language> {
-    if d.name == DetectedLanguage::plain_text().name {
-        return None;
+    /// The language the editor's detection gives: its id (a `[languages]`
+    /// key when the user's configuration has one for it), its grammar's
+    /// syntax and comment prefix; none for plain text.
+    fn of_detected(&self, d: &DetectedLanguage, path: Option<&Path>) -> Option<Language> {
+        if d.name == DetectedLanguage::plain_text().name {
+            return None;
+        }
+        let syntax = self
+            .registry
+            .catalog()
+            .iter()
+            .find(|e| e.display_name == d.display_name)
+            .and_then(|e| self.of_entry(e, path).syntax);
+        Some(Language {
+            id: d.name.clone(),
+            syntax,
+            comment: self
+                .config
+                .get(&d.name)
+                .and_then(|config| config.comment_prefix.clone()),
+        })
     }
-    let t = table();
-    let syntax = t
-        .registry
-        .catalog()
-        .iter()
-        .find(|e| e.display_name == d.display_name)
-        .and_then(|e| Language::of_entry(e, path).syntax);
-    Some(Language {
-        id: d.name.clone(),
-        syntax,
-        comment: t
-            .config
-            .get(&d.name)
-            .and_then(|config| config.comment_prefix.clone()),
-    })
+
+    /// See [`of_file`].
+    fn of_file(
+        &self,
+        path: &Path,
+        first_line: Option<&str>,
+        fs: &dyn FileSystem,
+    ) -> Option<Language> {
+        let d = DetectedLanguage::from_path_with_fallback(
+            path,
+            first_line,
+            &self.registry,
+            &self.config,
+            self.default_language.as_deref(),
+            fs,
+        );
+        self.of_detected(&d, Some(path))
+    }
+
+    /// See [`of_path`].
+    fn of_path(&self, path: &Path, first_line: Option<&str>) -> Option<Language> {
+        self.registry
+            .find_by_path(path, first_line)
+            .map(|entry| self.of_entry(entry, Some(path)))
+    }
+
+    /// See [`by_id`].
+    fn by_id(&self, id: &str, path: Option<&Path>) -> Option<Language> {
+        let d = DetectedLanguage::from_language_id(id, path, &self.registry, &self.config);
+        self.of_detected(&d, path)
+    }
+
+    /// See [`catalog`].
+    fn catalog(&self) -> Vec<crate::workspace_server::protocol::msg::LanguageName> {
+        let mut entries: Vec<&GrammarEntry> = self.registry.catalog().iter().collect();
+        entries.sort_by_key(|entry| entry.display_name.to_lowercase());
+        entries
+            .into_iter()
+            .map(
+                |entry| crate::workspace_server::protocol::msg::LanguageName {
+                    language: entry.language_id.clone(),
+                    syntax: self.of_entry(entry, None).syntax,
+                    name: entry.display_name.clone(),
+                },
+            )
+            .collect()
+    }
 }
 
 /// The language of the file at `path` (on `fs`), whose first line is
 /// `first_line`, detected as the editor detects a file's it opens
 /// ([`DetectedLanguage::from_path_with_fallback`]).
 pub fn of_file(path: &Path, first_line: Option<&str>, fs: &dyn FileSystem) -> Option<Language> {
-    let t = table();
-    let d = DetectedLanguage::from_path_with_fallback(
-        path,
-        first_line,
-        &t.registry,
-        &t.config,
-        t.default_language.as_deref(),
-        fs,
-    );
-    of_detected(&d, Some(path))
+    table().of_file(path, first_line, fs)
 }
 
 /// The language of the file at `path`, whose first line is `first_line`
 /// (for a shebang, when the name says nothing), by its name alone.
 pub fn of_path(path: &Path, first_line: Option<&str>) -> Option<Language> {
-    table()
-        .registry
-        .find_by_path(path, first_line)
-        .map(|entry| Language::of_entry(entry, Some(path)))
+    table().of_path(path, first_line)
 }
 
 /// The language of a virtual buffer named `name`, as the editor detects
@@ -154,24 +238,100 @@ pub fn of_virtual_name(name: &str) -> Option<Language> {
 /// document of the file at `path` (if any), as the editor resolves one
 /// ([`DetectedLanguage::from_language_id`]).
 pub fn by_id(id: &str, path: Option<&Path>) -> Option<Language> {
-    let t = table();
-    let d = DetectedLanguage::from_language_id(id, path, &t.registry, &t.config);
-    of_detected(&d, path)
+    table().by_id(id, path)
 }
 
 /// Every language a document can be set to (`doc.formats`), by display
 /// name: `{language, syntax, name}`.
 pub fn catalog() -> Vec<crate::workspace_server::protocol::msg::LanguageName> {
-    let mut entries: Vec<&GrammarEntry> = table().registry.catalog().iter().collect();
-    entries.sort_by_key(|entry| entry.display_name.to_lowercase());
-    entries
-        .into_iter()
-        .map(
-            |entry| crate::workspace_server::protocol::msg::LanguageName {
-                language: entry.language_id.clone(),
-                syntax: Language::of_entry(entry, None).syntax,
-                name: entry.display_name.clone(),
-            },
+    table().catalog()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fresh_editor_core::model::filesystem::StdFileSystem;
+
+    /// A config folder with the language pack `stublang` installed, as the
+    /// package manager leaves one: a grammar claiming `.stub` files and a
+    /// language server, both declared in the pack's own manifest and
+    /// nowhere else.
+    fn with_a_language_pack(dir: &Path) -> crate::config_io::DirectoryContext {
+        let dirs = crate::config_io::DirectoryContext::for_testing(dir);
+        let pack = dirs
+            .config_dir
+            .join("languages")
+            .join("packages")
+            .join("stublang");
+        std::fs::create_dir_all(pack.join("grammars")).unwrap();
+        std::fs::write(
+            pack.join("grammars").join("Stub.sublime-syntax"),
+            "%YAML 1.2\n---\nname: StubLang\nscope: source.stublang\n\
+             file_extensions: [stub]\n\ncontexts:\n  main: []\n",
         )
-        .collect()
+        .unwrap();
+        std::fs::write(
+            pack.join("package.json"),
+            r#"{
+              "name": "stublang",
+              "version": "1.0.0",
+              "fresh": {
+                "grammar": {
+                  "file": "grammars/Stub.sublime-syntax",
+                  "extensions": ["stub"]
+                },
+                "lsp": { "command": "stub-language-server" }
+              }
+            }"#,
+        )
+        .unwrap();
+        dirs
+    }
+
+    /// A file of a language pack's own extension resolves to that pack's
+    /// language, so its documents are the language server's.
+    ///
+    /// The pack's extensions live in its manifest and in no configuration
+    /// file, so the configuration read here used to know nothing of them:
+    /// the file resolved to plain text, and a document with no language is
+    /// one no server is told of — no `didChange`, no `didSave` (#4002).
+    #[test]
+    fn a_language_packs_files_resolve_to_its_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = with_a_language_pack(dir.path());
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("main.stub");
+        std::fs::write(&file, "x\n").unwrap();
+
+        let table = Table::new(&config_at(&dirs, &root));
+        let language = table.of_file(&file, None, &StdFileSystem);
+        assert_eq!(
+            language.map(|l| l.id),
+            Some("stublang".to_string()),
+            "a file of the pack's extension is the pack's language"
+        );
+    }
+
+    /// And the pack's language server is in that configuration, so a
+    /// workspace opened without an editor window of its own has a command
+    /// to start one with.
+    #[test]
+    fn a_language_packs_server_is_in_the_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = with_a_language_pack(dir.path());
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let config = config_at(&dirs, &root);
+        let servers = config.lsp.get("stublang").expect("the pack's servers");
+        assert_eq!(
+            servers
+                .as_slice()
+                .iter()
+                .map(|s| s.command.clone())
+                .collect::<Vec<_>>(),
+            vec!["stub-language-server".to_string()]
+        );
+    }
 }

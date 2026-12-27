@@ -5103,6 +5103,27 @@ pub(crate) struct SessionLanguages {
 }
 
 impl SessionLanguages {
+    /// The languages and language servers a package scan found.
+    pub(crate) fn of_scan(scan: &crate::services::packages::PackageScanResult) -> Self {
+        SessionLanguages {
+            packs: scan.language_configs.clone(),
+            pack_lsp: scan.lsp_configs.clone(),
+        }
+    }
+
+    /// The languages and language servers the packages installed under
+    /// `config_dir` declare, scanned now.
+    ///
+    /// For a reader of the editor's configuration that does its own scan
+    /// rather than taking the editor's: the workspace server reads the
+    /// configuration from the files, which hold no pack's languages
+    /// (#4002).
+    pub(crate) fn installed(config_dir: &Path) -> Self {
+        Self::of_scan(&crate::services::packages::scan_installed_packages(
+            config_dir,
+        ))
+    }
+
     /// Lay these languages under `config`, freshly resolved from disk.
     pub(crate) fn reapply(&self, config: &mut crate::config::Config) {
         for (id, language) in &self.packs {

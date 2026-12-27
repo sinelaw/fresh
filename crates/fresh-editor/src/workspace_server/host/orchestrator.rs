@@ -513,14 +513,15 @@ impl Orchestrator {
             .or_else(|| crate::config_io::DirectoryContext::from_system().ok())
     }
 
-    /// The configuration of a workspace at `root`, read now: the editor's
-    /// layers (system, user, the project's) as the editor loads them for
-    /// that folder, else the defaults. Read each time, so a setting saved
-    /// (by any client, or in the file) is the next read's.
+    /// The configuration of a workspace at `root`, read now
+    /// ([`languages::config_at`]), else the defaults. Read each time, so a
+    /// setting saved (by any client, or in the file) is the next read's.
+    ///
+    /// [`languages::config_at`]: crate::workspace_server::host::languages::config_at
     fn config_for(&self, root: &Path) -> Arc<Config> {
         Arc::new(
             self.directories()
-                .map(|dirs| Config::load_with_layers(&dirs, root))
+                .map(|dirs| crate::workspace_server::host::languages::config_at(&dirs, root))
                 .unwrap_or_default(),
         )
     }
@@ -533,8 +534,19 @@ impl Orchestrator {
     fn starting_config(&self, window: Option<&Config>, root: &Path) -> Arc<Config> {
         match window {
             Some(c) => {
-                crate::workspace_server::host::languages::configure(c);
-                Arc::new(c.clone())
+                // The window's own configuration already carries the
+                // installed packages' languages when an editor built it,
+                // but not when it is the one a daemon read from the files
+                // before its editor existed (#4002).
+                let mut config = c.clone();
+                if let Some(dirs) = self.directories() {
+                    crate::workspace_server::host::languages::with_installed_packages(
+                        &dirs,
+                        &mut config,
+                    );
+                }
+                crate::workspace_server::host::languages::configure(&config);
+                Arc::new(config)
             }
             None => self.config_for(root),
         }
