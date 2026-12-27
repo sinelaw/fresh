@@ -13,7 +13,12 @@ license=("GPL-3.0-or-later")
 arch=('x86_64' 'aarch64')
 # The windowing and graphics libraries are loaded when the window opens, not
 # linked, so namcap cannot see them: Wayland or X11, and Vulkan or OpenGL.
-depends=("gcc-libs" "glibc" "libxkbcommon" "hicolor-icon-theme")
+#
+# gcc-libs is being split up and dropped with the next gcc release (#4084);
+# depend on the part that is actually loaded. Both release binaries, x86_64
+# and aarch64, need libgcc_s.so.1 and nothing else out of that set -- no C++
+# is linked, so libstdc++ is not among them. libm and libc come from glibc.
+depends=("libgcc" "glibc" "libxkbcommon" "hicolor-icon-theme")
 optdepends=("wayland: window on Wayland"
             "libxkbcommon-x11: window on X11"
             "libxcursor: window on X11"

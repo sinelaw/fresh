@@ -9,7 +9,11 @@ pkgdesc="A lightweight, fast terminal-based text editor with LSP support and Typ
 url="https://sinelaw.github.io/fresh/"
 license=("GPL-3.0-or-later")
 arch=('x86_64' 'aarch64')
-depends=("gcc-libs" "glibc")
+# gcc-libs is being split up and dropped with the next gcc release (#4084);
+# depend on the part that is actually loaded. Both release binaries, x86_64
+# and aarch64, need libgcc_s.so.1 and nothing else out of that set -- no C++
+# is linked, so libstdc++ is not among them. libm and libc come from glibc.
+depends=("libgcc" "glibc")
 makedepends=("cargo" "clang" "rust-wasm")
 provides=("fresh-editor")
 conflicts=("fresh-editor-bin")
