@@ -15,9 +15,11 @@ arch=('x86_64' 'aarch64')
 # linked, so namcap cannot see them: Wayland or X11, and Vulkan or OpenGL.
 #
 # gcc-libs is being split up and dropped with the next gcc release (#4084);
-# depend on the part that is actually loaded. Both release binaries, x86_64
-# and aarch64, need libgcc_s.so.1 and nothing else out of that set -- no C++
-# is linked, so libstdc++ is not among them. libm and libc come from glibc.
+# depend on the part that is actually loaded. This package builds the binary
+# here, so the check was made on the release builds of the same code: readelf
+# on the x86_64 and aarch64 binaries lists libgcc_s.so.1 and nothing else out
+# of that set -- no C++ is linked, so libstdc++ is not among them. libm and
+# libc come from glibc.
 depends=("libgcc" "glibc" "libxkbcommon" "hicolor-icon-theme")
 optdepends=("wayland: window on Wayland"
             "libxkbcommon-x11: window on X11"

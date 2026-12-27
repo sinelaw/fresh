@@ -744,16 +744,21 @@ jobs:
           # file, or the source package does not rebuild offline. Compare the
           # paths rather than the contents: rsync -a copies contents faithfully,
           # what this guards against is a filter rule dropping an entry.
-          if [ -d vendor ]; then
-            ( cd vendor && find . | sort ) > /tmp/vendor-source.list
-            ( cd "$STAGE/$DIR/vendor" && find . | sort ) > /tmp/vendor-staged.list
-            if ! diff -u /tmp/vendor-source.list /tmp/vendor-staged.list; then
-              echo "ERROR: staging dropped vendored files (see diff above);"
-              echo "cargo build --frozen will fail on the first missing path."
-              exit 1
-            fi
-            echo "vendor/ staged intact: $(wc -l < /tmp/vendor-staged.list) entries"
+          # NUL-delimited, because vendored crates ship test fixtures with
+          # newlines and other oddities in their names.
+          test -d vendor || { echo "ERROR: cargo vendor produced no vendor/"; exit 1; }
+          ( cd vendor && find . -print0 | sort -z ) > /tmp/vendor-source.paths
+          ( cd "$STAGE/$DIR/vendor" && find . -print0 | sort -z ) > /tmp/vendor-staged.paths
+          if ! cmp -s /tmp/vendor-source.paths /tmp/vendor-staged.paths; then
+            echo "ERROR: staging dropped vendored files. cargo build --frozen"
+            echo "fails on the first path a crate's .cargo-checksum.json lists"
+            echo "and the tree does not have. First 50 differences:"
+            tr '\0' '\n' < /tmp/vendor-source.paths > /tmp/vendor-source.list
+            tr '\0' '\n' < /tmp/vendor-staged.paths > /tmp/vendor-staged.list
+            diff /tmp/vendor-source.list /tmp/vendor-staged.list | head -50
+            exit 1
           fi
+          echo "vendor/ staged intact: $(tr -cd '\0' < /tmp/vendor-staged.paths | wc -c) entries"
 
           # Build the orig tarball from the staged tree (excluding debian/,
           # which lives in the .debian.tar.xz component).
