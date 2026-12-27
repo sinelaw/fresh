@@ -129,49 +129,82 @@ pub struct CommentToggle {
     pub patches: Vec<LinePatch>,
 }
 
+/// The indentation of the line `head` starts with, and the text after it,
+/// or `None` for the text when the line is blank.
+fn split_indentation(head: &str) -> (&str, Option<&str>) {
+    let end = head
+        .find(|c: char| !c.is_whitespace() || c == '\n' || c == '\r')
+        .unwrap_or(head.len());
+    let (indentation, rest) = head.split_at(end);
+    // Whitespace all the way to `COMMENT_HEAD` is deep indentation, not a
+    // blank last line.
+    let blank = rest.starts_with(['\n', '\r']) || (rest.is_empty() && head.len() < COMMENT_HEAD);
+    (indentation, (!blank).then_some(rest))
+}
+
+/// The whitespace `a` and `b` both start with, which is as wide in one as in
+/// the other whatever a tab's width.
+fn common_indentation<'a>(a: &'a str, b: &str) -> &'a str {
+    let end = a
+        .char_indices()
+        .zip(b.chars())
+        .find(|((_, x), y)| x != y)
+        .map_or(a.len().min(b.len()), |((at, _), _)| at);
+    &a[..end]
+}
+
 /// Toggle Comment over lines, each given by the text from its start (up to
 /// [`COMMENT_HEAD`] bytes, the lines after it included where it is
 /// shorter), with `prefix` (as [`comment_prefix`] writes it): when every
 /// line starts (after its indentation) with the prefix, it comes off each,
-/// with its space where it has one; else it goes in at each line's start.
+/// with its space where it has one; else it goes in at the indentation the
+/// lines share, one under the other. Blank lines neither count nor change,
+/// unless there are no others.
 pub fn toggle_comment(prefix: &str, heads: &[&[u8]]) -> CommentToggle {
     let trimmed = prefix.trim();
-    let uncomment = heads.iter().all(|head| {
-        let n = head.len().min(prefix.len() + 10);
-        String::from_utf8_lossy(&head[..n])
-            .trim_start()
-            .starts_with(trimmed)
-    });
-    let patches = heads
+    let heads: Vec<_> = heads.iter().map(|h| String::from_utf8_lossy(h)).collect();
+    let mut lines: Vec<(usize, &str, Option<&str>)> = heads
         .iter()
         .enumerate()
-        .filter_map(|(line, head)| {
+        .map(|(line, head)| {
+            let (indentation, text) = split_indentation(head);
+            (line, indentation, text)
+        })
+        .collect();
+    if lines.iter().any(|(_, _, text)| text.is_some()) {
+        lines.retain(|(_, _, text)| text.is_some());
+    }
+    let uncomment = lines
+        .iter()
+        .all(|(_, _, text)| text.is_some_and(|t| t.starts_with(trimmed)));
+    // No deeper than the next toggle can still read the prefix.
+    let deepest = COMMENT_HEAD.saturating_sub(prefix.len());
+    let shared = lines
+        .iter()
+        .map(|&(_, indentation, _)| indentation)
+        .reduce(|a, b| common_indentation(a, b))
+        .map_or(0, |s| s.floor_char_boundary(deepest));
+    let patches = lines
+        .iter()
+        .map(|&(line, indentation, text)| {
             if !uncomment {
-                return Some(LinePatch {
+                return LinePatch {
                     line,
-                    at: 0,
+                    at: shared,
                     delete: 0,
                     insert: prefix.to_string(),
-                });
+                };
             }
-            let text = String::from_utf8_lossy(head);
-            // Where the comment prefix starts (after leading whitespace).
-            let at: usize = text
-                .chars()
-                .take_while(|c| c.is_whitespace() && *c != '\n')
-                .map(char::len_utf8)
-                .sum();
-            let rest = &text[at..];
-            rest.starts_with(trimmed).then(|| LinePatch {
+            LinePatch {
                 line,
-                at,
-                delete: if rest.starts_with(prefix) {
+                at: indentation.len(),
+                delete: if text.is_some_and(|t| t.starts_with(prefix)) {
                     prefix.len()
                 } else {
                     trimmed.len()
                 },
                 insert: String::new(),
-            })
+            }
         })
         .collect();
     CommentToggle { uncomment, patches }
@@ -224,6 +257,58 @@ mod tests {
         assert!(t.uncomment);
         assert_eq!((t.patches[0].at, t.patches[0].delete), (0, 3));
         assert_eq!((t.patches[1].at, t.patches[1].delete), (2, 2));
+    }
+
+    #[test]
+    fn toggle_comment_goes_in_at_the_shared_indentation() {
+        let at = |heads: &[&[u8]]| -> Vec<usize> {
+            let t = toggle_comment("# ", heads);
+            assert!(!t.uncomment);
+            t.patches.iter().map(|p| p.at).collect()
+        };
+        assert_eq!(at(&[b"        a\n", b"    b\n"]), [4, 4]);
+        assert_eq!(at(&[b"\ta\n", b"\t\tb\n"]), [1, 1]);
+        // A tab and spaces have no column in common but the first.
+        assert_eq!(at(&[b"\ta\n", b"    b\n"]), [0, 0]);
+    }
+
+    #[test]
+    fn toggle_comment_passes_over_blank_lines() {
+        let lines = |heads: &[&[u8]]| -> (bool, Vec<(usize, usize)>) {
+            let t = toggle_comment("# ", heads);
+            (
+                t.uncomment,
+                t.patches.iter().map(|p| (p.line, p.at)).collect(),
+            )
+        };
+        assert_eq!(
+            lines(&[b"  a\n\n  b\n", b"\n  b\n", b"  b\n"]),
+            (false, vec![(0, 2), (2, 2)])
+        );
+        assert_eq!(
+            lines(&[b"  # a\n\nb", b"\nb"]),
+            (true, vec![(0, 2)]),
+            "a blank last line does not keep the others commented"
+        );
+        // On its own it is commented, before its line break.
+        assert_eq!(lines(&[b"  \r\n"]), (false, vec![(0, 2)]));
+    }
+
+    #[test]
+    fn toggle_comment_twice_leaves_deep_lines_as_they_were() {
+        for depth in [0, 8, 12, 40, COMMENT_HEAD - 1, COMMENT_HEAD, 300] {
+            let line = format!("{}x", " ".repeat(depth));
+            let head = |s: &str| s.as_bytes()[..s.len().min(COMMENT_HEAD)].to_vec();
+            let on = toggle_comment("// ", &[&head(&line)]);
+            assert!(!on.uncomment, "depth {depth}");
+            let mut commented = line.clone();
+            commented.insert_str(on.patches[0].at, &on.patches[0].insert);
+            let off = toggle_comment("// ", &[&head(&commented)]);
+            assert!(off.uncomment, "depth {depth}");
+            let LinePatch { at, delete, .. } = off.patches[0];
+            commented.replace_range(at..at + delete, "");
+            assert_eq!(commented, line);
+        }
     }
 
     #[test]
