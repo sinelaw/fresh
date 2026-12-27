@@ -947,7 +947,7 @@ async function scrolledTo(page, pane, row) {
     await pane.locator(".surface").hover();
     await page.mouse.wheel(0, 120);
     return false;
-  }, { timeout: 20000 }).toBe(true);
+  }).toBe(true);
 }
 
 test("Compare with Last Commit shows the file beside its committed version, aligned by the server; n goes to the hunk and q closes it", async ({ page }) => {
