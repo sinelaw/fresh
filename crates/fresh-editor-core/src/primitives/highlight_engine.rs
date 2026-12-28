@@ -6194,6 +6194,55 @@ diff --git a/tools/check.py b/tools/check.py
     }
 
     #[test]
+    fn test_git_commit_message_only_first_line_is_subject() {
+        let registry =
+            GrammarRegistry::load(&crate::primitives::grammar::LocalGrammarLoader::embedded_only());
+        let mut engine = HighlightEngine::for_file(Path::new("COMMIT_EDITMSG"), None, &registry);
+        let theme = Theme::load_builtin(theme::THEME_LIGHT).unwrap();
+
+        let text = "\
+# leading comment
+feat: subject
+
+plain defaced body, see #123.
+https://example.com
+Signed-off-by: A B <a@example.com>
+# On branch main
+# ------------------------ >8 ------------------------
+# Do not modify or remove the line above.
+diff --git a/foo b/foo
+@@ -1 +1 @@
+-old
++new
+";
+        let buffer = Buffer::from_str(text, 0, test_fs());
+        let spans = engine.highlight_viewport(&buffer, 0, text.len(), &theme, 0);
+        let category_of = |needle: &str| {
+            let offset = text.find(needle).unwrap();
+            spans
+                .iter()
+                .find(|span| span.range.contains(&offset))
+                .and_then(|span| span.category)
+        };
+
+        assert_eq!(
+            category_of("# leading"),
+            Some(HighlightCategory::Comment),
+            "a comment above the subject"
+        );
+        assert_eq!(category_of("subject"), Some(HighlightCategory::Keyword));
+        for body in ["plain", "defaced", "https"] {
+            assert_eq!(category_of(body), None, "body text {body:?}");
+        }
+        assert_eq!(category_of("#123"), Some(HighlightCategory::Constant));
+        assert_eq!(category_of("Signed-off"), Some(HighlightCategory::Keyword));
+        assert_eq!(category_of("A B <"), Some(HighlightCategory::String));
+        assert_eq!(category_of("# On"), Some(HighlightCategory::Comment));
+        assert_eq!(category_of("-old"), Some(HighlightCategory::Deleted));
+        assert_eq!(category_of("+new"), Some(HighlightCategory::Inserted));
+    }
+
+    #[test]
     fn test_gitignore_highlighting() {
         let registry =
             GrammarRegistry::load(&crate::primitives::grammar::LocalGrammarLoader::embedded_only());
