@@ -2642,6 +2642,9 @@ fn check_mounted(authority: &Authority, root: &Path) -> Result<()> {
 pub(crate) mod tests {
     use super::*;
     use crate::model::filesystem::Canonical;
+    use crate::services::authority::{
+        CommandWrap, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
+    };
     use crate::workspace_server::host::error::code_of;
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -3065,19 +3068,24 @@ pub(crate) mod tests {
     /// A window restored for a container's workspace has its files at once,
     /// and its programs on this machine until its plugin attaches it: the
     /// agents the workspace keeps wait until then, and are kept however long
-    /// that is.
+    /// that is, also when they cannot be started there.
     #[test]
     fn a_containers_agents_wait_for_the_container() {
         let d = tempfile::tempdir().unwrap();
         let orch = Orchestrator::new(None);
-        let kept = |id: &str| {
-            HostSpec::Container { id: id.into() }
-                .spec(Some(d.path()))
-                .unwrap()
-                .unwrap()
+        // A container's payload; what it runs, runs here.
+        let container = |name: &str| AuthorityPayload {
+            filesystem: FilesystemSpec::Local,
+            spawner: SpawnerSpec::Local,
+            terminal_wrapper: TerminalWrapperSpec::HostShell,
+            display_label: name.into(),
+            place_name: None,
+            path_translation: None,
         };
-        let mut meta = Meta::new(kept("dev-1"));
-        meta.resume = vec!["an-agent".into()];
+        let first = container("dev-1");
+        const AGENT: &str = "echo resumed; sleep 7305";
+        let mut meta = Meta::new(SessionAuthoritySpec::Plugin(first));
+        meta.resume = vec![AGENT.into()];
         let id = meta.stable_id.clone();
         let record = Record {
             seq: 1,
@@ -3109,7 +3117,7 @@ pub(crate) mod tests {
         assert_eq!(opened.id, id, "its own workspace");
         assert_eq!(agents(&opened), Vec::<String>::new());
         orch.release(&opened);
-        assert_eq!(orch.asleep.lock().unwrap()[&id].0.meta.resume, ["an-agent"]);
+        assert_eq!(orch.asleep.lock().unwrap()[&id].0.meta.resume, [AGENT]);
 
         // Built again, it is another container.
         let opened = window(&orch);
@@ -3120,13 +3128,23 @@ pub(crate) mod tests {
             Some(&Config::default()),
         );
         assert_ne!(here.id, id, "a window whose programs run here has its own");
-        let SessionAuthoritySpec::Plugin(rebuilt) = kept("dev-2") else {
-            panic!("a container is a plugin's backend");
+        let programs = |name: &str| {
+            let host = opened.ws.authority.editor();
+            host.programs_for(Some(container(name))).unwrap()
         };
-        let host = opened.ws.authority.editor();
-        opened.run_programs(host.programs_for(Some(rebuilt)).unwrap());
-        assert_eq!(agents(&opened), ["an-agent"]);
-        assert_eq!(opened.meta().host, kept("dev-2"));
+        let mut no_client = programs("dev-2");
+        no_client.command_wrap = CommandWrap::Prefix(vec!["fresh-test-no-such-program".into()]);
+        opened.run_programs(no_client);
+        assert_eq!(agents(&opened), Vec::<String>::new());
+        assert_eq!(opened.record().meta.resume, [AGENT]);
+
+        opened.run_programs(programs("dev-3"));
+        assert_eq!(agents(&opened), [AGENT]);
+        assert_eq!(opened.record().meta.resume, [AGENT]);
+        assert_eq!(
+            opened.meta().host,
+            SessionAuthoritySpec::Plugin(container("dev-3"))
+        );
         assert_eq!(here.meta().host, SessionAuthoritySpec::Local);
         orch.shutdown();
     }

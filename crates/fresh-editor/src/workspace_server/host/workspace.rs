@@ -443,17 +443,19 @@ impl Workspace {
     }
 
     /// Start the agents that wait where they left off, where terminals may
-    /// run: in a Blocked workspace they are kept.
+    /// run: in a Blocked workspace they are kept. One that cannot be started
+    /// (the container's client is not installed) waits on.
     fn start_waiting_agents(&self) {
         if !self.runs_host_programs() {
             return;
         }
         let agents = std::mem::take(&mut *self.waiting_agents.lock().unwrap());
-        for cmd in &agents {
+        for cmd in agents {
             if let Err(e) =
-                self.open_terminal(msg::pty_size(120, 30, 0, 0), None, Some(cmd), Some(cmd))
+                self.open_terminal(msg::pty_size(120, 30, 0, 0), None, Some(&cmd), Some(&cmd))
             {
                 eprintln!("workspace {}: {cmd}: {e}", self.id);
+                self.waiting_agents.lock().unwrap().push(cmd);
             }
         }
     }
