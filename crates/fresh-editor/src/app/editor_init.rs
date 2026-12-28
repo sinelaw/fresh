@@ -674,11 +674,8 @@ fn load_prompt_histories(
 /// the active one, returning `(shells, dormant_remote)`.
 ///
 /// Background (restored, non-active) windows are distinct projects and do NOT
-/// inherit the active session's backend: when construction is an
-/// `install_authority` restart (the editor is rebuilt with a container/SSH/k8s
-/// authority re-rooted at the active project), fanning that authority onto
-/// every restored shell is exactly the bug where switching to another project
-/// via the Orchestrator dock kept acting through the devcontainer. Each shell
+/// inherit the active session's backend: a launch on another host is that
+/// project's alone. Each shell
 /// instead gets its own local authority — with its **own** per-session trust
 /// scoped to its root — and `shell_resources` (which already carries a local
 /// `fs_manager`) so its file explorer reads the host, not the active session's
@@ -756,21 +753,16 @@ pub(super) fn build_persisted_window_shells(
         let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
             shell_authority,
         ));
-        // A local session is a client of the editor's workspace server; a
-        // container session holds this placeholder until its plugin
-        // attaches it again.
+        // A client of the editor's workspace server, as the active window
+        // is.
         #[cfg(feature = "runtime")]
-        let connection = if ps.authority_spec.is_remote() {
-            connection
-        } else {
-            crate::workspace_server::editor_client::serve(
-                connection,
-                workspace_server,
-                &ps.root,
-                &id,
-                Some(&shell_resources.config),
-            )
-        };
+        let connection = crate::workspace_server::editor_client::serve(
+            connection,
+            workspace_server,
+            &ps.root,
+            &id,
+            Some(&shell_resources.config),
+        );
         let mut shell = crate::app::window::Window::new(
             id.clone(),
             ps.label.clone(),
@@ -1275,13 +1267,12 @@ impl Editor {
     fn local_authority_with_filesystem(
         filesystem: Arc<dyn FileSystem + Send + Sync>,
     ) -> crate::services::authority::Authority {
-        crate::services::authority::Authority {
-            filesystem,
-            ..crate::services::authority::Authority::local(
-                Arc::new(crate::services::workspace_trust::WorkspaceTrust::permissive()),
-                Arc::new(crate::services::env_provider::EnvProvider::inactive()),
-            )
-        }
+        let mut authority = crate::services::authority::Authority::local(
+            Arc::new(crate::services::workspace_trust::WorkspaceTrust::permissive()),
+            Arc::new(crate::services::env_provider::EnvProvider::inactive()),
+        );
+        authority.filesystem = filesystem;
+        authority
     }
 
     /// The connection of a local editor on `filesystem` (its window makes
@@ -1395,7 +1386,7 @@ impl Editor {
         state.apply_unnamed_buffer_config(&config);
         // Note: line_wrap_enabled is now stored in SplitViewState.viewport
         tracing::info!("EditorState created for buffer {:?}", buffer_id);
-        buffers.insert(buffer_id, state);
+        buffers.insert(buffer_id, state, crate::app::window::Backing::NoFile);
         event_logs.insert(buffer_id, EventLog::new());
 
         // Create metadata for the initial empty buffer. After Step 0l
@@ -1468,6 +1459,7 @@ impl Editor {
         let picked_active = crate::workspace_server::host::registry::pick_active_window_for_cwd(
             persisted_env.as_ref(),
             &working_dir,
+            &connection.authority.machine,
         );
         let (active_window_id, _active_window_root) = picked_active
             .map(|w| (w.id.clone(), w.root.clone()))
@@ -1532,10 +1524,8 @@ impl Editor {
         // spawner, each window's `resources.authority`) is wired from it at
         // construction, so there is no window in which, e.g., quick-open's
         // `git ls-files` runs through a local spawner while the filesystem is
-        // already remote. Runtime authority transitions still go through the
-        // destructive `install_authority` restart (principle 7), which
-        // rebuilds the editor with the next authority via this same path.
-        let process_spawner = Arc::clone(&connection.authority.process_spawner);
+        // already remote.
+        let process_spawner = Arc::clone(&connection.authority.programs().process_spawner);
 
         // Initialize Quick Open registry with all providers
         let mut quick_open_registry = QuickOpenRegistry::new();
@@ -1775,23 +1765,16 @@ impl Editor {
         };
 
         // The active window references the editor's boot connection, as a
-        // client of the editor's workspace server; a remote session
-        // restored onto the local boot backend holds it as a placeholder
-        // until it connects.
+        // client of the editor's workspace server: a container's too, whose
+        // files are this computer's, until its plugin attaches it again.
         #[cfg(feature = "runtime")]
-        let connection = if active_authority_spec.is_remote()
-            && !connection.authority.session_spec().is_remote()
-        {
-            connection
-        } else {
-            crate::workspace_server::editor_client::serve(
-                connection,
-                &workspace_server,
-                &active_root,
-                &active_window_id,
-                Some(&config_arc),
-            )
-        };
+        let connection = crate::workspace_server::editor_client::serve(
+            connection,
+            &workspace_server,
+            &active_root,
+            &active_window_id,
+            Some(&config_arc),
+        );
         let mut active_win = crate::app::window::Window::new(
             active_window_id.clone(),
             active_label,
@@ -1941,7 +1924,8 @@ impl Editor {
             {
                 if let Some(s) = editor.windows.get_mut(&id) {
                     s.buffers.set_splits((mgr, vs));
-                    s.buffers.insert(buf, state);
+                    s.buffers
+                        .insert(buf, state, crate::app::window::Backing::NoFile);
                     s.buffer_metadata.insert(buf, metadata);
                     s.event_logs.insert(buf, event_log);
                 }

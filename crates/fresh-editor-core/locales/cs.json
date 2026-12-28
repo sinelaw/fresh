@@ -440,6 +440,8 @@
   "buffer.open_in_other_editor_released": "%{file} byl v jiném Fresh zavřen: zde jej lze znovu upravovat",
   "buffer.open_in_other_workspace": "Již otevřeno v pracovním prostoru '%{workspace}'",
   "buffer.opened": "Otevřeno %{name}",
+  "buffer.read_only_because": "%{name} je jen pro čtení: %{reason}",
+  "buffer.no_document": "pracovní prostor jej neotevřel",
   "buffer.opened_binary": "Otevřeno %{name} [binární soubor, pouze pro čtení]",
   "buffer.overwrite_confirm": "'%{name}' existuje.",
   "buffer.preview_indicator": "(náhled)",

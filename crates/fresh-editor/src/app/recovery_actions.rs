@@ -178,7 +178,7 @@ impl Editor {
         let open: Vec<(WindowId, BufferId, PathBuf, bool)> = self
             .windows
             .iter()
-            .filter(|(_, w)| w.host_key().is_none())
+            .filter(|(_, w)| w.machine() == crate::services::authority::Machine::ThisComputer)
             .flat_map(|(id, w)| {
                 w.file_buffers(true).map(move |(buffer_id, file)| {
                     let modified = w
@@ -300,13 +300,14 @@ impl Editor {
         }
         let window = self.active_window();
         let root = window.root.clone();
-        let host = window.host_key();
+        let host = window.recovery_host();
+        let machine = window.machine();
         // The unnamed buffers and files other saved workspaces on this root
         // place: theirs to come back with, as they are restored too
         let (placed_elsewhere, files_elsewhere) = match scope {
             AdoptScope::Workspace => (
                 crate::workspace::unnamed_refs_for_root(&root, &window.id),
-                crate::workspace::files_placed_for_root(&root, &window.id),
+                crate::workspace::files_placed_for_root(&root, &machine, &window.id),
             ),
             AdoptScope::Root | AdoptScope::OpenFiles => Default::default(),
         };
@@ -669,7 +670,7 @@ impl Editor {
             if meta.hidden_from_tabs || meta.is_virtual() {
                 continue;
             }
-            if self.active_window().shared_docs.contains_key(buffer_id) {
+            if self.active_window().buffers.docs().contains_key(buffer_id) {
                 if state.buffer.is_recovery_pending() {
                     shared_pending.push(*buffer_id);
                 }

@@ -440,6 +440,8 @@
   "buffer.open_in_other_editor_released": "%{file} ถูกปิดใน Fresh อื่นแล้ว: แก้ไขที่นี่ได้อีกครั้ง",
   "buffer.open_in_other_workspace": "เปิดอยู่แล้วในพื้นที่ทำงาน '%{workspace}'",
   "buffer.opened": "เปิด %{name} แล้ว",
+  "buffer.read_only_because": "%{name} อ่านอย่างเดียว: %{reason}",
+  "buffer.no_document": "พื้นที่ทำงานไม่ได้เปิดไฟล์นี้",
   "buffer.opened_binary": "เปิด %{name} แล้ว [ไฟล์ไบนารี, อ่านอย่างเดียว]",
   "buffer.overwrite_confirm": "'%{name}' มีอยู่แล้ว.",
   "buffer.preview_indicator": "(แสดงตัวอย่าง)",

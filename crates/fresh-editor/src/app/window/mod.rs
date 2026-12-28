@@ -41,6 +41,7 @@
 
 pub mod buffers;
 
+pub(crate) use buffers::Backing;
 pub use buffers::WindowBuffers;
 
 use crate::app::types::ChromeLayout;
@@ -458,7 +459,7 @@ pub struct Window {
     /// may (`workspace_trust`), with what env, and what keeps the carrier alive.
     /// Shared with the registry, never with another window (issue #2280); that
     /// is why it is here and not in the `Clone` `WindowResources`.
-    pub(crate) connection: std::sync::Arc<crate::services::authority::Connection>,
+    connection: std::sync::Arc<crate::services::authority::Connection>,
 
     /// User-visible label. Defaults to the basename of `root` (or
     /// "main" when the root is the original process cwd). Not
@@ -562,10 +563,6 @@ pub struct Window {
     /// because undo history is buffer-scoped — closing a window
     /// drops the buffer and its log together.
     pub event_logs: HashMap<BufferId, crate::model::event::EventLog>,
-
-    /// File buffers that are replicas of a workspace server's documents
-    /// (`app/shared_docs.rs`): their sync with the server, by buffer.
-    pub(crate) shared_docs: HashMap<BufferId, crate::app::shared_docs::DocSync>,
 
     /// File buffers restored as **empty placeholders** because this window's
     /// authority is remote: reading their content synchronously during restore
@@ -810,7 +807,7 @@ pub struct Window {
     pub authority_spec: crate::services::authority::SessionAuthoritySpec,
 
     /// Error from the most recent failed *reconnect* of this dormant remote
-    /// workspace (the dive-triggered `reconnect_dormant_session_if_needed`
+    /// workspace (the dive-triggered `bring_dormant_remote_online`
     /// path). `Some` drives the status-bar remote indicator into `FailedAttach`
     /// for this window — a persistent, per-window signal that survives until the
     /// next successful reconnect (cleared on success / on a fresh reconnect
@@ -1482,9 +1479,8 @@ pub(crate) fn build_window_lsp(
     // Wire the LSP backend from the window's authority at construction:
     // `force_spawn` routes server processes through the long-running
     // spawner, URIs are host↔container-translated via path translation, and
-    // trust gates spawning. Doing this here (rather than via a later
-    // `set_boot_authority`) means the manager is never left pointing at a
-    // backend that doesn't match the authority the window was built with.
+    // trust gates spawning. The manager's backend is the window's from
+    // birth, as the window's connection never changes.
     configure_lsp_servers(&mut lsp, &resources.config);
     point_lsp_at(&mut lsp, authority, bridge);
     lsp
@@ -1499,8 +1495,7 @@ fn point_lsp_at(
     #[cfg_attr(not(feature = "runtime"), allow(unused_variables))]
     bridge: &crate::services::async_bridge::AsyncBridge,
 ) {
-    lsp.set_long_running_spawner(authority.long_running_spawner.clone());
-    lsp.set_path_translation(authority.path_translation.clone());
+    run_lsp_where_programs_run(lsp, authority);
     lsp.set_filesystem(authority.filesystem.clone());
     lsp.set_workspace_trust(authority.workspace_trust.clone());
     #[cfg(feature = "runtime")]
@@ -1512,14 +1507,41 @@ fn point_lsp_at(
     );
 }
 
+fn run_lsp_where_programs_run(
+    lsp: &mut LspManager,
+    authority: &crate::services::authority::Authority,
+) {
+    let programs = authority.programs();
+    lsp.set_long_running_spawner(programs.long_running_spawner.clone());
+    lsp.set_path_translation(programs.path_translation.clone());
+}
+
 impl Window {
-    /// Put this window on `connection`: its backend, its language servers.
-    pub(crate) fn set_connection(
-        &mut self,
-        connection: std::sync::Arc<crate::services::authority::Connection>,
-    ) {
-        point_lsp_at(&mut self.lsp, &connection.authority, &self.bridge);
-        self.connection = connection;
+    /// The window's connection, the one it was made with: a window never
+    /// moves to another, so a file open in it is on that machine for as long
+    /// as the window is there.
+    pub(crate) fn connection(&self) -> &std::sync::Arc<crate::services::authority::Connection> {
+        &self.connection
+    }
+
+    /// The machine the window's files are on: for a session not connected
+    /// yet, which holds a local placeholder until it is, the one it will
+    /// connect to.
+    pub(crate) fn machine(&self) -> crate::services::authority::Machine {
+        use crate::services::authority::SessionAuthoritySpec;
+        match &self.authority_spec {
+            SessionAuthoritySpec::RemoteAgent(_) => self.authority_spec.machine(),
+            SessionAuthoritySpec::Local | SessionAuthoritySpec::Plugin(_) => {
+                self.authority().machine.clone()
+            }
+        }
+    }
+
+    /// The programs of the window's connection run elsewhere now
+    /// ([`Editor::run_programs_in`]): so do its language servers.
+    pub(crate) fn programs_moved(&mut self) {
+        self.authority_spec = self.connection.authority.session_spec();
+        run_lsp_where_programs_run(&mut self.lsp, &self.connection.authority);
     }
 }
 
@@ -2587,6 +2609,7 @@ impl Window {
         // The match toggles a search starts on, before any workspace
         // restore has a say.
         let search_defaults = resources.config.editor.search.clone();
+        let authority_spec = connection.authority.session_spec();
         Self {
             id: id.clone(),
             base: false,
@@ -2605,7 +2628,7 @@ impl Window {
             connection,
             file_explorer: None,
             plugin_state: HashMap::new(),
-            authority_spec: crate::services::authority::SessionAuthoritySpec::Local,
+            authority_spec,
             remote_reconnect_error: None,
             lsp,
             panel_ids: HashMap::new(),
@@ -2749,7 +2772,6 @@ impl Window {
             git_index_resolved: false,
             watched_git_indexes: Vec::new(),
             pending_git_index_rx: None,
-            shared_docs: Default::default(),
             ephemeral_terminals: std::collections::HashSet::new(),
             terminal_commands: std::collections::HashMap::new(),
             terminal_agent_resume: std::collections::HashMap::new(),
@@ -4382,12 +4404,14 @@ impl Window {
     ) {
         use crate::workspace::PersistedFileWorkspace;
 
-        let file_state =
-            match PersistedFileWorkspace::load(path, &self.config().editor.ephemeral_file_patterns)
-            {
-                Some(state) => state,
-                None => return,
-            };
+        let file_state = match PersistedFileWorkspace::load(
+            &self.machine(),
+            path,
+            &self.config().editor.ephemeral_file_patterns,
+        ) {
+            Some(state) => state,
+            None => return,
+        };
 
         self.restore_buffer_state_in_split(buffer_id, split_id, &file_state);
     }
@@ -4700,7 +4724,8 @@ impl Window {
             );
         let state = crate::state::EditorState::from_buffer_with_language(buffer, detected);
 
-        self.buffers.insert(buffer_id, state);
+        // A log of the editor's own, which the server does not have.
+        self.buffers.insert(buffer_id, state, Backing::ReadOnlyFile);
         self.event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());
 
@@ -4710,7 +4735,7 @@ impl Window {
             path.to_path_buf(),
             &display_path,
             &self.root,
-            self.authority().path_translation.as_ref(),
+            self.authority().programs().path_translation.as_ref(),
             self.config().editor.auto_read_only,
         );
         self.buffer_metadata.insert(buffer_id, metadata);
@@ -4746,8 +4771,10 @@ impl Window {
 
     /// Mark a buffer in this window as read-only (or writable), keeping
     /// the per-buffer metadata `read_only` flag and the editor state's
-    /// `editing_disabled` flag in sync.
+    /// `editing_disabled` flag in sync. A file that is no document of the
+    /// workspace server's stays read-only: nothing could save it.
     pub fn mark_buffer_read_only(&mut self, buffer_id: BufferId, read_only: bool) {
+        let read_only = read_only || self.is_file_without_document(buffer_id);
         if let Some(metadata) = self.buffer_metadata.get_mut(&buffer_id) {
             metadata.read_only = read_only;
         }

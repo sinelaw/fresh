@@ -166,6 +166,18 @@ pub fn encoding_named(name: &str) -> Option<Encoding> {
         .find(|e| e.display_name() == name)
 }
 
+/// How a file is read when its document is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadAs {
+    /// In its detected encoding. A large file read only whole in it is
+    /// refused, as `needs_full_load`: the user is asked.
+    Detected,
+    /// In its detected encoding, whole if it takes that: the user agreed.
+    DetectedWhole,
+    /// In the encoding the user named, whole.
+    In(Encoding),
+}
+
 pub use crate::workspace_server::protocol::msg::{DocInfo, TextWindow};
 /// Primitives that turn `old` into `new`, for following a change made on
 /// disk through the edit log: the editor's own (a journaling buffer records
@@ -686,13 +698,11 @@ impl Docs {
     /// while it has unsaved changes, see [`Self::release`]). Returns the id
     /// and whether it was newly loaded.
     pub fn load(&mut self, path: &Path, fs: Fs) -> Result<(u64, bool)> {
-        self.load_with(path, fs, false)
+        self.load_with(path, fs, ReadAs::Detected)
     }
 
-    /// [`Self::load`], reading a large file whole even in an encoding that
-    /// cannot be read a piece at a time when `full_load` (the user agreed);
-    /// without it such a file is refused as `needs_full_load`.
-    pub fn load_with(&mut self, path: &Path, fs: Fs, full_load: bool) -> Result<(u64, bool)> {
+    /// [`Self::load`], the file read as `read` says.
+    pub fn load_with(&mut self, path: &Path, fs: Fs, read: ReadAs) -> Result<(u64, bool)> {
         let path = fs
             .canonicalize(host(path).as_host_path())
             .map(PathBuf::from)
@@ -716,12 +726,20 @@ impl Docs {
         let disk = meta.as_ref().and_then(|m| m.modified);
         let disk_len = meta.as_ref().map(|m| m.size);
         let buffer = if meta.is_some() {
-            match Buffer::load_from_file_for_editing(&path, self.threshold(), fs.clone()) {
-                Ok(buffer) => buffer,
-                Err(e) if full_load && e.is::<LargeFileEncodingConfirmation>() => {
-                    Buffer::load_large_file_confirmed(&path, self.threshold(), fs)?
+            if let ReadAs::In(encoding) = read {
+                let config = BufferConfig::default();
+                Buffer::load_from_file_with_encoding(&path, encoding, fs, config)?
+            } else {
+                match Buffer::load_from_file_for_editing(&path, self.threshold(), fs.clone()) {
+                    Ok(buffer) => buffer,
+                    Err(e)
+                        if read == ReadAs::DetectedWhole
+                            && e.is::<LargeFileEncodingConfirmation>() =>
+                    {
+                        Buffer::load_large_file_confirmed(&path, self.threshold(), fs)?
+                    }
+                    Err(e) => return Err(super::error::needs_full_load(e)),
                 }
-                Err(e) => return Err(super::error::needs_full_load(e)),
             }
         } else {
             let mut b = Buffer::empty(fs);

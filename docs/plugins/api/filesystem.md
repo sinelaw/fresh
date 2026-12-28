@@ -887,7 +887,10 @@ terminalsRunElsewhere(): boolean;
 
 ### `setAuthority`
 
-Install a new authority via an opaque payload.
+Run the active window's programs (its processes, terminals and
+language servers) as an opaque payload says, such as in a container.
+Its open files stay as they are. A window on another machine is not
+changed.
 
 The payload is a JS object describing filesystem + spawner +
 terminal wrapper + display label. The canonical schema lives in
@@ -902,7 +905,9 @@ setAuthority(payload: AuthorityPayload): boolean;
 
 ### `clearAuthority`
 
-Restore the default local authority on this window. Same semantics as
+Leave where the active window's programs run, or its machine: a window
+on this computer has its programs run here again, and one on another
+machine closes, for one on this computer. Fire-and-forget, as
 `setAuthority`.
 
 ```typescript
@@ -917,7 +922,7 @@ the editor spawns the carrier, bootstraps the agent and builds the
 session in the background — and this returns a promise that settles on
 the real outcome:
 
-  * resolves once the session (authority + window) is fully
+  * resolves once the session (always a window of its own) is fully
     constructed, so a caller can keep its dialog open until there is a
     real session to show;
   * rejects with the failure reason (e.g. ssh "Could not resolve

@@ -866,6 +866,16 @@ pub trait FileSystem: Send + Sync {
         None
     }
 
+    /// The user asks for a lost remote connection now, rather than at its
+    /// own next attempt. Its failure is [`Self::take_remote_retry_failure`].
+    fn retry_remote_connection(&self) {}
+
+    /// Why the attempt [`Self::retry_remote_connection`] asked for failed,
+    /// once.
+    fn take_remote_retry_failure(&self) -> Option<String> {
+        None
+    }
+
     /// Get the home directory for this filesystem
     ///
     /// For local filesystems, returns the local home directory.

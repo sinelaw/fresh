@@ -463,7 +463,11 @@ impl Editor {
 
         // The "not installed" copy says where it actually isn't: in the
         // container for container authorities, on the host otherwise.
-        let authority_is_container = self.authority().display_label.starts_with("Container:");
+        let authority_is_container = self
+            .authority()
+            .programs()
+            .display_label
+            .starts_with("Container:");
         let missing_label = if authority_is_container {
             "not installed in container"
         } else {
@@ -956,9 +960,9 @@ impl Editor {
                 (Some(_), true) => {
                     title = "Remote: Disconnected".to_string();
                     // Offer Reconnect for a live remote-agent (SSH/kube) window:
-                    // its backend can be rebuilt from the stored
-                    // `RemoteAgentSpec`, re-pointing this window's authority and
-                    // respawning its dead terminal over the new link. Container
+                    // its link is tried again now, in the same connection
+                    // (`retry_remote_link`), and its dead terminal respawned
+                    // over it. Container
                     // (`Plugin`) windows reconnect through their owning plugin
                     // (`devcontainer up`), not here, so they don't get this row.
                     let is_remote_agent = matches!(
@@ -1431,15 +1435,14 @@ impl Editor {
         if action_key == "reconnect" || action_key == "retry_reconnect" {
             // Reconnect the active window's remote backend on explicit request:
             // the Disconnected popup's "Reconnect" row and the FailedAttach
-            // "Retry" row both land here. `force_reconnect_remote_session`
-            // clears any recorded error up front (so the indicator flips to
-            // "Connecting"), forces the connect even for a *live* window whose
-            // stale keepalive is still parked, and is a no-op for a non-remote
+            // "Retry" row both land here. `retry_remote_link` clears any
+            // recorded error up front and says it is connecting, tries now
+            // instead of at the next turn, and is a no-op for a non-remote
             // workspace. The reconnect path is plugins-gated (remote sessions
             // are created through the orchestrator plugin), so this is a no-op
             // in a plugins-less build.
             #[cfg(feature = "plugins")]
-            self.force_reconnect_remote_session(self.active_window.clone());
+            self.retry_remote_link(self.active_window.clone());
             return;
         }
         if action_key == "cancel_popup" {

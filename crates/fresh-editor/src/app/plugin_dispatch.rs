@@ -457,13 +457,8 @@ impl Editor {
         snapshot.terminal_draws_pixels =
             self.active_window().resources.graphics_host.draws_pixels();
 
-        // Authority label tracks `Editor::authority` (the active
-        // authority). It can't be sourced from `Window::resources.authority`
-        // because `set_boot_authority` replaces `self.authority` by value
-        // — the per-window resource clones still point at the previous
-        // authority handle. Reading from `Editor` keeps the snapshot in
-        // lockstep with the canonical seat.
-        snapshot.authority_label = self.authority().display_label.clone();
+        // Where the active window's programs run now.
+        snapshot.authority_label = self.authority().programs().display_label.clone();
 
         // Where a terminal this window opens would run. Read from the same
         // canonical seat as the label above, and for the same reason. Plugins
@@ -3940,7 +3935,7 @@ impl Editor {
             meta.hidden_from_tabs = true;
             meta.auto_revert_enabled = false;
         }
-        if let Some(sync) = self.active_window().shared_docs.get(&buffer_id) {
+        if let Some(sync) = self.active_window().buffers.docs().get(&buffer_id) {
             sync.set_auto_revert(true);
         }
         let active_split = self.active_window().split_manager().active_split();
@@ -4000,7 +3995,8 @@ impl Editor {
 
         if self
             .active_window()
-            .shared_docs
+            .buffers
+            .docs()
             .contains_key(&actual_buffer_id)
         {
             // A workspace document: the server alone reads its file, and
@@ -5664,7 +5660,7 @@ impl Editor {
                     .ok()
             });
             let sender = bridge.sender();
-            let spawner = self.authority().process_spawner.clone();
+            let spawner = self.authority().programs().process_spawner.clone();
 
             // Kill plumbing: register a oneshot keyed by process_id, same
             // pattern as handle_spawn_host_process. JS calls
@@ -5730,111 +5726,16 @@ impl Editor {
         // Payload is opaque at the fresh-core layer; the concrete schema lives
         // in services::authority::AuthorityPayload so core stays ignorant of backend kinds.
         match serde_json::from_value::<crate::services::authority::AuthorityPayload>(payload) {
-            Ok(parsed) => {
-                // The new authority shares the editor's live trust + env
-                // handles, so its spawners are gated and env'd identically.
-                let trust = std::sync::Arc::clone(&self.authority().workspace_trust);
-                let env = std::sync::Arc::clone(&self.authority().env_provider);
-                // Record the spec on the active session *before* the restart
-                // so it persists (save-on-restart) and the rebuilt editor
-                // restores this session under the same backend instead of
-                // degrading it to local. The payload is cloned because
-                // `from_plugin_payload` consumes it.
-                let spec = crate::services::authority::SessionAuthoritySpec::Plugin(parsed.clone());
-                match crate::services::authority::Authority::from_plugin_payload(parsed, trust, env)
-                {
-                    Ok(auth) => {
-                        tracing::info!("Plugin installed new authority");
-                        let landed = self.install_authority(auth);
-                        if let Some(w) = self.windows.get_mut(&landed) {
-                            w.authority_spec = spec;
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!("setAuthority: invalid payload: {}", e);
-                        self.set_status_message(format!("setAuthority rejected: {}", e));
-                    }
+            Ok(parsed) => match self.run_programs_in(&self.active_window.clone(), Some(parsed)) {
+                Ok(()) => tracing::info!("Plugin attached the active window's programs"),
+                Err(e) => {
+                    tracing::warn!("setAuthority: refused: {}", e);
+                    self.set_status_message(format!("setAuthority rejected: {}", e));
                 }
-            }
+            },
             Err(e) => {
                 tracing::warn!("setAuthority: failed to parse payload: {}", e);
                 self.set_status_message(format!("setAuthority rejected: {}", e));
-            }
-        }
-    }
-
-    /// If the just-activated window is a **dormant remote** session — restored
-    /// from disk so its backend spec is remote but its live authority is still
-    /// the local placeholder (no live keepalive) — start reconnecting it. SSH /
-    /// Kubernetes reconnect from core via [`Self::start_remote_connect`]; a
-    /// container (`Plugin`) session needs its owning plugin to re-attach (only
-    /// the devcontainer plugin can run `devcontainer up`), left to a follow-up.
-    /// Idempotent: a reconnect already in flight for this window is a no-op.
-    pub(crate) fn reconnect_dormant_session_if_needed(&mut self, window_id: fresh_core::WindowId) {
-        // The *activate* path (diving into a session). A live session already
-        // holds its connection, so leave it alone here — switching to an
-        // already-connected window must not tear down and rebuild it. A local
-        // session has nothing to reconnect.
-        if self.window_connection_is_live(&window_id) {
-            return;
-        }
-        // A session still descriptor-backed in `dormant_remote` (its window,
-        // when present, is the disconnected shell a failed connect built)
-        // connects through the dive gate (`bring_dormant_remote_online`) or
-        // the indicator's explicit Retry. Re-firing here would start a second
-        // connect on the very activation that surfaces a failure.
-        if self.dormant_remote.contains_key(&window_id) {
-            return;
-        }
-        self.start_remote_reconnect(window_id);
-    }
-
-    /// Reconnect a session's remote backend on *explicit user request* — the
-    /// remote status indicator's Reconnect / Retry action.
-    ///
-    /// Unlike [`Self::reconnect_dormant_session_if_needed`] (the activate path,
-    /// which no-ops while a keepalive is parked) this forces the connect even
-    /// for a *live* remote `Window` that lost its carrier: such a window keeps
-    /// its now-stale keepalive and `Window`, so the activate-path guard would
-    /// wrongly skip it. On success the `RemoteAttachReady::Reconnect` handler
-    /// re-points the window's authority, replaces the stale keepalive, and
-    /// respawns its dead embedded terminals (see `async_dispatch.rs`).
-    pub(crate) fn force_reconnect_remote_session(&mut self, window_id: fresh_core::WindowId) {
-        self.start_remote_reconnect(window_id);
-    }
-
-    /// Shared body of the two reconnect entry points: read the window's backend
-    /// spec and, for a remote-agent session, kick off the async connect tagged
-    /// with this window so its result re-points *this* window.
-    fn start_remote_reconnect(&mut self, window_id: fresh_core::WindowId) {
-        let Some(spec) = self
-            .windows
-            .get(&window_id)
-            .map(|w| w.authority_spec.clone())
-        else {
-            return;
-        };
-        match spec {
-            crate::services::authority::SessionAuthoritySpec::Local => {}
-            crate::services::authority::SessionAuthoritySpec::RemoteAgent(agent_spec) => {
-                // Synthetic, window-derived request id so the in-flight/cancel
-                // tracking works and a repeated switch doesn't double-connect.
-                let request_id = crate::app::window_actions::reconnect_request_id(&window_id);
-                if self.remote_attach_inflight.contains(&request_id) {
-                    return;
-                }
-                // Clear any prior FailedAttach so the indicator shows
-                // "Connecting" (not a stale error) while this retry runs.
-                if let Some(w) = self.windows.get_mut(&window_id) {
-                    w.remote_reconnect_error = None;
-                }
-                self.start_remote_connect(agent_spec, Some(window_id), request_id, false);
-            }
-            crate::services::authority::SessionAuthoritySpec::Plugin(_) => {
-                // Container: only the owning plugin can rebuild the backend
-                // (`devcontainer up`). TODO(per-session): fire a
-                // `session_reattach_requested` hook so it can.
-                tracing::debug!("remote session {window_id}: reattach is plugin-driven (TODO)");
             }
         }
     }
@@ -5851,17 +5752,16 @@ impl Editor {
                     return;
                 }
             };
-        // A plugin attach: spawn a born-attached window or restart (per
-        // `spec.window`), not a reconnect of an existing one.
+        // A plugin attach opens a window; it does not reconnect one.
         self.start_remote_connect(spec, None, request_id, false);
     }
 
     /// Spawn the async remote connect (carrier + agent bootstrap) for `spec`
     /// and report the result back via the bridge. Shared by the plugin
-    /// `attachRemoteAgent` op and the reconnect-on-activate path:
-    /// `reconnect_window = Some(id)` re-points *that dormant window's*
-    /// authority on success (no new window / no restart); `None` follows
-    /// `spec.window` (born-attached window vs. global restart).
+    /// `attachRemoteAgent` op and the dive into a dormant session:
+    /// `reconnect_window = Some(id)` makes *that session's* window on success;
+    /// `None` opens one for `spec`, seeded with a terminal of its own when it
+    /// asks for that (`spec.window`).
     ///
     /// `for_machine` connects for a plugin's `openMachine` handle instead of a
     /// window. Its authority gets `TrustLevel::Blocked`, so it cannot run anything.
@@ -5890,8 +5790,7 @@ impl Editor {
         self.remote_attach_cancels.insert(request_id, cancel_tx);
 
         // Window-mode opts captured before `spec` is consumed — when `window`
-        // is set the main loop spawns a born-attached new window instead of
-        // restarting the whole editor.
+        // is set the main loop seeds the window it opens with a terminal.
         let window_mode = spec.window;
         // The placeholder the Orchestrator already put the user in, if any.
         let window_adopt = spec.adopt_window.clone();
@@ -5923,8 +5822,7 @@ impl Editor {
         // The connect (spawn the carrier, bootstrap the agent, await `ready`)
         // is async and can take seconds, so run it on the runtime and report
         // back via the bridge instead of blocking the event loop. On success
-        // the main loop installs the authority + keepalive (restart or new
-        // window); on failure it surfaces the error. Both transports converge
+        // the main loop opens a window on the connection; on failure it surfaces the error. Both transports converge
         // on the same `RemoteAttachReady`; only the connect future differs.
         use crate::services::authority::RemoteTransportSpec;
         let base_env = spec.base_env.clone();
@@ -5944,7 +5842,7 @@ impl Editor {
                     adopt: window_adopt.clone(),
                 }
             } else {
-                crate::services::async_bridge::RemoteAttachMode::Restart
+                crate::services::async_bridge::RemoteAttachMode::Open
             }
         };
 
@@ -5996,7 +5894,7 @@ impl Editor {
             } => {
                 let _ = base_env; // SSH probes its own env on the remote host.
                 let params = crate::services::remote::ConnectionParams {
-                    user: user.clone().filter(|u| !u.is_empty()),
+                    user,
                     host: host.clone(),
                     port,
                     identity_file: identity_file.map(std::path::PathBuf::from),

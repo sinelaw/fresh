@@ -440,6 +440,8 @@
   "buffer.open_in_other_editor_released": "%{file} закрито в іншому Fresh: тут знову можна редагувати",
   "buffer.open_in_other_workspace": "Вже відкрито в робочому просторі '%{workspace}'",
   "buffer.opened": "Відкрито %{name}",
+  "buffer.read_only_because": "%{name} лише для читання: %{reason}",
+  "buffer.no_document": "робочий простір його не відкрив",
   "buffer.opened_binary": "Відкрито %{name} [двійковий файл, лише читання]",
   "buffer.overwrite_confirm": "'%{name}' існує.",
   "buffer.preview_indicator": "(попередній перегляд)",

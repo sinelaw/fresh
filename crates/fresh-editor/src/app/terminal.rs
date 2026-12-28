@@ -305,8 +305,7 @@ impl Window {
 
     pub(crate) fn resolved_terminal_wrapper(&self) -> TerminalWrapper {
         self.authority()
-            .terminal_wrapper
-            .clone()
+            .terminal_command(&[])
             .with_user_shell_override(self.resources.config.terminal.shell.as_ref())
     }
 
@@ -676,7 +675,8 @@ impl Window {
             backing_file.clone(),
         );
         state.margins.configure_for_line_numbers(false);
-        self.buffers.insert(buffer_id, state);
+        self.buffers
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
 
         // Virtual metadata so the tab shows "*Terminal N*" and LSP
         // stays off.
@@ -1240,7 +1240,8 @@ impl Window {
             backing_file.clone(),
         );
         state.margins.configure_for_line_numbers(false);
-        self.buffers.insert(buffer_id, state);
+        self.buffers
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
 
         let metadata = BufferMetadata::virtual_buffer(
             format!("*Terminal {}*", terminal_id.0),
@@ -1287,8 +1288,7 @@ impl Window {
     /// authority, reusing each terminal's backing/log files so scrollback
     /// continues across the gap.
     ///
-    /// Called after a live remote reconnect re-points the window's authority
-    /// (`Editor::set_session_authority`): the embedded `ssh -t` PTYs died with
+    /// Called after a remote link came back: the embedded `ssh -t` PTYs died with
     /// the carrier (a separate channel from the agent connection, which has its
     /// own auto-reconnect), so without this they'd sit dead until manually
     /// reopened. Each respawn re-runs the terminal's stored launch/resume argv
@@ -1296,8 +1296,8 @@ impl Window {
     /// backend by construction — never the local host.
     ///
     /// `include_live` is `false` on a reconnect, where the PTYs died with the
-    /// carrier, and `true` on an authority change, where they are alive on the
-    /// machine the window just left. Terminal ids change on respawn,
+    /// carrier, and `true` when the window's programs run elsewhere now, where
+    /// they are alive where those did. Terminal ids change on respawn,
     /// so every terminal-id-keyed entry (buffer→terminal binding, backing/log
     /// files, launch/resume commands, ephemeral marker) is remapped to the new
     /// id and the dead handle is torn down.

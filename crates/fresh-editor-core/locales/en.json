@@ -460,6 +460,8 @@
   "buffer.open_in_other_editor_released": "%{file} was closed in the other Fresh: editable here again",
   "buffer.open_in_other_workspace": "Already open in workspace '%{workspace}'",
   "buffer.opened": "Opened %{name}",
+  "buffer.read_only_because": "%{name} is read-only: %{reason}",
+  "buffer.no_document": "the workspace has not opened it",
   "buffer.opened_binary": "Opened %{name} [binary file, read-only]",
   "buffer.preview_indicator": "(preview)",
   "buffer.switched": "Switched to %{name}",

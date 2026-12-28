@@ -523,7 +523,7 @@ impl Editor {
         // The editor is the client in use: the terminals the workspace
         // server runs for it are drawn in its colors.
         for window in self.windows.values() {
-            if let Some(host) = &window.authority().terminal_wrapper.pty {
+            if let Some(host) = &window.authority().pty {
                 host.0.in_use();
             }
         }

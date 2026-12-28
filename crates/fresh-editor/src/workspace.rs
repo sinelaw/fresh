@@ -31,6 +31,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::input::input_history::get_data_dir;
 use crate::model::filesystem::Canonical;
+use crate::services::authority::{Machine, SessionAuthoritySpec};
 
 /// Current workspace file format version
 pub const WORKSPACE_VERSION: u32 = 1;
@@ -978,13 +979,14 @@ pub fn is_ephemeral_file(path: &Path, patterns: &[String]) -> bool {
 /// Per-file workspace storage for scroll/cursor positions
 ///
 /// Unlike project workspaces which store file states relative to a working directory,
-/// this stores file states by absolute path so they persist across projects.
+/// this stores file states by machine and absolute path so they persist across projects.
 /// This means opening the same file from different projects (or without a project)
 /// will restore the same scroll/cursor position.
 ///
 /// Each file's state is stored in a separate JSON file at
 /// `$XDG_DATA_HOME/fresh/file_states/{encoded_path}.json` to avoid conflicts
-/// between concurrent editors. States are loaded lazily when opening files
+/// between concurrent editors, another machine's in a folder of its own
+/// there. States are loaded lazily when opening files
 /// and saved immediately when closing files or saving the workspace.
 pub struct PersistedFileWorkspace;
 
@@ -994,31 +996,53 @@ impl PersistedFileWorkspace {
         data_dir.join("file_states")
     }
 
-    /// The state file path for a source file, under the data directory
-    /// `data_dir`.
-    fn state_file_path_in(data_dir: &Path, source_path: &Path) -> PathBuf {
-        let canonical = source_path
-            .canonical()
-            .unwrap_or_else(|_| source_path.to_path_buf());
+    /// The state file path for a source file on `machine`, under the data
+    /// directory `data_dir`; none for a machine nothing is kept for
+    /// ([`Machine::is_named_for_good`]).
+    fn state_file_path_in(
+        data_dir: &Path,
+        machine: &Machine,
+        source_path: &Path,
+    ) -> Option<PathBuf> {
+        if !machine.is_named_for_good() {
+            return None;
+        }
+        let states = Self::states_dir_in(data_dir);
+        let (dir, canonical) = match machine {
+            Machine::ThisComputer => {
+                let canonical = source_path.canonical();
+                (states, canonical.unwrap_or_else(|_| source_path.into()))
+            }
+            machine => {
+                let name = serde_json::json!(machine).to_string();
+                let name = workspace_root_key(&encode_path_for_filename(Path::new(&name)), "");
+                (states.join(name), source_path.into())
+            }
+        };
         // A deep path's encoding can pass `NAME_MAX` (#3787): such a name is
         // folded as a workspace file's root is. Every name that fits keeps its
         // exact spelling, and one that doesn't could never have been saved,
         // so this one key finds both what older releases wrote and new files.
         let encoded = encode_path_for_filename(&canonical);
         let filename = format!("{}.json", workspace_root_key(&encoded, ".json"));
-        Self::states_dir_in(data_dir).join(filename)
+        Some(dir.join(filename))
     }
 
-    /// Load the state for a file by its absolute path (from disk).
+    /// Load the state for the file at an absolute path on `machine` (from disk).
     /// `ephemeral_patterns` is `editor.ephemeral_file_patterns`.
-    pub fn load(path: &Path, ephemeral_patterns: &[String]) -> Option<SerializedFileState> {
-        Self::load_in(&get_data_dir().ok()?, path, ephemeral_patterns)
+    pub fn load(
+        machine: &Machine,
+        path: &Path,
+        ephemeral_patterns: &[String],
+    ) -> Option<SerializedFileState> {
+        Self::load_in(&get_data_dir().ok()?, machine, path, ephemeral_patterns)
     }
 
     /// [`Self::load`] from the data directory `data_dir` (the workspace
     /// server's, which is the editor's on its machine).
     pub fn load_in(
         data_dir: &Path,
+        machine: &Machine,
         path: &Path,
         ephemeral_patterns: &[String],
     ) -> Option<SerializedFileState> {
@@ -1026,7 +1050,7 @@ impl PersistedFileWorkspace {
         if is_ephemeral_file(path, ephemeral_patterns) {
             return None;
         }
-        Self::read_state(&Self::state_file_path_in(data_dir, path))
+        Self::read_state(&Self::state_file_path_in(data_dir, machine, path)?)
     }
 
     /// The state kept in the file `state_path` (none there, unreadable, or
@@ -1054,11 +1078,16 @@ impl PersistedFileWorkspace {
         Some(persisted.state)
     }
 
-    /// Save the state for a file by its absolute path (to disk, atomic write).
-    /// `ephemeral_patterns` is `editor.ephemeral_file_patterns`.
-    pub fn save(path: &Path, state: SerializedFileState, ephemeral_patterns: &[String]) {
-        let saved =
-            get_data_dir().and_then(|dir| Self::save_in(&dir, path, state, ephemeral_patterns));
+    /// Save the state for the file at an absolute path on `machine` (to disk,
+    /// atomic write). `ephemeral_patterns` is `editor.ephemeral_file_patterns`.
+    pub fn save(
+        machine: &Machine,
+        path: &Path,
+        state: SerializedFileState,
+        ephemeral_patterns: &[String],
+    ) {
+        let saved = get_data_dir()
+            .and_then(|dir| Self::save_in(&dir, machine, path, state, ephemeral_patterns));
         match saved {
             Ok(()) => tracing::trace!("File state saved for {:?}", path),
             Err(e) => tracing::warn!("Failed to save file state for {:?}: {}", path, e),
@@ -1066,9 +1095,11 @@ impl PersistedFileWorkspace {
     }
 
     /// [`Self::save`] into the data directory `data_dir`, saying why it
-    /// could not be written. An ephemeral file's state is not kept (`Ok`).
+    /// could not be written. An ephemeral file's state is not kept (`Ok`),
+    /// nor one on a machine nothing is kept for.
     pub fn save_in(
         data_dir: &Path,
+        machine: &Machine,
         path: &Path,
         state: SerializedFileState,
         ephemeral_patterns: &[String],
@@ -1076,7 +1107,10 @@ impl PersistedFileWorkspace {
         if is_ephemeral_file(path, ephemeral_patterns) {
             return Ok(());
         }
-        Self::write_state(&Self::state_file_path_in(data_dir, path), state)
+        match Self::state_file_path_in(data_dir, machine, path) {
+            Some(file) => Self::write_state(&file, state),
+            None => Ok(()),
+        }
     }
 
     /// Keep `state` in the file `state_path`, atomically.
@@ -1389,13 +1423,14 @@ pub fn unnamed_refs_for_root(
     refs
 }
 
-/// The files the saved workspaces on `root` other than `except` place in
+/// The files the saved workspaces on `root` of `machine` other than `except` place in
 /// their layouts, as absolute paths (canonical where the file exists): the
 /// files whose unsaved work those workspaces come back with, which another
 /// workspace on the root leaves to them, as it does their unnamed buffers
 /// ([`unnamed_refs_for_root`]).
 pub fn files_placed_for_root(
     root: &Path,
+    machine: &Machine,
     except: &fresh_core::WindowId,
 ) -> std::collections::HashSet<PathBuf> {
     let canonical_root = root.canonical().unwrap_or_else(|_| root.to_path_buf());
@@ -1410,6 +1445,9 @@ pub fn files_placed_for_root(
         let Ok(Some(workspace)) = Workspace::load_from_path(&path, root) else {
             continue;
         };
+        if workspace.authority_spec.machine() != *machine {
+            continue;
+        }
         let tabs = workspace.split_states.values().flat_map(|split| {
             split
                 .open_tabs
@@ -1457,6 +1495,8 @@ struct WorkspaceFileIdentity {
     path: PathBuf,
     saved_at: u64,
     stable_id: Option<fresh_core::WindowId>,
+    /// The machine its folder is on; none when its backend can't be read.
+    machine: Option<Machine>,
 }
 
 /// All workspace files claiming `working_dir`: the legacy root-keyed name
@@ -1552,6 +1592,12 @@ fn candidate_files_in(dir: &Path, working_dir: &Path) -> io::Result<Vec<Workspac
                 .get("stable_id")
                 .and_then(|v| v.as_str())
                 .map(fresh_core::WindowId::from_string),
+            machine: match val.get("authority_spec") {
+                None => Some(Machine::ThisComputer),
+                Some(spec) => SessionAuthoritySpec::deserialize(spec)
+                    .ok()
+                    .map(|spec| spec.machine()),
+            },
         });
     }
     Ok(found)
@@ -1579,8 +1625,20 @@ pub fn workspace_freshness_rank(saved_at: u64, has_stable_id: bool) -> (u64, boo
 /// claims the directory the freshest snapshot wins — see
 /// [`workspace_freshness_rank`].
 pub fn find_workspace_file_by_root(working_dir: &Path) -> io::Result<Option<PathBuf>> {
+    freshest_file_for_root(working_dir, None)
+}
+
+/// [`find_workspace_file_by_root`]; with `machine`, only of its folder: the
+/// same path on another is another folder (#4090).
+fn freshest_file_for_root(
+    working_dir: &Path,
+    machine: Option<&Machine>,
+) -> io::Result<Option<PathBuf>> {
     let mut best: Option<WorkspaceFileIdentity> = None;
     for ident in candidate_files_for_root(working_dir)? {
+        if machine.is_some() && machine != ident.machine.as_ref() {
+            continue;
+        }
         let newer = match &best {
             None => true,
             Some(b) => {
@@ -1665,7 +1723,16 @@ impl Workspace {
     /// file (filenames are stable-id-keyed; legacy files are root-keyed) —
     /// see [`find_workspace_file_by_root`].
     pub fn load(working_dir: &Path) -> Result<Option<Workspace>, WorkspaceError> {
-        let Some(path) = find_workspace_file_by_root(working_dir)? else {
+        Self::load_freshest(working_dir, None)
+    }
+
+    /// [`Self::load`]; with `machine`, for a window on its folder: a
+    /// workspace at the same path on another is not its own.
+    pub(crate) fn load_freshest(
+        working_dir: &Path,
+        machine: Option<&Machine>,
+    ) -> Result<Option<Workspace>, WorkspaceError> {
+        let Some(path) = freshest_file_for_root(working_dir, machine)? else {
             tracing::debug!("No workspace file found for {:?}", working_dir);
             return Ok(None);
         };
@@ -1677,10 +1744,12 @@ impl Workspace {
     /// which resolves the freshest file for a root, this targets one exact
     /// co-tenant — the way each window restores *its own* persisted layout when
     /// several workspaces share a root. Falls back to the root-keyed lookup
-    /// when the id-keyed file is absent (a legacy snapshot the window adopts).
+    /// when the id-keyed file is absent (a legacy snapshot the window adopts):
+    /// one of the folder on `machine`.
     pub fn load_by_id(
         working_dir: &Path,
         stable_id: &fresh_core::WindowId,
+        machine: &Machine,
     ) -> Result<Option<Workspace>, WorkspaceError> {
         let path = workspace_path_for(working_dir, stable_id)?;
         if path.exists() {
@@ -1688,7 +1757,7 @@ impl Workspace {
         }
         // No id-keyed file yet: the window may be adopting a legacy root-keyed
         // snapshot (its next save re-keys it under this id).
-        Self::load(working_dir)
+        Self::load_freshest(working_dir, Some(machine))
     }
 
     /// Read, parse, and validate a workspace file at `path`, checking it
@@ -2458,6 +2527,61 @@ mod tests {
         PathBuf::from(path)
     }
 
+    /// #4090: a window with no workspace of its own yet takes over one last
+    /// used at its folder, but not one of the same path on another machine;
+    /// nor does a remote window take this computer's.
+    #[test]
+    fn a_window_takes_over_no_workspace_of_the_same_path_elsewhere() {
+        use crate::services::authority::{
+            RemoteAgentSpec, RemoteTransportSpec, SessionAuthoritySpec,
+        };
+        let temp = tempfile::TempDir::new().unwrap();
+        let _guard = DataDirGuard::new(temp.path());
+        let root = temp.path().join("project");
+        let new_window = generate_stable_id();
+        let here = Machine::ThisComputer;
+        let found = |machine: &Machine| {
+            Workspace::load_by_id(&root, &new_window, machine)
+                .unwrap()
+                .and_then(|w| w.stable_id)
+        };
+
+        let mut remote = Workspace::new(root.clone());
+        remote.stable_id = Some(generate_stable_id());
+        remote.authority_spec = SessionAuthoritySpec::RemoteAgent(RemoteAgentSpec {
+            transport: RemoteTransportSpec::Ssh {
+                user: None,
+                host: "far.invalid".into(),
+                port: None,
+                identity_file: None,
+                remote_path: None,
+                extra_args: Vec::new(),
+            },
+            base_env: Vec::new(),
+            window: true,
+            label: None,
+            command: None,
+            adopt_window: None,
+        });
+        remote.save().unwrap();
+        let far = remote.authority_spec.machine();
+        let other = Machine::Ssh {
+            user: None,
+            host: "other.invalid".into(),
+            port: None,
+            extra_args: Vec::new(),
+        };
+        assert_eq!(found(&here), None);
+        assert_eq!(found(&other), None);
+        assert_eq!(found(&far), remote.stable_id);
+
+        let mut local = Workspace::new(root.clone());
+        local.stable_id = Some(generate_stable_id());
+        local.save().unwrap();
+        assert_eq!(found(&here), local.stable_id);
+        assert_eq!(found(&far), remote.stable_id);
+    }
+
     /// #3787: a worktree workspace under a deep path saves and loads again,
     /// instead of failing with "File name too long".
     #[test]
@@ -2476,7 +2600,7 @@ mod tests {
         assert!(name.len() + 4 <= 255, "{} bytes: {name}", name.len());
         assert!(path.exists());
 
-        let loaded = Workspace::load_by_id(&root, &id)
+        let loaded = Workspace::load_by_id(&root, &id, &Machine::ThisComputer)
             .unwrap()
             .expect("found by id");
         assert_eq!(loaded.working_dir, root);
@@ -2516,25 +2640,49 @@ mod tests {
         };
 
         let deep = root_of_encoded_len(250).join("f.txt");
-        PersistedFileWorkspace::save(&deep, state(7), &[]);
-        let loaded = PersistedFileWorkspace::load(&deep, &[]).expect("saved and found");
+        PersistedFileWorkspace::save(&Machine::ThisComputer, &deep, state(7), &[]);
+        let loaded = PersistedFileWorkspace::load(&Machine::ThisComputer, &deep, &[])
+            .expect("saved and found");
         assert_eq!(loaded.cursor.position, 7);
-        let name = PersistedFileWorkspace::state_file_path_in(temp.path(), &deep);
+        let name =
+            PersistedFileWorkspace::state_file_path_in(temp.path(), &Machine::ThisComputer, &deep)
+                .unwrap();
         let name = name.file_name().unwrap().to_str().unwrap();
         assert!(name.len() + 4 <= 255, "{} bytes: {name}", name.len());
 
         // A path whose name fits keeps the exact name older releases wrote.
         let shallow = PathBuf::from("/w/short/f.txt");
-        PersistedFileWorkspace::save(&shallow, state(3), &[]);
+        PersistedFileWorkspace::save(&Machine::ThisComputer, &shallow, state(3), &[]);
         let expected = format!("{}.json", encode_path_for_filename(&shallow));
         assert!(temp.path().join("file_states").join(expected).exists());
         assert_eq!(
-            PersistedFileWorkspace::load(&shallow, &[])
+            PersistedFileWorkspace::load(&Machine::ThisComputer, &shallow, &[])
                 .unwrap()
                 .cursor
                 .position,
             3
         );
+
+        // The same path on another machine is another file.
+        let far = |host: &str| Machine::Ssh {
+            user: None,
+            host: host.into(),
+            port: None,
+            extra_args: Vec::new(),
+        };
+        let kept = |m: &Machine| PersistedFileWorkspace::load(m, &shallow, &[]);
+        assert!(kept(&far("a")).is_none());
+        PersistedFileWorkspace::save(&far("a"), &shallow, state(5), &[]);
+        assert_eq!(kept(&far("a")).unwrap().cursor.position, 5);
+        assert!(kept(&far("b")).is_none());
+        assert_eq!(kept(&Machine::ThisComputer).unwrap().cursor.position, 3);
+
+        // Whose files a server's address names, another run can't tell.
+        let server = Machine::WorkspaceServer {
+            addr: "127.0.0.1:4000".into(),
+        };
+        PersistedFileWorkspace::save(&server, &shallow, state(6), &[]);
+        assert!(kept(&server).is_none());
     }
 
     /// The fold only touches names that could not be saved: a name an earlier
@@ -2891,9 +3039,9 @@ mod tests {
         };
 
         let patterns = crate::config::default_ephemeral_file_patterns();
-        PersistedFileWorkspace::save(&msg_path, state.clone(), &patterns);
+        PersistedFileWorkspace::save(&Machine::ThisComputer, &msg_path, state.clone(), &patterns);
         assert!(
-            PersistedFileWorkspace::load(&msg_path, &patterns).is_none(),
+            PersistedFileWorkspace::load(&Machine::ThisComputer, &msg_path, &patterns).is_none(),
             "state saved for a .git-internal file must never be restored"
         );
 
@@ -2901,9 +3049,9 @@ mod tests {
         let scratch = temp.path().join("codegen.tmp");
         std::fs::write(&scratch, "generated\n").unwrap();
         let custom = vec!["*.tmp".to_string()];
-        PersistedFileWorkspace::save(&scratch, state, &custom);
+        PersistedFileWorkspace::save(&Machine::ThisComputer, &scratch, state, &custom);
         assert!(
-            PersistedFileWorkspace::load(&scratch, &custom).is_none(),
+            PersistedFileWorkspace::load(&Machine::ThisComputer, &scratch, &custom).is_none(),
             "a configured pattern must exclude a non-git file from the store"
         );
     }

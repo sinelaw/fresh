@@ -49,6 +49,26 @@ impl Editor {
         );
     }
 
+    /// Workspace `id` at `root`, if the registry keeps it, as a window reads
+    /// it at launch: an inert shell under its id, which is returned.
+    pub(super) fn add_registered_window(
+        &mut self,
+        root: &std::path::Path,
+        id: &fresh_core::WindowId,
+    ) -> Vec<fresh_core::WindowId> {
+        let Some(mut env) = self
+            .workspace_server
+            .registered(root, WorkspaceScope::LaunchDir)
+        else {
+            return Vec::new();
+        };
+        env.windows.retain(|ps| ps.durable && ps.id == *id);
+        if env.windows.is_empty() {
+            return Vec::new();
+        }
+        self.add_workspace_windows(env)
+    }
+
     /// The workspaces of `env` no window is yet, each as an inert shell
     /// under its id; their ids.
     fn add_workspace_windows(
@@ -97,7 +117,8 @@ impl Editor {
             {
                 if let Some(s) = self.windows.get_mut(&id) {
                     s.buffers.set_splits((mgr, vs));
-                    s.buffers.insert(buf, state);
+                    s.buffers
+                        .insert(buf, state, crate::app::window::Backing::NoFile);
                     s.buffer_metadata.insert(buf, metadata);
                     s.event_logs.insert(buf, event_log);
                 }
@@ -126,17 +147,8 @@ impl Editor {
         if self.windows.contains_key(&id) || self.dormant_remote.contains_key(&id) {
             return;
         }
-        let Some(mut env) = self
-            .workspace_server
-            .registered(std::path::Path::new(root), WorkspaceScope::LaunchDir)
-        else {
-            return;
-        };
-        env.windows.retain(|ps| ps.durable && ps.id == id);
-        if env.windows.is_empty() {
-            return;
-        }
-        for id in self.add_workspace_windows(env) {
+        let added = self.add_registered_window(std::path::Path::new(root), &id);
+        for id in added {
             #[cfg(feature = "plugins")]
             if let Some(win) = self.windows.get(&id) {
                 let (label, root) = (win.label.clone(), win.root.to_string_lossy().into_owned());

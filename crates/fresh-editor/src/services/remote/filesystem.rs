@@ -714,6 +714,14 @@ impl FileSystem for RemoteFileSystem {
         Some(self.channel.reconnect_notify())
     }
 
+    fn retry_remote_connection(&self) {
+        self.channel.ask_retry()
+    }
+
+    fn take_remote_retry_failure(&self) -> Option<String> {
+        self.channel.take_retry_failure()
+    }
+
     fn home_dir(&self) -> io::Result<HostPathBuf> {
         // Served from the connect-time cache on the hot path (workspace
         // restore / file open / file explorer), so the editor thread doesn't

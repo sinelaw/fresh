@@ -78,6 +78,7 @@ fn terminal_after_attach_runs_the_docker_the_attach_used() {
         .wait_until(|h| {
             h.editor()
                 .authority()
+                .programs()
                 .display_label
                 .starts_with("Container:")
         })
@@ -138,6 +139,7 @@ fn terminal_tab_after_attach_is_named_for_the_container() {
         .wait_until(|h| {
             h.editor()
                 .authority()
+                .programs()
                 .display_label
                 .starts_with("Container:")
         })
@@ -187,12 +189,14 @@ fn terminal_tab_of_an_unnamed_dev_container_is_its_short_id() {
         .wait_until(|h| {
             h.editor()
                 .authority()
+                .programs()
                 .display_label
                 .starts_with("Container:")
         })
         .unwrap();
     // The label is `Container:<short id>`; the tab, `[<short id>]`.
-    let id = harness.editor().authority().display_label["Container:".len()..].to_string();
+    let id =
+        harness.editor().authority().programs().display_label["Container:".len()..].to_string();
 
     harness.editor_mut().open_terminal();
     harness
@@ -289,13 +293,14 @@ fn terminal_tab_with_the_real_docker_client_is_named_for_the_container() {
         .wait_until(|h| {
             h.editor()
                 .authority()
+                .programs()
                 .display_label
                 .starts_with("Container:")
         })
         .unwrap();
     eprintln!(
         "[authority] {:?}",
-        harness.editor().authority().display_label
+        harness.editor().authority().programs().display_label
     );
     // The tab's name: the config's `name`, in brackets.
     let place = "[terminal-e2e]";

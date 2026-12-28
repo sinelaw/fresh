@@ -440,6 +440,8 @@
   "buffer.open_in_other_editor_released": "%{file} se cerró en el otro Fresh: aquí se puede editar de nuevo",
   "buffer.open_in_other_workspace": "Ya está abierto en el espacio de trabajo '%{workspace}'",
   "buffer.opened": "Abierto %{name}",
+  "buffer.read_only_because": "%{name} es de solo lectura: %{reason}",
+  "buffer.no_document": "el espacio de trabajo no lo ha abierto",
   "buffer.opened_binary": "Abierto %{name} [archivo binario, solo lectura]",
   "buffer.overwrite_confirm": "'%{name}' existe.",
   "buffer.preview_indicator": "(vista previa)",

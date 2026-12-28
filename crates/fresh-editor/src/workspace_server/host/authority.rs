@@ -16,7 +16,7 @@
 
 use crate::services::authority::{
     connect_kube_authority, connect_ssh_authority, Authority as EditorAuthority, AuthorityPayload,
-    CommandWrap, Connection, FilesystemSpec, RemoteAgentSpec, RemoteTransportSpec,
+    CommandWrap, Connection, FilesystemSpec, Machine, RemoteAgentSpec, RemoteTransportSpec,
     SessionAuthoritySpec, SpawnerSpec, TerminalWrapper, TerminalWrapperSpec,
 };
 use crate::services::env_provider::EnvProvider;
@@ -90,6 +90,11 @@ impl Authority {
         &self.conn.authority
     }
 
+    /// Whether this is the same host as `other`.
+    pub fn is(&self, other: &Authority) -> bool {
+        self.editor().is_same_host(other.editor())
+    }
+
     /// A short name for the host, shown to the user.
     pub fn name(&self) -> String {
         self.name.clone()
@@ -102,7 +107,7 @@ impl Authority {
 
     /// Run `program` with `args` in `cwd` on the host to its end.
     pub fn run(&self, program: &str, args: &[String], cwd: &Path) -> anyhow::Result<SpawnResult> {
-        let spawner = self.conn.authority.process_spawner.clone();
+        let spawner = self.conn.authority.programs().process_spawner.clone();
         Ok(runtime().block_on(spawner.spawn(
             program.to_string(),
             args.to_vec(),
@@ -119,7 +124,7 @@ impl Authority {
         env: Vec<(String, String)>,
         cwd: &Path,
     ) -> anyhow::Result<StdioChild> {
-        let spawner = self.conn.authority.long_running_spawner.clone();
+        let spawner = self.conn.authority.programs().long_running_spawner.clone();
         Ok(runtime().block_on(spawner.spawn_stdio(program, args, env, Some(cwd), None))?)
     }
 
@@ -141,7 +146,7 @@ impl Authority {
         let argv: Vec<String> = command
             .map(|c| vec!["sh".into(), "-c".into(), c.into()])
             .unwrap_or_default();
-        let w = match &a.command_wrap {
+        let w = match &a.programs().command_wrap {
             CommandWrap::Ssh { params, .. } => {
                 let dir = cwd.to_string_lossy();
                 TerminalWrapper {
@@ -159,7 +164,7 @@ impl Authority {
             _ => a.terminal_command(&argv),
         };
         let place =
-            crate::services::terminal::ShellPlace::of(w.manages_cwd, &w.command, a.place_name());
+            crate::services::terminal::ShellPlace::of(w.manages_cwd, &w.command, &a.place_name());
         let mut b = portable_pty::CommandBuilder::new(&w.command);
         b.args(&w.args);
         if !w.manages_cwd {
@@ -482,6 +487,7 @@ pub fn connect(
             let rfs = crate::services::remote::RemoteFileSystem::new(channel, "agent".into());
             rt.block_on(rfs.prime_sys_info())?;
             let mut authority = EditorAuthority::local(with.trust.clone(), with.env.clone());
+            authority.machine = Machine::LocalAgent;
             authority.filesystem = Arc::new(rfs);
             Ok(Arc::new(Authority::new(
                 "agent".into(),

@@ -13,6 +13,7 @@
 use super::*;
 use crate::app::board_motion::BoardMotions as _;
 use crate::app::tree_move_preview::TreeMovePreviews as _;
+use crate::services::authority::Machine;
 
 impl Editor {
     /// Get a reference to the async bridge (if available)
@@ -509,159 +510,155 @@ impl Editor {
         self.status_log_path = Some(path);
     }
 
-    /// Attach `authority` to the project the active window is showing.
+    /// Run the programs of window `id` as a plugin's `payload` says (in a
+    /// container, for one), or where its files are (none): its processes,
+    /// language servers and terminals, and those of every window on the same
+    /// workspace. Its files stay the files they were, open and unsaved text
+    /// included: this is not another connection.
     ///
-    /// The window already showing that project is re-pointed in place, or a
-    /// new one opens; every other window keeps its machine. Nothing is torn
-    /// down, so the plugin that asked is not reloaded. Returns the window the
-    /// backend landed on.
-    pub fn install_authority(
+    /// Refused for a window on another machine, whose programs run there: a
+    /// container works on this computer's files.
+    pub fn run_programs_in(
         &mut self,
-        authority: crate::services::authority::Authority,
-    ) -> fresh_core::WindowId {
-        let root = self.working_dir().to_path_buf();
-        let connection =
-            std::sync::Arc::new(crate::services::authority::Connection::plain(authority));
-        self.attach_connection_at(connection, root)
-    }
-
-    /// Attach an authority that owns a live connection, at `working_dir`.
-    ///
-    /// The keepalive rides inside the connection, so the transport closes when
-    /// the last window using it does. Unlike [`Self::install_authority`] this
-    /// re-roots at the remote workspace, since the local path does not exist
-    /// there. Returns the window the backend landed on, usually a new one.
-    pub fn install_authority_with_keepalive(
-        &mut self,
-        authority: crate::services::authority::Authority,
-        keepalive: Box<dyn std::any::Any + Send>,
-        working_dir: std::path::PathBuf,
-    ) -> fresh_core::WindowId {
-        let connection = std::sync::Arc::new(crate::services::authority::Connection {
-            authority,
-            keepalive: std::sync::Mutex::new(Some(keepalive)),
-        });
-        self.attach_connection_at(connection, working_dir)
-    }
-
-    /// Detach: put the active window back on a plain local backend, in place.
-    /// Going through [`Self::install_authority`] could re-home onto another
-    /// window sharing the root and lose the session the user is looking at.
-    pub fn clear_authority(&mut self) {
-        // Reuse the editor's live trust handle so the restored local authority
-        // is gated by the same workspace-trust state.
-        let trust = std::sync::Arc::clone(&self.authority().workspace_trust);
-        let env = std::sync::Arc::clone(&self.authority().env_provider);
-        // Detaching returns this session to a plain local backend; clear its
-        // persisted spec so a later restore doesn't try to reconnect a
-        // backend the user explicitly left.
-        self.active_window_mut().authority_spec =
-            crate::services::authority::SessionAuthoritySpec::Local;
-        let active = self.active_window.clone();
-        let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
-            crate::services::authority::Authority::local(trust, env),
-        ));
-        self.set_session_connection(active.clone(), connection);
-        // The terminals are still shells inside the container just left; move them.
-        self.move_window_terminals_to_its_authority(active);
-        self.prune_connections();
-    }
-
-    /// Directly replace the active authority without triggering a
-    /// restart. Intended for the post-construction wiring in `main.rs`
-    /// only, where the editor is still being set up and there is no
-    /// user-visible state to preserve. Do not call this from the event
-    /// loop — use `install_authority` for that.
-    ///
-    /// Also refreshes the plugin state snapshot so hooks that fire after
-    /// this call (notably `plugins_loaded`, fired by `main.rs` right
-    /// after `set_boot_authority`) see the real `authority_label` instead
-    /// of the empty string the temporary `Authority::local()` carried
-    /// during construction.
-    pub fn set_boot_authority(
-        &mut self,
-        connection: std::sync::Arc<crate::services::authority::Connection>,
-    ) {
-        // The installed authority belongs to the *active/owning* session only
-        // — the backend for the working-dir project the attach (or
-        // `fresh user@host` launch) re-rooted at. Background windows are
-        // distinct projects and must NOT inherit it; each gets its **own**
-        // fresh local authority (its own trust + env scoped to its root), so
-        // trusting/activating in the active project never leaks into them. The
-        // active window owns `authority`; per-window LSP backends are
-        // re-pointed from whatever authority that window will own.
-        let active_id = self.active_window.clone();
-        let bg_roots: Vec<(fresh_core::WindowId, std::path::PathBuf, bool)> = self
+        id: &fresh_core::WindowId,
+        payload: Option<crate::services::authority::AuthorityPayload>,
+    ) -> Result<(), crate::services::authority::AuthorityPayloadError> {
+        let Some(connection) = self.windows.get(id).map(|w| w.connection().clone()) else {
+            return Ok(());
+        };
+        let authority = &connection.authority;
+        let programs = authority.programs_for(payload)?;
+        // A container's window not attached yet has its programs here, but is
+        // still the container's until it leaves it.
+        let kept = self.windows.get(id).and_then(|w| w.authority_spec.plugin());
+        if programs.plugin.is_none() && authority.programs().plugin.is_none() && kept.is_none() {
+            return Ok(());
+        }
+        let workspace = authority
+            .shared_docs
+            .as_ref()
+            .and_then(|docs| docs.workspace_here());
+        match workspace {
+            Some(workspace) => workspace.run_programs(programs),
+            None => authority.set_programs(programs),
+        }
+        let moved: Vec<fresh_core::WindowId> = self
             .windows
             .iter()
-            .filter(|(id, _)| **id != active_id)
-            .map(|(id, w)| {
-                let local = matches!(
-                    w.authority_spec,
-                    crate::services::authority::SessionAuthoritySpec::Local
-                );
-                (id.clone(), w.root.clone(), local)
-            })
+            .filter(|(_, w)| w.authority().shares_programs_with(authority))
+            .map(|(id, _)| id.clone())
             .collect();
-        let active_root = self.active_window().root.clone();
-        // (root → its own fresh local connection) for every background window.
-        let mut installs: Vec<(
-            fresh_core::WindowId,
-            std::sync::Arc<crate::services::authority::Connection>,
-        )> = Vec::with_capacity(bg_roots.len() + 1);
-        for (id, root, local) in bg_roots {
-            let scope = self.session_scope_for(&root);
-            let connection = crate::services::authority::Connection::plain(
-                crate::services::authority::Authority::local_scoped(scope),
-            );
-            // A remote session not connected yet holds a placeholder until
-            // it is (`promote_dormant_remote`, a reconnect).
-            let held = std::sync::Arc::clone(&self.windows[&id].connection);
-            let connection = if local {
-                self.adopt_connection_in_place_of(
-                    &held,
-                    std::sync::Arc::new(connection),
-                    &root,
-                    &id,
-                )
-            } else {
-                self.release_connection(&held);
-                self.open_connection(connection)
-            };
-            installs.push((id, connection));
-        }
-        let held = std::sync::Arc::clone(&self.active_window().connection);
-        let active_connection = if std::sync::Arc::ptr_eq(&held, &connection) {
-            connection
-        } else {
-            self.adopt_connection_in_place_of(&held, connection, &active_root, &active_id)
-        };
-        drop(held);
-        installs.push((active_id, active_connection));
-        // Re-point each window's LSP backend, then give the window its connection.
-        for (id, connection) in installs {
-            if let Some(w) = self.windows.get_mut(&id) {
-                w.set_connection(connection);
+        for id in &moved {
+            if let Some(w) = self.windows.get_mut(id) {
+                w.programs_moved();
             }
+            self.move_window_terminals_to_its_programs(id.clone());
         }
-        // Re-point quick-open's file provider at the now-active backend (the
-        // provider captured the previous authority's filesystem + spawner).
-        let (fs, sp) = {
-            let a = &self.active_window().authority();
-            (a.filesystem.clone(), a.process_spawner.clone())
+        if moved.contains(&self.active_window) {
+            self.active_backend_changed();
+        }
+        Ok(())
+    }
+
+    /// Open the project at `root` on the machine `connection` reaches, and
+    /// show it: in the window that has it open (tried again now where its own
+    /// link is lost), else in the one last used of those the registry keeps
+    /// for it, with its layout and unsaved work, else in a new one.
+    pub fn open_remote_window(
+        &mut self,
+        connection: std::sync::Arc<crate::services::authority::Connection>,
+        root: std::path::PathBuf,
+        spec: crate::services::authority::SessionAuthoritySpec,
+    ) -> fresh_core::WindowId {
+        let authority = &connection.authority;
+        let machine = authority.machine.clone();
+        let root = crate::app::path_utils::path_key(&*authority.filesystem, &root);
+        self.ensure_all_workspaces_loaded();
+        let open = self
+            .find_window_at(&machine, &root)
+            .filter(|id| !self.dormant_remote.contains_key(id));
+        if let Some(open) = open {
+            self.set_active_window(open.clone());
+            #[cfg(feature = "plugins")]
+            if !self.authority().filesystem.is_remote_connected() {
+                self.retry_remote_link(open.clone());
+            }
+            return open;
+        }
+        let kept = self
+            .dormant_remote
+            .values()
+            .filter(|w| w.root == root && w.authority_spec.machine() == machine)
+            .max_by_key(|w| (w.last_focused_at, &w.id))
+            .map(|w| w.id.clone());
+        if let Some(kept) = kept {
+            self.promote_dormant_remote(kept.clone(), connection);
+            self.set_session_authority_spec(kept.clone(), spec);
+            return kept;
+        }
+        let label = crate::app::window_actions::label_of_root(&root);
+        let id = self.create_window_with_authority(root, label, connection);
+        self.set_session_authority_spec(id.clone(), spec);
+        self.set_active_window(id.clone());
+        id
+    }
+
+    /// Leave where the active window's programs run, or its machine: a
+    /// window on this computer has its programs run here again, and one on
+    /// another machine closes, for this computer's window at the folder the
+    /// editor was started in. It stays in the registry, with its layout and
+    /// unsaved work, for the next time its folder is opened there (unless
+    /// this run saves no workspaces: `fresh FILE`, `--no-restore`).
+    pub fn clear_authority(&mut self) {
+        let left = self.active_window.clone();
+        if self.active_window().machine() == Machine::ThisComputer {
+            if let Err(e) = self.run_programs_in(&left, None) {
+                tracing::warn!("clearAuthority: {e}");
+            }
+            return;
+        }
+        let here = match std::env::current_dir() {
+            Ok(here) => here,
+            Err(e) => {
+                self.set_status_message(format!("Cannot disconnect: no folder to go to: {e}"));
+                return;
+            }
         };
-        self.quick_open_registry.set_file_backends(fs, sp);
+        if let Err(e) = self.save_workspace_for(left.clone()) {
+            tracing::warn!("Could not save the workspace of window {left}: {e}");
+        }
+        let root = self.active_window().root.clone();
+        let label = crate::app::window_actions::label_of_root(&here);
+        let local = self.create_window_at(here, label);
+        self.set_active_window(local);
+        self.close_window(left.clone());
+        self.add_registered_window(&root, &left);
+    }
+
+    /// The backend the editor acts on changed: another window's now, or
+    /// where the active one's programs run. Quick Open reads and runs there,
+    /// and plugins hear of it (a devcontainer's `Attach` is there only while
+    /// not attached).
+    fn active_backend_changed(&mut self) {
+        self.quick_open_follows_active_window();
         #[cfg(feature = "plugins")]
         {
             self.update_plugin_state_snapshot();
-            // Notify plugins so they can re-register state-gated commands
-            // (e.g. devcontainer `Attach` only when not attached).
-            let label = self.active_window().authority().display_label.clone();
+            let label = self.authority().programs().display_label.clone();
             self.plugin_manager.read().unwrap().run_hook(
                 "authority_changed",
                 crate::services::plugins::hooks::HookArgs::AuthorityChanged { label },
             );
         }
+    }
+
+    fn quick_open_follows_active_window(&mut self) {
+        let authority = self.active_window().authority();
+        let (fs, spawner) = (
+            authority.filesystem.clone(),
+            authority.programs().process_spawner.clone(),
+        );
+        self.quick_open_registry.set_file_backends(fs, spawner);
     }
 
     /// The active window's id. The active session under the (in-progress)
@@ -670,34 +667,11 @@ impl Editor {
         self.active_window.clone()
     }
 
-    /// Swap a *single* session's (window's) authority without a restart —
-    /// the per-session counterpart to [`Self::set_boot_authority`], which
-    /// fans one authority across every window at boot.
+    /// Set how window `window_id`'s backend is reached again after a restart
+    /// ([`SessionAuthoritySpec`]): a remote attach says more than its live
+    /// connection does (its agent's command, its label).
     ///
-    /// Updates that window's `resources.authority` and re-points its LSP
-    /// backend (long-running spawner, path translation, trust); when the
-    /// window is the active one, mirrors into the editor-wide `authority`
-    /// cache the rest of the editor reads and fires the `authority_changed`
-    /// hook. This is the activation primitive a per-session attach (the
-    /// planned `attachRemoteAgent` op, and the Orchestrator session-swap)
-    /// builds on, and the seam that lets distinct windows hold distinct
-    /// authorities concurrently (`AUTHORITY_DESIGN.md` §"Evolution:
-    /// per-session authority").
-    ///
-    /// Caveat — why production attach still goes through the destructive
-    /// `install_authority` restart: like `set_boot_authority`, this does
-    /// not invalidate per-buffer captured filesystem handles or terminals
-    /// opened under the previous authority. Hot-swapping those safely is
-    /// the remaining per-window cache-invalidation work gated on the live
-    /// multi-session migration; until it lands, this method is the
-    /// infrastructure seam, exercised by tests and the activation path,
-    /// not yet the user-facing attach.
-    /// Set a session's **backend spec** — the persisted descriptor of how to
-    /// rebuild/reconnect its backend ([`SessionAuthoritySpec`]). Independent of
-    /// the live [`Authority`]: a session is *dormant* when its spec is remote
-    /// but its live authority is the local placeholder (no keepalive), which is
-    /// what `reconnect_dormant_session_if_needed` acts on. Set by the install
-    /// points (`setAuthority`, born-attached attach) and on restore.
+    /// [`SessionAuthoritySpec`]: crate::services::authority::SessionAuthoritySpec
     pub fn set_session_authority_spec(
         &mut self,
         window_id: fresh_core::WindowId,
@@ -705,64 +679,6 @@ impl Editor {
     ) {
         if let Some(w) = self.windows.get_mut(&window_id) {
             w.authority_spec = spec;
-        }
-    }
-
-    /// Re-point a window at a plain (local or container) authority.
-    pub fn set_session_authority(
-        &mut self,
-        window_id: fresh_core::WindowId,
-        authority: crate::services::authority::Authority,
-    ) {
-        self.set_session_connection(
-            window_id,
-            std::sync::Arc::new(crate::services::authority::Connection::plain(authority)),
-        );
-    }
-
-    /// Re-point a window at `connection`. The connection carries its own
-    /// keepalive, so a reconnect installs backend and carrier in one move.
-    pub fn set_session_connection(
-        &mut self,
-        window_id: fresh_core::WindowId,
-        connection: std::sync::Arc<crate::services::authority::Connection>,
-    ) {
-        let Some((root, held)) = self
-            .windows
-            .get(&window_id)
-            .map(|w| (w.root.clone(), std::sync::Arc::clone(&w.connection)))
-        else {
-            return;
-        };
-        if std::sync::Arc::ptr_eq(&held, &connection) {
-            return;
-        }
-        let connection = self.adopt_connection_in_place_of(&held, connection, &root, &window_id);
-        // The window's is the last reference: the prune below closes it.
-        drop(held);
-        let is_active = self.active_window == window_id;
-        if let Some(w) = self.windows.get_mut(&window_id) {
-            w.set_connection(connection);
-        }
-        // Close what the window let go of, here so no call site can forget.
-        self.prune_connections();
-        if is_active {
-            // The active backend *is* this window's authority now — re-point
-            // quick-open's file provider at it (same stale-capture fix).
-            let (fs, sp) = {
-                let a = &self.active_window().authority();
-                (a.filesystem.clone(), a.process_spawner.clone())
-            };
-            self.quick_open_registry.set_file_backends(fs, sp);
-            #[cfg(feature = "plugins")]
-            {
-                self.update_plugin_state_snapshot();
-                let label = self.active_window().authority().display_label.clone();
-                self.plugin_manager.read().unwrap().run_hook(
-                    "authority_changed",
-                    crate::services::plugins::hooks::HookArgs::AuthorityChanged { label },
-                );
-            }
         }
     }
 
@@ -777,7 +693,7 @@ impl Editor {
             .connections
             .iter()
             .map(|(_, c)| {
-                let label = c.authority.display_label.clone();
+                let label = c.authority.programs().display_label.clone();
                 if label.is_empty() {
                     "local".to_string()
                 } else {
@@ -817,46 +733,12 @@ impl Editor {
         self.connections.share(connection).1
     }
 
-    /// [`Self::adopt_connection`] for a window that held `held` until now
-    /// (its backend reconnected, or it moved to another): it takes up its
-    /// new workspace in place of the one `held` served it.
-    pub(crate) fn adopt_connection_in_place_of(
-        &mut self,
-        held: &crate::services::authority::Connection,
-        connection: std::sync::Arc<crate::services::authority::Connection>,
-        root: &std::path::Path,
-        stable_id: &fresh_core::WindowId,
-    ) -> std::sync::Arc<crate::services::authority::Connection> {
-        let connection = crate::workspace_server::editor_client::serve_in_place_of(
-            held,
-            connection,
-            &self.workspace_server,
-            root,
-            stable_id,
-            Some(&self.config),
-        );
-        self.connections.share(connection).1
-    }
-
-    /// A window lets `connection` go: its workspace on the editor's
-    /// workspace server is released ([`editor_client::release`]). Hands
-    /// back the backend it was served over, for the window to take
-    /// elsewhere; none for a connection that is not a client of the server.
-    ///
-    /// [`editor_client::release`]: crate::workspace_server::editor_client::release
-    pub(crate) fn release_connection(
-        &self,
-        connection: &crate::services::authority::Connection,
-    ) -> Option<std::sync::Arc<crate::services::authority::Connection>> {
-        crate::workspace_server::editor_client::release(connection)
-    }
-
     /// Register the connections of windows built before the registry existed.
     pub(crate) fn adopt_existing_window_connections(&mut self) {
         let held: Vec<_> = self
             .windows
             .values()
-            .map(|w| std::sync::Arc::clone(&w.connection))
+            .map(|w| std::sync::Arc::clone(w.connection()))
             .collect();
         for connection in held {
             self.connections.share(connection);
@@ -880,46 +762,22 @@ impl Editor {
             .is_some_and(|w| w.authority().session_spec().is_remote())
     }
 
-    /// Adopt the now-active window's authority into the editor-wide caches,
-    /// called by [`Self::set_active_window`] right after the active pointer
-    /// moves. The per-window `resources.authority` is already correct (each
-    /// window owns its own, re-pointed at creation / on
-    /// `set_session_authority`); this propagates it to the single editor-wide
-    /// `self.authority` the rest of the editor reads, and re-points quick-open
-    /// at the new backend's filesystem/spawner.
-    ///
-    /// `previous_label` is the active backend's label *before* the switch:
-    /// when it is unchanged (the overwhelmingly common local→local case, and
-    /// any switch between same-backend windows) we skip the
-    /// `authority_changed` hook + snapshot churn so window switching stays
-    /// cheap and the status bar doesn't flicker.
-    pub(crate) fn adopt_active_window_authority(&mut self, previous_label: &str) {
-        // No editor-wide copy to update — the active backend *is*
-        // `active_window().authority()`. Re-point quick-open at it and fire the
-        // hook when the label actually changed.
-        let (label_changed, fs, sp) = {
-            let a = &self.active_window().authority();
-            (
-                a.display_label != previous_label,
-                a.filesystem.clone(),
-                a.process_spawner.clone(),
-            )
-        };
-        self.quick_open_registry.set_file_backends(fs, sp);
+    /// The editor acts on another window's backend now
+    /// ([`Self::set_active_window`]), after `previous`: plugins hear of it
+    /// when that is another host, as most switches are between windows of
+    /// this computer.
+    pub(crate) fn adopt_active_window_authority(
+        &mut self,
+        previous: &crate::services::authority::Authority,
+    ) {
+        if !self.authority().is_same_host(previous) {
+            self.active_backend_changed();
+        } else {
+            self.quick_open_follows_active_window();
+        }
         // Every switch of active window comes through here, so this is where
         // Quick Open picks up the incoming window's explorer visibility.
         self.sync_quick_open_file_visibility();
-        if label_changed {
-            #[cfg(feature = "plugins")]
-            {
-                self.update_plugin_state_snapshot();
-                let label = self.active_window().authority().display_label.clone();
-                self.plugin_manager.read().unwrap().run_hook(
-                    "authority_changed",
-                    crate::services::plugins::hooks::HookArgs::AuthorityChanged { label },
-                );
-            }
-        }
     }
 
     /// Read-only access to the active authority.
@@ -929,21 +787,6 @@ impl Editor {
         // authority outright (no `Clone`), so a session's backend/trust/env
         // can never be shared into another window (issue #2280).
         self.active_window().authority()
-    }
-
-    /// Move the active window's connection out, leaving a local placeholder.
-    pub fn take_active_authority(
-        &mut self,
-    ) -> std::sync::Arc<crate::services::authority::Connection> {
-        let placeholder = self.open_connection(crate::services::authority::Connection::plain(
-            crate::services::authority::Authority::local(
-                std::sync::Arc::new(crate::services::workspace_trust::WorkspaceTrust::permissive()),
-                std::sync::Arc::new(crate::services::env_provider::EnvProvider::inactive()),
-            ),
-        ));
-        let taken = std::mem::replace(&mut self.active_window_mut().connection, placeholder);
-        // The window lets its workspace go; the backend goes with it.
-        self.release_connection(&taken).unwrap_or(taken)
     }
 
     /// Run a blocking effect (filesystem writes/deletes, teardown I/O) off
@@ -1388,8 +1231,8 @@ impl Editor {
     /// filesystem's `remote_connection_info()`, which knows how to
     /// annotate disconnected SSH sessions.
     pub fn connection_display_string(&self) -> Option<String> {
-        if !self.authority().display_label.is_empty() {
-            return Some(self.authority().display_label.clone());
+        if !self.authority().programs().display_label.is_empty() {
+            return Some(self.authority().programs().display_label.clone());
         }
         self.remote_connection_info().map(|conn| {
             if self.authority().filesystem.is_remote_connected() {

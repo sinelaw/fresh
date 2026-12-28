@@ -460,6 +460,8 @@
   "buffer.open_in_other_editor_released": "הקובץ %{file} נסגר במופע Fresh האחר: ניתן שוב לערוך אותו כאן",
   "buffer.open_in_other_workspace": "כבר פתוח בסביבת העבודה '%{workspace}'",
   "buffer.opened": "נפתח: %{name}",
+  "buffer.read_only_because": "%{name} לקריאה בלבד: %{reason}",
+  "buffer.no_document": "סביבת העבודה לא פתחה אותו",
   "buffer.opened_binary": "נפתח: %{name} [קובץ בינרי, לקריאה בלבד]",
   "buffer.preview_indicator": "(תצוגה מקדימה)",
   "buffer.switched": "מעבר אל %{name}",

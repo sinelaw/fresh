@@ -2280,12 +2280,10 @@ fn test_large_file_encoding_selector_sync_no_prompt() {
         "Should NOT show confirmation prompt for UTF-8 (synchronizable). Screen:\n{}",
         screen_after
     );
-    // Should show UTF-8 in status bar (file is open)
-    assert!(
-        screen_after.contains("UTF-8"),
-        "File should be opened with UTF-8 encoding. Screen:\n{}",
-        screen_after
-    );
+    let buffer = &harness.editor().active_state().buffer;
+    let open = buffer.file_path().and_then(|p| p.file_name());
+    assert_eq!(open, file_path.file_name(), "Screen:\n{screen_after}");
+    assert_eq!(buffer.encoding(), fresh::model::buffer::Encoding::Utf8);
 }
 
 // ============================================================================
@@ -2357,6 +2355,55 @@ fn test_reload_with_encoding_command() {
 
     // Status message should confirm the reload (may be truncated, so just check prefix)
     harness.assert_screen_contains("Reloaded with");
+}
+
+/// A file opened from the file browser in a chosen encoding, "Detect
+/// Encoding" off, is read in it, and saves in it. (It was not one of the
+/// workspace server's documents, and every save failed.)
+#[test]
+fn test_open_with_chosen_encoding_then_save() {
+    let mut harness = EditorTestHarness::with_temp_project(160, 30).unwrap();
+    let file_path = harness.project_dir().unwrap().join("chosen.txt");
+    // Detected as a Western European encoding, where 0xE9 is "é"; in
+    // Windows-1251 it is "й".
+    std::fs::write(&file_path, b"caf\xE9\n").unwrap();
+
+    harness
+        .send_key(KeyCode::Char('o'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.wait_for_screen_contains("Detect Encoding").unwrap();
+    harness
+        .send_key(KeyCode::Char('e'), KeyModifiers::ALT)
+        .unwrap();
+    harness.type_text("chosen.txt").unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_for_screen_contains("Select encoding:")
+        .unwrap();
+    harness
+        .send_key(KeyCode::Char('a'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.type_text("Windows-1251").unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("cafй");
+
+    harness.type_text("Да ").unwrap();
+    harness
+        .send_key(KeyCode::Char('s'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.render().unwrap();
+    let screen = harness.screen_to_string();
+    assert!(!screen.contains("Failed to save"), "Screen:\n{screen}");
+    assert_eq!(
+        std::fs::read(&file_path).unwrap(),
+        b"\xC4\xE0 caf\xE9\n",
+        "saved in the chosen encoding"
+    );
 }
 
 /// Test "Reload with Encoding..." from the File menu

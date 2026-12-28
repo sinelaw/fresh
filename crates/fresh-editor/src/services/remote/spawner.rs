@@ -309,6 +309,12 @@ pub trait ProcessSpawner: Send + Sync {
         cwd: Option<String>,
     ) -> Result<RawSpawnResult, SpawnError>;
 
+    /// The agent's channel to another machine it runs programs over, if it
+    /// does: what other projects' programs there run over too.
+    fn agent_channel(&self) -> Option<Arc<AgentChannel>> {
+        None
+    }
+
     /// Spawn a process and wait for completion, with stdout decoded as UTF-8
     /// (invalid sequences replaced).
     async fn spawn(
@@ -827,6 +833,10 @@ impl RemoteProcessSpawner {
 
 #[async_trait::async_trait]
 impl ProcessSpawner for RemoteProcessSpawner {
+    fn agent_channel(&self) -> Option<Arc<AgentChannel>> {
+        Some(self.channel.clone())
+    }
+
     async fn spawn_raw(
         &self,
         command: String,

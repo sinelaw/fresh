@@ -14,15 +14,24 @@ This doc is the as-built companion to the `Authority` abstraction design, the pe
 
 The struct carries:
 
+- `machine: Machine` — which machine its files are on: what two backends are compared by.
 - `filesystem: Arc<dyn FileSystem + Send + Sync>` — local `StdFileSystem` or `RemoteFileSystem`.
+
+and, in the `Programs` it runs (`programs()`, see 1.4):
+
+- `plugin: Option<AuthorityPayload>` — the plugin's payload they run by, if they do.
 - `process_spawner: Arc<dyn ProcessSpawner>` — one-shot "run and collect" (plugin spawn, git, find-in-files).
 - `long_running_spawner: Arc<dyn LongRunningSpawner>` — long-lived stdio children (LSP servers; future tool agents). Routing LSP through here is what gives a container authority in-container LSP with no special-case in `LspHandle`.
 - `terminal_wrapper: TerminalWrapper` — how the integrated terminal is launched.
 - `display_label: String` — status-bar/explorer label (empty = render nothing; SSH leaves it empty and lets the filesystem's `remote_connection_info()` annotate disconnect).
 - `path_translation: Option<PathTranslation>` — host↔remote workspace path mapping (container only).
+- `command_wrap: CommandWrap` — how an interactive agent argv is composed to run *inside* the backend.
+
+and, for both:
+
 - `workspace_trust: Arc<WorkspaceTrust>` — mandatory execution gate, shared with every spawner.
 - `env_provider: Arc<EnvProvider>` — live activated env, shared with every spawner.
-- `command_wrap: CommandWrap` — how an interactive agent argv is composed to run *inside* the backend.
+- `pty: Option<PtyHost>` and `shared_docs: Option<Arc<SharedDocs>>` — the workspace server a window is a client of: it opens the terminals and holds the documents.
 
 Constructors (all unit-testable in isolation): `Authority::local`, `Authority::ssh`, `Authority::kube` / `kube_from_connection`, `Authority::from_plugin_payload`.
 
@@ -32,23 +41,26 @@ The four routing fields are the entire contract. The only code that names a back
 
 ### 1.3 `Authority` is **not `Clone`**, owned per `Window`
 
-`Authority` deliberately does not implement `Clone`. It is *moved* between slots, never copied. A session's backend/trust/env therefore cannot leak into another window — the isolation is a compile-time fact, not a runtime check. The per-window field already exists: `WindowResources` holds an `authority`, exposed via `Window::authority()`.
+`Authority` deliberately does not implement `Clone`. A window holds it in the `Connection` it was built with, exposed via `Window::authority()`, for as long as it is open. A session's backend/trust/env therefore cannot leak into another window — the isolation is a compile-time fact, not a runtime check.
 
-### 1.4 Transitions land in a window
+### 1.4 Files are fixed; programs can move
 
-`Editor::install_authority(new)` attaches the new backend to the window showing the project it is for: `attach_connection_at(connection, root)` re-points the window already at `root` — it keeps its buffers, splits and layout, and its terminals are respawned through the machine it is now on — or opens a new window there if none exists. `install_authority_with_keepalive` is the same thing for a backend that owns a live carrier, re-rooted at the remote workspace because the local path does not exist over there. `clear_authority` puts the active window back on a local backend in place. Every other window keeps the machine it was on.
+An `Authority` is two things:
 
-**This used to be a restart.** Installing an authority stashed it in `pending_authority`, set `should_quit`, and let the standalone loop or `EditorServer::rebuild_editor` drop the whole `Editor` and build a new one around the replacement. The rationale was cache invalidation: an in-place swap meant enumerating everything that had closed over the old filesystem or spawner, and a miss reads as "files save to the wrong place". Dropping the editor got that right by construction, at a cost paid once per attach.
+- its **files**, `machine` and `filesystem`, which never change: a path in a window names the same file for as long as the window is open;
+- its **programs** (`Programs`: the two spawners, the terminal and command wrappers, the label and path translation), in one cell shared by the window and its workspace.
 
-What made it unnecessary was windows owning their backends. A window holds an `Arc<Connection>` and re-points its own LSP, filesystem manager and terminals when that connection changes (`set_session_connection` → `reattach_window`); a window that was never attached keeps everything it had, because nothing about it changed. `change_working_dir` had already stopped restarting for the same reason — it re-homes onto the window at the new root, or opens one — so by the time the connection work landed, the restart existed solely for authority transitions. `pending_authority`, `request_restart`, `take_restart_dir` and `rebuild_editor` are gone, and `should_quit` means what it says.
+`Editor::run_programs_in(window, payload)` is what `setAuthority` does: it sets that cell, restarts the language servers there and respawns the terminals. A payload whose files are on another machine than the window's is refused. `None` runs the programs on the window's machine again (`clearAuthority`).
 
-**The contract that changed.** `setAuthority` used to promise the calling plugin a reload: "the plugin that sent this command will be re-loaded as part of the restart; follow-up work belongs in its post-restart init code." Nothing is torn down now, so nothing reloads. Follow-up work belongs in an `authority_changed` handler. In-tree: devcontainer re-registers its state-gated commands there already and now settles its attach breadcrumb there too (`settleAttachAttempt`); env-manager re-runs auto-activation from `authority_changed` as well as `active_window_changed`; the orchestrator was already on the born-attached window path and never depended on the reload.
+Another machine is another window: `Editor::open_remote_window(connection, root, spec)` opens one, or goes to the one already open there, or takes up the one the registry keeps for that folder. `clearAuthority` in such a window closes it, for one on this computer; it stays in the registry. A folder on another editor's server (`--workspace-server`) is not kept there: its address names no machine in another run. A link that drops is repaired inside its connection, by a new transport on the same agent channel, so nothing that holds the filesystem has to be told.
 
-**Daemon (session mode):** `fresh --session` / `fresh server` runs a long-lived `EditorServer`, which no longer has a rebuild path to mirror. `EditorServerConfig` keeps its `startup_authority` slot and an opaque session-keepalive slot for the backend the daemon boots into.
+Nothing is torn down by any of this, so no plugin is reloaded: follow-up work to `setAuthority` belongs in an `authority_changed` handler.
 
-### 1.5 Per-window authority
+**Daemon (session mode):** `fresh --session` / `fresh server` runs a long-lived `EditorServer`. `EditorServerConfig` has a `startup_authority` slot and an opaque session-keepalive slot for the backend the daemon boots into.
 
-`Editor::set_session_connection(window_id, connection)` is the primitive: it re-points one window's LSP backend and hands it the connection it reads through, mirroring into the editor-wide cache only when it is the active window. `set_session_authority` is the thin wrapper for a backend with nothing to keep alive. Every open connection lives in `Editor::connections`, a `ConnectionRegistry` that owns them; windows and plugin machine handles hold references into it, and a connection closes when the last reference goes (`prune`, called on window close and machine-handle close).
+### 1.5 The registry of connections
+
+Every open connection is known to `Editor::connections`, a `ConnectionRegistry`; windows and plugin machine handles hold references to it, and a connection closes when the last reference goes (`prune`, called on window close and machine-handle close). A window on another folder of the same machine has a connection of its own that keeps the first one's carrier (`Connection::for_project`).
 
 ### 1.6 `SessionScope` — minting trust+env together
 
@@ -149,7 +161,7 @@ A remote authority needs three live resources kept alive for as long as the conn
 
 Three small plugin ops: `editor.setAuthority(payload)`, `editor.clearAuthority()`, `editor.spawnHostProcess(...)` (runs on the host regardless of the active authority — needed by a plugin to run `devcontainer up` *before* the authority it wants exists). `setAuthority` is fire-and-forget: it queues a command and returns before the authority lands, so an attach's outcome arrives on `authority_changed`, not on its return.
 
-`AuthorityPayload` is a tagged, additive shape: `filesystem` (currently only `Local` — containers bind-mount, so paths coincide), `spawner` (`Local` or `DockerExec { container_id, user?, workspace?, env }`), `terminal_wrapper` (`HostShell` or `Explicit`), `display_label`, and optional `path_translation`. `Authority::from_plugin_payload` is the *only* place "kind + params" becomes concrete `Arc<dyn …>`. serde's tagged-enum representation means old payloads keep parsing as new kinds are added.
+`AuthorityPayload` is a tagged, additive shape: `filesystem` (currently only `Local` — containers bind-mount, so paths coincide), `spawner` (`Local` or `DockerExec { container_id, user?, workspace?, env }`), `terminal_wrapper` (`HostShell` or `Explicit`), `display_label`, and optional `path_translation`. `Programs::from_plugin_payload` is the *only* place "kind + params" becomes concrete `Arc<dyn …>`. serde's tagged-enum representation means old payloads keep parsing as new kinds are added.
 
 Env is deliberately **not** expressed in `SpawnerSpec` — it is a live provider set via `setEnv`/`clearEnv`, because a serializable `setAuthority` payload cannot carry the live SSH `AgentChannel`. `SpawnerSpec` is for *backend selection* only.
 
@@ -261,7 +273,8 @@ The shipped-code gap analysis confirms the architectural divergences are **inten
 | Per-session trust + env (`SessionScope`, `for_session`) | Implemented |
 | Trust asked on use (single prompt, names what wants to run) | Implemented |
 | Live env provider + delta capture (local/SSH) | Implemented |
-| `set_session_connection` single-window swap | Implemented — the production attach path |
+| Attaching a container in place (`run_programs_in`) | Implemented |
+| Another machine in a window of its own (`open_remote_window`) | Implemented |
 | Live multi-session / warm background sessions / per-window keepalive | Planned |
 | Reconnect after pod reschedule (pod-name re-resolution) | Planned |
 | K8s EBS-live + S3-sync storage | Planned (design only) |

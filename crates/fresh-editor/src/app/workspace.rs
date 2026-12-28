@@ -85,14 +85,16 @@ pub(super) const GLOBAL_PROMPT_HISTORIES: [&str; 3] = ["search", "replace", "got
 /// from — the one lookup both restore and the unrestored-save history merge
 /// use, so they agree on which file is "this window's".
 ///
-/// One store, whatever launched this editor — see `save_workspace_for`.
+/// `machine`: the one the window's folder is on. One store, whatever
+/// launched this editor — see `save_workspace_for`.
 fn load_window_workspace(
     root: &Path,
     id: &fresh_core::WindowId,
+    machine: &crate::services::authority::Machine,
 ) -> Result<Option<Workspace>, WorkspaceError> {
     // THIS window's own identity, not merely the freshest file for the
     // root — several co-tenant workspaces may share the root.
-    Workspace::load_by_id(root, id)
+    Workspace::load_by_id(root, id, machine)
 }
 
 /// Where a dead terminal's last screen is in its restored transcript: the
@@ -458,6 +460,11 @@ impl Editor {
         let Some(win) = self.windows.get_mut(&id) else {
             return Ok(());
         };
+        // Another editor's server keeps the workspace it gave the window:
+        // here it would be found by nobody, or by a window on another server.
+        if !win.machine().is_named_for_good() {
+            return Ok(());
+        }
         win.sync_terminal_backing_files();
         let Some(win) = self.windows.get(&id) else {
             return Ok(());
@@ -493,7 +500,7 @@ impl Editor {
         // history — writing its rings as they are would erase what earlier
         // sessions saved. Keep the stored entries beneath this session's.
         if !win.workspace_restored {
-            if let Ok(Some(stored)) = load_window_workspace(&win.root, &win.id) {
+            if let Ok(Some(stored)) = load_window_workspace(&win.root, &win.id, &win.machine()) {
                 workspace.histories = stored.histories.merged_with(&workspace.histories);
             }
         }
@@ -518,7 +525,10 @@ impl Editor {
             && win.has_any_virtual_buffer()
         {
             let root = win.root.clone();
-            let on_disk = Workspace::load(&root).ok().flatten();
+            let machine = win.machine();
+            let on_disk = Workspace::load_freshest(&root, Some(&machine))
+                .ok()
+                .flatten();
             if let Some(existing) = on_disk {
                 if !existing.has_no_preservable_content() {
                     tracing::info!(
@@ -539,7 +549,7 @@ impl Editor {
         // window's workspace from now on, under the window's name.
         if let (Some(stable_id), Some(win)) = (&workspace.stable_id, self.windows.get(&id)) {
             crate::workspace_server::editor_client::window_saved(
-                &win.connection,
+                win.connection(),
                 stable_id,
                 workspace.label.as_deref(),
             );
@@ -562,10 +572,11 @@ impl Editor {
         &mut self,
         id: fresh_core::WindowId,
     ) -> Result<bool, WorkspaceError> {
-        let Some(root) = self.windows.get(&id).map(|w| w.root.clone()) else {
+        let Some((root, machine)) = self.windows.get(&id).map(|w| (w.root.clone(), w.machine()))
+        else {
             return Ok(false);
         };
-        let Some(workspace) = load_window_workspace(&root, &id)? else {
+        let Some(workspace) = load_window_workspace(&root, &id, &machine)? else {
             tracing::debug!("No workspace found for {:?}", root);
             // No workspace record for this directory: either none was ever
             // saved, or its file could not be parsed and was moved aside.
@@ -603,10 +614,6 @@ impl Editor {
                 .get_mut(&id)
                 .expect("window present for restore");
             win.apply_workspace_layout(&workspace, session.as_deref());
-            // Restore the workspace's backend spec so a dormant remote
-            // workspace knows what to reconnect to (the live authority is still
-            // the local placeholder until reconnect).
-            win.authority_spec = workspace.authority_spec.clone();
         } else {
             // Never-seeded shell: rebuild the window from the workspace via
             // the `Window::from_workspace` factory, carrying over the shell's
@@ -617,10 +624,14 @@ impl Editor {
                 .windows
                 .remove(&id)
                 .expect("window present for restore");
+            let connection = std::sync::Arc::clone(old.connection());
+            // Not the file's: its programs may have moved since it was saved
+            // (`Editor::run_programs_in`).
+            let authority_spec = old.authority_spec.clone();
             let (label, root2, authority, resources, tw, th, pstate) = (
                 old.label,
                 old.root,
-                old.connection,
+                connection,
                 old.resources,
                 old.terminal_width,
                 old.terminal_height,
@@ -637,7 +648,7 @@ impl Editor {
             built.terminal_width = tw;
             built.terminal_height = th;
             built.plugin_state = pstate;
-            built.authority_spec = workspace.authority_spec.clone();
+            built.authority_spec = authority_spec;
             self.windows.insert(id.clone(), built);
         }
 
@@ -2230,7 +2241,9 @@ impl crate::app::window::Window {
     fn install_remote_placeholder(&mut self, abs_path: &Path) -> BufferId {
         let buffer_id = self.alloc_buffer_id();
         let state = self.build_workspace_file_state(abs_path, None);
-        self.buffers.insert(buffer_id, state);
+        // Its document is opened as its content arrives.
+        self.buffers
+            .insert(buffer_id, state, crate::app::window::Backing::ReadOnlyFile);
         self.event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());
         self.buffer_metadata
@@ -2511,6 +2524,7 @@ impl crate::app::window::Window {
         };
 
         PersistedFileWorkspace::save(
+            &self.machine(),
             &abs_path,
             file_state,
             &self.config().editor.ephemeral_file_patterns,
@@ -2576,7 +2590,8 @@ impl crate::app::window::Window {
         state.buffer.insert(0, text);
         state.buffer.set_modified(true);
         state.buffer.set_backed_by(entry.handle());
-        self.buffers.insert(buffer_id, state);
+        self.buffers
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
 
         let mut log = crate::model::event::EventLog::new();
         log.clear_saved_position();
@@ -2613,7 +2628,8 @@ impl crate::app::window::Window {
             SplitViewState::with_buffer(self.terminal_width, self.terminal_height, buf),
         );
         self.buffers.set_splits((manager, view_states));
-        self.buffers.insert(buf, state);
+        self.buffers
+            .insert(buf, state, crate::app::window::Backing::NoFile);
         self.buffer_metadata
             .insert(buf, crate::app::types::BufferMetadata::new());
         self.event_logs

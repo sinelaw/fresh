@@ -440,6 +440,8 @@
   "buffer.open_in_other_editor_released": "%{file} đã được đóng trong Fresh kia: có thể chỉnh sửa lại ở đây",
   "buffer.open_in_other_workspace": "Đã mở trong không gian làm việc '%{workspace}'",
   "buffer.opened": "Đã mở %{name}",
+  "buffer.read_only_because": "%{name} chỉ đọc: %{reason}",
+  "buffer.no_document": "không gian làm việc chưa mở tệp này",
   "buffer.opened_binary": "Đã mở %{name} [tệp nhị phân, chỉ đọc]",
   "buffer.overwrite_confirm": "'%{name}' đã tồn tại.",
   "buffer.preview_indicator": "(xem trước)",

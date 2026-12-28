@@ -97,10 +97,10 @@ impl ConnectionRegistry {
 }
 
 /// A connection's display label, or `local` for the unlabelled local one.
-fn label_of(connection: &Connection) -> &str {
-    let label = connection.authority.display_label.as_str();
+fn label_of(connection: &Connection) -> String {
+    let label = connection.authority.programs().display_label.clone();
     if label.is_empty() {
-        "local"
+        "local".to_string()
     } else {
         label
     }

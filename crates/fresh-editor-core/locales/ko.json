@@ -440,6 +440,8 @@
   "buffer.open_in_other_editor_released": "%{file}이(가) 다른 Fresh에서 닫혔습니다: 여기서 다시 편집할 수 있습니다",
   "buffer.open_in_other_workspace": "작업 공간 '%{workspace}'에서 이미 열려 있습니다",
   "buffer.opened": "%{name} 열림",
+  "buffer.read_only_because": "%{name}은(는) 읽기 전용입니다: %{reason}",
+  "buffer.no_document": "작업 공간에서 열지 않았습니다",
   "buffer.opened_binary": "%{name} 열림 [바이너리 파일, 읽기 전용]",
   "buffer.overwrite_confirm": "'%{name}' 존재함.",
   "buffer.preview_indicator": "(미리 보기)",

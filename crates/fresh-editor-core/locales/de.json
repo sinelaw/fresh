@@ -440,6 +440,8 @@
   "buffer.open_in_other_editor_released": "%{file} wurde im anderen Fresh geschlossen: hier wieder bearbeitbar",
   "buffer.open_in_other_workspace": "Bereits im Arbeitsbereich '%{workspace}' geöffnet",
   "buffer.opened": "%{name} geöffnet",
+  "buffer.read_only_because": "%{name} ist schreibgeschützt: %{reason}",
+  "buffer.no_document": "der Arbeitsbereich hat die Datei nicht geöffnet",
   "buffer.opened_binary": "%{name} geöffnet [Binärdatei, schreibgeschützt]",
   "buffer.overwrite_confirm": "'%{name}' existiert.",
   "buffer.preview_indicator": "(Vorschau)",

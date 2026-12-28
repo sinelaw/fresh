@@ -440,6 +440,8 @@
   "buffer.open_in_other_editor_released": "%{file} は別の Fresh で閉じられました: ここで再び編集できます",
   "buffer.open_in_other_workspace": "ワークスペース '%{workspace}' で既に開かれています",
   "buffer.opened": "%{name}を開きました",
+  "buffer.read_only_because": "%{name} は読み取り専用です: %{reason}",
+  "buffer.no_document": "ワークスペースで開かれていません",
   "buffer.opened_binary": "%{name}を開きました [バイナリファイル、読み取り専用]",
   "buffer.overwrite_confirm": "'%{name}' は存在します。",
   "buffer.preview_indicator": "(プレビュー)",

@@ -550,6 +550,73 @@ fn test_auto_reconnect_task() {
     );
 }
 
+/// The user can have a lost connection tried again at once, not when the
+/// task's wait is over (here, an hour), and is told why that failed.
+#[test]
+fn test_a_retry_is_made_when_asked_for() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let Some(channel) = rt.block_on(spawn_one_shot_agent()) else {
+        eprintln!("Skipping test: could not spawn one-shot agent");
+        return;
+    };
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let host = up.clone();
+    let connect_fn = move || {
+        let up = host.load(std::sync::atomic::Ordering::SeqCst);
+        async move {
+            if !up {
+                return Err(fresh::services::remote::SshError::AgentStartFailed(
+                    "the host is down".into(),
+                ));
+            }
+            let (reader, writer) = spawn_local_agent_transport().await?;
+            Ok(Carrier {
+                reader: Box::new(reader),
+                writer: Box::new(writer),
+                process: None,
+            })
+        }
+    };
+    let _guard = rt.enter();
+    let hour = Duration::from_secs(3600);
+    let _handle = spawn_reconnect_task_with(
+        channel.clone(),
+        connect_fn,
+        ReconnectConfig {
+            initial_interval: hour,
+            max_interval: hour,
+            poll_interval: Duration::from_millis(50),
+        },
+        "test",
+    );
+    channel.ask_retry(); // connected: nothing to ask for
+    arm_happy_path(&channel);
+    channel
+        .request_blocking("stat", serde_json::json!({"path": "/"}))
+        .expect("first request succeeds");
+    arm_intentional_timeout(&channel);
+    assert!(channel
+        .request_blocking("stat", serde_json::json!({"path": "/"}))
+        .is_err());
+
+    channel.ask_retry();
+    let why = loop {
+        if let Some(why) = channel.take_retry_failure() {
+            break why;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(why.contains("the host is down"), "{why}");
+    assert!(!channel.is_connected());
+
+    up.store(true, std::sync::atomic::Ordering::SeqCst);
+    channel.ask_retry();
+    while !channel.is_connected() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(channel.take_retry_failure(), None);
+}
+
 /// Whether `pid` is a live, non-zombie process. `kill(pid, 0)` succeeds on a
 /// zombie, so read the `State:` line from procfs instead.
 #[cfg(target_os = "linux")]

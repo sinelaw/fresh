@@ -1,29 +1,13 @@
 //! Regression test for the devcontainer-restart re-prompt bug.
 //!
-//! Repro: after the user picks "Attach" in the devcontainer popup, the
-//! plugin calls `setAuthority`, which triggers the editor-restart flow.
-//! `main.rs` constructs a fresh `Editor` (with `Authority::local()` and
-//! empty `display_label`), then calls `set_boot_authority(real)` and
-//! finally fires the `plugins_loaded` hook so plugins can finish
-//! initializing.
-//!
 //! The devcontainer plugin's "am I already attached?" check reads
 //! `editor.getAuthorityLabel()`, which is served from the plugin state
-//! snapshot. Before the fix, `set_boot_authority` didn't refresh that
-//! snapshot, so the plugin saw the stale empty label that the
-//! `Authority::local()` construction-time default seeded, and re-showed
-//! the attach popup — even though the status bar correctly reflected the
-//! new container authority.
-//!
-//! This test pins the invariant the plugin relies on: **after
-//! `set_boot_authority`, a read from the plugin state snapshot returns
-//! the real authority's `display_label`, not the construction-time
-//! default.** That's sufficient — the JS plugin end of the flow is
-//! straightforward string propagation.
+//! snapshot: **after `run_programs_in`, the snapshot has the container's
+//! `display_label`**, and none once detached.
 
 use crate::common::harness::EditorTestHarness;
 use fresh::services::authority::{
-    Authority, AuthorityPayload, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
+    AuthorityPayload, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
 };
 
 /// An authority whose interactive shell stays on this computer (`HostShell`,
@@ -58,12 +42,21 @@ fn devcontainer_authority_payload(label: &str) -> AuthorityPayload {
     }
 }
 
+/// Run the active window's programs as `payload` says, or here (none).
+fn run_programs_in(harness: &mut EditorTestHarness, payload: Option<AuthorityPayload>) {
+    let window = harness.editor().active_window_id();
+    harness
+        .editor_mut()
+        .run_programs_in(&window, payload)
+        .unwrap();
+}
+
 /// Directly observes the plugin state snapshot the plugin runtime reads
 /// from. A failing assertion here means `editor.getAuthorityLabel()`
 /// returns "" from JS — which is what makes the devcontainer popup come
-/// back after restart.
+/// back.
 #[test]
-fn set_boot_authority_refreshes_plugin_state_snapshot() {
+fn attaching_a_container_refreshes_the_plugin_state_snapshot() {
     let mut harness = EditorTestHarness::new(80, 24).unwrap();
 
     // Sanity: a freshly-constructed Editor has `Authority::local()` with
@@ -79,27 +72,15 @@ fn set_boot_authority_refreshes_plugin_state_snapshot() {
         "Construction seeds an empty authority_label in the plugin snapshot"
     );
 
-    // Install the container authority the same way main.rs does after
-    // editor construction during the post-attach restart.
-    let authority = Authority::from_plugin_payload(
-        devcontainer_authority_payload("Container:deadbeef"),
-        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
-        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
-    )
-    .unwrap();
-    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
-        fresh::services::authority::Connection::plain(authority),
-    ));
+    let payload = devcontainer_authority_payload("Container:deadbeef");
+    run_programs_in(&mut harness, Some(payload));
 
     // The plugin state snapshot must now reflect the container
-    // authority. Before the fix this stayed empty and the devcontainer
-    // plugin's `getAuthorityLabel()` check on `plugins_loaded` still
-    // read "", re-triggering the attach popup.
+    // authority, or the devcontainer plugin offers to attach again.
     let after = snapshot_handle.read().unwrap().authority_label.clone();
     assert_eq!(
         after, "Container:deadbeef",
-        "set_boot_authority must refresh the plugin state snapshot so \
-         `plugins_loaded` hook handlers read the installed label"
+        "attaching must refresh the plugin state snapshot"
     );
 }
 
@@ -107,7 +88,7 @@ fn set_boot_authority_refreshes_plugin_state_snapshot() {
 /// (the `devcontainer_detach` path) flows through, the snapshot returns
 /// to the empty label so "am I already attached?" goes back to "no".
 #[test]
-fn set_boot_authority_back_to_local_clears_plugin_state_snapshot_label() {
+fn detaching_clears_the_plugin_state_snapshots_label() {
     let mut harness = EditorTestHarness::new(80, 24).unwrap();
     let snapshot_handle = harness
         .editor()
@@ -117,27 +98,15 @@ fn set_boot_authority_back_to_local_clears_plugin_state_snapshot_label() {
 
     // Swap to a container authority, then back to local. Each transition
     // must push through the snapshot, otherwise the plugin's decision
-    // will lag by one restart.
-    let container = Authority::from_plugin_payload(
-        devcontainer_authority_payload("Container:feedface"),
-        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
-        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
-    )
-    .unwrap();
-    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
-        fresh::services::authority::Connection::plain(container),
-    ));
+    // will lag.
+    let payload = devcontainer_authority_payload("Container:feedface");
+    run_programs_in(&mut harness, Some(payload));
     assert_eq!(
         snapshot_handle.read().unwrap().authority_label,
         "Container:feedface"
     );
 
-    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
-        fresh::services::authority::Connection::plain(Authority::local(
-            std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
-            std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
-        )),
-    ));
+    run_programs_in(&mut harness, None);
     assert_eq!(
         snapshot_handle.read().unwrap().authority_label,
         "",
@@ -168,15 +137,8 @@ fn the_plugin_snapshot_says_whether_terminals_run_elsewhere() {
         "a local workspace runs its terminals on this computer"
     );
 
-    let relayed = Authority::from_plugin_payload(
-        crate::common::relayed_authority::relaying_payload("Host: build-01", &["-l"]),
-        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
-        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
-    )
-    .unwrap();
-    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
-        fresh::services::authority::Connection::plain(relayed),
-    ));
+    let payload = crate::common::relayed_authority::relaying_payload("Host: build-01", &["-l"]);
+    run_programs_in(&mut harness, Some(payload));
     assert!(
         snapshot_handle.read().unwrap().terminals_run_elsewhere,
         "a backend that relays its shell to another machine must read as \
@@ -185,12 +147,7 @@ fn the_plugin_snapshot_says_whether_terminals_run_elsewhere() {
 
     // And back: detaching returns the window to terminals that run here, so
     // the capability comes back with it rather than staying switched off.
-    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
-        fresh::services::authority::Connection::plain(Authority::local(
-            std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
-            std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
-        )),
-    ));
+    run_programs_in(&mut harness, None);
     assert!(
         !snapshot_handle.read().unwrap().terminals_run_elsewhere,
         "swapping back to local must clear it in the snapshot"
@@ -200,19 +157,8 @@ fn the_plugin_snapshot_says_whether_terminals_run_elsewhere() {
     // argv into a container still runs the agent elsewhere: the agent is
     // launched *as an argv*. `manages_cwd` alone says "here" for this one, so
     // this is the case that the second half of the predicate exists for.
-    let wrapped = Authority::from_plugin_payload(
-        command_wrapping_authority_payload(),
-        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
-        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
-    )
-    .unwrap();
-    assert!(
-        !wrapped.terminal_wrapper.manages_cwd,
-        "the premise of this case: its interactive shell is not relayed"
-    );
-    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
-        fresh::services::authority::Connection::plain(wrapped),
-    ));
+    let payload = command_wrapping_authority_payload();
+    run_programs_in(&mut harness, Some(payload));
     assert!(
         snapshot_handle.read().unwrap().terminals_run_elsewhere,
         "a backend that wraps a command into a container runs an agent's argv          there, so it must read as elsewhere even though its shell stays here"

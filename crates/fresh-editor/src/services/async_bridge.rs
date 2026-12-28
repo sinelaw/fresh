@@ -28,10 +28,9 @@ pub enum LspSemanticTokensResponse {
 
 /// How a completed remote attach is installed.
 pub enum RemoteAttachMode {
-    /// Global: replace the editor's single authority and restart the whole
-    /// editor around the remote backend (the original `setAuthority`-style
-    /// destructive transition). Every window becomes remote.
-    Restart,
+    /// Open the project there and show it: in a new window, or in the one
+    /// that has it open. Every other window stays as it is.
+    Open,
     /// Born-attached: spawn a *new window* whose authority is the remote
     /// backend, leaving existing (local / other-remote) windows untouched.
     /// The session coexists warm beside them; switching windows retargets the
@@ -46,11 +45,9 @@ pub enum RemoteAttachMode {
         /// if the connect fails. `None` mints a window, as before.
         adopt: Option<fresh_core::WindowId>,
     },
-    /// Reconnect an **existing dormant** session: a remote session restored
-    /// from disk (its backend spec known, but its live authority still the
-    /// local placeholder) whose user just switched to it. Re-point *that
-    /// window's* authority at the freshly-connected backend and park the
-    /// keepalive — no new window, no editor restart.
+    /// Connect a **dormant** session: a remote session restored from disk,
+    /// with no window yet (or a placeholder's), whose user just switched to
+    /// it. Its window is made on this connection.
     Reconnect { window_id: fresh_core::WindowId },
     /// No window: a plugin opened this machine to read it (`editor.openMachine`).
     /// The connection is registered and handed back as a machine handle. Its
@@ -88,7 +85,7 @@ pub struct RemoteAttachReady {
 impl std::fmt::Debug for RemoteAttachReady {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteAttachReady")
-            .field("label", &self.authority.display_label)
+            .field("label", &self.authority.programs().display_label)
             .finish_non_exhaustive()
     }
 }

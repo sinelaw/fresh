@@ -422,7 +422,12 @@ where
             // hammering loop.
             let mut delay = config.initial_interval;
             loop {
-                tokio::time::sleep(delay).await;
+                // The user can ask for the next attempt now, and is then told
+                // when it fails.
+                let asked = tokio::select! {
+                    _ = tokio::time::sleep(delay) => false,
+                    _ = channel.retry_asked() => true,
+                };
 
                 // Something else reconnected us (e.g., manual replace_transport)
                 // while we were sleeping — nothing left to do.
@@ -441,6 +446,9 @@ where
                         break;
                     }
                     Err(e) => {
+                        if asked {
+                            channel.retry_failed(e.to_string());
+                        }
                         tracing::debug!(
                             "{label}: reconnection attempt failed (next retry in {:?}): {e}",
                             next_backoff(delay, config.max_interval)
@@ -449,6 +457,7 @@ where
                     }
                 }
             }
+            channel.forget_retry().await;
         }
     })
 }

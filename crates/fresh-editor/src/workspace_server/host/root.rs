@@ -63,6 +63,14 @@ pub fn mtime_and_len(fs: &Fs, p: &Path) -> (Option<std::time::SystemTime>, Optio
     }
 }
 
+/// Whether the host says there is no `p`. False when it says nothing: a file
+/// behind a lost connection is not gone.
+pub fn is_gone(fs: &Fs, p: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    fs.metadata(host(p).as_host_path())
+        .is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory))
+}
+
 /// A path's modification signature (size, mtime in ms) through `fs`, or
 /// `None` when it does not exist.
 pub fn signature(fs: &Fs, p: &Path) -> Option<(u64, u64)> {
@@ -291,7 +299,7 @@ impl Root {
     ) -> Result<()> {
         let cancel = AtomicBool::new(false);
         let mut seen = 0usize;
-        let spawner = self.authority.editor().process_spawner.clone();
+        let spawner = self.authority.editor().programs().process_spawner.clone();
         // The git listing runs `git` on a runtime: the request's own (a
         // server's requests run on its blocking pool), else the host's.
         // Only asked whether one is current, not kept.

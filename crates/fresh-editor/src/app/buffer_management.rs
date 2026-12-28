@@ -495,7 +495,7 @@ impl Editor {
             }
             let file_uri = super::types::LspUri::from_host_path(
                 &new_path,
-                self.authority().path_translation.as_ref(),
+                self.authority().programs().path_translation.as_ref(),
             );
             let display_name = super::BufferMetadata::display_name_for_path(
                 &*self.authority().filesystem,
@@ -793,7 +793,7 @@ impl Editor {
             .get_mut(&self.active_window)
             .map(|w| &mut w.buffers)
             .expect("active window present")
-            .insert(buffer_id, state);
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
         self.active_window_mut()
             .event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());

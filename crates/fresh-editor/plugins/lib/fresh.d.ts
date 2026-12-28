@@ -4752,9 +4752,9 @@ type RemoteAgentSpec = {
 	*/
 	base_env?: [string, string][];
 	/**
-	* When true, attach as a NEW window (born-attached, coexisting with the
-	* existing windows) rather than re-pointing the window showing the current
-	* project. The Orchestrator sets this so a cloud session is a real session
+	* When true, the window it opens starts with a terminal (running
+	* `command`, if given) and is labelled `label`; otherwise it starts as any
+	* window does. The Orchestrator sets this so a cloud session is a real session
 	* row beside local ones.
 	*/
 	window?: boolean;
@@ -10301,7 +10301,10 @@ interface EditorAPI {
 	*/
 	spawnHostProcess(command: string, args: string[], cwd?: string, stderrTo?: string): ProcessHandle<SpawnResult>;
 	/**
-	* Install a new authority via an opaque payload.
+	* Run the active window's programs (its processes, terminals and
+	* language servers) as an opaque payload says, such as in a container.
+	* Its open files stay as they are. A window on another machine is not
+	* changed.
 	* 
 	* The payload is a JS object describing filesystem + spawner +
 	* terminal wrapper + display label. The canonical schema lives in
@@ -10312,7 +10315,9 @@ interface EditorAPI {
 	*/
 	setAuthority(payload: AuthorityPayload): boolean;
 	/**
-	* Restore the default local authority on this window. Same semantics as
+	* Leave where the active window's programs run, or its machine: a window
+	* on this computer has its programs run here again, and one on another
+	* machine closes, for one on this computer. Fire-and-forget, as
 	* `setAuthority`.
 	*/
 	clearAuthority(): void;
@@ -10323,7 +10328,7 @@ interface EditorAPI {
 	* session in the background — and this returns a promise that settles on
 	* the real outcome:
 	* 
-	*   * resolves once the session (authority + window) is fully
+	*   * resolves once the session (always a window of its own) is fully
 	*     constructed, so a caller can keep its dialog open until there is a
 	*     real session to show;
 	*   * rejects with the failure reason (e.g. ssh "Could not resolve

@@ -9,22 +9,13 @@
 //! about where a terminal runs are taken from it. The command stays a local
 //! `sh`, so the child still runs here and can be read back.
 //!
-//! The label matters, and is required rather than defaulted. An authority with
-//! an empty `display_label` and a local filesystem is *named* `local`, and
-//! `set_boot_authority` keys a workspace by `(name, filesystem, root)` — so an
-//! unlabelled stand-in is adopted onto the window's existing local workspace
-//! and its authority handed straight back, leaving the test silently measuring
-//! a local window. A real SSH authority is told apart by its remote
-//! filesystem, which this one cannot have; the label stands in for that. (It
-//! is also why a plugin cannot read this fact off `getAuthorityLabel()`:
-//! `Authority::ssh` leaves the label empty.)
+//! It is labelled, which a real SSH authority is not (`Authority::ssh` leaves
+//! the label empty): a plugin cannot read this fact off
+//! `getAuthorityLabel()`.
 
 use fresh::services::authority::{
-    Authority, AuthorityPayload, Connection, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
+    AuthorityPayload, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
 };
-use fresh::services::env_provider::EnvProvider;
-use fresh::services::workspace_trust::WorkspaceTrust;
-use std::sync::Arc;
 
 /// A payload whose integrated terminal is relayed, running `sh` with `args`.
 /// Pass `["-l"]` when the shell's own output does not matter, or
@@ -44,18 +35,11 @@ pub fn relaying_payload(label: &str, args: &[&str]) -> AuthorityPayload {
     }
 }
 
-/// [`relaying_payload`], built into an authority.
-pub fn relaying_authority(label: &str, args: &[&str]) -> Authority {
-    Authority::from_plugin_payload(
-        relaying_payload(label, args),
-        Arc::new(WorkspaceTrust::permissive()),
-        Arc::new(EnvProvider::inactive()),
-    )
-    .expect("a local-backed payload is valid")
-}
-
-/// Install [`relaying_authority`] as the editor's backend, as attaching to a
-/// remote workspace does.
+/// Run the active window's programs by [`relaying_payload`], as attaching it
+/// to a container does.
 pub fn attach_relaying_authority(editor: &mut fresh::app::Editor, label: &str, args: &[&str]) {
-    editor.set_boot_authority(Arc::new(Connection::plain(relaying_authority(label, args))));
+    let window = editor.active_window_id();
+    editor
+        .run_programs_in(&window, Some(relaying_payload(label, args)))
+        .expect("the window's files are on this computer");
 }

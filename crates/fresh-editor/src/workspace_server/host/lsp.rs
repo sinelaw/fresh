@@ -171,7 +171,7 @@ struct Shared {
     /// How the host's paths read on the servers' side (a container's
     /// folder is mounted elsewhere in it): the workspace names files by
     /// the host's paths, its servers by theirs.
-    translation: Option<PathTranslation>,
+    translation: Mutex<Option<PathTranslation>>,
     /// Each file's diagnostics, by its URI (the host's), the server that
     /// reported them and whether they were pulled: every file a server
     /// reported on, as the editor keeps them (`stored_push_diagnostics`
@@ -312,14 +312,14 @@ impl Shared {
     /// `v`, which names files by the host's paths, as the servers name
     /// them.
     fn to_server_paths(&self, v: &mut Value) {
-        if let Some(t) = &self.translation {
+        if let Some(t) = &*self.translation.lock().unwrap() {
             map_uris(v, &|p| t.host_to_remote(p));
         }
     }
 
     /// `v`, from a server, naming files by the host's paths.
     fn to_host_paths(&self, v: &mut Value) {
-        if let Some(t) = &self.translation {
+        if let Some(t) = &*self.translation.lock().unwrap() {
             map_uris(v, &|p| t.remote_to_host(p));
         }
     }
@@ -1435,6 +1435,9 @@ impl Slot {
     }
 }
 
+/// Which programs a look at the host found there, once it was looked at.
+type Looked = Option<HashMap<String, bool>>;
+
 /// The servers, one per language, started on first use, on the
 /// workspace's host, by the editor's client the workspace hosts.
 pub struct Lsp {
@@ -1443,7 +1446,10 @@ pub struct Lsp {
     /// Which of the configured servers' programs are on the host: the
     /// configured ones probed at once, the first time it is asked (with
     /// one command each), one configured later when it is asked about.
-    installed: Mutex<Option<HashMap<String, bool>>>,
+    /// Looking takes as long as the host does, so it is only a look's own
+    /// cell that is held for it: forgetting what is known (another cell)
+    /// never waits for one, whose answers go with the old cell.
+    installed: Mutex<Arc<Mutex<Looked>>>,
 }
 
 impl Lsp {
@@ -1464,13 +1470,8 @@ impl Lsp {
         // Its servers run on the workspace's host, as the editor's do on
         // its authority's.
         let editor = ws.authority.editor();
-        manager.set_long_running_spawner(editor.long_running_spawner.clone());
         manager.set_filesystem(editor.filesystem.clone());
         manager.set_workspace_trust(editor.workspace_trust.clone());
-        // Documents are named here by their canonical paths, as the
-        // translation's root is (`host_root_named_as_files_are`).
-        let translation = editor.path_translation.clone();
-        manager.set_path_translation(translation.clone());
         configure_lsp_servers(&mut manager, config);
         // A document goes to its language's server: no server serves all
         // of them here.
@@ -1484,7 +1485,7 @@ impl Lsp {
             on_notify,
             on_request,
             editors: Mutex::default(),
-            translation,
+            translation: Mutex::default(),
             published: Mutex::default(),
         });
         let hook: ServerRequestHook = {
@@ -1498,18 +1499,53 @@ impl Lsp {
             let shared = Arc::downgrade(&shared);
             std::thread::spawn(move || pump(shared, bridge));
         }
-        Lsp {
+        let lsp = Lsp {
             ws,
             shared,
-            installed: Mutex::new(None),
+            installed: Mutex::default(),
+        };
+        lsp.run_where_programs_run();
+        lsp
+    }
+
+    /// The workspace's programs run elsewhere from now on
+    /// ([`crate::services::authority::Authority::set_programs`]): the servers
+    /// running stop, and those started from now on run there.
+    pub fn programs_moved(&self) {
+        // No server starts in between: `slots` is held.
+        let mut slots = self.shared.slots.lock().unwrap();
+        self.shared.manager.lock().unwrap().shutdown_all();
+        self.run_where_programs_run();
+        let old: Vec<Slot> = slots.drain().map(|(_, s)| s).collect();
+        drop(slots);
+        for slot in old {
+            slot.stop();
         }
+        *self.installed.lock().unwrap() = Arc::default();
+    }
+
+    fn run_where_programs_run(&self) {
+        let programs = self.ws.authority.editor().programs();
+        // Documents are named here by their canonical paths, as the
+        // translation's root is (`host_root_named_as_files_are`).
+        let translation = programs.path_translation.clone();
+        let mut manager = self.shared.manager.lock().unwrap();
+        manager.set_long_running_spawner(programs.long_running_spawner.clone());
+        manager.set_path_translation(translation.clone());
+        *self.shared.translation.lock().unwrap() = translation;
     }
 
     /// Whether each of `programs` is on the host, asked of the spawner
     /// that starts the servers (so a program is found on the `PATH` it will
     /// be started with).
     fn probe(&self, programs: Vec<String>) -> Vec<(String, bool)> {
-        let spawner = self.ws.authority.editor().long_running_spawner.clone();
+        let spawner = self
+            .ws
+            .authority
+            .editor()
+            .programs()
+            .long_running_spawner
+            .clone();
         runtime().block_on(async {
             let found =
                 futures_util::future::join_all(programs.iter().map(|p| spawner.command_exists(p)))
@@ -1550,8 +1586,9 @@ impl Lsp {
 
     /// Whether `program` is on the host (see `installed`).
     fn installed(&self, program: &str) -> bool {
-        let mut installed = self.installed.lock().unwrap();
-        let known = installed.get_or_insert_with(|| {
+        let looked = self.installed.lock().unwrap().clone();
+        let mut looked = looked.lock().unwrap();
+        let known = looked.get_or_insert_with(|| {
             let mut programs: Vec<String> = self
                 .configured()
                 .iter()
@@ -1593,7 +1630,7 @@ impl Lsp {
     /// Whether the host was probed for servers yet.
     #[cfg(test)]
     pub fn probed(&self) -> bool {
-        self.installed.lock().unwrap().is_some()
+        self.installed.lock().unwrap().lock().unwrap().is_some()
     }
 
     /// The languages whose server is installed on the host.
@@ -1722,7 +1759,7 @@ impl Lsp {
             .unwrap()
             .set_language_configs(language.to_string(), configs);
         // Its probe of the programs on the host is taken again.
-        *self.installed.lock().unwrap() = None;
+        *self.installed.lock().unwrap() = Arc::default();
     }
 
     /// `language`'s server `server_name` crashed: the client's own crash
