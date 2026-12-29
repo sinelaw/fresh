@@ -786,18 +786,16 @@ impl SharedDocs {
     }
 
     /// The documents holding unsaved text no client shows that window
-    /// `window` is to show (`everyones`: every one on its folder): what
+    /// `window` (none: the server's own workspace) is to show
+    /// (`everyones`: every one on its folder): what
     /// the server brought back from recovery, or kept when the last client
     /// let them go.
     pub fn unshown(
         &self,
-        window: fresh_core::WindowId,
+        window: Option<fresh_core::WindowId>,
         everyones: bool,
     ) -> anyhow::Result<Vec<msg::UnshownDoc>> {
-        let unshown = self.call(msg::DocUnshown {
-            window: Some(window),
-            everyones,
-        })?;
+        let unshown = self.call(msg::DocUnshown { window, everyones })?;
         Ok(unshown.docs)
     }
 
@@ -852,8 +850,8 @@ impl SharedDocs {
 
     /// Write the documents' unsaved text to the recovery store now: the
     /// editor's recovery clock paces the server's from then on. Those this
-    /// client holds are the work of `window`, given when a workspace is
-    /// saved for it.
+    /// client holds are the work of `window` (none: of the server's own
+    /// workspace).
     pub fn write_recovery(&self, window: Option<fresh_core::WindowId>) {
         if let Err(e) = self.call(msg::RecoveryWrite { window }) {
             tracing::warn!("workspace server: recovery not written: {e}");

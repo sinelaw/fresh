@@ -574,8 +574,8 @@ Operations:
   client is connected, the server looks at the documents' files for
   changes only when asked) and `disk.check` (look now); `recovery.write`
   (`{window}`: write the documents' unsaved text to recovery now, that of
-  those the client holds as editor window `window`'s work, given when a
-  workspace is saved for it; the server's own clock stops while the client
+  those the client holds as editor window `window`'s work, or without it
+  the server's workspace's; the server's own clock stops while the client
   is connected)
 - `proc.run` (`{program, args, cwd, stdout_to, host}`: answers `{proc}`;
   `proc.exit` says how it ended; with `host`, it runs on the server's own
@@ -834,7 +834,8 @@ document is an unsaved copy of (restored after that file changed on disk).
 `doc.unshown` (`{window, everyones}`) lists the documents holding unsaved
 text no client shows (`{docs: [{doc, path, untitled, copy_of}]}`): editor
 window `window`'s, or without it the server's workspace's; `everyones`:
-other saved workspaces' on the folder too. The client opens them in tabs when
+other saved workspaces' on the folder too, which stay theirs until they are
+edited. The client opens them in tabs when
 it starts. `doc.recover` (`{docs}`, documents clients hold) brings
 back the unsaved text kept for their files that nobody held when they were
 opened (another editor had the file open, and let it go): into each as an

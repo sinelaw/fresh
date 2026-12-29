@@ -1277,12 +1277,16 @@ impl crate::app::window::Window {
         self.authority_spec.remote_backend_info(false).is_none()
     }
 
-    /// The window's id, once a workspace is saved for it: what its unsaved
-    /// work is kept as the work of.
-    pub(crate) fn saved_workspace(&self) -> Option<fresh_core::WindowId> {
-        crate::workspace::workspace_path_for(&self.root, &self.id)
-            .is_ok_and(|path| path.exists())
-            .then(|| self.id.clone())
+    /// Whether a workspace is saved for the window.
+    pub(crate) fn is_saved(&self) -> bool {
+        crate::workspace::workspace_path_for(&self.root, &self.id).is_ok_and(|path| path.exists())
+    }
+
+    /// The window as its workspace server knows it: as a workspace of its
+    /// own; or, on a server of another process, whose workspace is kept
+    /// there and not here, none: it shows that one's.
+    pub(crate) fn as_served(&self) -> Option<fresh_core::WindowId> {
+        self.machine().is_named_for_good().then(|| self.id.clone())
     }
 
     /// This window's file buffers that have a tab, with their files: what a

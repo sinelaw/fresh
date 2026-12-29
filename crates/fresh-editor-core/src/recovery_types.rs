@@ -157,14 +157,14 @@ pub struct RecoveryMetadata {
     #[serde(default)]
     pub original_file_size: usize,
 
-    /// The workspace it is the unsaved work of: the one the buffer was last
-    /// edited in, which shows it when it is opened again (issue #3189). Not
-    /// the project root, which two workspaces may share.
+    /// The workspace it is the unsaved work of: the saved one it was last
+    /// edited or opened in, which shows it when it is opened again (issue #3189).
+    /// Not the project root, which two workspaces may share.
     ///
-    /// `None` for work of a window no workspace is saved for (`fresh FILE`,
-    /// `--no-restore`), and in entries of versions 0.5.5 to 0.5.13: whichever
-    /// workspace on [`Self::root`] is opened next shows that, and it is its
-    /// work from then on. So it is when the workspace has been deleted.
+    /// When no workspace is saved under this id (a window of `fresh FILE`,
+    /// one never saved, a deleted workspace), whichever workspace on
+    /// [`Self::root`] is opened next shows it, and it is its work from then
+    /// on. So it is in entries of versions 0.5.5 to 0.5.13, which have none.
     ///
     /// A file's work also comes back wherever the file is opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -496,6 +496,27 @@ impl HotExitEntry {
     pub fn set_root(&self, root: &Path) -> io::Result<bool> {
         let root = serde_json::to_value(root).map_err(io::Error::other)?;
         self.set_fields(&[("root", Some(root))])
+    }
+
+    /// Record that it is now the work of `workspace`, at `root` on `machine`
+    /// (see [`RecoveryMetadata`]), its content left as it is.
+    pub fn set_home(
+        &self,
+        workspace: &fresh_core::WindowId,
+        root: &Path,
+        machine: &Machine,
+    ) -> io::Result<bool> {
+        let workspace = serde_json::to_value(workspace).map_err(io::Error::other)?;
+        let root = serde_json::to_value(root).map_err(io::Error::other)?;
+        let remote = *machine != Machine::ThisComputer;
+        let machine = serde_json::to_value(machine).map_err(io::Error::other)?;
+        self.set_fields(&[
+            ("workspace_id", Some(workspace)),
+            ("root", Some(root)),
+            ("machine", Some(machine)),
+            ("remote", remote.then_some(true.into())),
+            ("host", None),
+        ])
     }
 
     /// Take back [`Self::begin_save`]: the save failed, and the entry is the

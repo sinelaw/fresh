@@ -11,7 +11,14 @@ use std::path::Path;
 use tempfile::TempDir;
 
 fn launch(dir: &Path, dir_context: &DirectoryContext) -> EditorTestHarness {
-    let mut config = Config::default();
+    launch_with(dir, dir_context, Config::default())
+}
+
+fn launch_with(
+    dir: &Path,
+    dir_context: &DirectoryContext,
+    mut config: Config,
+) -> EditorTestHarness {
     config.editor.hot_exit = true;
     config.editor.auto_recovery_save_interval_secs = 0;
     let options = HarnessOptions::new()
@@ -100,6 +107,52 @@ fn type_a_note(h: &mut EditorTestHarness, _: &Path) {
 fn edit_a_file(h: &mut EditorTestHarness, project: &Path) {
     h.open_file(&project.join("c.txt")).unwrap();
     h.type_text("UNSAVED-WORK").unwrap();
+}
+
+/// `editor.restore_previous_session` off (or `--no-restore`) shows every
+/// workspace's unsaved work in the one it opens, and leaves it whose it is:
+/// the next session that restores has it back in its own workspace.
+#[test]
+fn work_shown_without_restoring_stays_its_workspaces() {
+    let sandbox = TempDir::new().unwrap();
+    let dir_context = DirectoryContext::for_testing(sandbox.path());
+    let (project, other) = (sandbox.path().join("project"), sandbox.path().join("other"));
+    for dir in [&project, &other] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(project.join(name), "on disk\n").unwrap();
+    }
+    let (first, second) = {
+        let mut h = launch(&project, &dir_context);
+        h.open_file(&project.join("a.txt")).unwrap();
+        h.open_file(&project.join("b.txt")).unwrap();
+        let first = h.editor().active_window_id();
+        let before = h.editor().window_ids_sorted();
+        let b = h.editor().active_buffer();
+        h.editor_mut().extract_tab_to_new_workspace(b);
+        let mut ids = h.editor().window_ids_sorted().into_iter();
+        let second = ids.find(|id| !before.contains(id)).unwrap();
+        h.editor_mut().set_active_window(first.clone());
+        type_a_note(&mut h, &project);
+        h.editor_mut().set_active_window(second.clone());
+        h.render().unwrap();
+        h.shutdown(true).unwrap();
+        (first, second)
+    };
+
+    let mut config = Config::default();
+    config.editor.restore_previous_session = false;
+    let mut h = launch_with(&project, &dir_context, config);
+    assert_eq!(h.editor().active_window_id(), second);
+    h.assert_screen_contains("UNSAVED-WORK");
+    h.editor_mut().auto_recovery_save_dirty_buffers().unwrap();
+    h.shutdown(true).unwrap();
+    drop(h);
+
+    let mut h = launch(&other, &dir_context);
+    assert_eq!(shown(&mut h, &second).1, Vec::<String>::new());
+    assert_eq!(shown(&mut h, &first).1, ["UNSAVED-WORK"]);
 }
 
 /// The work is in the second workspace's tab `tab`, once, and not in the

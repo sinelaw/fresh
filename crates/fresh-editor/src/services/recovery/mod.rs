@@ -54,15 +54,51 @@ use store::Store;
 /// window is shown the work of.
 #[derive(Debug, Clone, Copy)]
 pub struct Home<'a> {
-    /// The workspace; none for a window no workspace is saved for, whose
-    /// work the next workspace on `root` takes.
-    pub workspace: Option<&'a WindowId>,
+    /// The window's workspace, saved or not: while none is saved under this
+    /// id, the next workspace on `root` takes its work ([`is_anothers`]).
+    pub workspace: &'a WindowId,
+    /// Whether it is saved. One that is not takes only work that has no
+    /// workspace yet: that of a saved one stays its (`fresh FILE` on a file
+    /// with unsaved work of one).
+    pub saved: bool,
     pub root: &'a Path,
     pub machine: &'a Machine,
 }
 
+impl Home<'_> {
+    /// The root as entries record it: canonicalized as workspace files are,
+    /// so one root is one name.
+    fn recorded_root(&self) -> PathBuf {
+        self.root
+            .canonical()
+            .unwrap_or_else(|_| self.root.to_path_buf())
+    }
+
+    /// Whether work of the workspace `owner` becomes this one's when it is
+    /// edited or opened in it.
+    pub fn takes(&self, owner: Option<&WindowId>) -> bool {
+        owner != Some(self.workspace) && (self.saved || owner.is_none())
+    }
+
+    /// Make the unsaved work kept in `entry` this workspace's, its content
+    /// left as it is. Failing (logged), it stays whose it was.
+    pub fn take(&self, entry: &HotExitEntry) {
+        if let Err(e) = entry.set_home(self.workspace, &self.recorded_root(), self.machine) {
+            tracing::warn!(
+                "Could not make unsaved work {} that of workspace {}: {e}",
+                entry.id(),
+                self.workspace
+            );
+        }
+    }
+}
+
 /// Whether work of the workspace `owner` is left to it by `asking`: it is
 /// another one that is saved, so it shows its work when it is opened.
+///
+/// Work shown there all the same (`--no-restore`) stays the other's until it
+/// is edited; work opened in any other way is made the window's
+/// ([`Home::take`]).
 pub fn is_anothers(owner: Option<&WindowId>, asking: &WindowId, saved: &HashSet<WindowId>) -> bool {
     owner.is_some_and(|owner| owner != asking && saved.contains(owner))
 }
@@ -232,12 +268,10 @@ impl RecoveryService {
         let Some(store) = self.store.as_mut() else {
             return Ok(None);
         };
-        // Canonicalized as workspace files are, so one root is one hint
-        let root = home
-            .root
-            .canonical()
-            .unwrap_or_else(|_| home.root.to_path_buf());
-        store.own_entry(id).save_recovery_owned(
+        let storage = store.own_entry(id);
+        let recorded = storage.read_metadata(id).ok().flatten();
+        let owner = recorded.as_ref().and_then(|m| m.workspace_id.as_ref());
+        storage.save_recovery_owned(
             id,
             chunks,
             original_path,
@@ -245,8 +279,8 @@ impl RecoveryService {
             line_count,
             original_file_size,
             final_size,
-            home.workspace,
-            Some(&root),
+            home.takes(owner).then_some(home.workspace),
+            Some(&home.recorded_root()),
             Some(home.machine),
         )?;
         Ok(Some(store.own_handle(id)))
@@ -376,24 +410,24 @@ impl RecoveryService {
     /// at `root` on `machine`, shows when it is opened: its own, and what
     /// was last edited on its root that is no other saved workspace's
     /// ([`is_anothers`]). `everyones`: theirs as well. `open` are the
-    /// workspaces on the root this editor has open.
+    /// workspaces on the root this editor has open, `saved` every saved one.
     pub fn list_for_workspace(
         &self,
         asking: &WindowId,
         root: &Path,
         machine: &Machine,
         open: impl IntoIterator<Item = WindowId>,
+        saved: &HashSet<WindowId>,
         everyones: bool,
     ) -> Vec<RecoveryEntry> {
         let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
         let known = Self::known_workspace_ids(root, open);
-        let saved = crate::workspace::all_workspace_ids();
         let mut entries = self.list_recoverable(Some((root, &known)), Some(machine));
         entries.retain(|entry| {
             let owner = entry.metadata.workspace_id.as_ref();
             owner == Some(asking)
                 || (entry.metadata.root.as_deref() == Some(canonical.as_path())
-                    && (everyones || !is_anothers(owner, asking, &saved)))
+                    && (everyones || !is_anothers(owner, asking, saved)))
         });
         entries
     }
@@ -685,11 +719,13 @@ mod tests {
         root
     }
 
-    /// The work on `root`, on this computer, of a window no workspace is
-    /// saved for.
+    static WORKSPACE: std::sync::OnceLock<WindowId> = std::sync::OnceLock::new();
+
+    /// The work of a workspace on `root`, on this computer.
     fn on(root: &Path) -> Home<'_> {
         Home {
-            workspace: None,
+            workspace: WORKSPACE.get_or_init(|| WindowId::from_string("ws")),
+            saved: true,
             root,
             machine: &Machine::ThisComputer,
         }

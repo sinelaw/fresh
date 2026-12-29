@@ -1502,8 +1502,8 @@ pub struct DiskCheck {}
 /// clock stands aside.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct RecoveryWrite {
-    /// The editor window asking, when a workspace is saved for it: the
-    /// documents it holds are that one's work.
+    /// The editor window asking, when it is a workspace of its own: the
+    /// documents it holds are its work. None: the server's own workspace's.
     #[serde(default)]
     #[ts(optional)]
     pub window: Option<WindowId>,
@@ -1661,18 +1661,20 @@ pub struct DocLineStart {
 }
 
 /// The documents holding unsaved text no client shows: brought back from
-/// recovery when the workspace started, or left by the last client to let
-/// them go. A client shows one by opening it (`doc.open`, by its path or
+/// recovery now or when the workspace started, or left by the last client to
+/// let them go. A client shows one by opening it (`doc.open`, by its path or
 /// its untitled number). Those of its workspace, and those of none that is
 /// saved: another saved workspace on the folder shows its own.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct DocUnshown {
-    /// The editor window asking; none: a client that is no window of an
-    /// editor's, which shows the server's own workspace's.
+    /// The editor window asking, when it is a workspace of its own; none
+    /// (a browser, an editor's window on a server of another process) shows
+    /// the server's own workspace's.
     #[serde(default)]
     #[ts(optional)]
     pub window: Option<WindowId>,
-    /// Every workspace's on the folder.
+    /// Every workspace's on the folder: each stays that one's work until it
+    /// is edited here.
     #[serde(default)]
     pub everyones: bool,
 }

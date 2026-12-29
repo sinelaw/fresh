@@ -62,11 +62,7 @@ impl Editor {
         // switched away from inside the auto-save interval has nothing on
         // disk at all until this runs.
         for window in self.windows.values_mut() {
-            for (_, state) in &mut window.buffers {
-                if state.buffer.is_modified() {
-                    state.buffer.set_recovery_pending(true);
-                }
-            }
+            window.keep_what_has_no_entry();
         }
         for window_id in self.window_ids_sorted() {
             self.with_window_retargeted(window_id, |editor| {
@@ -100,11 +96,7 @@ impl Editor {
         let Some(window) = self.windows.get_mut(&window_id) else {
             return Ok(0);
         };
-        for (_, state) in &mut window.buffers {
-            if state.buffer.is_modified() {
-                state.buffer.set_recovery_pending(true);
-            }
-        }
+        window.keep_what_has_no_entry();
         let flushed = self.with_window_retargeted(window_id.clone(), |editor| {
             editor.save_pending_recovery_buffers()
         })?;
@@ -266,9 +258,11 @@ impl Editor {
     /// ([`Self::show_unshown_docs`]). The editor restores only its unnamed
     /// buffers' work, which is no document of a server.
     ///
-    /// Work is the workspace's it was last edited in, whichever window asks
-    /// first and whatever the saved layouts say: another saved workspace's is
-    /// left to it. That of none that is saved goes to the first on its root.
+    /// Work is the workspace's it was last edited or opened in, whichever
+    /// window asks first and whatever the saved layouts say: another saved
+    /// workspace's is left to it. That of none that is saved goes to the
+    /// first on its root. [`AdoptScope::Root`] shows every workspace's, each
+    /// staying that one's until it is edited.
     ///
     /// `only` limits it to the work for those files.
     ///
@@ -308,6 +302,7 @@ impl Editor {
                     &window.root,
                     &window.machine(),
                     self.open_workspace_ids_for_active(),
+                    &crate::workspace::all_workspace_ids(),
                     scope == AdoptScope::Root,
                 )
             };
@@ -316,7 +311,8 @@ impl Editor {
         let mut adopted = self.recover_open_files(only, open_tabs);
         for entry in unnamed {
             // A file's is its document's, below
-            if entry.metadata.original_path.is_none() && self.adopt_recovery_entry(entry, open_tabs)
+            if entry.metadata.original_path.is_none()
+                && self.adopt_recovery_entry(entry, open_tabs, scope)
             {
                 adopted += 1;
             }
@@ -414,13 +410,14 @@ impl Editor {
         let Some(docs) = self.active_window().authority().shared_docs.clone() else {
             return 0;
         };
-        let unshown = match docs.unshown(self.active_window.clone(), scope == AdoptScope::Root) {
-            Ok(unshown) => unshown,
-            Err(e) => {
-                tracing::warn!("The workspace server's unsaved documents are not shown: {e:#}");
-                return 0;
-            }
-        };
+        let unshown =
+            match docs.unshown(self.active_window().as_served(), scope == AdoptScope::Root) {
+                Ok(unshown) => unshown,
+                Err(e) => {
+                    tracing::warn!("The workspace server's unsaved documents are not shown: {e:#}");
+                    return 0;
+                }
+            };
         let mut shown = 0;
         for doc in unshown {
             if let Some(path) = doc.path.map(PathBuf::from) {
@@ -486,6 +483,7 @@ impl Editor {
         &mut self,
         entry: crate::services::recovery::RecoveryEntry,
         open_tabs: bool,
+        scope: AdoptScope,
     ) -> bool {
         use crate::services::recovery::{Taken, Taking};
 
@@ -510,6 +508,9 @@ impl Editor {
         }
         let buffer_id = self.buffer_for_recovered_unnamed();
         self.fill_from_recovery(buffer_id, content, &entry);
+        if scope != AdoptScope::Root {
+            self.active_window().take_recovery_entry(&entry);
+        }
         true
     }
 
@@ -526,8 +527,6 @@ impl Editor {
         };
         crate::services::recovery::fill(&mut state.buffer, content);
         state.buffer.set_backed_by(entry.handle());
-        // Written again as this workspace's work
-        state.buffer.set_recovery_pending(true);
         // Wholesale replacement, never described as edit damage.
         // See `WrapIndex::damage_all`.
         state.wrap_indices.damage_all();
@@ -620,8 +619,7 @@ impl Editor {
         Ok(saved)
     }
 
-    /// Save every workspace that has unsaved work about to be kept and is
-    /// not saved yet: work belongs to a saved workspace, so that after a
+    /// Save every workspace that has unsaved work and is not saved yet: work belongs to a saved workspace, so that after a
     /// crash it is there to come back to. Not in a session that saves none
     /// (`fresh FILE`, `--no-restore`).
     pub(crate) fn save_workspaces_with_new_work(&mut self) {
@@ -634,12 +632,11 @@ impl Editor {
             .filter(|window| {
                 window.buffers.iter().any(|(buffer_id, state)| {
                     state.buffer.is_modified()
-                        && state.buffer.is_recovery_pending()
                         && window
                             .buffer_metadata
                             .get(buffer_id)
                             .is_some_and(|meta| !meta.hidden_from_tabs && !meta.is_virtual())
-                }) && window.saved_workspace().is_none()
+                }) && !window.is_saved()
             })
             .map(|window| window.id.clone())
             .collect();
@@ -798,7 +795,7 @@ impl Editor {
     ) -> AnyhowResult<bool> {
         // Read before the mutable borrow of the buffer state below
         let window = self.active_window();
-        let workspace = window.saved_workspace();
+        let (workspace, saved) = (window.id.clone(), window.is_saved());
         let (root, machine) = (window.root.clone(), window.machine());
         // The file as a buffer opened on it is keyed, so whoever opens it
         // finds this, however this buffer came to name it (a Save As through
@@ -814,7 +811,8 @@ impl Editor {
             return Ok(false);
         };
         let home = crate::services::recovery::Home {
-            workspace: workspace.as_ref(),
+            workspace: &workspace,
+            saved,
             root: &root,
             machine: &machine,
         };

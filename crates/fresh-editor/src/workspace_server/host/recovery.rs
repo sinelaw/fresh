@@ -73,8 +73,17 @@ pub struct Asking {
 
 impl Asking {
     /// Whether document `d`'s text is its to show.
-    pub fn is_shown(&self, d: &Doc) -> bool {
+    fn is_shown(&self, d: &Doc) -> bool {
         self.everyones || !recovery::is_anothers(d.owner.as_ref(), &self.workspace, &self.saved)
+    }
+
+    /// Show it `d`, a document holding unsaved text no client shows, if that
+    /// is its to show. Every workspace's shown, each stays its own's
+    /// ([`Doc::lent`]).
+    pub fn show(&self, d: &mut Doc) -> bool {
+        let shown = self.is_shown(d);
+        d.lent = shown && self.everyones;
+        shown
     }
 }
 
@@ -175,8 +184,10 @@ impl Recovery {
                 .clone();
             let name = d.origin.untitled().map(|n| format!("{UNTITLED}{n}"));
             let path = d.origin.path().map(Path::to_path_buf);
+            let owner = d.owner.get_or_insert_with(|| self.workspace.clone());
             let home = Home {
-                workspace: Some(d.owner.as_ref().unwrap_or(&self.workspace)),
+                workspace: owner,
+                saved: true,
                 root: &self.root,
                 machine: &self.machine,
             };
@@ -192,6 +203,71 @@ impl Recovery {
                 tracing::warn!("Could not keep the view state of {}: {e}", d.display());
             }
         }
+    }
+
+    /// The documents `client` holds are the work of its window's workspace
+    /// `window` ([`Home::takes`]), but for another's that it was only shown
+    /// ([`Doc::lent`]) and has not edited.
+    pub fn take_for(&self, docs: &mut Docs, client: u64, window: &WindowId) {
+        let home = Home {
+            workspace: window,
+            saved: crate::workspace::workspace_path_in(
+                &self.data_dir.join("workspaces"),
+                &self.root,
+                window,
+            )
+            .exists(),
+            root: &self.root,
+            machine: &self.machine,
+        };
+        for d in docs.docs.values_mut() {
+            let edited = d.buffer.is_recovery_pending();
+            if !d.clients.contains(&client) || (d.lent && !edited) {
+                continue;
+            }
+            d.lent = false;
+            if !home.takes(d.owner.as_ref()) {
+                continue;
+            }
+            d.owner = Some(window.clone());
+            // An edited one's entry is about to be written, as its own
+            if let (false, Some(entry)) = (edited, d.buffer.hot_exit_entry()) {
+                home.take(entry);
+            }
+        }
+    }
+
+    /// The client that held documents `held` is gone, its window closed:
+    /// those left with unsaved text that are the work of another workspace
+    /// than this server's go back to the store, for that one to show
+    /// wherever it is opened next. Returns the documents that went.
+    pub fn let_go(&self, docs: &mut Docs, held: &[u64]) -> Vec<Doc> {
+        self.write(docs);
+        let mut service = self.service.lock().unwrap();
+        let mut gone = Vec::new();
+        for id in held {
+            let Some(d) = docs.docs.get(id) else {
+                continue;
+            };
+            let anothers = d.owner.as_ref().is_some_and(|o| *o != self.workspace);
+            let (true, true, Some(entry)) = (d.clients.is_empty(), anothers, d.recovery.clone())
+            else {
+                continue;
+            };
+            // Not written since its last edit, or still held: it stays here
+            if d.buffer.is_recovery_pending() {
+                continue;
+            }
+            if let Err(e) = service.release(&entry) {
+                tracing::warn!(
+                    "Could not let go of the unsaved text of {}: {e}",
+                    d.display()
+                );
+                continue;
+            }
+            gone.extend(docs.close(0, *id, true));
+        }
+        gone
     }
 
     /// Keep untitled document `d`'s view state ([`Doc::view`]) by its
@@ -282,7 +358,7 @@ impl Recovery {
         Asking {
             workspace: workspace.unwrap_or_else(|| self.workspace.clone()),
             everyones,
-            saved: crate::workspace::all_workspace_ids(),
+            saved: crate::workspace::workspace_ids_in(&self.data_dir.join("workspaces")),
         }
     }
 
@@ -299,6 +375,7 @@ impl Recovery {
             &self.root,
             &self.machine,
             [asking.workspace.clone()],
+            &asking.saved,
             asking.everyones,
         );
         let restored: Vec<u64> = entries
@@ -648,6 +725,110 @@ mod tests {
             "saved and discarded: nothing is left to recover"
         );
         orch.shutdown();
+    }
+
+    /// Two windows, each a saved workspace on the folder, share a server.
+    /// The text edited in one goes back to the store as its work when it
+    /// closes. The other is not shown it; asking for every workspace's, it
+    /// is, and the work stays the first's until it is edited there.
+    #[test]
+    fn a_windows_unsaved_text_is_its_own_until_another_edits_it() {
+        let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = root.path().join("a.txt");
+        std::fs::write(&file, ORIGINAL).unwrap();
+        let orch = server(data.path());
+        // Keeps the workspace running, as a browser on it does
+        let browser = client(&orch, root.path());
+        for id in ["one", "two"] {
+            let path = crate::workspace::workspace_path_in(
+                &data.path().join("workspaces"),
+                root.path(),
+                &WindowId::from_string(id),
+            );
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "{}").unwrap();
+        }
+        let edit = |c: &C, info: &Value| {
+            let ops = json!([{"t": "ins", "pos": 0, "text": ["UNSAVED "]}]);
+            call(
+                &orch,
+                c,
+                "doc.edit",
+                json!({"doc": info["doc"], "base": info["version"], "ops": ops}),
+            );
+        };
+        // The store's only entry: whose it is, and whether it is held
+        let kept = || {
+            let entries = crate::services::recovery::all_entries(&data.path().join("recovery"));
+            assert_eq!(entries.len(), 1);
+            let owner = entries[0].metadata.workspace_id.clone().unwrap();
+            let path = entries[0].metadata_path.to_string_lossy().into_owned();
+            (owner.to_string(), path.contains("/held/"))
+        };
+        let unshown = |c: &C, m: Value| {
+            let docs = call(&orch, c, "doc.unshown", m)["docs"].clone();
+            docs.as_array().unwrap().len()
+        };
+
+        let (one, _rx) = orchestrator::tests::client(&orch, &browser.ws);
+        let info = call(&orch, &one, "doc.open", json!({"path": "a.txt"}));
+        edit(&one, &info);
+        call(&orch, &one, "recovery.write", json!({"window": "one"}));
+        assert_eq!(kept(), ("one".into(), true));
+        orch.drop_client(one.id);
+        assert_eq!(kept(), ("one".into(), false), "let go, still its work");
+
+        let (two, _rx) = orchestrator::tests::client(&orch, &browser.ws);
+        assert_eq!(unshown(&two, json!({"window": "two"})), 0);
+        assert_eq!(
+            unshown(&two, json!({"window": "two", "everyones": true})),
+            1
+        );
+        let info = call(&orch, &two, "doc.open", json!({"path": "a.txt"}));
+        assert_eq!(text(&orch, &two, &info), "UNSAVED original\n");
+        call(&orch, &two, "recovery.write", json!({"window": "two"}));
+        assert_eq!(kept().0, "one", "only shown");
+        edit(&two, &info);
+        call(&orch, &two, "recovery.write", json!({"window": "two"}));
+        assert_eq!(kept().0, "two", "edited");
+        orch.shutdown();
+    }
+
+    /// A window that is no saved workspace (`fresh FILE`) shows the unsaved
+    /// text of a file it opens, which stays the work of the workspace it is
+    /// of; opened by a saved one, it is that one's from then on, its entry's
+    /// text left as it was.
+    #[test]
+    fn only_a_saved_workspace_takes_anothers_file() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().canonical().unwrap();
+        let mut service = RecoveryService::new(RecoveryConfig { enabled: true }, base.path());
+        let home = |workspace, saved| Home {
+            workspace,
+            saved,
+            root: &root,
+            machine: &Machine::ThisComputer,
+        };
+        let (one, two) = (WindowId::from_string("one"), WindowId::from_string("two"));
+        let mut buffer = crate::model::buffer::TextBuffer::from_str_test("text");
+        service
+            .back_up(home(&one, false), "e", &mut buffer, None, None)
+            .unwrap();
+        let entry = || crate::services::recovery::all_entries(base.path()).remove(0);
+        let owner = || entry().metadata.workspace_id.unwrap();
+        assert_eq!(owner(), one, "no one's before: recorded, saved or not");
+        service
+            .back_up(home(&two, false), "e", &mut buffer, None, None)
+            .unwrap();
+        assert_eq!(owner(), one, "left to it");
+        assert!(!home(&two, false).takes(Some(&one)));
+        assert!(home(&two, true).takes(Some(&one)));
+        home(&two, true).take(buffer.hot_exit_entry().unwrap());
+        assert_eq!(owner(), two);
+        assert!(matches!(
+            service.load_recovery(&entry()).unwrap(),
+            recovery::RecoveryResult::Recovered { content, .. } if content == b"text"
+        ));
     }
 
     /// An untitled document's view state, set before its text had a

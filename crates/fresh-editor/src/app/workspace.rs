@@ -2593,8 +2593,7 @@ impl crate::app::window::Window {
         state.buffer.insert(0, text);
         state.buffer.set_modified(true);
         state.buffer.set_backed_by(entry.handle());
-        // Written again as this workspace's work
-        state.buffer.set_recovery_pending(true);
+        self.take_recovery_entry(entry);
         self.buffers
             .insert(buffer_id, state, crate::app::window::Backing::NoFile);
 
@@ -2608,6 +2607,31 @@ impl crate::app::window::Window {
         self.buffer_metadata.insert(buffer_id, meta);
 
         buffer_id
+    }
+
+    /// The unsaved work kept in `entry` is this workspace's from now on.
+    pub(crate) fn take_recovery_entry(&self, entry: &crate::services::recovery::RecoveryEntry) {
+        let machine = self.machine();
+        let home = crate::services::recovery::Home {
+            workspace: &self.id,
+            saved: self.is_saved(),
+            root: &self.root,
+            machine: &machine,
+        };
+        if home.takes(entry.metadata.workspace_id.as_ref()) {
+            home.take(&entry.handle());
+        }
+    }
+
+    /// Have every buffer with unsaved work that no recovery entry holds
+    /// written at the next recovery save. One with an entry is written when
+    /// it was edited since, and left as it is when it was not.
+    pub(crate) fn keep_what_has_no_entry(&mut self) {
+        for (_, state) in &mut self.buffers {
+            if state.buffer.is_modified() && state.buffer.hot_exit_entry().is_none() {
+                state.buffer.set_recovery_pending(true);
+            }
+        }
     }
 
     /// Seed this window with the initial empty buffer + single-leaf split
@@ -2674,8 +2698,9 @@ impl crate::app::window::Window {
     /// A reference only places a tab. The content is found by its
     /// workspace whether or not anything refers to it (see
     /// `Editor::adopt_recovery_for_window`), so a reference whose entry is
-    /// not there — saved, discarded, or held by another running editor — is
-    /// simply dropped, and nothing is stranded by dropping it.
+    /// not there — saved, discarded, or held by another running editor — or
+    /// is another saved workspace's work by now is simply dropped, and
+    /// nothing is stranded by dropping it.
     fn restore_unnamed_buffers(
         &mut self,
         unnamed_buffers: &[UnnamedBufferRef],
@@ -2701,6 +2726,7 @@ impl crate::app::window::Window {
             .lock()
             .unwrap()
             .list_recoverable(Some((&root, &known)), None);
+        let saved = crate::workspace::all_workspace_ids();
 
         for unnamed_ref in unnamed_buffers {
             if unnamed_buffer_map.contains_key(&unnamed_ref.recovery_id) {
@@ -2713,6 +2739,10 @@ impl crate::app::window::Window {
                 );
                 continue;
             };
+            let owner = entry.metadata.workspace_id.as_ref();
+            if crate::services::recovery::is_anothers(owner, &self.id, &saved) {
+                continue;
+            }
             let claimed = service.lock().unwrap().claim(entry);
             let entry = match claimed {
                 Ok(Some(entry)) => entry,

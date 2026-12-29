@@ -111,9 +111,13 @@ pub struct Doc {
     /// [`crate::workspace_server::host::recovery`]).
     pub recovery: Option<String>,
     /// The workspace its unsaved text is the work of, as the editor window
-    /// showing it says (`recovery.write`): several on one folder share a
-    /// server. None: the server's own.
+    /// holding it says (`recovery.write`: several on one folder share a
+    /// server) or its recovery entry did; the server's own once it is
+    /// written with none.
     pub owner: Option<fresh_core::WindowId>,
+    /// It was shown to a window that shows every workspace's work
+    /// (`doc.unshown`, `everyones`): it stays `owner`'s until it is edited.
+    pub lent: bool,
     /// It holds unsaved text no client shows: restored from recovery, or
     /// left by the last client to let it go. Until a client opens it.
     pub unshown: bool,
@@ -776,6 +780,7 @@ impl Docs {
                 indexing: false,
                 recovery: None,
                 owner: None,
+                lent: false,
                 unshown: false,
                 copy_of: None,
                 view: None,
@@ -829,6 +834,7 @@ impl Docs {
                 indexing: false,
                 recovery: None,
                 owner: None,
+                lent: false,
                 unshown: false,
                 copy_of: None,
                 view: None,

@@ -2050,19 +2050,12 @@ impl Workspace {
     /// Write the documents' unsaved text now, for `client`, whose own
     /// recovery clock paces it (`recovery.write`): the server's own writer
     /// stands aside while it is connected. That of the documents it holds is
-    /// the work of `window`, given when a workspace is saved for it.
+    /// the work of `window`, when it is a window of a workspace of its own
+    /// ([`Recovery::take_for`]).
     fn write_recovery_for(&self, client: u64, window: Option<fresh_core::WindowId>) {
         self.recovery_pacers.lock().unwrap().insert(client);
-        if window.is_some() {
-            for d in self.docs.lock().unwrap().docs.values_mut() {
-                if d.clients.contains(&client) && d.owner != window {
-                    d.owner = window.clone();
-                    if d.recovery.is_some() {
-                        // Its entry says whose it is: written again
-                        d.buffer.set_recovery_pending(true);
-                    }
-                }
-            }
+        if let (Some(recovery), Some(window)) = (self.recovery.get(), &window) {
+            recovery.take_for(&mut self.docs.lock().unwrap(), client, window);
         }
         self.write_recovery();
     }
@@ -2170,6 +2163,9 @@ impl Workspace {
             let restored = recovery.restore(&mut docs, &self.ws.fs(), asking, &mut |d, prims| {
                 self.edit_held(d, prims)
             });
+            // A copy beside a changed file is written now as the untitled
+            // document it is, still its owner's.
+            recovery.write(&mut docs);
             // Edited for the user, as a language server's edit of an
             // unopened file is: its language server hears of it now.
             for id in restored {
@@ -2182,9 +2178,12 @@ impl Workspace {
         }
         let mut out: Vec<msg::UnshownDoc> = docs
             .docs
-            .values()
+            .values_mut()
             .filter(|d| d.unshown && d.clients.is_empty())
-            .filter(|d| asking.as_ref().is_none_or(|asking| asking.is_shown(d)))
+            .filter_map(|d| {
+                let shown = asking.as_ref().is_none_or(|asking| asking.show(d));
+                shown.then_some(&*d)
+            })
             .map(|d| msg::UnshownDoc {
                 doc: d.id,
                 path: d.origin.path().map(|p| p.to_string_lossy().into_owned()),
@@ -3141,7 +3140,23 @@ impl Workspace {
         self.fs_calls.drop_client(client);
         self.disk_pacers.lock().unwrap().remove(&client);
         self.recovery_pacers.lock().unwrap().remove(&client);
-        let closed = self.docs.lock().unwrap().drop_client(client);
+        let mut docs = self.docs.lock().unwrap();
+        let held: Vec<u64> = docs
+            .docs
+            .values()
+            .filter(|d| d.clients.contains(&client))
+            .map(|d| d.id)
+            .collect();
+        let closed = docs.drop_client(client);
+        let let_go = self
+            .recovery
+            .get()
+            .map(|recovery| recovery.let_go(&mut docs, &held))
+            .unwrap_or_default();
+        drop(docs);
+        for d in &let_go {
+            self.lsp_close(d);
+        }
         for mut d in closed {
             self.lsp_close(&d);
             self.forget_recovery(&mut d);

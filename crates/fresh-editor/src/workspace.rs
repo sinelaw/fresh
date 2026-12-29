@@ -1405,8 +1405,15 @@ pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<fresh_co
 /// dot, and an encoded root never ends in one. Recovery uses it to tell work
 /// that is another saved workspace's from work that is none's.
 pub fn all_workspace_ids() -> std::collections::HashSet<fresh_core::WindowId> {
+    get_workspaces_dir()
+        .map(|dir| workspace_ids_in(&dir))
+        .unwrap_or_default()
+}
+
+/// [`all_workspace_ids`] of the workspaces kept in `workspaces_dir`.
+pub fn workspace_ids_in(workspaces_dir: &Path) -> std::collections::HashSet<fresh_core::WindowId> {
     let mut ids = std::collections::HashSet::new();
-    let Ok(entries) = get_workspaces_dir().and_then(std::fs::read_dir) else {
+    let Ok(entries) = std::fs::read_dir(workspaces_dir) else {
         return ids;
     };
     for entry in entries.flatten() {
