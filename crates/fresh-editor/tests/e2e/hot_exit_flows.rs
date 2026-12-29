@@ -877,6 +877,7 @@ fn a_file_changed_on_disk_opens_with_its_unsaved_copy_beside_it() {
     let launch = |dir: &std::path::Path| {
         let mut config = Config::default();
         config.editor.hot_exit = true;
+        config.editor.animations = false;
         let mut harness = EditorTestHarness::create(
             100,
             24,

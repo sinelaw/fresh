@@ -2609,18 +2609,31 @@ impl crate::app::window::Window {
         buffer_id
     }
 
-    /// The unsaved work kept in `entry` is this workspace's from now on.
+    /// The unsaved work kept in `entry` is this workspace's from now on, if
+    /// it takes it from its owner.
     pub(crate) fn take_recovery_entry(&self, entry: &crate::services::recovery::RecoveryEntry) {
+        self.with_home(|home| {
+            if home.takes(entry.metadata.workspace_id.as_ref()) {
+                home.take(&entry.handle());
+            }
+        });
+    }
+
+    /// The unsaved work kept in `entry` is this workspace's from now on,
+    /// whosever it was.
+    pub(crate) fn own_recovery_entry(&self, entry: &crate::services::recovery::RecoveryEntry) {
+        self.with_home(|home| home.take(&entry.handle()));
+    }
+
+    /// `f` of whose unsaved work is this workspace's.
+    fn with_home(&self, f: impl FnOnce(crate::services::recovery::Home<'_>)) {
         let machine = self.machine();
-        let home = crate::services::recovery::Home {
+        f(crate::services::recovery::Home {
             workspace: &self.id,
             saved: self.is_saved(),
             root: &self.root,
             machine: &machine,
-        };
-        if home.takes(entry.metadata.workspace_id.as_ref()) {
-            home.take(&entry.handle());
-        }
+        });
     }
 
     /// Have every buffer with unsaved work that no recovery entry holds

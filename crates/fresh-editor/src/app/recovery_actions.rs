@@ -508,8 +508,12 @@ impl Editor {
         }
         let buffer_id = self.buffer_for_recovered_unnamed();
         self.fill_from_recovery(buffer_id, content, &entry);
-        if scope != AdoptScope::Root {
-            self.active_window().take_recovery_entry(&entry);
+        match scope {
+            AdoptScope::Root => {}
+            AdoptScope::Picked => self.active_window().own_recovery_entry(&entry),
+            AdoptScope::Workspace | AdoptScope::OpenFiles => {
+                self.active_window().take_recovery_entry(&entry)
+            }
         }
         true
     }
@@ -892,9 +896,8 @@ impl Editor {
     pub(crate) fn recover_unsaved_buffer(&mut self, id: &str) {
         let kept = self.recovery_service.lock().unwrap().list_unnamed();
         let picked = kept.into_iter().find(|(entry, _)| entry.id == id);
-        let recovered = picked.is_some_and(|(entry, _)| {
-            self.adopt_recovery_entry(entry, true, AdoptScope::Workspace)
-        });
+        let recovered = picked
+            .is_some_and(|(entry, _)| self.adopt_recovery_entry(entry, true, AdoptScope::Picked));
         if !recovered {
             self.set_status_message(fresh_i18n::t!("status.no_unsaved_buffers").into_owned());
         }
@@ -1210,6 +1213,9 @@ pub(crate) enum AdoptScope {
     /// Only the files it has open: a file launch (`fresh FILE`) is about the
     /// files it names, and a file opened during a session takes its own.
     OpenFiles,
+    /// The one entry the user picked: moved into the window, as if typed
+    /// there, whosever it was.
+    Picked,
 }
 
 /// A file's name, for messages about it.
