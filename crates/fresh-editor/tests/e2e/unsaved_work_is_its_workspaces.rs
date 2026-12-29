@@ -35,6 +35,8 @@ fn launch_with(
 /// What workspace `id` shows once switched to: its tab bar, and the text of
 /// its buffers with unsaved changes.
 fn shown(harness: &mut EditorTestHarness, id: &WindowId) -> (String, Vec<String>) {
+    // As the dock listing them does: a launch loads only its own folder's
+    harness.editor_mut().ensure_all_workspaces_loaded();
     harness.editor_mut().set_active_window(id.clone());
     harness.render().unwrap();
     let unsaved = harness

@@ -904,10 +904,11 @@ mod tests {
         assert_eq!(recoverable(&service(&base), &root).len(), 3);
     }
 
-    /// An entry records the root it was last edited under, canonicalized:
-    /// where its work is offered when it is no saved workspace's.
+    /// An entry records the workspace it was last edited in, and the root,
+    /// canonicalized: where its work is offered when that workspace is not
+    /// saved.
     #[test]
-    fn an_entry_records_the_root_it_was_edited_under() {
+    fn an_entry_records_the_workspace_and_root_it_was_edited_in() {
         let base = TempDir::new().unwrap();
         let root = project(&base);
         let mut crashed = service(&base);
@@ -915,7 +916,7 @@ mod tests {
         drop(crashed);
         let entry = recoverable(&service(&base), &root).remove(0);
         assert_eq!(entry.metadata.root, Some(root.canonical().unwrap()));
-        assert_eq!(entry.metadata.workspace_id, None);
+        assert_eq!(entry.metadata.workspace_id.as_ref(), WORKSPACE.get());
     }
 
     /// An entry is restored only on its own machine, whose paths alone name
