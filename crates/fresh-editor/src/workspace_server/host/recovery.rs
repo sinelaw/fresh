@@ -464,6 +464,7 @@ fn untitled_number(entry: &RecoveryEntry) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::filesystem::Canonical;
     use crate::model::ot::Prim;
     use crate::workspace_server::host::authority::HostSpec;
     use crate::workspace_server::host::orchestrator::tests::C;
