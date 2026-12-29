@@ -1,0 +1,142 @@
+//! Unsaved work is the work of the workspace it was last edited in, and
+//! comes back there: not in another workspace on the same folder that happens
+//! to be opened first, however the editor stopped and however old the saved
+//! layouts are.
+
+use crate::common::harness::{layout, EditorTestHarness, HarnessOptions};
+use fresh::config::Config;
+use fresh::config_io::DirectoryContext;
+use fresh_core::WindowId;
+use std::path::Path;
+use tempfile::TempDir;
+
+fn launch(dir: &Path, dir_context: &DirectoryContext) -> EditorTestHarness {
+    let mut config = Config::default();
+    config.editor.hot_exit = true;
+    config.editor.auto_recovery_save_interval_secs = 0;
+    let options = HarnessOptions::new()
+        .with_config(config)
+        .with_working_dir(dir.to_path_buf())
+        .with_shared_dir_context(dir_context.clone())
+        .without_empty_plugins_dir();
+    let mut harness = EditorTestHarness::create(120, 24, options).unwrap();
+    harness.startup(true, &[]).unwrap();
+    harness.render().unwrap();
+    harness
+}
+
+/// What workspace `id` shows once switched to: its tab bar, and the text of
+/// its buffers with unsaved changes.
+fn shown(harness: &mut EditorTestHarness, id: &WindowId) -> (String, Vec<String>) {
+    harness.editor_mut().set_active_window(id.clone());
+    harness.render().unwrap();
+    let unsaved = harness
+        .editor()
+        .session(id.clone())
+        .unwrap()
+        .buffers
+        .iter()
+        .filter(|(_, state)| state.buffer.is_modified())
+        .filter_map(|(_, state)| state.buffer.to_string())
+        .collect();
+    let tabs = harness.screen_row_text(layout::TAB_BAR_ROW as u16);
+    (tabs, unsaved)
+}
+
+/// Two workspaces on one folder; `edit` leaves unsaved work in the second,
+/// and the editor crashes there. `saved`: both layouts were saved before the
+/// edit. The next editor opens the first workspace before the second:
+/// returns what each shows.
+fn after_a_crash(
+    saved: bool,
+    edit: impl Fn(&mut EditorTestHarness, &Path),
+) -> ((String, Vec<String>), (String, Vec<String>)) {
+    let sandbox = TempDir::new().unwrap();
+    let dir_context = DirectoryContext::for_testing(sandbox.path());
+    let (project, other) = (sandbox.path().join("project"), sandbox.path().join("other"));
+    for dir in [&project, &other] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(project.join(name), "on disk\n").unwrap();
+    }
+
+    let (first, second) = {
+        let mut h = launch(&project, &dir_context);
+        h.open_file(&project.join("a.txt")).unwrap();
+        h.open_file(&project.join("b.txt")).unwrap();
+        let first = h.editor().active_window_id();
+        let before = h.editor().window_ids_sorted();
+        let b = h.editor().active_buffer();
+        h.editor_mut().extract_tab_to_new_workspace(b);
+        let second = h
+            .editor()
+            .window_ids_sorted()
+            .into_iter()
+            .find(|id| !before.contains(id))
+            .expect("the tab has a workspace of its own");
+        if saved {
+            h.editor_mut().save_all_windows_workspaces().unwrap();
+        }
+        h.editor_mut().set_active_window(second.clone());
+        h.render().unwrap();
+        edit(&mut h, &project);
+        h.editor_mut().auto_recovery_save_dirty_buffers().unwrap();
+        (first, second)
+        // Dropped without a shutdown: a crash.
+    };
+
+    let mut h = launch(&other, &dir_context);
+    let first = shown(&mut h, &first);
+    let second = shown(&mut h, &second);
+    (first, second)
+}
+
+fn type_a_note(h: &mut EditorTestHarness, _: &Path) {
+    h.new_buffer().unwrap();
+    h.type_text("UNSAVED-WORK").unwrap();
+}
+
+fn edit_a_file(h: &mut EditorTestHarness, project: &Path) {
+    h.open_file(&project.join("c.txt")).unwrap();
+    h.type_text("UNSAVED-WORK").unwrap();
+}
+
+/// The work is in the second workspace's tab `tab`, once, and not in the
+/// first.
+fn assert_is_the_seconds(
+    (first, second): ((String, Vec<String>), (String, Vec<String>)),
+    tab: &str,
+    text: &str,
+) {
+    assert!(!first.0.contains(tab), "in the first: {}", first.0);
+    assert_eq!(first.1, Vec::<String>::new());
+    assert!(second.0.contains(tab), "not in the second: {}", second.0);
+    assert_eq!(second.1, [text]);
+}
+
+#[test]
+fn a_note_typed_since_the_layout_was_saved_comes_back_in_its_workspace() {
+    let shown = after_a_crash(true, type_a_note);
+    assert_is_the_seconds(shown, "No Name", "UNSAVED-WORK");
+}
+
+#[test]
+fn a_file_opened_since_the_layout_was_saved_comes_back_in_its_workspace() {
+    let shown = after_a_crash(true, edit_a_file);
+    assert_is_the_seconds(shown, "c.txt", "UNSAVED-WORKon disk\n");
+}
+
+/// A workspace that was never saved is, once it has unsaved work: it is there
+/// after the crash to have it back.
+#[test]
+fn a_note_in_a_new_workspace_comes_back_in_it() {
+    let shown = after_a_crash(false, type_a_note);
+    assert_is_the_seconds(shown, "No Name", "UNSAVED-WORK");
+}
+
+#[test]
+fn a_file_edited_in_a_new_workspace_comes_back_in_it() {
+    let shown = after_a_crash(false, edit_a_file);
+    assert_is_the_seconds(shown, "c.txt", "UNSAVED-WORKon disk\n");
+}

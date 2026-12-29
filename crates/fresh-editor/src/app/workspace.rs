@@ -801,6 +801,9 @@ impl Editor {
 
         let saved = self.auto_save_on_exit().map(|_| ());
         record("auto-save", saved);
+        if save_workspaces {
+            self.save_workspaces_with_new_work();
+        }
         let ended = self.end_recovery_session();
         record("end recovery session", ended);
         if save_workspaces {
@@ -2590,6 +2593,8 @@ impl crate::app::window::Window {
         state.buffer.insert(0, text);
         state.buffer.set_modified(true);
         state.buffer.set_backed_by(entry.handle());
+        // Written again as this workspace's work
+        state.buffer.set_recovery_pending(true);
         self.buffers
             .insert(buffer_id, state, crate::app::window::Backing::NoFile);
 
@@ -2667,7 +2672,7 @@ impl crate::app::window::Window {
     /// each buffer into a tab afterwards.
     ///
     /// A reference only places a tab. The content is found by its
-    /// workspace stamp whether or not anything refers to it (see
+    /// workspace whether or not anything refers to it (see
     /// `Editor::adopt_recovery_for_window`), so a reference whose entry is
     /// not there — saved, discarded, or held by another running editor — is
     /// simply dropped, and nothing is stranded by dropping it.

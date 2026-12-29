@@ -7,8 +7,9 @@
 //!
 //! ## How it works
 //!
-//! 1. **One store per project root** (see [`store`]), shared by every launch
-//!    mode, so any editor showing a workspace finds its unsaved work.
+//! 1. **One store** (see [`store`]), shared by every launch mode, so any
+//!    editor showing a workspace finds its unsaved work. Each entry records
+//!    the workspace it is the work of and the machine its file is on.
 //! 2. **Each running editor holds a lock** and writes only under its own
 //!    directory, so other editors leave its live buffers alone, and what it
 //!    held becomes recoverable the moment it stops, however it stops.
@@ -43,10 +44,28 @@ pub use types::{
 use crate::model::buffer::TextBuffer;
 use crate::model::filesystem::Canonical;
 use fresh_core::WindowId;
+use fresh_editor_core::machine::Machine;
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use store::Store;
+
+/// Whose unsaved work a buffer's is: what its entry records, and what a
+/// window is shown the work of.
+#[derive(Debug, Clone, Copy)]
+pub struct Home<'a> {
+    /// The workspace; none for a window no workspace is saved for, whose
+    /// work the next workspace on `root` takes.
+    pub workspace: Option<&'a WindowId>,
+    pub root: &'a Path,
+    pub machine: &'a Machine,
+}
+
+/// Whether work of the workspace `owner` is left to it by `asking`: it is
+/// another one that is saved, so it shows its work when it is opened.
+pub fn is_anothers(owner: Option<&WindowId>, asking: &WindowId, saved: &HashSet<WindowId>) -> bool {
+    owner.is_some_and(|owner| owner != asking && saved.contains(owner))
+}
 
 /// How an entry's content comes back ([`RecoveryService::restore`]),
 /// decided in one place for whatever restores it: the editor's own buffers
@@ -196,12 +215,12 @@ impl RecoveryService {
         generate_buffer_id()
     }
 
-    /// Write buffer content to entry `id`, for a buffer in a window on
-    /// `root`, and return the handle the buffer keeps.
+    /// Write buffer content to entry `id`, for a buffer whose work is
+    /// `home`'s, and return the handle the buffer keeps.
     #[allow(clippy::too_many_arguments)]
     pub fn save_buffer(
         &mut self,
-        root: &Path,
+        home: Home<'_>,
         id: &str,
         chunks: Vec<RecoveryChunk>,
         original_path: Option<&Path>,
@@ -209,13 +228,15 @@ impl RecoveryService {
         line_count: Option<usize>,
         original_file_size: usize,
         final_size: usize,
-        host: Option<&str>,
     ) -> io::Result<Option<HotExitEntry>> {
         let Some(store) = self.store.as_mut() else {
             return Ok(None);
         };
         // Canonicalized as workspace files are, so one root is one hint
-        let root = root.canonical().unwrap_or_else(|_| root.to_path_buf());
+        let root = home
+            .root
+            .canonical()
+            .unwrap_or_else(|_| home.root.to_path_buf());
         store.own_entry(id).save_recovery_owned(
             id,
             chunks,
@@ -224,31 +245,27 @@ impl RecoveryService {
             line_count,
             original_file_size,
             final_size,
-            None,
+            home.workspace,
             Some(&root),
-            host,
+            Some(home.machine),
         )?;
         Ok(Some(store.own_handle(id)))
     }
 
-    /// Write `buffer`'s unsaved content to entry `id`, as a buffer last
-    /// edited on `root` holding the file `path` (none: an unnamed buffer,
+    /// Write `buffer`'s unsaved content to entry `id`, as `home`'s work, a
+    /// buffer holding the file `path` (none: an unnamed buffer,
     /// named `buffer_name` when it has a name), and make the buffer the one
     /// that entry backs. A large file's buffer writes only its changes to
     /// the file. Returns whether it wrote: a large file with no changes, or
     /// content that could not be read (logged), writes nothing.
     pub fn back_up(
         &mut self,
-        root: &Path,
+        home: Home<'_>,
         id: &str,
         buffer: &mut TextBuffer,
         path: Option<&Path>,
         buffer_name: Option<&str>,
     ) -> io::Result<bool> {
-        let host = buffer
-            .filesystem()
-            .remote_connection_info()
-            .map(str::to_owned);
         let line_count = buffer.line_count();
         let (chunks, original_size, final_size) = if buffer.is_large_file() {
             let chunks = match buffer.get_recovery_chunks() {
@@ -276,7 +293,7 @@ impl RecoveryService {
             (vec![RecoveryChunk::new(0, 0, content)], 0, total_bytes)
         };
         let handle = self.save_buffer(
-            root,
+            home,
             id,
             chunks,
             path,
@@ -284,7 +301,6 @@ impl RecoveryService {
             line_count,
             original_size,
             final_size,
-            host.as_deref(),
         )?;
         match handle {
             Some(handle) => buffer.set_backed_by(handle),
@@ -338,24 +354,47 @@ impl RecoveryService {
         ids
     }
 
-    /// The unsaved work no running editor holds, newest first: for a window
-    /// on host `Some(host)` (`Some(None)` for this machine), or anywhere
-    /// (`None`). With `legacy` — a root and its
+    /// The unsaved work no running editor holds, newest first: that on
+    /// `machine`, or anywhere (`None`). With `legacy` — a root and its
     /// [`Self::known_workspace_ids`] — also earlier versions' entries for it.
     pub fn list_recoverable(
         &self,
         legacy: Option<(&Path, &HashSet<WindowId>)>,
-        host: Option<Option<&str>>,
+        machine: Option<&Machine>,
     ) -> Vec<RecoveryEntry> {
         let Some(store) = &self.store else {
             return Vec::new();
         };
         let mut entries = store.recoverable(legacy);
-        if let Some(host) = host {
-            entries.retain(|entry| {
-                entry.metadata.remote == host.is_some() && entry.metadata.host.as_deref() == host
-            });
+        if let Some(machine) = machine {
+            entries.retain(|entry| entry.metadata.is_on(machine));
         }
+        entries
+    }
+
+    /// The unsaved work no running editor holds that the workspace `asking`,
+    /// at `root` on `machine`, shows when it is opened: its own, and what
+    /// was last edited on its root that is no other saved workspace's
+    /// ([`is_anothers`]). `everyones`: theirs as well. `open` are the
+    /// workspaces on the root this editor has open.
+    pub fn list_for_workspace(
+        &self,
+        asking: &WindowId,
+        root: &Path,
+        machine: &Machine,
+        open: impl IntoIterator<Item = WindowId>,
+        everyones: bool,
+    ) -> Vec<RecoveryEntry> {
+        let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
+        let known = Self::known_workspace_ids(root, open);
+        let saved = crate::workspace::all_workspace_ids();
+        let mut entries = self.list_recoverable(Some((root, &known)), Some(machine));
+        entries.retain(|entry| {
+            let owner = entry.metadata.workspace_id.as_ref();
+            owner == Some(asking)
+                || (entry.metadata.root.as_deref() == Some(canonical.as_path())
+                    && (everyones || !is_anothers(owner, asking, &saved)))
+        });
         entries
     }
 
@@ -646,6 +685,16 @@ mod tests {
         root
     }
 
+    /// The work on `root`, on this computer, of a window no workspace is
+    /// saved for.
+    fn on(root: &Path) -> Home<'_> {
+        Home {
+            workspace: None,
+            root,
+            machine: &Machine::ThisComputer,
+        }
+    }
+
     /// Back up `text` for a buffer in a window on `root`; returns its handle.
     fn back_up(
         service: &mut RecoveryService,
@@ -656,7 +705,7 @@ mod tests {
         let id = RecoveryService::new_entry_id();
         let chunks = vec![RecoveryChunk::new(0, 0, text.to_vec())];
         service
-            .save_buffer(root, &id, chunks, path, None, Some(1), 0, text.len(), None)
+            .save_buffer(on(root), &id, chunks, path, None, Some(1), 0, text.len())
             .unwrap()
             .unwrap()
     }
@@ -664,7 +713,7 @@ mod tests {
     /// Everything recoverable on this machine: the store is one for every
     /// root, and each test has its own.
     fn recoverable(service: &RecoveryService, _root: &Path) -> Vec<RecoveryEntry> {
-        service.list_recoverable(None, Some(None))
+        service.list_recoverable(None, Some(&Machine::ThisComputer))
     }
 
     // The crash tests below stop a save between its steps — record the save
@@ -775,7 +824,7 @@ mod tests {
             assert!(entry.begin_save(&target, 5).unwrap());
             let chunks = vec![RecoveryChunk::new(0, 0, b"second".to_vec())];
             crashed
-                .save_buffer(&root, entry.id(), chunks, None, None, Some(1), 0, 6, None)
+                .save_buffer(on(&root), entry.id(), chunks, None, None, Some(1), 0, 6)
                 .unwrap();
         }
 
@@ -820,7 +869,7 @@ mod tests {
     }
 
     /// An entry records the root it was last edited under, canonicalized:
-    /// where its work is offered when no open file or layout claims it.
+    /// where its work is offered when it is no saved workspace's.
     #[test]
     fn an_entry_records_the_root_it_was_edited_under() {
         let base = TempDir::new().unwrap();
@@ -833,40 +882,61 @@ mod tests {
         assert_eq!(entry.metadata.workspace_id, None);
     }
 
-    /// A remote buffer's entry is restored only into a window on its host,
-    /// and a local one only into a local window: the paths name files on
-    /// different hosts.
+    /// An entry is restored only on its own machine, whose paths alone name
+    /// its file. Two that are displayed alike (one address behind two jump
+    /// hosts) are two machines.
     #[test]
-    fn remote_and_local_entries_stay_apart() {
+    fn entries_of_two_machines_stay_apart() {
         let base = TempDir::new().unwrap();
         let root = project(&base);
+        let behind = |jump: &str| Machine::Ssh {
+            user: None,
+            host: "10.0.0.5".into(),
+            port: None,
+            extra_args: vec!["-J".into(), jump.into()],
+        };
+        let (one, two) = (behind("one"), behind("two"));
         let mut crashed = service(&base);
+        let home = Home {
+            machine: &one,
+            ..on(&root)
+        };
         let chunks = vec![RecoveryChunk::new(0, 0, b"remote".to_vec())];
+        let file = Some(Path::new("/srv/app.txt"));
         crashed
-            .save_buffer(
-                &root,
-                "r",
-                chunks,
-                Some(Path::new("/srv/app.txt")),
-                None,
-                Some(1),
-                0,
-                6,
-                Some("srv"),
-            )
+            .save_buffer(home, "r", chunks, file, None, Some(1), 0, 6)
             .unwrap();
         drop(crashed);
 
         let next = service(&base);
-        assert!(next.list_recoverable(None, Some(None)).is_empty());
-        let remote = next.list_recoverable(None, Some(Some("srv")));
+        assert!(recoverable(&next, &root).is_empty());
+        assert!(next.list_recoverable(None, Some(&two)).is_empty());
+        let remote = next.list_recoverable(None, Some(&one));
         assert_eq!(remote.len(), 1);
         assert_eq!(remote[0].metadata.original_mtime, None);
-        assert!(
-            next.list_recoverable(None, Some(Some("other-host")))
-                .is_empty(),
-            "the same path on another host is another file"
-        );
+        // A version that reads no machine must not take it for a local file's
+        assert!(remote[0].metadata.remote);
+    }
+
+    /// An entry of a version that recorded a machine as displayed is still
+    /// found on it.
+    #[test]
+    fn an_earlier_versions_remote_entry_is_found() {
+        let mut metadata = RecoveryMetadata::new(None, None, 0, None, None, 0, 0, None);
+        assert!(metadata.is_on(&Machine::ThisComputer));
+        metadata.remote = true;
+        metadata.host = Some("me@far:2222".into());
+        let far = |port| Machine::Ssh {
+            user: Some("me".into()),
+            host: "far".into(),
+            port,
+            extra_args: Vec::new(),
+        };
+        assert!(metadata.is_on(&far(Some(2222))));
+        assert!(!metadata.is_on(&far(None)));
+        assert!(!metadata.is_on(&Machine::ThisComputer));
+        metadata.host = None;
+        assert!(!metadata.is_on(&Machine::LocalAgent));
     }
 
     #[test]
@@ -877,7 +947,7 @@ mod tests {
         assert!(!service.is_enabled());
         let chunks = vec![RecoveryChunk::new(0, 0, b"content".to_vec())];
         assert!(service
-            .save_buffer(&root, "test", chunks, None, None, None, 0, 7, None)
+            .save_buffer(on(&root), "test", chunks, None, None, None, 0, 7)
             .unwrap()
             .is_none());
         assert!(!base.path().join("entries").exists());
@@ -896,7 +966,7 @@ mod tests {
             let chunks = vec![RecoveryChunk::new(0, 0, b"PREFIX: ".to_vec())];
             crashed
                 .save_buffer(
-                    &root,
+                    on(&root),
                     "big",
                     chunks,
                     Some(&original_path),
@@ -904,7 +974,6 @@ mod tests {
                     Some(1),
                     original_content.len(), // original_file_size > 0
                     original_content.len() + 8,
-                    None,
                 )
                 .unwrap();
         }

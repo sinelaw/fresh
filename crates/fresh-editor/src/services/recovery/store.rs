@@ -11,13 +11,13 @@
 //!     └── held/<editor>/<id>/         an entry backing that editor's buffer
 //! ```
 //!
-//! An entry is a buffer's unsaved content and nothing about the layout it
-//! was shown in: a file's names its file, and a file has one buffer in an
-//! editor, so whoever opens the file finds its unsaved work, from any
-//! project and any launch. An unnamed buffer's is placed by the workspace
-//! layout that refers to its id. Each also records the project root it was
-//! last edited in, which decides where work nobody's layout or open file
-//! claims is offered.
+//! An entry is a buffer's unsaved content, and names whose it is: the
+//! workspace it was last edited in, which shows it when it is opened again,
+//! whatever its saved layout says. A file's also names its file, on its
+//! machine, and a file has one buffer in an editor, so whoever opens the
+//! file finds its unsaved work, from any project and any launch: it is that
+//! workspace's from then on. Work of no saved workspace is offered on the
+//! project root it was last edited in.
 //!
 //! Who holds an entry is where it is, not a field to check. An editor
 //! writes only under its own `held/<editor>/`, and takes an entry over by

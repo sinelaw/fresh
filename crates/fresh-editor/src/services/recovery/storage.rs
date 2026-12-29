@@ -7,6 +7,7 @@ use super::types::{
     generate_buffer_id, path_hash, ChunkedRecoveryData, ChunkedRecoveryIndex, RecoveryChunk,
     RecoveryEntry, RecoveryMetadata, SessionInfo,
 };
+use fresh_editor_core::machine::Machine;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -160,10 +161,9 @@ impl RecoveryStorage {
         )
     }
 
-    /// [`Self::save_recovery`], recording the project root the buffer is
-    /// edited in (see [`RecoveryMetadata::root`]) and, for a file on another
-    /// host, which one (see [`RecoveryMetadata::host`]). `workspace_id` writes
-    /// the stamp earlier versions filed entries by, for their tests.
+    /// [`Self::save_recovery`], recording whose work it is: the workspace
+    /// (see [`RecoveryMetadata::workspace_id`]; `None` leaves what is
+    /// recorded), project root and machine of the buffer's window.
     #[allow(clippy::too_many_arguments)]
     pub fn save_recovery_owned(
         &self,
@@ -176,9 +176,9 @@ impl RecoveryStorage {
         final_size: usize,
         workspace_id: Option<&fresh_core::WindowId>,
         root: Option<&Path>,
-        host: Option<&str>,
+        machine: Option<&Machine>,
     ) -> io::Result<RecoveryMetadata> {
-        let remote = host.is_some();
+        let remote = machine.is_some_and(|m| *m != Machine::ThisComputer);
         self.ensure_dir()?;
 
         let (meta_path, _content_path) = self.recovery_paths(id);
@@ -247,7 +247,8 @@ impl RecoveryStorage {
         metadata.buffer_name = buffer_name.map(|s| s.to_string());
         metadata.original_mtime = original_mtime;
         metadata.remote = remote;
-        metadata.host = host.map(str::to_owned);
+        metadata.machine = machine.cloned();
+        metadata.host = None;
         metadata.original_file_size = original_file_size;
         // This content is newer than anything a save recorded before it
         // (see `SaveIntent`), so that save no longer says anything about it.

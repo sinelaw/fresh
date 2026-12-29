@@ -2021,7 +2021,10 @@ impl Workspace {
     /// the workspace is made and before any client opens a document.
     pub fn start_recovery(self: &Arc<Self>, data_dir: &Path, config: &crate::config::Config) {
         let fs = self.ws.fs();
-        let Some(recovery) = Recovery::open(data_dir, config, &self.ws.root, &fs) else {
+        let machine = self.ws.authority.editor().machine.clone();
+        let workspace = self.meta().stable_id;
+        let Some(recovery) = Recovery::open(data_dir, config, workspace, &self.ws.root, machine)
+        else {
             return;
         };
         let interval = recovery.interval;
@@ -2031,7 +2034,7 @@ impl Workspace {
         let Some(recovery) = self.recovery.get() else {
             return;
         };
-        recovery.restore_untitled(&mut self.docs.lock().unwrap(), &fs, &self.meta().stable_id);
+        recovery.restore_untitled(&mut self.docs.lock().unwrap(), &fs);
         let weak = Arc::downgrade(self);
         std::thread::spawn(move || loop {
             std::thread::sleep(interval);
@@ -2046,9 +2049,21 @@ impl Workspace {
 
     /// Write the documents' unsaved text now, for `client`, whose own
     /// recovery clock paces it (`recovery.write`): the server's own writer
-    /// stands aside while it is connected.
-    fn write_recovery_for(&self, client: u64) {
+    /// stands aside while it is connected. That of the documents it holds is
+    /// the work of `window`, given when a workspace is saved for it.
+    fn write_recovery_for(&self, client: u64, window: Option<fresh_core::WindowId>) {
         self.recovery_pacers.lock().unwrap().insert(client);
+        if window.is_some() {
+            for d in self.docs.lock().unwrap().docs.values_mut() {
+                if d.clients.contains(&client) && d.owner != window {
+                    d.owner = window.clone();
+                    if d.recovery.is_some() {
+                        // Its entry says whose it is: written again
+                        d.buffer.set_recovery_pending(true);
+                    }
+                }
+            }
+        }
         self.write_recovery();
     }
 
@@ -2143,17 +2158,18 @@ impl Workspace {
 
     /// The documents holding unsaved text no client shows (restored from
     /// recovery, or left by the last client to let them go), for a client
-    /// to show them. The unsaved text the workspace's root left in the
-    /// recovery store that nobody holds comes back first.
-    fn unshown_docs(&self) -> Vec<msg::UnshownDoc> {
+    /// to show them: those of the workspace it asks for (`r`). What the
+    /// recovery store has of it that nobody holds comes back first.
+    fn unshown_docs(&self, r: msg::DocUnshown) -> Vec<msg::UnshownDoc> {
         let mut docs = self.docs.lock().unwrap();
-        if let Some(recovery) = self.recovery.get() {
-            let restored = recovery.restore(
-                &mut docs,
-                &self.ws.fs(),
-                &self.meta().stable_id,
-                &mut |d, prims| self.edit_held(d, prims),
-            );
+        let asking = self
+            .recovery
+            .get()
+            .map(|recovery| recovery.asking(r.window, r.everyones));
+        if let (Some(recovery), Some(asking)) = (self.recovery.get(), &asking) {
+            let restored = recovery.restore(&mut docs, &self.ws.fs(), asking, &mut |d, prims| {
+                self.edit_held(d, prims)
+            });
             // Edited for the user, as a language server's edit of an
             // unopened file is: its language server hears of it now.
             for id in restored {
@@ -2168,6 +2184,7 @@ impl Workspace {
             .docs
             .values()
             .filter(|d| d.unshown && d.clients.is_empty())
+            .filter(|d| asking.as_ref().is_none_or(|asking| asking.is_shown(d)))
             .map(|d| msg::UnshownDoc {
                 doc: d.id,
                 path: d.origin.path().map(|p| p.to_string_lossy().into_owned()),
@@ -3397,7 +3414,7 @@ impl Op for msg::DocText {
 impl Op for msg::DocUnshown {
     fn run(self, w: &Workspace, _: u64) -> Result<msg::Unshown> {
         Ok(msg::Unshown {
-            docs: w.unshown_docs(),
+            docs: w.unshown_docs(self),
         })
     }
 }
@@ -3491,7 +3508,7 @@ impl Op for msg::DiskCheck {
 
 impl Op for msg::RecoveryWrite {
     fn run(self, w: &Workspace, client: u64) -> Result<msg::Empty> {
-        w.write_recovery_for(client);
+        w.write_recovery_for(client, self.window);
         Ok(msg::Empty {})
     }
 }

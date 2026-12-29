@@ -29,11 +29,10 @@
 //!   (another editor that had the file open exits: `doc.recover`), the text
 //!   coming to every client holding it as an edit from the server.
 //!   When a client asks what is left to show (`doc.unshown`), the rest of
-//!   the unsaved text last edited on the workspace's root comes back, as
-//!   documents no client holds yet, modified ([`Doc::unshown`]): not when
-//!   the workspace starts, since another workspace on the same root may
-//!   open the file first, and then it is that one's. Untitled documents
-//!   come back when the workspace starts, for a client to join by number.
+//!   its workspace's unsaved text comes back, as documents no client holds
+//!   yet, modified ([`Doc::unshown`]), with what was last edited on the root
+//!   and is no saved workspace's. Untitled documents come back when the
+//!   workspace starts, for a client to join by number.
 //!   A file that changed on disk since comes back beside the file, as an
 //!   untitled copy ([`Doc::copy_of`]).
 //! - **Stopping**: a workspace that stops writes what changed and lets its
@@ -45,14 +44,15 @@
 //!   once the document has an entry, read when the entry brings it back,
 //!   and deleted with the entry.
 
-use crate::model::filesystem::Canonical;
 use crate::model::ot::Prim;
 use crate::services::recovery::{
-    self, Content, RecoveryConfig, RecoveryEntry, RecoveryService, Taken, Taking,
+    self, Content, Home, RecoveryConfig, RecoveryEntry, RecoveryService, Taken, Taking,
 };
 use crate::workspace::PersistedFileWorkspace;
 use crate::workspace_server::host::docs::{diff_bytes, Doc, Docs, Origin};
 use crate::workspace_server::host::root::Fs;
+use fresh_core::WindowId;
+use fresh_editor_core::machine::Machine;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -61,6 +61,22 @@ use std::time::Duration;
 /// The prefix of an untitled document's name in its entry
 /// (`RecoveryMetadata::buffer_name`), before its number.
 const UNTITLED: &str = "Untitled-";
+
+/// Whose unsaved text a client asks for.
+pub struct Asking {
+    workspace: WindowId,
+    /// Every workspace's on the root, not its own only.
+    everyones: bool,
+    /// The saved workspaces, each shown its own.
+    saved: HashSet<WindowId>,
+}
+
+impl Asking {
+    /// Whether document `d`'s text is its to show.
+    pub fn is_shown(&self, d: &Doc) -> bool {
+        self.everyones || !recovery::is_anothers(d.owner.as_ref(), &self.workspace, &self.saved)
+    }
+}
 
 /// How a restore edits a document a client holds: as an edit from the
 /// server that every client holding it applies (the workspace sequences and
@@ -75,24 +91,28 @@ pub struct Recovery {
     /// The editor's data folder the store is in, whose per-file store keeps
     /// the untitled documents' view state.
     data_dir: PathBuf,
+    /// The workspace, whose work a document's text is unless the window
+    /// showing it is of another one on the root ([`Doc::owner`]).
+    workspace: WindowId,
     /// The workspace's root: where its entries are recorded as last edited.
     root: PathBuf,
-    /// The workspace's host, as its entries name it (none: this machine).
-    host: Option<String>,
+    /// The machine its files are on.
+    machine: Machine,
     /// How often the documents are written, unless an editor paces it.
     pub interval: Duration,
 }
 
 impl Recovery {
-    /// The recovery of a workspace at `root` on the filesystem `fs`, over
+    /// The recovery of the workspace `workspace` at `root` on `machine`, over
     /// the store in the editor's data folder `data_dir` (`recovery/`, the
     /// editor's); none when the configuration turns recovery off, or the
     /// store can't be written (said in the log).
     pub fn open(
         data_dir: &Path,
         config: &crate::config::Config,
+        workspace: WindowId,
         root: &Path,
-        fs: &Fs,
+        machine: Machine,
     ) -> Option<Self> {
         if !config.editor.recovery_enabled {
             return None;
@@ -106,8 +126,9 @@ impl Recovery {
             service: Mutex::new(service),
             base,
             data_dir: data_dir.to_path_buf(),
+            workspace,
             root: root.to_path_buf(),
-            host: fs.remote_connection_info().map(str::to_owned),
+            machine,
             interval: Duration::from_secs(
                 u64::from(config.editor.auto_recovery_save_interval_secs).max(1),
             ),
@@ -154,13 +175,14 @@ impl Recovery {
                 .clone();
             let name = d.origin.untitled().map(|n| format!("{UNTITLED}{n}"));
             let path = d.origin.path().map(Path::to_path_buf);
-            if let Err(e) = service.back_up(
-                &self.root,
-                &id,
-                &mut d.buffer,
-                path.as_deref(),
-                name.as_deref(),
-            ) {
+            let home = Home {
+                workspace: Some(d.owner.as_ref().unwrap_or(&self.workspace)),
+                root: &self.root,
+                machine: &self.machine,
+            };
+            if let Err(e) =
+                service.back_up(home, &id, &mut d.buffer, path.as_deref(), name.as_deref())
+            {
                 tracing::warn!("Could not keep the unsaved text of {}: {e}", d.display());
                 continue;
             }
@@ -230,55 +252,57 @@ impl Recovery {
         self.service.lock().unwrap().end_session(&keep);
     }
 
-    /// Bring back the unsaved text last edited on the workspace's root that
-    /// nobody holds, as documents no client holds yet: files' (of any
-    /// version's store; `stable_id` is the workspace's, which earlier
-    /// versions filed entries under) and untitled documents'. Unnamed
-    /// buffers of an editor's are its own to restore. Asked for by a client
-    /// about to show what came back, not when the workspace starts: another
-    /// workspace on the same root may open the file first, and it is that
-    /// one's to show ([`Self::restore_file`]). Returns the documents that
-    /// came back.
+    /// Bring back the unsaved text nobody holds that is `asking`'s to show,
+    /// as documents no client holds yet: files' (of any version's store) and
+    /// untitled documents'. Unnamed buffers of an editor's are its own to
+    /// restore. Asked for by a client about to show what came back. Returns
+    /// the documents that came back.
     pub fn restore(
         &self,
         docs: &mut Docs,
         fs: &Fs,
-        stable_id: &fresh_core::WindowId,
+        asking: &Asking,
         held: EditHeld<'_>,
     ) -> Vec<u64> {
-        self.restore_on_root(docs, fs, stable_id, true, held)
+        self.restore_for(docs, fs, asking, true, held)
     }
 
-    /// Bring back, when the workspace starts, the untitled documents last
-    /// edited on its root that nobody holds, for a client to join by number
-    /// (a browser reopening its tabs).
-    pub fn restore_untitled(
-        &self,
-        docs: &mut Docs,
-        fs: &Fs,
-        stable_id: &fresh_core::WindowId,
-    ) -> Vec<u64> {
+    /// Bring back, when the workspace starts, its untitled documents that
+    /// nobody holds, for a client to join by number (a browser reopening its
+    /// tabs).
+    pub fn restore_untitled(&self, docs: &mut Docs, fs: &Fs) -> Vec<u64> {
         // Untitled documents come back as new ones, which no client holds.
-        self.restore_on_root(docs, fs, stable_id, false, &mut |_, _| Ok(()))
+        self.restore_for(docs, fs, &self.asking(None, false), false, &mut |_, _| {
+            Ok(())
+        })
     }
 
-    fn restore_on_root(
+    /// The text to show in workspace `workspace` (none: the server's own).
+    pub fn asking(&self, workspace: Option<WindowId>, everyones: bool) -> Asking {
+        Asking {
+            workspace: workspace.unwrap_or_else(|| self.workspace.clone()),
+            everyones,
+            saved: crate::workspace::all_workspace_ids(),
+        }
+    }
+
+    fn restore_for(
         &self,
         docs: &mut Docs,
         fs: &Fs,
-        stable_id: &fresh_core::WindowId,
+        asking: &Asking,
         files: bool,
         held: EditHeld<'_>,
     ) -> Vec<u64> {
-        let canonical = self.root.canonical().unwrap_or_else(|_| self.root.clone());
-        let entries = {
-            let service = self.service.lock().unwrap();
-            let known = RecoveryService::known_workspace_ids(&self.root, [stable_id.clone()]);
-            service.list_recoverable(Some((&self.root, &known)), Some(self.host.as_deref()))
-        };
+        let entries = self.service.lock().unwrap().list_for_workspace(
+            &asking.workspace,
+            &self.root,
+            &self.machine,
+            [asking.workspace.clone()],
+            asking.everyones,
+        );
         let restored: Vec<u64> = entries
             .iter()
-            .filter(|e| e.metadata.root.as_deref() == Some(canonical.as_path()))
             .filter(|e| {
                 (files && e.metadata.original_path.is_some()) || untitled_number(e).is_some()
             })
@@ -315,7 +339,7 @@ impl Recovery {
             .service
             .lock()
             .unwrap()
-            .list_recoverable(None, Some(self.host.as_deref()))
+            .list_recoverable(None, Some(&self.machine))
             .into_iter()
             .find(|e| e.metadata.original_path.as_deref() == Some(path.as_path()));
         self.restore_entry(docs, fs, &entry?, held)
@@ -406,6 +430,7 @@ impl Recovery {
         }
         d.buffer.set_backed_by(entry.handle());
         d.recovery = Some(entry.id.clone());
+        d.owner = entry.metadata.workspace_id.clone();
         d.unshown = d.clients.is_empty();
         if d.origin.untitled().is_some() && entry.metadata.original_path.is_none() {
             // An untitled document's view state comes back with it.
@@ -476,6 +501,18 @@ mod tests {
             .unwrap()
             .0;
         orchestrator::tests::client(orch, &ws.id).0
+    }
+
+    /// The recovery of workspace `ws` at `root`, over the store in `data`.
+    fn recovery_of(data: &Path, root: &Path) -> Recovery {
+        Recovery::open(
+            data,
+            &crate::config::Config::default(),
+            WindowId::from_string("ws"),
+            root,
+            Machine::ThisComputer,
+        )
+        .unwrap()
     }
 
     fn call(orch: &Orchestrator, c: &C, op: &str, m: Value) -> Value {
@@ -743,13 +780,12 @@ mod tests {
         let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let file = root.path().join("a.txt");
         std::fs::write(&file, ORIGINAL).unwrap();
-        let config = crate::config::Config::default();
         let orch = server(data.path());
         let c = client(&orch, root.path());
         let doc = call(&orch, &c, "doc.open", json!({"path": "a.txt"}))["doc"].clone();
         // Another editor's unsaved text of the file, left when it dies.
         let left = |text: &str| {
-            let recovery = Recovery::open(data.path(), &config, root.path(), &local()).unwrap();
+            let recovery = recovery_of(data.path(), root.path());
             let mut docs = Docs::default();
             let (id, _) = docs.open(1, &file, local()).unwrap();
             insert(docs.get(id).unwrap(), 0, text);
@@ -792,9 +828,8 @@ mod tests {
         let base = data.path().join("recovery");
         let file = root.path().join("a.txt");
         std::fs::write(&file, ORIGINAL).unwrap();
-        let config = crate::config::Config::default();
         {
-            let recovery = Recovery::open(data.path(), &config, root.path(), &local()).unwrap();
+            let recovery = recovery_of(data.path(), root.path());
             let mut docs = Docs::default();
             let (id, _) = docs.open(1, &file, local()).unwrap();
             insert(docs.get(id).unwrap(), 0, "UNSAVED ");
@@ -802,14 +837,14 @@ mod tests {
             // Dropped without `end`: a crash.
         }
 
-        let recovery = Recovery::open(data.path(), &config, root.path(), &local()).unwrap();
+        let recovery = recovery_of(data.path(), root.path());
         let mut docs = Docs::default();
         assert_eq!(
             recovery
                 .restore(
                     &mut docs,
                     &local(),
-                    &fresh_core::WindowId::from_string("ws"),
+                    &recovery.asking(None, false),
                     &mut |_, _| Ok(()),
                 )
                 .len(),
@@ -838,10 +873,9 @@ mod tests {
         let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let file = root.path().join("a.txt");
         std::fs::write(&file, ORIGINAL).unwrap();
-        let config = crate::config::Config::default();
         let interrupted: Fs = Arc::new(Interrupted(StdFileSystem));
         {
-            let recovery = Recovery::open(data.path(), &config, root.path(), &interrupted).unwrap();
+            let recovery = recovery_of(data.path(), root.path());
             let mut docs = Docs::default();
             let (id, _) = docs.open(1, &file, interrupted.clone()).unwrap();
             let d = docs.get(id).unwrap();
@@ -857,14 +891,14 @@ mod tests {
             // And the server dies before anything else happens.
         }
 
-        let recovery = Recovery::open(data.path(), &config, root.path(), &local()).unwrap();
+        let recovery = recovery_of(data.path(), root.path());
         let mut docs = Docs::default();
         assert_eq!(
             recovery
                 .restore(
                     &mut docs,
                     &local(),
-                    &fresh_core::WindowId::from_string("ws"),
+                    &recovery.asking(None, false),
                     &mut |_, _| Ok(()),
                 )
                 .len(),

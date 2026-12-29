@@ -110,6 +110,10 @@ pub struct Doc {
     /// The recovery entry its unsaved text is kept in (see
     /// [`crate::workspace_server::host::recovery`]).
     pub recovery: Option<String>,
+    /// The workspace its unsaved text is the work of, as the editor window
+    /// showing it says (`recovery.write`): several on one folder share a
+    /// server. None: the server's own.
+    pub owner: Option<fresh_core::WindowId>,
     /// It holds unsaved text no client shows: restored from recovery, or
     /// left by the last client to let it go. Until a client opens it.
     pub unshown: bool,
@@ -771,6 +775,7 @@ impl Docs {
                 large_file_threshold: self.threshold(),
                 indexing: false,
                 recovery: None,
+                owner: None,
                 unshown: false,
                 copy_of: None,
                 view: None,
@@ -823,6 +828,7 @@ impl Docs {
                 large_file_threshold: self.threshold(),
                 indexing: false,
                 recovery: None,
+                owner: None,
                 unshown: false,
                 copy_of: None,
                 view: None,

@@ -1277,18 +1277,12 @@ impl crate::app::window::Window {
         self.authority_spec.remote_backend_info(false).is_none()
     }
 
-    /// The host the recovery store keeps this window's unsaved work under:
-    /// `None` for this computer, else what its connection calls it. A window
-    /// not connected yet has none there: a name no work is kept under.
-    pub(crate) fn recovery_host(&self) -> Option<String> {
-        let machine = self.machine();
-        if machine == Machine::ThisComputer {
-            return None;
-        }
-        match self.authority().filesystem.remote_connection_info() {
-            Some(host) => Some(host.to_owned()),
-            None => Some(format!("unconnected:{machine:?}")),
-        }
+    /// The window's id, once a workspace is saved for it: what its unsaved
+    /// work is kept as the work of.
+    pub(crate) fn saved_workspace(&self) -> Option<fresh_core::WindowId> {
+        crate::workspace::workspace_path_for(&self.root, &self.id)
+            .is_ok_and(|path| path.exists())
+            .then(|| self.id.clone())
     }
 
     /// This window's file buffers that have a tab, with their files: what a

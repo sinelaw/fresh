@@ -21,6 +21,7 @@ pub mod types;
 pub mod config_io;
 
 pub mod keys;
+pub mod machine;
 pub mod model;
 pub mod primitives;
 pub mod theme;

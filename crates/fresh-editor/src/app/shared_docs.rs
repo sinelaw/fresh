@@ -368,13 +368,14 @@ impl Editor {
         else {
             return false;
         };
+        let saved = self.windows.get(&window).and_then(|w| w.saved_workspace());
         if !self.settle_shared_docs(window) {
             tracing::warn!(
                 "Recovery not written: the workspace server did not acknowledge the edits"
             );
             return false;
         }
-        docs.write_recovery();
+        docs.write_recovery(saved);
         true
     }
 

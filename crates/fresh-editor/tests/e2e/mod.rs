@@ -512,6 +512,7 @@ pub mod unnamed_buffer_config;
 pub mod unnamed_buffer_persistence;
 pub mod unnamed_buffer_record_survival;
 pub mod unsaved_change_gutter;
+pub mod unsaved_work_is_its_workspaces;
 pub mod update_notification;
 pub mod vertical_rulers;
 pub mod vertical_scrollbar_cursor_extent;

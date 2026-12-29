@@ -13,6 +13,7 @@
 //! For small files or new buffers, there's typically a single chunk containing
 //! the full content. For large files, only modified regions are stored as chunks.
 
+use crate::machine::Machine;
 use crate::model::filesystem::FileSystem;
 use crate::model::host_path::{AsHostPath, HostPathBuf};
 use serde::{Deserialize, Serialize};
@@ -156,24 +157,21 @@ pub struct RecoveryMetadata {
     #[serde(default)]
     pub original_file_size: usize,
 
-    /// Owning workspace (`Window::stable_id`), so crash recovery can restore
-    /// into the workspace the buffer came from rather than whichever one is in
-    /// front (issue #3189). Not the project root: two workspaces may share a
-    /// worktree, which makes the root ambiguous.
+    /// The workspace it is the unsaved work of: the one the buffer was last
+    /// edited in, which shows it when it is opened again (issue #3189). Not
+    /// the project root, which two workspaces may share.
     ///
-    /// `None` predates the field; readers fall back to path-prefix matching.
+    /// `None` for work of a window no workspace is saved for (`fresh FILE`,
+    /// `--no-restore`), and in entries of versions 0.5.5 to 0.5.13: whichever
+    /// workspace on [`Self::root`] is opened next shows that, and it is its
+    /// work from then on. So it is when the workspace has been deleted.
     ///
-    /// Read from earlier versions' stores only: entries are now filed by
-    /// nothing but their content, and placed by the file they name or the
-    /// workspace layout that refers to them (see [`Self::root`]).
+    /// A file's work also comes back wherever the file is opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<fresh_core::WindowId>,
 
-    /// The project root of the window the buffer was last edited in. Not
-    /// what finds the entry — its file does, or the layout that refers to
-    /// it — but where it is offered when neither does: work whose file no
-    /// window has open, or an unnamed buffer no saved layout refers to,
-    /// comes back in a window on this root.
+    /// The project root of the window the buffer was last edited in: where
+    /// work that is no workspace's ([`Self::workspace_id`]) is offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<PathBuf>,
 
@@ -183,17 +181,20 @@ pub struct RecoveryMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saving: Option<SaveIntent>,
 
-    /// Whether the buffer is a file on another host (a remote authority's
-    /// filesystem). The store is always on this one, so for these the
-    /// file's path names nothing here: its mtime is not recorded, and a
-    /// local file at the same path is never consulted. Restored only into
-    /// a window on a remote authority.
+    /// The machine the buffer's window was on: the same path on two machines
+    /// is two files, and a file's unsaved work is restored only on its own.
+    /// `None` in entries of earlier versions, which [`Self::is_on`] reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Machine>,
+
+    /// Whether that is another machine than this. The store is always on this
+    /// one, so for these the file's path names nothing here: its mtime is not
+    /// recorded, and a local file at the same path is never consulted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote: bool,
 
-    /// For a remote file, which host it is on (the authority's connection,
-    /// e.g. `user@host`): the same path on two hosts is two files, and a
-    /// file's unsaved work is restored only into a window on its own host.
+    /// The other machine as versions before 0.5.14 named it
+    /// ([`Machine::displayed`]). Read only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
 }
@@ -232,9 +233,19 @@ impl RecoveryMetadata {
             original_file_size,
             workspace_id,
             root: None,
+            machine: None,
             host: None,
             saving: None,
             remote: false,
+        }
+    }
+
+    /// Whether it is unsaved work on `machine`.
+    pub fn is_on(&self, machine: &Machine) -> bool {
+        match &self.machine {
+            Some(own) => own == machine,
+            None if self.remote => self.host.is_some() && self.host == machine.displayed(),
+            None => *machine == Machine::ThisComputer,
         }
     }
 
