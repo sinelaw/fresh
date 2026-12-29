@@ -1,7 +1,10 @@
 //! E2E tests for the keybinding editor modal
 
-use crate::common::harness::EditorTestHarness;
+use crate::common::global_state::pin_config_globals;
+use crate::common::harness::{find_text_in_row, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
+use fresh::config::Config;
+use fresh::primitives::display_width::str_width;
 use portable_pty::{native_pty_system, PtySize};
 
 /// Helper to open the keybinding editor directly
@@ -1335,6 +1338,52 @@ fn test_table_shows_columns() {
     harness.assert_screen_contains("Description");
     harness.assert_screen_contains("Context");
     harness.assert_screen_contains("Source");
+}
+
+/// The column headers stay over their columns in a language whose characters
+/// take two screen columns: each one sits where the English one does, and the
+/// last is not pushed out of the box.
+#[test]
+fn test_table_headers_keep_their_columns_in_japanese() {
+    let _pin = pin_config_globals();
+
+    let column_of = |harness: &EditorTestHarness, row: u16, text: &str| {
+        let buffer = harness.buffer();
+        let symbol = |x: u16| buffer[(x, row)].symbol();
+        // The second cell of a wide character is not text of its own.
+        let cells = (0..120).map(|x| match x > 0 && str_width(symbol(x - 1)) == 2 {
+            true => "",
+            false => symbol(x),
+        });
+        find_text_in_row(cells, text)
+    };
+    let header_columns = |locale: &str, headers: [&str; 5]| {
+        let config = Config {
+            locale: Some(locale).into(),
+            ..Config::default()
+        };
+        let mut harness = EditorTestHarness::with_config(120, 40, config).unwrap();
+        open_keybinding_editor(&mut harness);
+        let screen = harness.screen_to_string();
+        // The header row is the one that names both of these.
+        let row = (0..40)
+            .find(|y| {
+                column_of(&harness, *y, headers[0]).is_some()
+                    && column_of(&harness, *y, headers[2]).is_some()
+            })
+            .unwrap_or_else(|| panic!("no header row in {locale}:\n{screen}"));
+        headers.map(|h| {
+            column_of(&harness, row, h)
+                .unwrap_or_else(|| panic!("no {h:?} in the header row:\n{screen}"))
+        })
+    };
+
+    let english = header_columns("en", ["Key", "Action", "Description", "Context", "Source"]);
+    let japanese = header_columns(
+        "ja",
+        ["キー", "アクション", "説明", "コンテキスト", "ソース"],
+    );
+    assert_eq!(japanese, english);
 }
 
 /// Test that bindings count is displayed
