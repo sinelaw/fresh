@@ -2912,6 +2912,17 @@ pub struct LanguageConfig {
     #[serde(default)]
     pub comment_prefix: Option<String>,
 
+    /// Block comment opening (e.g. "/*"). Toggle Comment wraps each line in
+    /// this and `block_comment_end` when the language has no
+    /// `comment_prefix`.
+    #[serde(default)]
+    pub block_comment_start: Option<String>,
+
+    /// Block comment closing (e.g. "*/"). Only used together with
+    /// `block_comment_start`.
+    #[serde(default)]
+    pub block_comment_end: Option<String>,
+
     /// Auto-indent new lines. `null` uses `editor.auto_indent`.
     #[serde(default)]
     pub auto_indent: Option<bool>,
@@ -3035,7 +3046,55 @@ pub fn configured_edit_rules(
         .collect()
 }
 
+/// How Toggle Comment comments a line in some language: with a prefix the
+/// line goes behind, or — for a language that has no prefix, like CSS or
+/// HTML — with the pair of markers it is wrapped in. A language with
+/// neither has no `CommentStyle` at all, and a block comment's two markers
+/// cannot come apart from each other.
+///
+/// Both variants carry the markers as the language writes them. The spaces
+/// Toggle Comment puts between a marker and the line's text are `fresh-core`
+/// `line_edit`'s to add, the same way the web client's bridge hands it a
+/// prefix off the wire and lets it do that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommentStyle {
+    /// The line comment's prefix.
+    Line(String),
+    /// The block comment's opening and closing markers.
+    Block { start: String, end: String },
+}
+
 impl LanguageConfig {
+    /// How Toggle Comment comments this language's lines: its line comment
+    /// where it has one, else the block comment it has instead, else
+    /// nothing. A `block_comment_start` without a `block_comment_end`, or
+    /// the other way about, is no block comment.
+    ///
+    /// A marker of nothing but whitespace is no marker, and the same test
+    /// decides it for all three. An empty `comment_prefix` would otherwise
+    /// be a prefix of one space, which comments a line with a space and
+    /// uncomments anything indented; worse, it would shadow a perfectly good
+    /// pair, so a `"comment_prefix": ""` override meaning "this language has
+    /// no line comment" is read as exactly that and the pair is used.
+    pub fn comment_style(&self) -> Option<CommentStyle> {
+        fn marker(value: &Option<String>) -> Option<&str> {
+            value.as_deref().filter(|marker| !marker.trim().is_empty())
+        }
+        if let Some(prefix) = marker(&self.comment_prefix) {
+            return Some(CommentStyle::Line(prefix.to_string()));
+        }
+        match (
+            marker(&self.block_comment_start),
+            marker(&self.block_comment_end),
+        ) {
+            (Some(start), Some(end)) => Some(CommentStyle::Block {
+                start: start.to_string(),
+                end: end.to_string(),
+            }),
+            _ => None,
+        }
+    }
+
     /// The settings a language pack gives `language`: a plugin's
     /// `registerLanguageConfig`, or a package manifest's `language` section.
     /// Its formatter reads from stdin with a 10-second timeout.
@@ -3073,6 +3132,8 @@ impl LanguageConfig {
     pub fn from_pack(language: &str, pack: fresh_core::api::LanguagePackConfig) -> Self {
         Self {
             comment_prefix: pack.comment_prefix,
+            block_comment_start: pack.block_comment_start,
+            block_comment_end: pack.block_comment_end,
             auto_indent: pack.auto_indent,
             show_whitespace_tabs: pack.show_whitespace_tabs.unwrap_or(true),
             use_tabs: pack.use_tabs,
@@ -4571,6 +4632,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "rust".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -4604,6 +4667,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "javascript".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -4637,6 +4702,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "typescript".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -4670,6 +4737,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "python".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -4707,6 +4776,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "gdscript".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -4735,6 +4806,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "c".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -4775,6 +4848,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "cpp".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -4808,6 +4883,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "C#".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -4851,6 +4928,8 @@ impl Config {
                 ],
                 grammar: "bash".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -4879,6 +4958,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "fish".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -4911,6 +4992,8 @@ impl Config {
                 ],
                 grammar: "Makefile".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -4939,6 +5022,8 @@ impl Config {
                 filenames: vec!["Dockerfile".to_string(), "Containerfile".to_string()],
                 grammar: "dockerfile".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -4967,6 +5052,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "json".to_string(),
                 comment_prefix: None,
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5028,6 +5115,8 @@ impl Config {
                 ],
                 grammar: "jsonc".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5061,6 +5150,8 @@ impl Config {
                 filenames: vec!["Cargo.lock".to_string()],
                 grammar: "toml".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5089,6 +5180,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "yaml".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5132,6 +5225,8 @@ impl Config {
                 filenames: vec!["README".to_string()],
                 grammar: "markdown".to_string(),
                 comment_prefix: None,
+                block_comment_start: Some("<!--".to_string()),
+                block_comment_end: Some("-->".to_string()),
                 auto_indent: Some(false),
                 auto_close: Some(false),
                 auto_surround: Some(false),
@@ -5161,6 +5256,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "go".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5194,6 +5291,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "zig".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5227,6 +5326,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "odin".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5255,6 +5356,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "c3".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5283,6 +5386,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "slang".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5327,6 +5432,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "glsl".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5360,6 +5467,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "hlsl".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5388,6 +5497,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "wgsl".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5416,6 +5527,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Metal".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5444,6 +5557,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "CUDA".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5472,6 +5587,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "HIP".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5509,6 +5626,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Fortran".to_string(),
                 comment_prefix: Some("!".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5537,6 +5656,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "MLIR".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5565,6 +5686,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "LLVM IR".to_string(),
                 comment_prefix: Some(";".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5593,6 +5716,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "java".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5631,6 +5756,8 @@ impl Config {
                 ],
                 grammar: "LaTeX".to_string(),
                 comment_prefix: Some("%".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5682,6 +5809,8 @@ impl Config {
                 ],
                 grammar: "TeX".to_string(),
                 comment_prefix: Some("%".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5710,6 +5839,8 @@ impl Config {
                 filenames: vec!["*.bib.in".to_string()],
                 grammar: "BibTeX".to_string(),
                 comment_prefix: Some("%".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5738,6 +5869,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "BibTeX Style".to_string(),
                 comment_prefix: Some("%".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5766,6 +5899,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "go".to_string(), // Templ uses Go-like syntax
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5794,6 +5929,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Smali".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5822,6 +5959,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Gettext PO".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5850,6 +5989,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "M4".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5878,6 +6019,8 @@ impl Config {
                 filenames: vec!["project.pbxproj".to_string()],
                 grammar: "Xcode Project".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5907,6 +6050,8 @@ impl Config {
                 filenames: vec!["git-rebase-todo".to_string()],
                 grammar: "Git Rebase Todo".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5940,6 +6085,8 @@ impl Config {
                 ],
                 grammar: "Git Commit Message".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -5973,6 +6120,8 @@ impl Config {
                 ],
                 grammar: "Gitignore".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6001,6 +6150,8 @@ impl Config {
                 filenames: vec![".gitconfig".to_string(), ".gitmodules".to_string()],
                 grammar: "Git Config".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6029,6 +6180,8 @@ impl Config {
                 filenames: vec![".gitattributes".to_string()],
                 grammar: "Git Attributes".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6057,6 +6210,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Typst".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6089,6 +6244,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Kotlin".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6117,6 +6274,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Swift".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6145,6 +6304,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Scala".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6173,6 +6334,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Dart".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6201,6 +6364,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Elixir".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6229,6 +6394,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Erlang".to_string(),
                 comment_prefix: Some("%".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6257,6 +6424,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Haskell".to_string(),
                 comment_prefix: Some("--".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6285,6 +6454,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "OCaml".to_string(),
                 comment_prefix: None,
+                block_comment_start: Some("(*".to_string()),
+                block_comment_end: Some("*)".to_string()),
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6318,6 +6489,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Clojure".to_string(),
                 comment_prefix: Some(";".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6346,6 +6519,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "R".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6374,6 +6549,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Julia".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6402,6 +6579,8 @@ impl Config {
                 filenames: vec!["latexmkrc".to_string(), ".latexmkrc".to_string()],
                 grammar: "Perl".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6430,6 +6609,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Nim".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6458,6 +6639,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Gleam".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6491,6 +6674,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Racket".to_string(),
                 comment_prefix: Some(";".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6519,6 +6704,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Lean".to_string(),
                 comment_prefix: Some("--".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6547,6 +6734,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "FSharp".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6575,6 +6764,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Nix".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6603,6 +6794,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Nushell".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6631,6 +6824,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Solidity".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6659,6 +6854,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Verilog".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6692,6 +6889,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "SystemVerilog".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6720,6 +6919,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "VHDL".to_string(),
                 comment_prefix: Some("--".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6751,6 +6952,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Assembly".to_string(),
                 comment_prefix: Some(";".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6781,6 +6984,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Assembly".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6813,6 +7018,8 @@ impl Config {
                 ],
                 grammar: "Ruby".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6841,6 +7048,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "PHP".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6869,6 +7078,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Lua".to_string(),
                 comment_prefix: Some("--".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6897,6 +7108,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "HTML".to_string(),
                 comment_prefix: None,
+                block_comment_start: Some("<!--".to_string()),
+                block_comment_end: Some("-->".to_string()),
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6925,6 +7138,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "CSS".to_string(),
                 comment_prefix: None,
+                block_comment_start: Some("/*".to_string()),
+                block_comment_end: Some("*/".to_string()),
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6953,6 +7168,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "SQL".to_string(),
                 comment_prefix: Some("--".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -6981,6 +7198,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "GraphQL".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7009,6 +7228,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Protocol Buffers".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7037,6 +7258,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Thrift".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7065,6 +7288,8 @@ impl Config {
                 filenames: vec!["CMakeLists.txt".to_string(), "*.cmake.in".to_string()],
                 grammar: "CMake".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7093,6 +7318,8 @@ impl Config {
                 filenames: vec!["CMakeCache.txt".to_string(), "cmakecache.txt".to_string()],
                 grammar: "CMake Cache".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7121,6 +7348,8 @@ impl Config {
                 filenames: vec!["*.pc.in".to_string()],
                 grammar: "pkg-config".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7149,6 +7378,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Wavefront OBJ".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7177,6 +7408,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Doxygen".to_string(),
                 comment_prefix: Some("///".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7205,6 +7438,8 @@ impl Config {
                 filenames: vec!["Doxyfile".to_string(), "Doxyfile.in".to_string()],
                 grammar: "Doxygen Config".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7233,6 +7468,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Windows Resource Script".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7261,6 +7498,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "HCL".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7289,6 +7528,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Vue".to_string(),
                 comment_prefix: None,
+                block_comment_start: Some("<!--".to_string()),
+                block_comment_end: Some("-->".to_string()),
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7317,6 +7558,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Svelte".to_string(),
                 comment_prefix: None,
+                block_comment_start: Some("<!--".to_string()),
+                block_comment_end: Some("-->".to_string()),
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7345,6 +7588,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "Astro".to_string(),
                 comment_prefix: None,
+                block_comment_start: Some("<!--".to_string()),
+                block_comment_end: Some("-->".to_string()),
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7375,6 +7620,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "SCSS".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7403,6 +7650,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "LESS".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7431,6 +7680,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "PowerShell".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7459,6 +7710,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "KDL".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7494,6 +7747,8 @@ impl Config {
                 ],
                 grammar: "Starlark".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7526,6 +7781,8 @@ impl Config {
                 ],
                 grammar: "Justfile".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7554,6 +7811,8 @@ impl Config {
                 filenames: vec!["Earthfile".to_string()],
                 grammar: "Earthfile".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7582,6 +7841,8 @@ impl Config {
                 filenames: vec!["go.mod".to_string(), "go.sum".to_string()],
                 grammar: "Go Module".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7610,6 +7871,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "V".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7638,6 +7901,8 @@ impl Config {
                 filenames: vec![],
                 grammar: "INI".to_string(),
                 comment_prefix: Some(";".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -7666,6 +7931,8 @@ impl Config {
                 filenames: vec!["hyprland.conf".to_string()],
                 grammar: "Hyprlang".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,
@@ -9143,6 +9410,99 @@ pub fn builtin_keymap_json(name: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    /// A language's line comment is what Toggle Comment uses where it has
+    /// one; its block comment is the fallback, and only a whole pair is one.
+    #[test]
+    fn comment_style_prefers_the_line_comment_and_needs_a_whole_pair() {
+        use super::{CommentStyle, LanguageConfig};
+        let of = |prefix: Option<&str>, start: Option<&str>, end: Option<&str>| {
+            LanguageConfig {
+                comment_prefix: prefix.map(str::to_string),
+                block_comment_start: start.map(str::to_string),
+                block_comment_end: end.map(str::to_string),
+                ..Default::default()
+            }
+            .comment_style()
+        };
+        assert_eq!(
+            of(Some("//"), Some("/*"), Some("*/")),
+            Some(CommentStyle::Line("//".to_string())),
+            "a line comment wins, and keeps the marker as the language \
+             writes it"
+        );
+        assert_eq!(
+            of(None, Some("/*"), Some("*/")),
+            Some(CommentStyle::Block {
+                start: "/*".to_string(),
+                end: "*/".to_string()
+            })
+        );
+        assert_eq!(of(None, Some("/*"), None), None, "an opening marker alone");
+        assert_eq!(of(None, Some(""), Some("*/")), None, "an empty marker");
+        assert_eq!(of(None, Some("/*"), Some("")), None, "an empty marker");
+        assert_eq!(of(None, Some(" "), Some("*/")), None, "a blank marker");
+        assert_eq!(of(None, None, Some("*/")), None, "a closing marker alone");
+        assert_eq!(of(None, None, None), None, "plain text");
+    }
+
+    /// An empty or blank `comment_prefix` is no line comment, so it neither
+    /// becomes a prefix of one space — which would comment a line with a
+    /// space and uncomment anything indented — nor shadows a pair the
+    /// language does have. Writing `"comment_prefix": ""` over a CSS
+    /// override is how someone says "no line comment here".
+    #[test]
+    fn a_blank_line_comment_is_no_line_comment() {
+        use super::{CommentStyle, LanguageConfig};
+        let of = |prefix: &str| {
+            LanguageConfig {
+                comment_prefix: Some(prefix.to_string()),
+                block_comment_start: Some("/*".to_string()),
+                block_comment_end: Some("*/".to_string()),
+                ..Default::default()
+            }
+            .comment_style()
+        };
+        let pair = Some(CommentStyle::Block {
+            start: "/*".to_string(),
+            end: "*/".to_string(),
+        });
+        assert_eq!(of(""), pair, "an empty prefix falls through to the pair");
+        assert_eq!(of("   "), pair, "and so does a blank one");
+        assert_eq!(of("\t"), pair, "whatever the whitespace is");
+        assert_eq!(
+            of("//"),
+            Some(CommentStyle::Line("//".to_string())),
+            "a real prefix still wins"
+        );
+    }
+
+    /// The languages whose comments only come in pairs carry that pair, so
+    /// Toggle Comment has something to write (#4061).
+    #[test]
+    fn block_only_languages_carry_their_pair() {
+        let languages = super::Config::default().languages;
+        for (id, start, end) in [
+            ("css", "/*", "*/"),
+            ("html", "<!--", "-->"),
+            ("vue", "<!--", "-->"),
+            ("svelte", "<!--", "-->"),
+            ("astro", "<!--", "-->"),
+            ("markdown", "<!--", "-->"),
+            ("ocaml", "(*", "*)"),
+        ] {
+            let language = &languages[id];
+            assert_eq!(language.comment_prefix, None, "{id} has no line comment");
+            assert_eq!(
+                (
+                    language.block_comment_start.as_deref(),
+                    language.block_comment_end.as_deref()
+                ),
+                (Some(start), Some(end)),
+                "{id}"
+            );
+        }
+    }
+
     /// The dropdown options of the terminal's enum settings are their serde
     /// names, every variant listed once.
     #[test]
@@ -9848,6 +10208,8 @@ mod tests {
                 filenames: vec![],
                 grammar: "go".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: None,
                 auto_close: None,
                 auto_surround: None,

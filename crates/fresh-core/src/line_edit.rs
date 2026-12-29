@@ -3,7 +3,10 @@
 //! Backspace takes, the pairs Backspace and Enter treat as one, and how
 //! Toggle Comment and Sort Lines rewrite lines. The editor reads the text
 //! from its buffer and turns the answers into its edits; the web client's
-//! WebAssembly module answers the same questions for the text it holds.
+//! WebAssembly module answers the same questions for the text it holds —
+//! all but [`toggle_block_comment`], which the browser's bridge has no op
+//! for yet, so Toggle Comment there still does nothing in a language whose
+//! comments only come in pairs (#4061).
 
 use serde::Serialize;
 
@@ -210,6 +213,186 @@ pub fn toggle_comment(prefix: &str, heads: &[&[u8]]) -> CommentToggle {
     CommentToggle { uncomment, patches }
 }
 
+/// A language's block comment markers as Toggle Comment writes them: the
+/// opening one with a space after it, the closing one with a space before
+/// it.
+fn block_comment_markers(start: &str, end: &str) -> (String, String) {
+    let close = if end.starts_with(' ') {
+        end.to_string()
+    } else {
+        format!(" {end}")
+    };
+    (comment_prefix(start), close)
+}
+
+/// One of the lines Toggle Comment's block-comment fallback was given.
+///
+/// Built by [`BlockLine::new`], which holds the caller to what the fields
+/// mean: the head is the line's own first bytes and goes no further than
+/// the line does, so the next line's bytes cannot be read as this one's.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockLine<'a> {
+    head: &'a [u8],
+    tail: &'a [u8],
+    len: usize,
+}
+
+/// What a toggle takes off a line that is wrapped already.
+#[derive(Debug, Clone, Copy)]
+struct Wrapping {
+    /// Where the opening marker starts: after the line's indentation.
+    at: usize,
+    /// The opening marker's length, with its space where it has one.
+    front: usize,
+    /// The closing marker's length, at the line's end.
+    back: usize,
+}
+
+/// One line, read once: everything the toggle needs from it.
+#[derive(Debug, Clone, Copy)]
+struct LineRead {
+    /// Where this line's opening marker goes if it is to be wrapped.
+    insert_at: usize,
+    /// What comes off it if it is wrapped already.
+    wrapped: Option<Wrapping>,
+}
+
+impl<'a> BlockLine<'a> {
+    /// A line from its first bytes, its last bytes and its length without
+    /// its line break.
+    ///
+    /// `head` and `tail` each hold up to [`COMMENT_HEAD`] bytes of the line
+    /// (the same bytes where the line is shorter than that). `head` is kept
+    /// no further than `len`, so a caller that handed in a longer slice
+    /// cannot have the bytes past the line's end read as part of it.
+    pub fn new(head: &'a [u8], tail: &'a [u8], len: usize) -> Self {
+        BlockLine {
+            head: &head[..head.len().min(len)],
+            tail,
+            len,
+        }
+    }
+
+    /// The line's own text, as much of it as its head holds.
+    fn text(&self) -> std::borrow::Cow<'a, str> {
+        String::from_utf8_lossy(self.head)
+    }
+}
+
+/// How many bytes of indentation `text` starts with, counting no more than
+/// `cap` of them and stopping on a character boundary: where a line's
+/// comment markers go, or already are.
+///
+/// The scan itself is [`crate::smart_home::first_non_whitespace_offset`],
+/// which both smart-home paths already share; a line that is only
+/// whitespace has no such offset, and its indentation is as much of it as
+/// `cap` allows.
+fn indentation(text: &str, cap: usize) -> usize {
+    crate::smart_home::first_non_whitespace_offset(text, cap)
+        .unwrap_or_else(|| text.floor_char_boundary(cap.min(text.len())))
+}
+
+/// Toggle Comment for a language whose comments only come in pairs, so it
+/// has no prefix to put a line behind: CSS's `/* */`, HTML's `<!-- -->`.
+/// Each line is wrapped in `start` and `end` (as `block_comment_markers`
+/// writes them), after its indentation and at its end; when every line is
+/// wrapped already, the markers come off each instead, with their space
+/// where they have one. Wrapping a line at a time, rather than the lines
+/// together, is what lets a few of them be unwrapped again on their own.
+///
+/// A line that is wrapped already is left alone when the others are being
+/// wrapped. This is where the pair parts company with the line prefix,
+/// deliberately (guideline 13): `// // x` is a comment either way, but
+/// `/* /* x */ */` ends at the first `*/` and leaves a stray ` */` behind
+/// as a parse error — in HTML, a visible `-->`. So a mixed selection is
+/// brought up to wrapped rather than nested, and the next toggle takes all
+/// of it off.
+///
+/// The cost is that the next toggle takes off a pair the user wrote too,
+/// where the prefix path would have kept it: `// // x` goes back to `// x`,
+/// but `/* x */` among newly wrapped lines comes back as `x`. Neither
+/// reading is free, and this one is chosen because the file it leaves is
+/// always valid: a stray `*/` breaks a stylesheet silently, where an
+/// uncommented line is there to be seen.
+pub fn toggle_block_comment(start: &str, end: &str, lines: &[BlockLine]) -> CommentToggle {
+    let (open, close) = block_comment_markers(start, end);
+    let (open_trimmed, close_trimmed) = (open.trim(), close.trim());
+    // No deeper than the next toggle can still read the opening marker, as
+    // it only reads a line's first [`COMMENT_HEAD`] bytes.
+    let deepest = COMMENT_HEAD.saturating_sub(open.len());
+    let reads: Vec<LineRead> = lines
+        .iter()
+        .map(|line| {
+            // One decode of the line, for both questions it is asked.
+            let text = line.text();
+            let at = indentation(&text, usize::MAX);
+            let rest = &text[at..];
+            let front = if rest.starts_with(&open) {
+                Some(open.len())
+            } else if rest.starts_with(open_trimmed) {
+                Some(open_trimmed.len())
+            } else {
+                None
+            };
+            let tail = String::from_utf8_lossy(line.tail);
+            let back = if tail.ends_with(&close) {
+                Some(close.len())
+            } else if tail.ends_with(close_trimmed) {
+                Some(close_trimmed.len())
+            } else {
+                None
+            };
+            let wrapped = front.zip(back).and_then(|(front, back)| {
+                // Not wrapped when the two markers would be the same bytes,
+                // as in a line that is only `/*/`.
+                (at + front + back <= line.len).then_some(Wrapping { at, front, back })
+            });
+            LineRead {
+                insert_at: indentation(&text, deepest),
+                wrapped,
+            }
+        })
+        .collect();
+    let uncomment = reads.iter().all(|read| read.wrapped.is_some());
+    let patches = reads
+        .iter()
+        .enumerate()
+        .flat_map(|(line, read)| match read.wrapped {
+            Some(Wrapping { at, front, back }) if uncomment => vec![
+                LinePatch {
+                    line,
+                    at,
+                    delete: front,
+                    insert: String::new(),
+                },
+                LinePatch {
+                    line,
+                    at: lines[line].len - back,
+                    delete: back,
+                    insert: String::new(),
+                },
+            ],
+            // Wrapped already, while others are not: left as it is.
+            Some(_) => Vec::new(),
+            None => vec![
+                LinePatch {
+                    line,
+                    at: read.insert_at,
+                    delete: 0,
+                    insert: open.clone(),
+                },
+                LinePatch {
+                    line,
+                    at: lines[line].len,
+                    delete: 0,
+                    insert: close.clone(),
+                },
+            ],
+        })
+        .collect();
+    CommentToggle { uncomment, patches }
+}
+
 /// Sort Lines over a selection's text: its lines in order (as Rust orders
 /// strings), joined by `line_ending`, with a line break at the end when
 /// the text had one; `None` when there is nothing to sort (one line) or
@@ -257,6 +440,142 @@ mod tests {
         assert!(t.uncomment);
         assert_eq!((t.patches[0].at, t.patches[0].delete), (0, 3));
         assert_eq!((t.patches[1].at, t.patches[1].delete), (2, 2));
+    }
+
+    /// The lines as `toggle_block_comment` reads them, and what it does to
+    /// them: each line's text in, the text out.
+    fn block_toggle(start: &str, end: &str, lines: &[&str]) -> (bool, Vec<String>) {
+        fn head(l: &str) -> &[u8] {
+            &l.as_bytes()[..l.len().min(COMMENT_HEAD)]
+        }
+        fn tail(l: &str) -> &[u8] {
+            &l.as_bytes()[l.len().saturating_sub(COMMENT_HEAD)..]
+        }
+        let given: Vec<BlockLine> = lines
+            .iter()
+            .map(|l| BlockLine::new(head(l), tail(l), l.len()))
+            .collect();
+        let toggle = toggle_block_comment(start, end, &given);
+        let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        // The last patch first, so each lands where it was asked.
+        for patch in toggle.patches.iter().rev() {
+            let line = &mut out[patch.line];
+            line.replace_range(patch.at..patch.at + patch.delete, &patch.insert);
+        }
+        (toggle.uncomment, out)
+    }
+
+    #[test]
+    fn block_comment_wraps_each_line_after_its_indentation() {
+        let (uncomment, out) = block_toggle("/*", "*/", &[".foo {", "    color: red;", "}"]);
+        assert!(!uncomment);
+        assert_eq!(out, ["/* .foo { */", "    /* color: red; */", "/* } */"]);
+    }
+
+    #[test]
+    fn block_comment_comes_off_when_every_line_is_wrapped() {
+        let (uncomment, out) = block_toggle(
+            "/*",
+            "*/",
+            &["/* .foo { */", "    /* color: red; */", "/* } */"],
+        );
+        assert!(uncomment);
+        assert_eq!(out, [".foo {", "    color: red;", "}"]);
+    }
+
+    #[test]
+    fn block_comment_leaves_an_already_wrapped_line_alone() {
+        let (uncomment, out) = block_toggle("/*", "*/", &["/* a */", "b"]);
+        assert!(!uncomment, "one unwrapped line means none come off");
+        assert_eq!(
+            out,
+            ["/* a */", "/* b */"],
+            "the unwrapped line is brought up to the others rather than \
+             nesting a pair that does not nest"
+        );
+        // And the next toggle, with every line wrapped, takes them all off.
+        let back: Vec<&str> = out.iter().map(String::as_str).collect();
+        let (uncomment, out) = block_toggle("/*", "*/", &back);
+        assert!(uncomment);
+        assert_eq!(out, ["a", "b"]);
+    }
+
+    /// `/* */` does not nest: wrapping a wrapped line would end the comment
+    /// at the inner closing marker and leave the outer one stranded. In
+    /// HTML the stray `-->` is drawn on the page. This is the case the
+    /// line-prefix path has no reason to care about, since `// // x` is a
+    /// comment whichever way it is read.
+    #[test]
+    fn block_comment_never_nests_a_pair_inside_itself() {
+        let (_, out) = block_toggle(
+            "/*",
+            "*/",
+            &[".foo {", "    /* size */", "    width: 1px;", "}"],
+        );
+        for line in &out {
+            let opens = line.matches("/*").count();
+            let closes = line.matches("*/").count();
+            assert_eq!(
+                (opens, closes),
+                (1, 1),
+                "{line:?} carries more than the one pair it can"
+            );
+        }
+        assert_eq!(
+            out,
+            [
+                "/* .foo { */",
+                "    /* size */",
+                "    /* width: 1px; */",
+                "/* } */"
+            ]
+        );
+    }
+
+    #[test]
+    fn block_comment_without_its_spaces_still_comes_off() {
+        let (uncomment, out) = block_toggle("/*", "*/", &["/*a*/", "  /*b*/"]);
+        assert!(uncomment);
+        assert_eq!(out, ["a", "  b"]);
+    }
+
+    #[test]
+    fn block_comment_twice_leaves_a_line_as_it_was() {
+        let lines = [
+            "",
+            "    ",
+            "a",
+            "\ta",
+            "  color: red;",
+            "  trailing   ",
+            "/*/",
+            "*/",
+            "/*",
+            "héllo wörld",
+            &" ".repeat(COMMENT_HEAD + 20),
+            &format!("{}x", "y".repeat(COMMENT_HEAD * 3)),
+        ];
+        for markers in [("/*", "*/"), ("<!--", "-->"), ("(*", "*)")] {
+            for line in &lines {
+                let (on, commented) = block_toggle(markers.0, markers.1, &[line]);
+                assert!(!on, "{line:?} with {markers:?} read as already commented");
+                let (off, back) = block_toggle(markers.0, markers.1, &[commented[0].as_str()]);
+                assert!(off, "{commented:?} not read as commented");
+                assert_eq!(&back[0], line, "with {markers:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn block_comment_markers_get_one_space_each() {
+        assert_eq!(
+            block_comment_markers("/*", "*/"),
+            ("/* ".to_string(), " */".to_string())
+        );
+        assert_eq!(
+            block_comment_markers("/* ", " */"),
+            ("/* ".to_string(), " */".to_string())
+        );
     }
 
     #[test]

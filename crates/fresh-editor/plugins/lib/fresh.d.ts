@@ -6289,6 +6289,17 @@ interface LanguageConfig {
 		*/
 		comment_prefix?: string | null;
 		/**
+		* Block comment opening (e.g. "/*"). Toggle Comment wraps each line in
+		* this and `block_comment_end` when the language has no
+		* `comment_prefix`.
+		*/
+		block_comment_start?: string | null;
+		/**
+		* Block comment closing (e.g. "*\/"). Only used together with
+		* `block_comment_start`.
+		*/
+		block_comment_end?: string | null;
+		/**
 		* Auto-indent new lines. `null` uses `editor.auto_indent`.
 		*/
 		auto_indent?: boolean | null;

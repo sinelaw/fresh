@@ -180,10 +180,13 @@ fn issue_2345_inherited_auto_surround_shows_neutral_chip() {
 /// that one field to inherited, without touching its siblings.
 #[test]
 fn issue_2345_per_field_inherit_button_reverts_single_field() {
-    // 34 rows: the dialog lists fields alphabetically and the assertion below
-    // needs the "Line Wrap" row on screen ("Edit Rules" and "Indentation
-    // Guide" sit above it).
-    let mut harness = EditorTestHarness::with_config(120, 34, html_only_config()).unwrap();
+    // The dialog lists its fields alphabetically in a scrolling viewport
+    // (`view::shell::entry` sizes the box at ninety percent of the height),
+    // so a field is on screen only while the box is tall enough to reach it.
+    // "Line Wrap" is two rows further down since `block_comment_start` and
+    // `block_comment_end` were added to a language, so the terminal is tall
+    // enough here to keep the whole list in view rather than scroll to it.
+    let mut harness = EditorTestHarness::with_config(120, 60, html_only_config()).unwrap();
     harness.render().unwrap();
 
     open_html_language_dialog(&mut harness);
@@ -208,7 +211,9 @@ fn issue_2345_per_field_inherit_button_reverts_single_field() {
         "an overriding field shows its value plus a clickable [Inherit] button; row: {:?}",
         row
     );
-    // A sibling the user never touched stays inherited.
+    // A sibling the user never touched stays inherited. `line_wrap` is the
+    // field #2345 is about — a spurious `line_wrap: false` override — so it
+    // is the sibling worth watching here.
     assert!(
         row_with(&harness, "Line Wrap").contains("(Inherited)"),
         "untouched sibling must stay inherited; row: {:?}",

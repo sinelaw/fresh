@@ -5,12 +5,59 @@
 //! events to the active buffer. Pure decision logic for smart-home lives
 //! in `super::smart_home`; these methods are the cross-cutting drivers.
 
+use crate::config::{CommentStyle, LanguageConfig};
 use crate::model::cursor::GoalColumn;
 use fresh_i18n::t;
 
 use crate::model::event::{Event, LeafId};
 
 use super::Editor;
+
+/// The start of the line after the one at `line_start`: one past its line
+/// break, or the buffer's end when it has none.
+///
+/// Reads the buffer's own bytes rather than asking the line iterator.
+/// `next_line` caps each piece it yields at `MAX_LINE_BYTES`, which its own
+/// docs call a read budget rather than document structure, and hands back a
+/// lossily decoded `String` whose length runs ahead of the line's on
+/// invalid UTF-8 — neither of which may decide where a line ends.
+fn next_line_start_after(
+    state: &mut crate::state::EditorState,
+    line_start: usize,
+    buffer_len: usize,
+) -> usize {
+    /// Enough for an ordinary line in one read, and a bounded number of
+    /// reads for a minified one.
+    const STEP: usize = 4096;
+    let mut at = line_start;
+    while at < buffer_len {
+        let chunk = state.buffer.slice_bytes(at..buffer_len.min(at + STEP));
+        if chunk.is_empty() {
+            break;
+        }
+        if let Some(found) = chunk.iter().position(|&byte| byte == b'\n') {
+            return at + found + 1;
+        }
+        at += chunk.len();
+    }
+    buffer_len
+}
+
+/// Where a line's own text ends: `next` taken back over a line break if
+/// there is one, never past `line_start`.
+fn strip_line_break(
+    state: &mut crate::state::EditorState,
+    line_start: usize,
+    next: usize,
+) -> usize {
+    let mut end = next.max(line_start);
+    for byte in [b'\n', b'\r'] {
+        if end > line_start && state.buffer.slice_bytes(end - 1..end).first() == Some(&byte) {
+            end -= 1;
+        }
+    }
+    end
+}
 
 impl Editor {
     /// Smart home: toggle between line start and first non-whitespace character.
@@ -221,19 +268,16 @@ impl Editor {
 
     /// Toggle comment on the current line or selection
     pub(super) fn toggle_comment(&mut self) {
-        // Determine comment prefix from language config
-        // If no language detected or no comment prefix configured, do nothing
+        // The language's line comment, or the pair it has instead (CSS,
+        // HTML); nothing to do when it has neither.
         let language = &self.active_state().language;
-        let comment_prefix = self
+        let Some(style) = self
             .config
             .languages
             .get(language)
-            .and_then(|lang_config| lang_config.comment_prefix.clone());
-
-        let comment_prefix: String = match comment_prefix {
-            // With a trailing space, for consistent formatting.
-            Some(prefix) => fresh_core::line_edit::comment_prefix(&prefix),
-            None => return, // No comment prefix for this language, do nothing
+            .and_then(LanguageConfig::comment_style)
+        else {
+            return;
         };
 
         let estimated_line_length = self.config.editor.estimated_line_length;
@@ -281,19 +325,71 @@ impl Editor {
                 .line_iterator(current_pos, estimated_line_length);
         }
 
-        // Comment them, or uncomment them when all are (fresh-core
-        // `line_edit::toggle_comment`, which the browser's Toggle Comment
-        // runs too), from the start of each line.
+        // Comment them, or uncomment them when all are, from the start of
+        // each line. The decision is fresh-core `line_edit`'s; the web
+        // client runs its line-comment half through the wasm bridge, and
+        // the block half not yet (#4061).
+        const HEAD: usize = fresh_core::line_edit::COMMENT_HEAD;
         let heads: Vec<Vec<u8>> = line_starts
             .iter()
             .map(|&line_start| {
-                state.buffer.slice_bytes(
-                    line_start..buffer_len.min(line_start + fresh_core::line_edit::COMMENT_HEAD),
-                )
+                state
+                    .buffer
+                    .slice_bytes(line_start..buffer_len.min(line_start + HEAD))
             })
             .collect();
-        let head_refs: Vec<&[u8]> = heads.iter().map(Vec::as_slice).collect();
-        let toggle = fresh_core::line_edit::toggle_comment(&comment_prefix, &head_refs);
+        let toggle = match &style {
+            CommentStyle::Line(prefix) => {
+                let head_refs: Vec<&[u8]> = heads.iter().map(Vec::as_slice).collect();
+                let prefix = fresh_core::line_edit::comment_prefix(prefix);
+                fresh_core::line_edit::toggle_comment(&prefix, &head_refs)
+            }
+            CommentStyle::Block { start, end } => {
+                // Where each line's content ends, which is where the
+                // closing marker goes.
+                //
+                // Not from what the line iterator yielded: `next_line` caps
+                // each piece at `MAX_LINE_BYTES` and its own docs call that
+                // a read budget rather than document structure, so a
+                // minified stylesheet — one line of a few hundred KB — would
+                // put the closing marker 100 KB in, splitting a declaration
+                // in two. It is also a lossily decoded `String`, whose
+                // length runs ahead of the line's on invalid UTF-8. The
+                // next line's start, and the buffer's end for the last
+                // line, are neither capped nor decoded.
+                let content_ends: Vec<usize> = line_starts
+                    .iter()
+                    .enumerate()
+                    .map(|(line, &line_start)| {
+                        let next = line_starts.get(line + 1).copied().unwrap_or_else(|| {
+                            next_line_start_after(state, line_start, buffer_len)
+                        });
+                        strip_line_break(state, line_start, next)
+                    })
+                    .collect();
+                // Each line's own last bytes, for reading a closing marker
+                // back off it.
+                let tails: Vec<Vec<u8>> = line_starts
+                    .iter()
+                    .zip(&content_ends)
+                    .map(|(&line_start, &content_end)| {
+                        state.buffer.slice_bytes(
+                            content_end.saturating_sub(HEAD).max(line_start)..content_end,
+                        )
+                    })
+                    .collect();
+                let block: Vec<fresh_core::line_edit::BlockLine> = heads
+                    .iter()
+                    .zip(&tails)
+                    .zip(&line_starts)
+                    .zip(&content_ends)
+                    .map(|(((head, tail), &line_start), &content_end)| {
+                        fresh_core::line_edit::BlockLine::new(head, tail, content_end - line_start)
+                    })
+                    .collect();
+                fresh_core::line_edit::toggle_block_comment(start, end, &block)
+            }
+        };
         let all_commented = toggle.uncomment;
 
         let mut events = Vec::new();
@@ -313,6 +409,12 @@ impl Editor {
                     deleted_text: deleted_text.into(),
                     cursor_id,
                 });
+                // Keyed on the offset the edit is really made at, which
+                // the block path needs twice over: a line takes two
+                // patches there (the opening marker after its indentation,
+                // the closing one at its end), and crediting both to the
+                // line start would shift any endpoint past that start by
+                // the closing marker too.
                 position_deltas.push((at, -(patch.delete as isize)));
             }
             if !patch.insert.is_empty() {
@@ -465,5 +567,95 @@ impl Editor {
         } else {
             self.set_status_message(t!("diagnostics.bracket_no_match").to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Where a line ends, for the block comment's closing marker.
+    //!
+    //! `next_line` caps each piece it yields at `MAX_LINE_BYTES` and hands
+    //! it back lossily decoded, and its own docs say that cap is a read
+    //! budget rather than document structure. A minified stylesheet is one
+    //! line of a few hundred KB, so reading the line's end off a piece puts
+    //! the closing marker 100 KB in — inside a declaration.
+
+    use super::{next_line_start_after, strip_line_break};
+    use crate::config::LARGE_FILE_THRESHOLD_BYTES;
+    use crate::model::cursor::Cursors;
+    use crate::model::event::{CursorId, Event};
+    use crate::state::EditorState;
+    use fresh_editor_core::primitives::line_iterator::MAX_LINE_BYTES;
+    use std::sync::Arc;
+
+    fn state_of(text: &str) -> EditorState {
+        let mut state = EditorState::new(
+            80,
+            24,
+            LARGE_FILE_THRESHOLD_BYTES as usize,
+            Arc::new(crate::model::filesystem::StdFileSystem),
+        );
+        let mut cursors = Cursors::new();
+        state.apply(
+            &mut cursors,
+            &Event::Insert {
+                position: 0,
+                text: text.to_string().into(),
+                cursor_id: CursorId::UNDO_SENTINEL,
+            },
+        );
+        state
+    }
+
+    #[test]
+    fn a_line_past_the_read_cap_still_ends_where_it_ends() {
+        let long = "x".repeat(MAX_LINE_BYTES + 5_000);
+        let text = format!("{long}\nshort\n");
+        let mut state = state_of(&text);
+        let buffer_len = state.buffer.len();
+
+        let next = next_line_start_after(&mut state, 0, buffer_len);
+        assert_eq!(next, long.len() + 1, "one past the line's own break");
+        assert_eq!(
+            strip_line_break(&mut state, 0, next),
+            long.len(),
+            "and the line's text ends before it, not at the {MAX_LINE_BYTES}-byte \
+             read cap"
+        );
+    }
+
+    #[test]
+    fn the_last_line_of_a_buffer_ends_at_its_end() {
+        let mut state = state_of("only\n");
+        let buffer_len = state.buffer.len();
+        let next = next_line_start_after(&mut state, 0, buffer_len);
+        assert_eq!(next, 5, "one past the break it does have");
+        assert_eq!(strip_line_break(&mut state, 0, next), 4);
+
+        let mut state = state_of("no break");
+        let buffer_len = state.buffer.len();
+        let next = next_line_start_after(&mut state, 0, buffer_len);
+        assert_eq!(next, buffer_len, "a line with no break ends at the buffer");
+        assert_eq!(strip_line_break(&mut state, 0, next), buffer_len);
+    }
+
+    #[test]
+    fn a_crlf_line_ends_before_both_of_its_bytes() {
+        let mut state = state_of("a\r\nb\r\n");
+        let buffer_len = state.buffer.len();
+        let next = next_line_start_after(&mut state, 0, buffer_len);
+        assert_eq!(next, 3, "one past the \\n");
+        assert_eq!(
+            strip_line_break(&mut state, 0, next),
+            1,
+            "and the text ends before the \\r as well"
+        );
+    }
+
+    #[test]
+    fn an_empty_line_cannot_be_taken_back_past_its_start() {
+        let mut state = state_of("\n\n");
+        assert_eq!(strip_line_break(&mut state, 1, 2), 1, "nothing to strip to");
+        assert_eq!(strip_line_break(&mut state, 1, 1), 1);
     }
 }
