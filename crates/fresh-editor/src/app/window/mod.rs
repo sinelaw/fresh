@@ -5455,7 +5455,9 @@ impl Window {
                 continue;
             }
             desynced_servers.push(id);
-            if sh.handle.has_command_capacity() && self.lsp_resync_backoff.ready(id, now) {
+            if sh.handle.queue_room() == crate::services::lsp::async_handler::QueueRoom::HasRoom
+                && self.lsp_resync_backoff.ready(id, now)
+            {
                 stale.extend(paths.into_iter().map(|path| (id, path)));
             }
         }

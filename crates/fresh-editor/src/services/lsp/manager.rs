@@ -496,7 +496,8 @@ impl ServerHandle {
             crate::services::lsp::sync_policy::SyncState {
                 server_sync: self.sync_kind(),
                 desynced: self.handle.needs_full_resync(path),
-                has_capacity: self.handle.has_command_capacity(),
+                has_capacity: self.handle.queue_room()
+                    == crate::services::lsp::async_handler::QueueRoom::HasRoom,
                 text_available,
                 resync_only,
             },
