@@ -175,6 +175,13 @@ pub struct RecoveryMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<PathBuf>,
 
+    /// The file whose unsaved version this is, when that changed on disk
+    /// since: it is a buffer of its own from then on, with no file
+    /// ([`Self::original_path`]), shown beside the file wherever that is
+    /// opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<PathBuf>,
+
     /// A save of this buffer that was under way when the entry was last
     /// written: recorded just before the save writes its file, so a crash
     /// on either side of that write can be told apart (see [`SaveIntent`]).
@@ -235,6 +242,7 @@ impl RecoveryMetadata {
             root: None,
             machine: None,
             host: None,
+            copy_of: None,
             saving: None,
             remote: false,
         }
@@ -496,6 +504,18 @@ impl HotExitEntry {
     pub fn set_root(&self, root: &Path) -> io::Result<bool> {
         let root = serde_json::to_value(root).map_err(io::Error::other)?;
         self.set_fields(&[("root", Some(root))])
+    }
+
+    /// Record that it is now an untitled copy, named `name`, beside the file
+    /// `path`, which changed on disk since: never again that file's own
+    /// unsaved text.
+    pub fn set_copy_of(&self, path: &Path, name: &str) -> io::Result<bool> {
+        let path = serde_json::to_value(path).map_err(io::Error::other)?;
+        self.set_fields(&[
+            ("original_path", None),
+            ("copy_of", Some(path)),
+            ("buffer_name", Some(name.into())),
+        ])
     }
 
     /// Record that it is now the work of `workspace`, at `root` on `machine`

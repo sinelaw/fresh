@@ -162,8 +162,8 @@ impl RecoveryStorage {
     }
 
     /// [`Self::save_recovery`], recording whose work it is: the workspace
-    /// (see [`RecoveryMetadata::workspace_id`]; `None` leaves what is
-    /// recorded), project root and machine of the buffer's window.
+    /// (see [`RecoveryMetadata::workspace_id`]), project root and machine of
+    /// the buffer's window. `None` leaves what is recorded.
     #[allow(clippy::too_many_arguments)]
     pub fn save_recovery_owned(
         &self,
@@ -178,10 +178,14 @@ impl RecoveryStorage {
         root: Option<&Path>,
         machine: Option<&Machine>,
     ) -> io::Result<RecoveryMetadata> {
-        let remote = machine.is_some_and(|m| *m != Machine::ThisComputer);
         self.ensure_dir()?;
 
         let (meta_path, _content_path) = self.recovery_paths(id);
+        let recorded = self.read_metadata(id)?;
+        let remote = match machine {
+            Some(machine) => *machine != Machine::ThisComputer,
+            None => recorded.as_ref().is_some_and(|m| m.remote),
+        };
 
         // Delete any existing chunk files first
         self.delete_chunk_files(id)?;
@@ -215,20 +219,7 @@ impl RecoveryStorage {
         });
 
         // Create or update metadata
-        let mut metadata = if meta_path.exists() {
-            self.read_metadata(id)?.unwrap_or_else(|| {
-                RecoveryMetadata::new(
-                    original_path.map(|p| p.to_path_buf()),
-                    buffer_name.map(|s| s.to_string()),
-                    total_chunk_bytes,
-                    line_count,
-                    original_mtime,
-                    chunked_data.chunks.len(),
-                    original_file_size,
-                    workspace_id.cloned(),
-                )
-            })
-        } else {
+        let mut metadata = recorded.unwrap_or_else(|| {
             RecoveryMetadata::new(
                 original_path.map(|p| p.to_path_buf()),
                 buffer_name.map(|s| s.to_string()),
@@ -239,7 +230,7 @@ impl RecoveryStorage {
                 original_file_size,
                 workspace_id.cloned(),
             )
-        };
+        });
 
         // Update metadata fields. The buffer is the same, but what it is for
         // may not be: a Save As names it, or names it anew.
@@ -247,8 +238,10 @@ impl RecoveryStorage {
         metadata.buffer_name = buffer_name.map(|s| s.to_string());
         metadata.original_mtime = original_mtime;
         metadata.remote = remote;
-        metadata.machine = machine.cloned();
-        metadata.host = None;
+        if let Some(machine) = machine {
+            metadata.machine = Some(machine.clone());
+            metadata.host = None;
+        }
         metadata.original_file_size = original_file_size;
         // This content is newer than anything a save recorded before it
         // (see `SaveIntent`), so that save no longer says anything about it.

@@ -1960,10 +1960,13 @@
   "dialog.title.large_file": "קובץ גדול",
   "dialog.title.go_to_line": "מעבר לשורה",
   "prompt.cancelled": "בוטל",
+  "prompt.label.recover_unsaved_buffer": "שחזור מאגר שלא נשמר: ",
   "explorer.title": "סייר הקבצים",
   "action.bidi_toggle_control_markers": "דו-כיווני: הצגה/הסתרה של סימוני תווי בקרה",
   "cmd.bidi_toggle_control_markers": "דו-כיווני: הצגה/הסתרה של סימוני תווי בקרה",
   "cmd.bidi_toggle_control_markers_desc": "הצגת תווי בקרה דו-כיווניים (RLO, LRI, RLM...) כסימונים גלויים",
+  "cmd.recover_unsaved_buffer": "שחזור מאגר שלא נשמר",
+  "cmd.recover_unsaved_buffer_desc": "החזרת הטקסט שלא נשמר של מאגר ללא שם שנותר בסביבת עבודה או תיקייה כלשהי",
   "status.bidi_control_markers": "סימוני בקרה דו-כיווניים: %{state}",
   "settings.field.clipboard.use_system_clipboard_desc": "שימוש בלוח העריכה של המערכת ב-X11/Wayland (ברירת מחדל: true). יש לכבות אם אין\nשרת תצוגה או אם הוא גורם לבעיות.",
   "settings.field.default_language": "שפת ברירת מחדל",
@@ -2519,6 +2522,7 @@
   "action.bidi_paragraph_auto": "דו-כיווני: כיוון המסמך אוטומטי",
   "action.bidi_paragraph_rtl": "דו-כיווני: כיוון המסמך מימין לשמאל",
   "action.bidi_paragraph_ltr": "דו-כיווני: כיוון המסמך משמאל לימין",
+  "action.recover_unsaved_buffer": "שחזור הטקסט שלא נשמר של מאגר ללא שם",
   "menu.view.bidi_markers": "הצגת תווי בקרה",
   "notice.ctrl_h.title": "Ctrl+H מחק מילה",
   "notice.ctrl_h.message": "מסופים שולחים Ctrl+H במקום Ctrl+Backspace, ולכן הוא מוחק את המילה שלפני הסמן. לחיפוש והחלפה של טקסט, השתמשו בהחלפה.",
@@ -2535,5 +2539,6 @@
   "status.terminals_left.one": "עכשיו פתוח במסוף אחד",
   "status.terminals_left.two": "עכשיו פתוח בשני מסופים",
   "status.terminals_left.other": "עכשיו פתוח ב־%{count} מסופים",
-  "status.bidi_reordering": "טקסט דו-כיווני: %{mode}"
+  "status.bidi_reordering": "טקסט דו-כיווני: %{mode}",
+  "status.no_unsaved_buffers": "אין מאגרים שלא נשמרו לשחזור"
 }

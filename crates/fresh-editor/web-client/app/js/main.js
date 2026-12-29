@@ -655,6 +655,7 @@ async function main() {
       fileTarget: () => app.fileTarget(self()),
       pushHistory: (v) => { app.pushHistory(v, v.primary.pos); },
       showBufferIn: (pane, b, place, o) => app.showBufferIn(pane, b, place, o),
+      showCopies: (b) => app.showCopies(b),
       gotoLineIn: (v, line, col) => app.gotoLineIn(v, line, col, false),
       noteRecent: (path) => { memory.noteRecent(path); },
       remember: () => { memory.remember(); },

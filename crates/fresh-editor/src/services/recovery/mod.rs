@@ -271,6 +271,8 @@ impl RecoveryService {
         let storage = store.own_entry(id);
         let recorded = storage.read_metadata(id).ok().flatten();
         let owner = recorded.as_ref().and_then(|m| m.workspace_id.as_ref());
+        // Another's work it does not take stays all that one's
+        let its = owner == Some(home.workspace) || home.takes(owner);
         storage.save_recovery_owned(
             id,
             chunks,
@@ -279,9 +281,9 @@ impl RecoveryService {
             line_count,
             original_file_size,
             final_size,
-            home.takes(owner).then_some(home.workspace),
-            Some(&home.recorded_root()),
-            Some(home.machine),
+            its.then_some(home.workspace),
+            its.then(|| home.recorded_root()).as_deref(),
+            its.then_some(home.machine),
         )?;
         Ok(Some(store.own_handle(id)))
     }
@@ -430,6 +432,29 @@ impl RecoveryService {
                     && (everyones || !is_anothers(owner, asking, saved)))
         });
         entries
+    }
+
+    /// Every unnamed buffer's unsaved work no running editor holds, newest
+    /// first: of any workspace, folder and machine, there or not any more.
+    /// With each, the start of its text.
+    pub fn list_unnamed(&self) -> Vec<(RecoveryEntry, String)> {
+        self.list_recoverable(None, None)
+            .into_iter()
+            .filter(|entry| entry.metadata.original_path.is_none())
+            .filter_map(|entry| {
+                let text = match self.load_recovery(&entry) {
+                    Ok(RecoveryResult::Recovered { content, .. })
+                    | Ok(RecoveryResult::RecoveredPartial { content, .. }) => content,
+                    other => {
+                        tracing::warn!("Unsaved work in {} not listed: {other:?}", entry.id);
+                        return None;
+                    }
+                };
+                let text = String::from_utf8_lossy(&text);
+                let line = text.lines().map(str::trim).find(|line| !line.is_empty());
+                Some((entry, line.unwrap_or_default().chars().take(60).collect()))
+            })
+            .collect()
     }
 
     /// Take `entry` (from [`Self::list_recoverable`]) over for a buffer of

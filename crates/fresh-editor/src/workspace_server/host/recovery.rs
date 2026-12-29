@@ -31,10 +31,11 @@
 //!   When a client asks what is left to show (`doc.unshown`), the rest of
 //!   its workspace's unsaved text comes back, as documents no client holds
 //!   yet, modified ([`Doc::unshown`]), with what was last edited on the root
-//!   and is no saved workspace's. Untitled documents come back when the
-//!   workspace starts, for a client to join by number.
+//!   and is no saved workspace's. Untitled documents come back too when a
+//!   client joins one by number, or makes one, which takes a number none has.
 //!   A file that changed on disk since comes back beside the file, as an
-//!   untitled copy ([`Doc::copy_of`]).
+//!   untitled copy ([`Doc::copy_of`]), and so does the copy from then on,
+//!   wherever the file is opened.
 //! - **Stopping**: a workspace that stops writes what changed and lets its
 //!   entries go as unsaved work anyone may restore; a dropped document's
 //!   entry goes with it.
@@ -237,10 +238,10 @@ impl Recovery {
         }
     }
 
-    /// The client that held documents `held` is gone, its window closed:
-    /// those left with unsaved text that are the work of another workspace
-    /// than this server's go back to the store, for that one to show
-    /// wherever it is opened next. Returns the documents that went.
+    /// The editor window that held documents `held` is closed: those left
+    /// with unsaved text go back to the store, for whoever opens their file
+    /// or their workspace next, on this server or another. Returns the
+    /// documents that went.
     pub fn let_go(&self, docs: &mut Docs, held: &[u64]) -> Vec<Doc> {
         self.write(docs);
         let mut service = self.service.lock().unwrap();
@@ -249,9 +250,7 @@ impl Recovery {
             let Some(d) = docs.docs.get(id) else {
                 continue;
             };
-            let anothers = d.owner.as_ref().is_some_and(|o| *o != self.workspace);
-            let (true, true, Some(entry)) = (d.clients.is_empty(), anothers, d.recovery.clone())
-            else {
+            let (true, Some(entry)) = (d.clients.is_empty(), d.recovery.clone()) else {
                 continue;
             };
             // Not written since its last edit, or still held: it stays here
@@ -343,9 +342,8 @@ impl Recovery {
         self.restore_for(docs, fs, asking, true, held)
     }
 
-    /// Bring back, when the workspace starts, its untitled documents that
-    /// nobody holds, for a client to join by number (a browser reopening its
-    /// tabs).
+    /// Bring back the workspace's untitled documents that nobody holds, for
+    /// a client to join by number (a browser reopening its tabs).
     pub fn restore_untitled(&self, docs: &mut Docs, fs: &Fs) -> Vec<u64> {
         // Untitled documents come back as new ones, which no client holds.
         self.restore_for(docs, fs, &self.asking(None, false), false, &mut |_, _| {
@@ -399,27 +397,31 @@ impl Recovery {
     /// last edited under any root, comes back into it (just opened for its
     /// file, or held by a client when that text was let go: `held` edits
     /// it then), or beside it when it holds unsaved text of its own or the
-    /// file changed on disk since. Returns the document it went to.
-    pub fn restore_file(
-        &self,
-        docs: &mut Docs,
-        fs: &Fs,
-        id: u64,
-        held: EditHeld<'_>,
-    ) -> Option<u64> {
-        let path = docs
+    /// file changed on disk since; and so do the copies that came back
+    /// beside it before. Returns the documents it went to.
+    pub fn restore_file(&self, docs: &mut Docs, fs: &Fs, id: u64, held: EditHeld<'_>) -> Vec<u64> {
+        let Some(path) = docs
             .docs
             .get(&id)
             .and_then(|d| d.origin.path())
-            .map(Path::to_path_buf)?;
-        let entry = self
+            .map(Path::to_path_buf)
+        else {
+            return Vec::new();
+        };
+        let entries = self
             .service
             .lock()
             .unwrap()
-            .list_recoverable(None, Some(&self.machine))
-            .into_iter()
-            .find(|e| e.metadata.original_path.as_deref() == Some(path.as_path()));
-        self.restore_entry(docs, fs, &entry?, held)
+            .list_recoverable(None, Some(&self.machine));
+        entries
+            .iter()
+            .filter(|e| {
+                [&e.metadata.original_path, &e.metadata.copy_of]
+                    .into_iter()
+                    .any(|p| p.as_deref() == Some(path.as_path()))
+            })
+            .filter_map(|e| self.restore_entry(docs, fs, e, held))
+            .collect()
     }
 
     /// Take `entry` over and put its text in a document: its file's, or,
@@ -513,12 +515,15 @@ impl Recovery {
             // An untitled document's view state comes back with it.
             d.view = PersistedFileWorkspace::load_unnamed_in(&self.data_dir, &entry.id);
         }
-        if copy_of.is_some() {
-            // Written again as the untitled document it now is, so it never
-            // comes back over the file it was copied from.
-            d.buffer.set_recovery_pending(true);
-            d.copy_of = copy_of;
+        if let Some(path) = &copy_of {
+            // The untitled document it now is, so it never comes back over
+            // the file it was copied from.
+            let name = d.origin.untitled().map(|n| format!("{UNTITLED}{n}"));
+            if let Err(e) = entry.handle().set_copy_of(path, &name.unwrap_or_default()) {
+                tracing::warn!("{}: not kept as a copy: {e}", path.display());
+            }
         }
+        d.copy_of = copy_of.or_else(|| entry.metadata.copy_of.clone());
         Some(id)
     }
 }
@@ -936,6 +941,24 @@ mod tests {
         let copy = call(&orch, &c, "doc.open", json!({"untitled": n}));
         assert_eq!(copy["copy_of"], json!(file_name));
         assert_eq!(copy["modified"], json!(true));
+        assert_eq!(text(&orch, &c, &copy), "UNSAVED original\n");
+        orch.shutdown();
+
+        // It stays the file's copy: opening the file, asked for alone,
+        // brings it back beside it.
+        let orch = server(data.path());
+        let c = client(&orch, root.path());
+        let info = call(&orch, &c, "doc.open", json!({"path": "a.txt"}));
+        assert_eq!(text(&orch, &c, &info), "changed meanwhile\n");
+        let beside = call(&orch, &c, "doc.recover", json!({"docs": [info["doc"]]}))["docs"].clone();
+        assert_eq!(beside.as_array().unwrap().len(), 1);
+        assert_eq!(beside[0]["copy_of"], json!(file_name));
+        let copy = call(
+            &orch,
+            &c,
+            "doc.open",
+            json!({"untitled": beside[0]["untitled"]}),
+        );
         assert_eq!(text(&orch, &c, &copy), "UNSAVED original\n");
 
         let saved = call(

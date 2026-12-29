@@ -2456,6 +2456,7 @@
   "dialog.title.large_file": "ไฟล์ขนาดใหญ่",
   "dialog.title.go_to_line": "ไปที่บรรทัด",
   "prompt.cancelled": "ยกเลิกแล้ว",
+  "prompt.label.recover_unsaved_buffer": "กู้คืนบัฟเฟอร์ที่ยังไม่ได้บันทึก: ",
   "explorer.title": "โปรแกรมสำรวจไฟล์",
   "action.bidi_cycle_paragraph_direction": "Bidi: สลับทิศทางเอกสาร",
   "action.bidi_toggle_ui_direction": "Bidi: สลับ UI ขวาไปซ้าย",
@@ -2471,6 +2472,8 @@
   "action.bidi_toggle_control_markers": "Bidi: สลับเครื่องหมายอักขระควบคุม",
   "cmd.bidi_toggle_control_markers": "Bidi: สลับเครื่องหมายอักขระควบคุม",
   "cmd.bidi_toggle_control_markers_desc": "แสดงอักขระควบคุม bidi (RLO, LRI, RLM...) เป็นเครื่องหมายที่มองเห็นได้",
+  "cmd.recover_unsaved_buffer": "กู้คืนบัฟเฟอร์ที่ยังไม่ได้บันทึก",
+  "cmd.recover_unsaved_buffer_desc": "นำข้อความที่ยังไม่ได้บันทึกของบัฟเฟอร์ที่ไม่มีชื่อซึ่งค้างอยู่ในเวิร์กสเปซหรือโฟลเดอร์ใดก็ได้กลับมา",
   "status.bidi_control_markers": "เครื่องหมายอักขระควบคุม bidi: %{state}",
   "action.bidi_reorder_auto": "Bidi: Fresh จัดเรียงและปิดการจัดเรียงของเทอร์มินัล",
   "action.bidi_reorder_editor": "Bidi: Fresh จัดเรียง",
@@ -2487,6 +2490,7 @@
   "action.bidi_paragraph_auto": "Bidi: ทิศทางเอกสารอัตโนมัติ",
   "action.bidi_paragraph_rtl": "Bidi: เอกสารขวาไปซ้าย",
   "action.bidi_paragraph_ltr": "Bidi: เอกสารซ้ายไปขวา",
+  "action.recover_unsaved_buffer": "กู้คืนข้อความที่ยังไม่ได้บันทึกของบัฟเฟอร์ที่ไม่มีชื่อ",
   "menu.view.bidi_markers": "แสดงอักขระควบคุม",
   "notice.ctrl_h.title": "Ctrl+H ลบคำไปหนึ่งคำ",
   "notice.ctrl_h.message": "เทอร์มินัลส่ง Ctrl+H แทน Ctrl+Backspace จึงลบคำก่อนเคอร์เซอร์ หากต้องการค้นหาและแทนที่ข้อความ ให้ใช้แทนที่",
@@ -2495,5 +2499,6 @@
   "status.restored.other": "เปิดไฟล์ %{count} ไฟล์อีกครั้งแล้ว",
   "status.restored_session.other": "เปิดไฟล์ %{count} ไฟล์จาก '%{name}' อีกครั้งแล้ว",
   "status.terminals_left.other": "ตอนนี้เปิดอยู่ใน %{count} เทอร์มินัล",
-  "status.bidi_reordering": "ข้อความสองทิศทาง: %{mode}"
+  "status.bidi_reordering": "ข้อความสองทิศทาง: %{mode}",
+  "status.no_unsaved_buffers": "ไม่มีบัฟเฟอร์ที่ยังไม่ได้บันทึกให้กู้คืน"
 }

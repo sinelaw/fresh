@@ -371,23 +371,6 @@ impl Editor {
         // Read-only if another editor has it open
         self.sync_file_locks();
 
-        // Its unsaved work, wherever it was left: the file's entry finds it
-        // from any project. A preview is only a look, and shows the file.
-        if kind == OpenKind::Commit && !self.adopting_recovery {
-            if let Some(file) = self
-                .buffers()
-                .get(&buffer_id)
-                .and_then(|state| state.buffer.file_path())
-                .map(Path::to_path_buf)
-            {
-                self.adopt_recovery_for_window(
-                    self.active_window.clone(),
-                    Some(std::slice::from_ref(&file)),
-                    super::recovery_actions::AdoptScope::OpenFiles,
-                );
-            }
-        }
-
         // Deliberately opening the file that is currently being previewed is
         // the commitment the preview was waiting for, so the tab stops being
         // ephemeral here rather than at each gesture that can mean "open".
@@ -459,6 +442,27 @@ impl Editor {
                 t!("buffer.opened", name = display_name)
             };
             self.active_window_mut().status_message = Some(message.to_string());
+        }
+
+        // Its unsaved work, wherever it was left: the file's entry finds it
+        // from any project. A preview is only a look, and shows the file.
+        // Last, so that what it says of that work is what the status bar shows.
+        if kind == OpenKind::Commit && !self.adopting_recovery {
+            if let Some(file) = self
+                .buffers()
+                .get(&buffer_id)
+                .and_then(|state| state.buffer.file_path())
+                .map(Path::to_path_buf)
+            {
+                self.adopt_recovery_for_window(
+                    self.active_window.clone(),
+                    Some(std::slice::from_ref(&file)),
+                    super::recovery_actions::AdoptScope::OpenFiles,
+                );
+                // An unsaved copy beside it, when it changed on disk since,
+                // is a tab of its own: the file stays in front.
+                self.set_active_buffer(buffer_id);
+            }
         }
 
         Ok(buffer_id)

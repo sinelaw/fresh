@@ -2465,6 +2465,7 @@
   "dialog.title.large_file": "Große Datei",
   "dialog.title.go_to_line": "Gehe zu Zeile",
   "prompt.cancelled": "Abgebrochen",
+  "prompt.label.recover_unsaved_buffer": "Ungespeicherten Puffer wiederherstellen: ",
   "explorer.title": "Datei-Explorer",
   "action.bidi_cycle_paragraph_direction": "Bidi: Dokumentrichtung wechseln",
   "action.bidi_toggle_ui_direction": "Bidi: Rechts-nach-links-Oberfläche umschalten",
@@ -2480,6 +2481,8 @@
   "action.bidi_toggle_control_markers": "Bidi: Markierungen für Steuerzeichen umschalten",
   "cmd.bidi_toggle_control_markers": "Bidi: Markierungen für Steuerzeichen umschalten",
   "cmd.bidi_toggle_control_markers_desc": "Zeigt Bidi-Steuerzeichen (RLO, LRI, RLM...) als sichtbare Markierungen an",
+  "cmd.recover_unsaved_buffer": "Ungespeicherten Puffer wiederherstellen",
+  "cmd.recover_unsaved_buffer_desc": "Ungespeicherten Text eines unbenannten Puffers aus einem beliebigen Arbeitsbereich oder Ordner zurückholen",
   "status.bidi_control_markers": "Markierungen für Bidi-Steuerzeichen: %{state}",
   "action.bidi_reorder_auto": "Bidi: Fresh ordnet an und schaltet die Anordnung des Terminals ab",
   "action.bidi_reorder_editor": "Bidi: Fresh ordnet an",
@@ -2496,6 +2499,7 @@
   "action.bidi_paragraph_auto": "Bidi: Dokumentrichtung automatisch",
   "action.bidi_paragraph_rtl": "Bidi: Dokument rechts nach links",
   "action.bidi_paragraph_ltr": "Bidi: Dokument links nach rechts",
+  "action.recover_unsaved_buffer": "Ungespeicherten Text eines unbenannten Puffers wiederherstellen",
   "menu.view.bidi_markers": "Steuerzeichen anzeigen",
   "notice.ctrl_h.title": "Strg+H hat ein Wort gelöscht",
   "notice.ctrl_h.message": "Terminals senden Strg+H für Strg+Rücktaste, daher löscht es das Wort vor dem Cursor. Zum Suchen und Ersetzen von Text nehmen Sie Ersetzen.",
@@ -2508,5 +2512,6 @@
   "status.restored_session.other": "%{count} Dateien aus „%{name}“ wieder geöffnet",
   "status.terminals_left.one": "Jetzt in %{count} Terminal geöffnet",
   "status.terminals_left.other": "Jetzt in %{count} Terminals geöffnet",
-  "status.bidi_reordering": "Bidirektionaler Text: %{mode}"
+  "status.bidi_reordering": "Bidirektionaler Text: %{mode}",
+  "status.no_unsaved_buffers": "Keine ungespeicherten Puffer zum Wiederherstellen"
 }

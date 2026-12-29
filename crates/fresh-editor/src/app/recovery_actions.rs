@@ -853,6 +853,53 @@ impl Editor {
         }
     }
 
+    /// The "Recover Unsaved Buffer" command: list every unnamed buffer's
+    /// unsaved work no running editor holds, whichever workspace, folder and
+    /// machine it was left in, there or not any more.
+    pub(crate) fn start_recover_unsaved_prompt(&mut self) {
+        use crate::input::commands::Suggestion;
+        use fresh_i18n::t;
+
+        let kept = self.recovery_service.lock().unwrap().list_unnamed();
+        let suggestions: Vec<Suggestion> = kept
+            .into_iter()
+            .map(|(entry, text)| {
+                let of = entry.metadata.copy_of.as_ref();
+                let place = of.or(entry.metadata.root.as_ref());
+                let place = place.map(|p| p.display().to_string()).unwrap_or_default();
+                let mut suggestion = Suggestion::new(entry.id.clone(), text);
+                suggestion.description = Some(place);
+                suggestion.value = Some(entry.id);
+                suggestion
+            })
+            .collect();
+        if suggestions.is_empty() {
+            self.set_status_message(t!("status.no_unsaved_buffers").into_owned());
+            return;
+        }
+        self.set_prompt(crate::view::prompt::Prompt::with_suggestions(
+            t!("prompt.label.recover_unsaved_buffer").into_owned(),
+            crate::view::prompt::PromptType::RecoverUnsavedBuffer,
+            suggestions,
+        ));
+        if let Some(prompt) = self.active_window_mut().prompt.as_mut() {
+            prompt.select_suggestion(Some(0));
+        }
+    }
+
+    /// Bring back the entry `id` picked from that list into the active
+    /// window, whose workspace's work it now is.
+    pub(crate) fn recover_unsaved_buffer(&mut self, id: &str) {
+        let kept = self.recovery_service.lock().unwrap().list_unnamed();
+        let picked = kept.into_iter().find(|(entry, _)| entry.id == id);
+        let recovered = picked.is_some_and(|(entry, _)| {
+            self.adopt_recovery_entry(entry, true, AdoptScope::Workspace)
+        });
+        if !recovered {
+            self.set_status_message(fresh_i18n::t!("status.no_unsaved_buffers").into_owned());
+        }
+    }
+
     /// Open the dialog for the oldest kept copy, if there is one.
     fn prompt_next_interrupted_save(&mut self) -> bool {
         let recovery_dir = self.dir_context.recovery_dir();

@@ -63,7 +63,7 @@ All buffers — including unnamed scratch buffers — can keep their unsaved cha
 
 With `editor.hot_exit` off, quitting asks you to save or discard every unsaved buffer, unnamed ones included, and offers no way to keep them for later. Fresh only drops unsaved work you chose to discard: work left by a crash, by an exit that asked nothing (Force Quit, a daemon shutting down, the GUI window closing) or by a workspace window closed from the Orchestrator is kept and comes back the next time that project is opened.
 
-Unsaved changes are kept per buffer, not per workspace, and come back however Fresh is launched. A file's unsaved changes come back wherever the file is opened, from any project. An unnamed buffer's come back in the workspace whose layout places it, or else in the project it was last edited in. While the editor that holds them is still running — a detached daemon, say — they stay with it.
+Unsaved changes are kept per buffer, not per workspace, and come back however Fresh is launched. A file's unsaved changes come back wherever the file is opened, from any project; if the file changed on disk since, it opens as it is on disk and its unsaved version comes back in a tab beside it, marked "(unsaved copy)". An unnamed buffer's come back in the workspace whose layout places it, or else in the project it was last edited in. **Recover Unsaved Buffer** in the command palette lists every unnamed buffer left anywhere, with the folder it was left in, and brings the one you pick into the current window: from any launch, `fresh FILE` included, and even if that folder is gone. While the editor that holds them is still running — a detached daemon, say — they stay with it.
 
 A file has one buffer across all of an editor's workspaces. Opening a file that another workspace already has open takes you to it there, and a workspace restored after another took the file comes back without its own tab for it. A second Fresh opening a file the first has open gets it read-only until the first closes it, so a file never has two unsaved versions.
 
@@ -127,7 +127,7 @@ with `--session-name NAME`.
 `fresh FILE…` is about those files, not a session. It:
 
 - opens only the files you named — the project's workspace (tabs, splits, layout) is neither restored nor saved, so quitting leaves it as your last full session left it;
-- brings back those files' own unsaved changes (hot exit), but no other file's — those stay stashed for the next `fresh` in the project;
+- brings back those files' own unsaved changes (hot exit), but no other file's or unnamed buffer's — those stay stashed for the next `fresh` in the project, and **Recover Unsaved Buffer** lists the unnamed ones;
 - does not open the dock, even if you left it open last time, and does not read the list of saved workspaces until you open the dock;
 - runs in this terminal and returns when you quit — no daemon.
 

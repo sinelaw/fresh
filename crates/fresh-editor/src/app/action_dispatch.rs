@@ -500,6 +500,7 @@ impl Editor {
             Action::ReviewInterruptedSaves => {
                 self.review_interrupted_saves();
             }
+            Action::RecoverUnsavedBuffer => self.start_recover_unsaved_prompt(),
             Action::OpenUpdateLog => {
                 self.show_self_update_output();
             }

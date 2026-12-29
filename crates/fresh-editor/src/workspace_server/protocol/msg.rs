@@ -1695,7 +1695,7 @@ pub struct DocRecover {
 }
 
 /// The documents `doc.recover` brought text back into: those asked about,
-/// and the untitled copies made beside them.
+/// and the untitled copies beside them that no client shows yet.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Recovered {
     pub docs: Vec<UnshownDoc>,

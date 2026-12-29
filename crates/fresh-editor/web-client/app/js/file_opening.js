@@ -13,7 +13,8 @@ import { listOf } from "./maybe.js";
 // What opening a file asks of the editor: the file's buffer (its document
 // opened, not shown; whether a definition was followed there), the split a file goes to (the active one, unless
 // that is the utility dock), noting a view's place for Go
-// Back, showing a buffer in a split (as `showBufferIn`), going to a line
+// Back, showing a buffer in a split (as `showBufferIn`), showing the unsaved
+// copies beside a file that changed on disk since, going to a line
 // and column in a view, noting a file opened lately, remembering the
 // layout, refreshing the status bar, and saying something.
 /** type FileOpeningEditor = {
@@ -21,6 +22,7 @@ import { listOf } from "./maybe.js";
  *   fileTarget: () => Pane,
  *   pushHistory: (View) => Undefined,
  *   showBufferIn: (Pane, Buffer, String, {preview: Boolean | Null, focus: Boolean}) => View[],
+ *   showCopies: (Buffer) => Promise<Undefined>,
  *   gotoLineIn: (View, Number, Number) => Promise<Undefined>,
  *   noteRecent: (String) => Undefined,
  *   remember: () => Undefined,
@@ -65,6 +67,7 @@ export class FileOpening {
       for (const p of filePath(b.origin)) ed.noteRecent(p);
       for (const w of v.slice(0, 1)) for (const l of listOf(line)) await ed.gotoLineIn(w, l - 1, column - 1);
       ed.updateStatus();
+      if (preview !== true) await ed.showCopies(b);
       return v;
     } catch (e) {
       ed.setStatus(failure(e));

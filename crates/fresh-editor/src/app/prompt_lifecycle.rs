@@ -1042,6 +1042,7 @@ impl Editor {
                     | PromptType::SelectLocale
                     | PromptType::SwitchToTab
                     | PromptType::RecentFiles
+                    | PromptType::RecoverUnsavedBuffer
                     | PromptType::SetLanguage
                     | PromptType::SetEncoding
                     | PromptType::SetLineEnding
@@ -1350,6 +1351,7 @@ impl Editor {
             }
             PromptType::SwitchToTab
             | PromptType::RecentFiles
+            | PromptType::RecoverUnsavedBuffer
             | PromptType::SelectTheme { .. }
             | PromptType::StopLspServer
             | PromptType::RestartLspServer

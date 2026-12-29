@@ -195,3 +195,39 @@ fn a_file_edited_in_a_new_workspace_comes_back_in_it() {
     let shown = after_a_crash(false, edit_a_file);
     assert_is_the_seconds(shown, "c.txt", "UNSAVED-WORKon disk\n");
 }
+
+/// "Recover Unsaved Buffer" brings a note back into any window, though the
+/// folder it was left in is gone and no launch is of that folder again.
+#[test]
+fn a_note_is_recovered_from_a_folder_that_is_gone() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use fresh::input::keybindings::Action;
+
+    let sandbox = TempDir::new().unwrap();
+    let dir_context = DirectoryContext::for_testing(sandbox.path());
+    let (project, other) = (sandbox.path().join("project"), sandbox.path().join("other"));
+    for dir in [&project, &other] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let mut h = launch(&project, &dir_context);
+    type_a_note(&mut h, &project);
+    h.shutdown(true).unwrap();
+    drop(h);
+    std::fs::remove_dir_all(&project).unwrap();
+
+    let mut h = launch(&other, &dir_context);
+    h.assert_screen_not_contains("UNSAVED-WORK");
+    h.editor_mut()
+        .dispatch_action_for_tests(Action::RecoverUnsavedBuffer);
+    h.render().unwrap();
+    h.assert_screen_contains("UNSAVED-WORK");
+    h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    h.render().unwrap();
+    let id = h.editor().active_window_id();
+    h.shutdown(true).unwrap();
+    drop(h);
+
+    // It is that window's work from now on
+    let mut h = launch(&other, &dir_context);
+    assert_eq!(shown(&mut h, &id).1, ["UNSAVED-WORK"]);
+}

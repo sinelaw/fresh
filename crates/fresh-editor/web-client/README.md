@@ -841,8 +841,9 @@ back the unsaved text kept for their files that nobody held when they were
 opened (another editor had the file open, and let it go): into each as an
 edit from the server (`doc.ops`, client 0), or beside it as an untitled
 copy when it holds unsaved text of its own or its file changed on disk
-since; it answers the documents the text went to, as `doc.unshown` lists
-them.
+since; it answers the documents the text went to, and any other unsaved
+copy of those files no client shows, as `doc.unshown` lists them. The client
+asks it of each file it opens, and shows the copies in tabs beside it.
 
 Events: `doc.ops`, `doc.saved`, `doc.renamed` (`{doc, from, info}`; `from`
 is null for an untitled document saved as a file),

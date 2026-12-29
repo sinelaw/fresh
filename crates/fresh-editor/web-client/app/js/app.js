@@ -1660,9 +1660,19 @@ export class App {
   // split shows nothing: what the user opened while they were loading stays
   // in front (as the remembered tabs do: layout_memory.js).
   /** method showUnshown(w: EditorWindow) => Promise<Undefined> */
-  async showUnshown(w) {
-    /** const docs: UnshownDoc[] */
-    const docs = (await rpcIn(w.id, "doc.unshown", {})).docs;
+  async showUnshown(w) { await this.showKept(w, (await rpcIn(w.id, "doc.unshown", {})).docs); }
+  // The unsaved copies beside `b`'s file, which changed on disk since they
+  // were kept (`doc.recover`), each in a tab behind.
+  /** method showCopies(b: Buffer) => Promise<Undefined> */
+  async showCopies(b) {
+    for (const f of b.file) {
+      const w = this.windowById(f.workspace);
+      const docs = (await rpcIn(w.id, "doc.recover", { docs: [f.doc] })).docs;
+      await this.showKept(w, docs.filter((d) => d.copy_of !== null));
+    }
+  }
+  /** method showKept(w: EditorWindow, docs: UnshownDoc[]) => Promise<Undefined> */
+  async showKept(w, docs) {
     /** const place: (Buffer) => Undefined */
     const place = (b) => {
       const pane = this.tabHost(w.activePane);

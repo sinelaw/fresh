@@ -2456,6 +2456,7 @@
   "dialog.title.large_file": "大きなファイル",
   "dialog.title.go_to_line": "行へ移動",
   "prompt.cancelled": "キャンセルしました",
+  "prompt.label.recover_unsaved_buffer": "未保存のバッファを復元：",
   "explorer.title": "ファイルエクスプローラー",
   "action.bidi_cycle_paragraph_direction": "Bidi: 文書の方向を切り替え",
   "action.bidi_toggle_ui_direction": "Bidi: 右から左のUIを切り替え",
@@ -2471,6 +2472,8 @@
   "action.bidi_toggle_control_markers": "Bidi: 制御文字マーカーを切り替え",
   "cmd.bidi_toggle_control_markers": "Bidi: 制御文字マーカーを切り替え",
   "cmd.bidi_toggle_control_markers_desc": "bidi 制御文字 (RLO、LRI、RLM...) を見えるマーカーとして表示します",
+  "cmd.recover_unsaved_buffer": "未保存のバッファを復元",
+  "cmd.recover_unsaved_buffer_desc": "任意のワークスペースやフォルダに残された、名前のないバッファの未保存テキストを復元します",
   "status.bidi_control_markers": "bidi 制御文字マーカー: %{state}",
   "action.bidi_reorder_auto": "Bidi: Freshが並べ替え、端末の並べ替えをオフ",
   "action.bidi_reorder_editor": "Bidi: Freshが並べ替え",
@@ -2487,6 +2490,7 @@
   "action.bidi_paragraph_auto": "Bidi: 文書の方向を自動に",
   "action.bidi_paragraph_rtl": "Bidi: 文書を右から左に",
   "action.bidi_paragraph_ltr": "Bidi: 文書を左から右に",
+  "action.recover_unsaved_buffer": "名前のないバッファの未保存テキストを復元",
   "menu.view.bidi_markers": "制御文字を表示",
   "notice.ctrl_h.title": "Ctrl+H で単語を削除しました",
   "notice.ctrl_h.message": "端末は Ctrl+Backspace を Ctrl+H として送るため、カーソルの前の単語を削除します。テキストの検索と置換には「置換」を使います。",
@@ -2495,5 +2499,6 @@
   "status.restored.other": "%{count} 個のファイルを開き直しました",
   "status.restored_session.other": "「%{name}」の %{count} 個のファイルを開き直しました",
   "status.terminals_left.other": "いまは %{count} つの端末で開いています",
-  "status.bidi_reordering": "双方向テキスト: %{mode}"
+  "status.bidi_reordering": "双方向テキスト: %{mode}",
+  "status.no_unsaved_buffers": "復元できる未保存のバッファはありません"
 }

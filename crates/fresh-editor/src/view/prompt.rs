@@ -211,6 +211,9 @@ pub enum PromptType {
     SwitchToTab,
     /// Reopen a file closed in this window (suggestion values are paths)
     RecentFiles,
+    /// Bring back an unnamed buffer's unsaved work (suggestion values are
+    /// recovery entry ids)
+    RecoverUnsavedBuffer,
     /// Run shell command on buffer/selection
     /// If replace is true, replace the input with the output
     /// If replace is false, output goes to a new buffer

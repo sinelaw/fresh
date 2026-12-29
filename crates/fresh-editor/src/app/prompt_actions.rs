@@ -749,6 +749,9 @@ impl Editor {
             PromptType::RecentFiles => {
                 self.open_recent_file(&input);
             }
+            PromptType::RecoverUnsavedBuffer => {
+                self.recover_unsaved_buffer(&input);
+            }
             PromptType::QueryReplaceConfirm => {
                 // This is handled by InsertChar, not PromptConfirm
                 // But if somehow Enter is pressed, treat it as skip (n)
