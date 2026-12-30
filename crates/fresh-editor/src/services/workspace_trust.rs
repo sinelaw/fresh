@@ -104,6 +104,9 @@ pub struct WorkspaceTrust {
     /// changes in between is told apart from one that never changed
     /// ([`Self::level_changes`]).
     level_changes: std::sync::atomic::AtomicU64,
+    /// [`DECISIONS`] when the folder's record was last read
+    /// ([`Self::follow_record`]).
+    made: std::sync::atomic::AtomicU64,
     /// Whether the level is one a person chose (the trust dialog, a trust
     /// command, a recorded choice), not the Restricted stand-in of a folder
     /// nobody has decided about yet. An undecided folder is asked about when
@@ -276,6 +279,7 @@ impl WorkspaceTrust {
             root: RwLock::new(root),
             level: AtomicU8::new(level.as_u8()),
             level_changes: std::sync::atomic::AtomicU64::new(0),
+            made: std::sync::atomic::AtomicU64::new(decisions_made()),
             // A level given at construction is the caller's decision (a
             // test, the permissive placeholder); a store, when attached,
             // replaces it with what was recorded.
@@ -302,7 +306,26 @@ impl WorkspaceTrust {
 
     /// Current trust level.
     pub fn level(&self) -> TrustLevel {
+        self.follow_record();
         TrustLevel::from_u8(self.level.load(Ordering::Relaxed))
+    }
+
+    /// Adopt a decision recorded for this folder through another handle: one
+    /// made about it from another project's window.
+    fn follow_record(&self) {
+        let made = decisions_made();
+        if self.made.load(Ordering::Relaxed) == made {
+            return;
+        }
+        // Being swapped: the next look follows it.
+        let Ok(store) = self.store.try_read() else {
+            return;
+        };
+        self.made.store(made, Ordering::Relaxed);
+        if let Some(store) = store.as_ref().filter(|s| s.is_decided()) {
+            self.store_level(store.level());
+            self.chosen.store(true, Ordering::Relaxed);
+        }
     }
 
     fn store_level(&self, level: TrustLevel) {
@@ -323,9 +346,8 @@ impl WorkspaceTrust {
     /// required (the guarding spawners read this live). When the instance is
     /// persistent, the decision is written through to disk for this workspace.
     pub fn set_level(&self, level: TrustLevel) {
-        self.store_level(level);
-        self.chosen.store(true, Ordering::Relaxed);
-        self.clear_requests();
+        // Recorded first: whoever sees the new level (the editor's next pass,
+        // on another thread) reads the project's config by the record.
         if let Ok(store) = self.store.read() {
             if let Some(store) = store.as_ref() {
                 if let Err(e) = store.record(level) {
@@ -333,6 +355,9 @@ impl WorkspaceTrust {
                 }
             }
         }
+        self.store_level(level);
+        self.chosen.store(true, Ordering::Relaxed);
+        self.clear_requests();
         self.changed();
     }
 
@@ -351,6 +376,7 @@ impl WorkspaceTrust {
     /// Whether the current level is one a person chose rather than the
     /// stand-in of an undecided folder (see the `chosen` field).
     pub fn is_chosen(&self) -> bool {
+        self.follow_record();
         self.chosen.load(Ordering::Relaxed)
     }
 
@@ -696,9 +722,9 @@ impl WorkspaceTrust {
             known.map(|k| k.store.clone())
         };
         let Some(store) = store else { return false };
+        // Not written, it still holds until the editor quits.
         if let Err(e) = store.record(level) {
             tracing::warn!("workspace trust: failed to persist level: {e}");
-            return false;
         }
         self.changed();
         true
@@ -2055,6 +2081,60 @@ mod tests {
             .unwrap();
         assert_eq!(open("repo/dep").level(), TrustLevel::Blocked);
         assert_eq!(open("repo").level(), TrustLevel::Trusted);
+    }
+
+    /// A folder's own window follows a decision made about it from another
+    /// project's, also one that could not be written.
+    #[test]
+    fn a_window_follows_a_decision_made_in_another() {
+        let (_tmp, root, dirs) = project(&["a/.git/HEAD", "b/.git/HEAD", "b/x.rs"]);
+        let of = |name: &str| {
+            let folder = root.join(name);
+            WorkspaceTrust::for_session(
+                &folder,
+                store_for_workspace(&dirs, &StdFileSystem, &folder),
+            )
+        };
+        let (a, b) = (of("a"), of("b"));
+        let folder = root.join("b");
+        a.set_level(TrustLevel::Trusted);
+        b.set_level(TrustLevel::Trusted);
+        a.opened(&StdFileSystem, &folder, true);
+        let changes = b.level_changes();
+        assert!(a.answer(Some(&folder), TrustLevel::Restricted));
+        assert_eq!(b.level(), TrustLevel::Restricted);
+        assert!(b.is_chosen() && b.level_changes() > changes);
+        assert_eq!(a.level(), TrustLevel::Trusted);
+
+        let record = store_for_workspace(&dirs, &StdFileSystem, &folder).path;
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        assert!(a.answer(Some(&folder), TrustLevel::Trusted));
+        assert_eq!(b.level(), TrustLevel::Trusted);
+        let read_again = store_for_workspace(&dirs, &StdFileSystem, &folder);
+        assert_eq!(read_again.level(), TrustLevel::Trusted);
+    }
+
+    /// Whoever hears of a new level reads the project's config by the record,
+    /// so the record is there first.
+    #[test]
+    fn a_decision_is_recorded_before_it_is_told() {
+        let (_tmp, root, dirs) = project(&["a/.git/HEAD"]);
+        let folder = root.join("a");
+        let store = store_for_workspace(&dirs, &StdFileSystem, &folder);
+        let trust = WorkspaceTrust::for_session(&folder, store.clone());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told = Arc::clone(&seen);
+        trust.on_change(move |t| {
+            told.lock().unwrap().push((t.level(), store.level()));
+            true
+        });
+        seen.lock().unwrap().clear();
+        trust.set_level(TrustLevel::Trusted);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(TrustLevel::Trusted, TrustLevel::Trusted)]
+        );
     }
 
     /// What works on files opened from another project goes by that project,

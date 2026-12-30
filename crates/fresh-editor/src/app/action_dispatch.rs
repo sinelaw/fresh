@@ -104,6 +104,9 @@ impl Editor {
             // Another project's changed: what works on files opened from it.
             Some(seen) if (seen.0, seen.1) == (now.0, now.1) && seen.2 != now.2 => {
                 self.workspace_trust_seen.insert(id, now);
+                // A window on that project goes by its config, which may
+                // choose what runs only while it is trusted.
+                self.sync_windows_config();
                 if seen.2 .1 != now.2 .1 {
                     self.stop_language_servers_for_trust();
                 }
@@ -192,13 +195,20 @@ impl Editor {
             return;
         }
         self.reload_config();
-        // A reload sets the servers the config has. The project's own, gone
-        // from it, must not be left to start by hand either.
-        let gone: Vec<String> = resolver
-            .repo_lsp_languages()
-            .into_iter()
-            .filter(|language| !self.config.lsp.contains_key(language))
-            .collect();
+        let root = self.working_dir().to_path_buf();
+        self.drop_servers_of(&root);
+    }
+
+    /// The servers the config of the project at `root` sets, gone from the
+    /// config in use, must not be left to start by hand either: a reload only
+    /// sets those the config has.
+    pub(crate) fn drop_servers_of(&mut self, root: &std::path::Path) {
+        let gone: Vec<String> =
+            crate::config_io::ConfigResolver::new(self.dir_context.clone(), root.to_path_buf())
+                .repo_lsp_languages()
+                .into_iter()
+                .filter(|language| !self.config.lsp.contains_key(language))
+                .collect();
         for language in gone {
             self.active_window_mut()
                 .lsp

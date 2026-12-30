@@ -127,19 +127,6 @@ class Term:
             pass
 
 
-def trust_if_asked(term):
-    """Answer the workspace-trust dialog with Trust when it comes up."""
-    state = {"done": False}
-
-    def each(text):
-        if not state["done"] and "Trust this project?" in text:
-            state["done"] = True
-            term.send("Up")
-            term.send("Enter")
-
-    return each
-
-
 def ln(status):
     i = status.find("Ln ")
     if i < 0:
@@ -212,7 +199,15 @@ class Setup:
 
 
 def reopen_in_container(term):
+    """Reopen in the container from the popup. The project's configuration
+    decides what that runs, so it asks for trust: trust it, and attach."""
     term.wait("the Reopen in Container popup", lambda t: "Reopen in Container" in t)
+    term.send("Enter")
+    term.wait("the trust question", lambda t: "Trust this project?" in t)
+    term.send("Up", "Enter")
+    term.wait("the trust question answered", lambda t: "Trust this project?" not in t)
+    term.send("Ctrl+P", "Dev Container: Attach")
+    term.wait("Attach in the palette", lambda t: t.count("Dev Container: Attach") > 1)
     term.send("Enter")
 
 
@@ -232,20 +227,13 @@ def scenario_lsp_subfolder(s):
     term = s.launch(ws, {"FAKE_DC_REMOTE_WORKSPACE": "/app"})
     try:
         reopen_in_container(term)
-        trust = trust_if_asked(term)
-        term.wait("the container authority", lambda t: "Container:" in t.splitlines()[-1], each=trust)
-        # Give a trust dialog shown after the attach its chance.
-        time.sleep(2)
-        trust(term.text())
+        term.wait("the container authority", lambda t: "Container:" in t.splitlines()[-1])
         term.send("Esc", "Ctrl+P", "Backspace", "main.py")
         term.wait("app/main.py in Quick Open", lambda t: "app/main.py" in t)
         term.send("Enter")
         uris = s.state / "fake_lsp_uris"
         end = time.monotonic() + 60
         while time.monotonic() < end:
-            # Trust is asked when something needs it: the language server
-            # for the file just opened.
-            trust(term.text())
             log = uris.read_text() if uris.exists() else ""
             if any(l.startswith("didOpen ") and "main.py" in l for l in log.splitlines()):
                 break
@@ -292,11 +280,9 @@ def scenario_build_log(s):
     term = s.launch(ws, env)
     try:
         reopen_in_container(term)
-        trust = trust_if_asked(term)
         lns = []
 
         def watch(t):
-            trust(t)
             n = ln(t.splitlines()[-1])
             if n is not None and (not lns or lns[-1] != n):
                 lns.append(n)
@@ -385,15 +371,12 @@ def scenario_terminal_tab(s):
     term = s.launch(ws)
     try:
         reopen_in_container(term)
-        trust = trust_if_asked(term)
         # Attached: the authority's label on the status bar (not the
         # `Dev Container: <name>` shown before the attach).
         label = re.compile(r"Container:[0-9a-f]{12}")
-        term.wait("the container authority", lambda t: label.search(t.splitlines()[-1]), each=trust)
+        term.wait("the container authority", lambda t: label.search(t.splitlines()[-1]))
         # The tab is named for the config's `name`, in brackets.
         place = "[terminal-tab]"
-        time.sleep(2)
-        trust(term.text())
         term.send("Esc", "Ctrl+P", "Open Terminal")
         term.wait("Open Terminal in the palette", lambda t: "Open Terminal" in t)
         term.send("Enter")

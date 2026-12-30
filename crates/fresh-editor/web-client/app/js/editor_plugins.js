@@ -2328,7 +2328,6 @@ export class EditorPlugins {
     const named = (s) => (s.startsWith("%") ? t(s.slice(1), noArgs()) : s);
     const bufferPath = (id) => found(ed.buffer(id)).flatMap((b) => filePath(b.origin)).at(0) ?? "";
     // An editor action run as this client's command (none: it has none).
-    /** const action: (String) => Promise<Boolean> | Null */
     // Not the one that trusts the folder: a plugin may ask the user
     // (`requestWorkspaceTrust`), never answer for them.
     /** const actionCommands: (String) => String[] */

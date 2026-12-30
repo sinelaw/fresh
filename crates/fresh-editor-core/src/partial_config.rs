@@ -118,11 +118,13 @@ pub struct PartialConfig {
 impl PartialConfig {
     /// Take out every setting that chooses what program runs, or gives a key
     /// an action that can run one (or grant trust): what a repository may not
-    /// set before the user trusts it. Returns the names of those it had.
+    /// set before the user trusts it. Returns the JSON
+    /// pointers of those it had.
     ///
-    /// Every field is named here, so that a new one doesn't compile until
-    /// someone has said which kind it is.
-    pub(crate) fn take_what_runs(&mut self) -> Vec<&'static str> {
+    /// Every field is named here, and those of `terminal` and `languages`, so
+    /// that a new one doesn't compile until someone has said which kind it is.
+    /// `editor`'s are not: one that names a program must be added by hand.
+    pub(crate) fn take_what_runs(&mut self) -> Vec<String> {
         let Self {
             // Choose what runs.
             terminal,
@@ -158,31 +160,29 @@ impl PartialConfig {
             web: _,
             workspace_trust: _,
         } = self;
+        fn take<T>(taken: &mut Vec<String>, name: impl Into<String>, setting: &mut Option<T>) {
+            if setting.take().is_some() {
+                taken.push(name.into());
+            }
+        }
         lsp_auto_start_unset.clear();
         universal_lsp_auto_start_unset.clear();
         let mut taken = Vec::new();
-        let mut note = |name, was_set: bool| {
-            if was_set {
-                taken.push(name);
-            }
-        };
-        note("lsp", lsp.take().is_some());
-        note("universal_lsp", universal_lsp.take().is_some());
+        take(&mut taken, "/lsp", lsp);
+        take(&mut taken, "/universal_lsp", universal_lsp);
         // Any setting of a plugin's can name a program: only the plugin knows.
-        note("plugins", plugins.take().is_some());
-        note("packages", packages.take().is_some());
-        note("env", env.take().is_some());
-        note("keybindings", keybindings.take().is_some());
-        note("keybinding_maps", keybinding_maps.take().is_some());
-        note(
-            "active_keybinding_map",
-            active_keybinding_map.take().is_some(),
-        );
+        take(&mut taken, "/plugins", plugins);
+        take(&mut taken, "/packages", packages);
+        take(&mut taken, "/env", env);
+        take(&mut taken, "/keybindings", keybindings);
+        take(&mut taken, "/keybinding_maps", keybinding_maps);
+        take(&mut taken, "/active_keybinding_map", active_keybinding_map);
         // The rest of `editor` is how text looks and is edited.
         if let Some(editor) = editor {
-            note(
-                "editor.external_image_programs",
-                editor.external_image_programs.take().is_some(),
+            take(
+                &mut taken,
+                "/editor/external_image_programs",
+                &mut editor.external_image_programs,
             );
         }
         if let Some(PartialTerminalConfig {
@@ -200,51 +200,56 @@ impl PartialConfig {
             graphics: _,
             close_on_exit: _,
             pass_ctrl_v_without_text: _,
-            clipboard_write: _,
+            clipboard_write,
         }) = terminal
         {
-            note("terminal.shell", shell.take().is_some());
-            note("terminal.resume_programs", resume_programs.take().is_some());
-            note(
-                "terminal.resume_programs_as_root",
-                resume_programs_as_root.take().is_some(),
+            take(&mut taken, "/terminal/shell", shell);
+            take(&mut taken, "/terminal/resume_programs", resume_programs);
+            take(
+                &mut taken,
+                "/terminal/resume_programs_as_root",
+                resume_programs_as_root,
             );
+            // Runs nothing, but lets what runs write the user's clipboard.
+            take(&mut taken, "/terminal/clipboard_write", clipboard_write);
         }
-        let (mut any_formatter, mut any_on_save) = (false, false);
-        for PartialLanguageConfig {
-            formatter,
-            format_on_save,
-            on_save,
-            extensions: _,
-            filenames: _,
-            grammar: _,
-            comment_prefix: _,
-            block_comment_start: _,
-            block_comment_end: _,
-            auto_indent: _,
-            auto_close: _,
-            auto_surround: _,
-            textmate_grammar: _,
-            show_whitespace_tabs: _,
-            line_wrap: _,
-            wrap_column: _,
-            page_view: _,
-            page_width: _,
-            use_tabs: _,
-            tab_size: _,
-            word_characters: _,
-            indent: _,
-            indentation_guide: _,
-            // Text edits, no programs.
-            edit_rules: _,
-        } in languages.iter_mut().flat_map(|l| l.values_mut())
+        for (
+            language,
+            PartialLanguageConfig {
+                formatter,
+                format_on_save,
+                on_save,
+                extensions: _,
+                filenames: _,
+                grammar: _,
+                comment_prefix: _,
+                block_comment_start: _,
+                block_comment_end: _,
+                auto_indent: _,
+                auto_close: _,
+                auto_surround: _,
+                textmate_grammar: _,
+                show_whitespace_tabs: _,
+                line_wrap: _,
+                wrap_column: _,
+                page_view: _,
+                page_width: _,
+                use_tabs: _,
+                tab_size: _,
+                word_characters: _,
+                indent: _,
+                indentation_guide: _,
+                // Text edits, no programs.
+                edit_rules: _,
+            },
+        ) in languages.iter_mut().flatten()
         {
-            any_formatter |= formatter.take().is_some();
-            any_formatter |= format_on_save.take().is_some();
-            any_on_save |= on_save.take().is_some();
+            let language = language.replace('~', "~0").replace('/', "~1");
+            let name = |field: &str| format!("/languages/{language}/{field}");
+            take(&mut taken, name("formatter"), formatter);
+            take(&mut taken, name("format_on_save"), format_on_save);
+            take(&mut taken, name("on_save"), on_save);
         }
-        note("languages.*.formatter", any_formatter);
-        note("languages.*.on_save", any_on_save);
         taken
     }
 }

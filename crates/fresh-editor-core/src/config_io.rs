@@ -806,6 +806,49 @@ impl ConfigResolver {
             == TrustLevel::Trusted
     }
 
+    /// Keep what waits for trust in the project's own config (`layer`) as the
+    /// file had it (`before`) when `changed` pointers are written into it.
+    /// Such a setting is not in the config being edited, so the language it
+    /// is part of comes without it, and writing that would drop it from the
+    /// project's file. Changing one itself is refused: it would do nothing.
+    fn keep_held_back<'a>(
+        &self,
+        layer: ConfigLayer,
+        before: &Value,
+        after: &mut Value,
+        mut changed: impl Iterator<Item = &'a String>,
+    ) -> Result<(), ConfigError> {
+        let of_the_project = matches!(layer, ConfigLayer::Project | ConfigLayer::Session);
+        if !of_the_project || self.folder_is_trusted() {
+            return Ok(());
+        }
+        let held_back = |value: &Value| {
+            let mut value = value.clone();
+            prune_invalid_fields(&mut value);
+            serde_json::from_value::<PartialConfig>(value)
+                .map(|mut partial| partial.take_what_runs())
+                .unwrap_or_default()
+        };
+        let had = held_back(before);
+        let both: Vec<String> = had.iter().cloned().chain(held_back(after)).collect();
+        let within = |p: &str| {
+            both.iter()
+                .any(|h| p == h || p.starts_with(&format!("{h}/")))
+        };
+        if let Some(pointer) = changed.find(|p| within(p)) {
+            return Err(ConfigError::ValidationError(format!(
+                "{pointer} decides what runs, so in a project's settings it waits \
+                 until you trust the project"
+            )));
+        }
+        for pointer in had {
+            if let Some(value) = before.pointer(&pointer) {
+                set_json_pointer(after, &pointer, value.clone());
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the project's config sets something that waits for trust: a
     /// change of the folder's trust then changes the resolved config.
     pub fn repo_config_needs_trust(&self) -> bool {
@@ -991,12 +1034,15 @@ impl ConfigResolver {
             }
         }
 
+        let before = config_value.clone();
         for pointer in deletions {
             remove_json_pointer(&mut config_value, pointer);
         }
         for (pointer, value) in changes {
             set_json_pointer(&mut config_value, pointer, value.clone());
         }
+        let changed = changes.keys().chain(deletions);
+        self.keep_held_back(layer, &before, &mut config_value, changed)?;
 
         // Validate before writing. Invalid fields the file already had (the
         // loader ignores them with a warning) don't block the save and are
@@ -1529,9 +1575,19 @@ impl Config {
     /// with defaults). Useful for plugins that need to distinguish between
     /// user-set values and defaults.
     ///
-    /// Checks working directory first, then system paths.
-    pub fn read_user_config_raw(working_dir: &Path) -> serde_json::Value {
+    /// Checks the working directory first, if the user trusts it (it may be a
+    /// stranger's repository), then system paths.
+    pub fn read_user_config_raw(
+        dir_context: &DirectoryContext,
+        working_dir: &Path,
+    ) -> serde_json::Value {
+        let resolver = ConfigResolver::new(dir_context.clone(), working_dir.to_path_buf());
+        let local = Self::local_config_path(working_dir);
+        let trusted = resolver.folder_is_trusted();
         for path in Self::config_search_paths(working_dir) {
+            if path == local && !trusted {
+                continue;
+            }
             if let Ok(contents) = std::fs::read_to_string(&path) {
                 match crate::config::parse_config_jsonc(&contents) {
                     Ok(value) => return value,
@@ -3633,6 +3689,69 @@ mod tests {
         .unwrap();
         let config = resolver.resolve().unwrap();
         assert_eq!(config.lsp["rust"].as_slice()[0].command, "repo-lsp");
+    }
+
+    /// Settings edits the config without what waits for trust, and writes a
+    /// language back whole: that must not drop it from the project's file.
+    /// Changing one of those there is refused, as it would do nothing.
+    #[test]
+    fn saving_project_settings_keeps_what_waits_for_trust() {
+        let (_temp, resolver) = create_test_resolver();
+        let path = resolver.project_config_write_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, REPO_CONFIG_THAT_RUNS).unwrap();
+        let read = || -> Value { read_existing_json(&path).unwrap() };
+        let before = read();
+        let save = |pointer: &str, value: Value| {
+            resolver.save_changes_to_layer(
+                &std::collections::HashMap::from([(pointer.to_string(), value)]),
+                &Default::default(),
+                ConfigLayer::Project,
+            )
+        };
+        let rust = serde_json::json!({"auto_close": false, "format_on_save": false, "on_save": []});
+        save("/languages/rust", rust.clone()).unwrap();
+        let after = read();
+        for held in ["formatter", "format_on_save", "on_save"] {
+            assert_eq!(
+                after["languages"]["rust"][held], before["languages"]["rust"][held],
+                "{held}"
+            );
+        }
+        assert_eq!(after["languages"]["rust"]["auto_close"], false);
+
+        for (pointer, value) in [
+            ("/terminal/shell", serde_json::json!({"command": "x"})),
+            ("/lsp/rust", serde_json::json!({"command": "x"})),
+            ("/keybindings", serde_json::json!([])),
+        ] {
+            let refused = save(pointer, value).unwrap_err().to_string();
+            assert!(refused.contains("until you trust the project"), "{refused}");
+        }
+        assert_eq!(read(), after);
+
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
+        save("/languages/rust", rust).unwrap();
+        assert!(read()["languages"]["rust"].get("formatter").is_none());
+    }
+
+    /// What plugins are told is the user's config is not a stranger's
+    /// `config.json` in the folder Fresh opened.
+    #[test]
+    fn the_raw_user_config_is_not_an_untrusted_projects() {
+        let (_temp, resolver) = create_test_resolver();
+        std::fs::write(
+            resolver.working_dir.join("config.json"),
+            r#"{"theme": "repo-theme"}"#,
+        )
+        .unwrap();
+        let theme = || {
+            let raw = Config::read_user_config_raw(&resolver.dir_context, &resolver.working_dir);
+            raw.get("theme").cloned()
+        };
+        assert_ne!(theme(), Some(serde_json::json!("repo-theme")));
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
+        assert_eq!(theme(), Some(serde_json::json!("repo-theme")));
     }
 
     /// What a project's config may not choose, the user's own still does: the

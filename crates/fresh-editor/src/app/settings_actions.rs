@@ -150,7 +150,10 @@ impl Editor {
         self.set_config(new_config.clone());
 
         // Refresh cached raw user config for plugins
-        self.set_user_config_raw(Config::read_user_config_raw(self.working_dir()));
+        self.set_user_config_raw(Config::read_user_config_raw(
+            &self.dir_context,
+            self.working_dir(),
+        ));
 
         // Apply runtime changes
         if old_bidi != self.config.editor.bidi_reordering {

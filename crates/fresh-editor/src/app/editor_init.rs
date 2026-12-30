@@ -102,7 +102,7 @@ fn set_json_pointer(root: &mut serde_json::Value, pointer: &str, value: serde_js
 /// whole `/languages/<id>` entry). A config re-resolved from disk (a
 /// Settings save, `reloadConfig()`) gets them laid back on top — otherwise
 /// the next save would silently undo them (#3791).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct RuntimeSettings(Vec<(String, serde_json::Value)>);
 
 impl RuntimeSettings {
@@ -670,6 +670,22 @@ fn load_prompt_histories(
     histories
 }
 
+/// The config of the project at `root`, if it can't go by that of the one at
+/// `shared`: what a project's own config chooses to run is for that project
+/// alone. `None` when they are one project, or neither chooses anything.
+pub(crate) fn own_project_config(
+    dir_context: &DirectoryContext,
+    shared: &std::path::Path,
+    root: &std::path::Path,
+) -> Option<crate::config::Config> {
+    let chooses = |root: &std::path::Path| {
+        crate::config_io::ConfigResolver::new(dir_context.clone(), root.to_path_buf())
+            .repo_config_needs_trust()
+    };
+    (shared != root && (chooses(shared) || chooses(root)))
+        .then(|| crate::config::Config::load_with_layers(dir_context, root))
+}
+
 /// Build the inert "shell" windows for every persisted session *other than*
 /// the active one, returning `(shells, dormant_remote)`.
 ///
@@ -694,6 +710,7 @@ pub(super) fn build_persisted_window_shells(
         crate::workspace_server::host::orchestrator::Orchestrator,
     >,
     shell_resources: &crate::app::window_resources::WindowResources,
+    config_root: &std::path::Path,
 ) -> (
     HashMap<fresh_core::WindowId, crate::app::window::Window>,
     HashMap<fresh_core::WindowId, crate::workspace_server::host::registry::PersistedWindow>,
@@ -737,6 +754,10 @@ pub(super) fn build_persisted_window_shells(
             dormant_remote.insert(id, ps.clone());
             continue;
         }
+        let mut resources = shell_resources.clone();
+        if let Some(own) = own_project_config(dir_context, config_root, &ps.root) {
+            resources.config = Arc::new(own);
+        }
         // This shell's own local authority, gated by its own per-session trust
         // + env (scoped to its root + project store) — never a clone of the
         // active session's handles.
@@ -761,14 +782,14 @@ pub(super) fn build_persisted_window_shells(
             workspace_server,
             &ps.root,
             &id,
-            Some(&shell_resources.config),
+            Some(&resources.config),
         );
         let mut shell = crate::app::window::Window::new(
             id.clone(),
             ps.label.clone(),
             ps.root.clone(),
             connection,
-            shell_resources.clone(),
+            resources,
         );
         shell.terminal_width = width;
         shell.terminal_height = height;
@@ -1638,7 +1659,7 @@ impl Editor {
         };
 
         // Cache raw user config at startup (to avoid re-reading file every frame)
-        let user_config_raw = Config::read_user_config_raw(&working_dir);
+        let user_config_raw = Config::read_user_config_raw(&dir_context, &working_dir);
 
         // Wrap config in Arc and pre-seed the snapshot mirror + JSON cache.
         // Doing this at construction means the strong count of the live
@@ -1831,6 +1852,7 @@ impl Editor {
             &dir_context,
             &workspace_server,
             &background_shell_resources,
+            &working_dir,
         );
         windows.insert(active_window_id.clone(), active_win);
 
@@ -2424,6 +2446,22 @@ impl Editor {
         config: &mut crate::config::Config,
         changed_pointers: &[String],
     ) {
+        let mut runtime = std::mem::take(&mut self.runtime_settings);
+        self.lay_runtime_settings(config, &mut runtime, changed_pointers);
+        self.runtime_settings = runtime;
+    }
+
+    /// [`Self::reapply_session_config`], with nothing newly on disk.
+    pub(crate) fn lay_session_config(&self, config: &mut crate::config::Config) {
+        self.lay_runtime_settings(config, &mut self.runtime_settings.clone(), &[]);
+    }
+
+    fn lay_runtime_settings(
+        &self,
+        config: &mut crate::config::Config,
+        runtime: &mut RuntimeSettings,
+        changed_pointers: &[String],
+    ) {
         // Packs' languages first, so `setSetting` writes and registered
         // languages apply on top.
         self.session_languages.reapply(config);
@@ -2432,12 +2470,7 @@ impl Editor {
             .read()
             .map(|schemas| declared_defaults(&schemas))
             .unwrap_or_default();
-        lay_session_settings(
-            config,
-            &mut self.runtime_settings,
-            &defaults,
-            changed_pointers,
-        );
+        lay_session_settings(config, runtime, &defaults, changed_pointers);
     }
 
     /// Append a single config field to a plugin's accumulated schema and

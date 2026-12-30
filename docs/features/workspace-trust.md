@@ -22,7 +22,7 @@ The programs [Markdown](./markdown.md#trusted-folders-only) runs on a document's
 
 Opening a folder, and opening and saving files in it, asks nothing and records nothing. What would start by itself there and needs trust — a language server, git for the gutter and status bar, the project's environment, `dotnet restore`, format on save — stays off, and the status bar shows **Restricted**.
 
-Fresh asks when *you* do something that needs trust in a project you haven't decided about: a git command such as **Git Log**, **Format Buffer**, **Env: Activate**. It names what wants to run (for example *Wants to run: git*). Run the command again once you've trusted the project.
+Fresh asks when *you* do something that needs trust in a project you haven't decided about: a git command such as **Git Log**, **Format Buffer**, **Env: Activate**, attaching to the project's dev container. Where it is one program, it names it (for example *Wants to run: git*). Run the command again once you've trusted the project.
 
 To trust a project without waiting for a question, click **Restricted** in the status bar.
 
@@ -58,7 +58,7 @@ Each workspace's decision covers what runs for it, whichever window is in front:
 Plugins can *ask* for trust (`editor.requestWorkspaceTrust`) but can never grant it themselves — only you can.
 :::
 
-Versions up to 0.5.11 trusted some folders by themselves, and recorded that the same way as your own decision. Since the two can't be told apart, a folder recorded as **Trusted** by one of those versions opens **Restricted** and undecided, and the status bar says *Trust project again*. **Restricted** and **Blocked** from those versions still count.
+Versions up to 0.5.11 trusted some folders by themselves, and up to 0.5.13 the record doesn't say who decided. Since that can't be told from your own decision, a folder recorded as **Trusted** by any of those versions opens **Restricted** and undecided, and the status bar says *Trust project again*. **Restricted** and **Blocked** from those versions still count.
 
 ## Project Settings
 
@@ -66,14 +66,16 @@ A project's own config (`.fresh/config.json`, `.fresh/session.json`, or `config.
 
 - `lsp` and `universal_lsp`
 - in `languages`: `formatter`, `format_on_save` and `on_save`
-- `terminal.shell` and resuming programs in restored terminals
+- `terminal.shell`, resuming programs in restored terminals, and `terminal.clipboard_write`
 - `plugins`, `packages` and `env`
 - `keybindings` and keybinding maps
 - `editor.external_image_programs`
 
-When a project has such settings, the status bar says that they are off as it opens. They take effect as soon as you trust the project, without a restart, and stop when you restrict it again.
+When a project has such settings, the status bar says that they are off as it opens. They take effect as soon as you trust the project, without a restart, and stop when you restrict it again. (Only turning a plugin on or off waits for the next start.) With several projects open, each window goes by its own project's settings.
 
-Your own formatters and `on_save` commands wait for trust too, since most formatters run code from the project (its plugins, a config script). Saving a file always works: it is saved unformatted, and the status bar says why.
+Changing one of them in the `[ Project ]` layer of Settings is refused until you trust the project; editing anything else there keeps them as they are.
+
+Your own formatters and `on_save` commands run in the folder of the file's project, and wait for its trust too, since most formatters run code from the project (its plugins, a config script). Saving a file always works: it is saved unformatted, and the status bar says why.
 
 ## Files from Other Projects
 

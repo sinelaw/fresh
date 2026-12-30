@@ -95,7 +95,7 @@ impl Editor {
         });
         let added: Vec<fresh_core::WindowId> = env.windows.iter().map(|ps| ps.id.clone()).collect();
 
-        let mut shell_resources = self.window_resources();
+        let mut shell_resources = self.window_resources(self.working_dir());
         shell_resources.fs_manager = std::sync::Arc::new(crate::services::fs::FsManager::new(
             std::sync::Arc::new(crate::model::filesystem::StdFileSystem),
         ));
@@ -108,6 +108,7 @@ impl Editor {
             &self.dir_context,
             &self.workspace_server,
             &shell_resources,
+            self.working_dir(),
         );
         for (id, shell) in shells {
             self.windows.insert(id.clone(), shell);

@@ -406,11 +406,13 @@ fn launch_asks_where_the_project_is_and_clones_it() {
     press(&mut w.h, "[ Clone and launch ]");
     launched(&mut w.h);
 
-    // A clone made from a URL is not trusted on its own: the first git run
-    // in it asks. Cancel puts the question off.
-    wait_for(&mut w.h, "Wants to run: git");
-    key(&mut w.h, KeyCode::Esc);
-    w.h.wait_until(|h| !h.screen_to_string().contains("Wants to run")).unwrap();
+    // A clone made from a URL is not trusted on its own, and the git the dock
+    // runs in it by itself asks nothing.
+    for _ in 0..20 {
+        w.h.tick_and_render().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!screen(&w.h).contains("Trust this project?"), "{}", screen(&w.h));
 
     // The answer was kept: Local now has the clone it made.
     open_projects(&mut w.h);

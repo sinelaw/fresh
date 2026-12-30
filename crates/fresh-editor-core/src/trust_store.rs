@@ -6,9 +6,11 @@
 
 use crate::config::DefaultTrustLevel;
 use crate::model::host_path::AsHostPath;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 /// Per-workspace trust level.
 ///
@@ -98,6 +100,15 @@ pub struct TrustStore {
 /// from earlier ones is worked out again.
 static DECISIONS: AtomicU64 = AtomicU64::new(0);
 
+/// Decisions that could not be written (a read-only or full disk), by the
+/// file they belong in: they hold for this process, so that everything that
+/// goes by the record goes by the same level as the running editor.
+static UNSAVED: Mutex<BTreeMap<PathBuf, TrustLevel>> = Mutex::new(BTreeMap::new());
+
+fn unsaved() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, TrustLevel>> {
+    UNSAVED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Count a decision a caller has just recorded. See [`DECISIONS`].
 pub fn decision_made() {
     DECISIONS.fetch_add(1, Ordering::Relaxed);
@@ -154,6 +165,13 @@ impl TrustStore {
     /// folder may have gained project files since, so it is asked about like
     /// any undecided folder.
     fn recorded(&self) -> Option<StoredTrust> {
+        if let Some(&level) = unsaved().get(&self.path) {
+            return Some(StoredTrust {
+                level,
+                automatic: false,
+                chosen: true,
+            });
+        }
         let text = std::fs::read_to_string(&self.path).ok()?;
         serde_json::from_str::<StoredTrust>(&text)
             .ok()
@@ -172,9 +190,16 @@ impl TrustStore {
 
     /// Record `level` for this project, written atomically (a pid-tagged temp
     /// file, then rename, so a half-written file is never observed and two
-    /// processes don't clobber each other's temp).
+    /// processes don't clobber each other's temp). One that can't be written
+    /// is an error, and holds until the editor quits.
     pub fn record(&self, level: TrustLevel) -> io::Result<()> {
-        self.write(level)
+        let written = self.write(level);
+        match &written {
+            Ok(()) => unsaved().remove(&self.path),
+            Err(_) => unsaved().insert(self.path.clone(), level),
+        };
+        decision_made();
+        written
     }
 
     fn write(&self, level: TrustLevel) -> io::Result<()> {
@@ -191,9 +216,7 @@ impl TrustStore {
             .path
             .with_extension(format!("json.{}.tmp", std::process::id()));
         std::fs::write(&tmp, json.as_bytes())?;
-        std::fs::rename(&tmp, &self.path)?;
-        DECISIONS.fetch_add(1, Ordering::Relaxed);
-        Ok(())
+        std::fs::rename(&tmp, &self.path)
     }
 }
 
@@ -376,10 +399,42 @@ fn linked_worktree_main_root(
         .at(fs.at(common_dir.as_host()).parent()?)
         .normalize()
         .into_path_buf();
+    // The repository must name this checkout too, as git writes it: a `.git`
+    // file alone is only the folder's own word, and one in a downloaded
+    // archive could borrow the trust of any repository whose path it guesses.
+    let worktrees = fs.at(common_dir.as_host()).join_rel("worktrees");
+    let registered = same_folder(
+        fs,
+        &parent_of(fs, &git_dir)?,
+        worktrees.as_host_path().as_path(),
+    ) && String::from_utf8(
+        fs.read_file(
+            fs.at(git_dir.as_host())
+                .join_name(std::ffi::OsStr::new("gitdir"))
+                .as_host_path(),
+        )
+        .ok()?,
+    )
+    .ok()
+    .map(|checkout| resolve_git_pointer(fs, &git_dir, checkout.trim()))
+    .and_then(|checkout| parent_of(fs, &checkout))
+    .is_some_and(|checkout| same_folder(fs, &checkout, root));
+    if !registered {
+        return None;
+    }
     // A degenerate pointer that resolves back to this checkout is identity —
     // report `None` so the caller keeps `root` untouched.
     let here = fs.at(root.as_host()).normalize().into_path_buf();
     (main_root != here).then_some(main_root)
+}
+
+/// Whether `a` and `b` are one folder, however each is spelled.
+fn same_folder(fs: &dyn crate::model::filesystem::FileSystem, a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| match fs.canonicalize(p.as_host()) {
+        Ok(real) => fs.at(real.as_host_path()).normalize().into_path_buf(),
+        Err(_) => fs.at(p.as_host()).normalize().into_path_buf(),
+    };
+    a == b || real(a) == real(b)
 }
 
 /// Resolve a git pointer path (the target of a `.git` file or of a
@@ -507,4 +562,47 @@ pub fn executable_content_markers(
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::filesystem::StdFileSystem;
+
+    /// A worktree goes by its repository's decision only if the repository
+    /// names it: a folder's `.git` file can claim any.
+    #[test]
+    fn a_folder_borrows_no_trust_by_naming_a_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (repo, tree, fake) = (base.join("repo"), base.join("tree"), base.join("fake"));
+        let registered = repo.join(".git/worktrees/tree");
+        for dir in [&registered, &tree, &fake] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let write = |path: PathBuf, text: String| std::fs::write(path, text).unwrap();
+        write(registered.join("commondir"), "../..\n".into());
+        write(
+            registered.join("gitdir"),
+            format!("{}\n", tree.join(".git").display()),
+        );
+        let pointer = format!("gitdir: {}\n", registered.display());
+        write(tree.join(".git"), pointer.clone());
+        assert_eq!(trust_owner_root(&StdFileSystem, &tree), repo);
+
+        write(fake.join(".git"), pointer);
+        assert_eq!(trust_owner_root(&StdFileSystem, &fake), fake);
+        // Its own git directory, which claims to share the repository's.
+        std::fs::create_dir(fake.join("git")).unwrap();
+        write(fake.join(".git"), "gitdir: git\n".into());
+        write(
+            fake.join("git/commondir"),
+            format!("{}\n", repo.join(".git").display()),
+        );
+        write(
+            fake.join("git/gitdir"),
+            format!("{}\n", fake.join(".git").display()),
+        );
+        assert_eq!(trust_owner_root(&StdFileSystem, &fake), fake);
+    }
 }

@@ -314,3 +314,120 @@ fn the_repositorys_settings_follow_its_trust() {
         .wait_until(|h| h.editor().config().terminal.shell.is_none())
         .unwrap();
 }
+
+/// A formatter runs in the project whose trust let it run: many load code
+/// from where they run, which must not be another project's.
+#[test]
+fn a_formatter_runs_in_the_project_of_its_file() {
+    let here = plaintext(json!({
+        "format_on_save": true,
+        "formatter": {"command": "sh", "args": ["-c", "'pwd > RAN; cat'"]}
+    }));
+    let mut repo = open(".fresh/config.json", json!({}), here);
+    let dir = repo.root.parent().unwrap().join("other");
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/b.txt"), "hello\n").unwrap();
+    repo.h.trust_folder(&dir);
+    repo.edit_and_save(&dir.join("src/b.txt"));
+    repo.wait_until_ran();
+    let ran_in = std::fs::read_to_string(&repo.ran).unwrap();
+    assert_eq!(Path::new(ran_in.trim()), dir);
+}
+
+/// What one project's config chooses to run is for that project alone,
+/// however many are open and whichever is in front.
+#[test]
+fn a_projects_shell_is_not_another_projects() {
+    let shell = |name: &str| json!({"terminal": {"shell": {"command": name}}});
+    let mut repo = open(".fresh/config.json", shell("a-shell"), json!({}));
+    let b = repo.root.parent().unwrap().join("b");
+    std::fs::create_dir_all(b.join(".git")).unwrap();
+    std::fs::create_dir_all(b.join(".fresh")).unwrap();
+    std::fs::write(b.join(".fresh/config.json"), shell("b-shell").to_string()).unwrap();
+    repo.trust();
+    let in_front = |repo: &Repo| {
+        let shell = repo.h.editor().config().terminal.shell.clone();
+        shell.map(|s| s.command)
+    };
+    let of_window = |repo: &Repo, id: &fresh_core::WindowId| {
+        let window = repo.h.editor().session(id.clone()).unwrap();
+        window.config().terminal.shell.clone().map(|s| s.command)
+    };
+    let a_window = repo.h.editor().active_session_id();
+    assert_eq!(in_front(&repo).as_deref(), Some("a-shell"));
+
+    let b_window = repo.h.editor_mut().create_window_at(b.clone(), "b".into());
+    assert_eq!(of_window(&repo, &b_window), None, "before it is in front");
+    repo.h.editor_mut().set_active_window(b_window.clone());
+    assert_eq!(in_front(&repo), None);
+    repo.trust();
+    assert_eq!(in_front(&repo).as_deref(), Some("b-shell"));
+    assert_eq!(of_window(&repo, &a_window).as_deref(), Some("a-shell"));
+    repo.h.editor_mut().set_active_window(a_window);
+    assert_eq!(in_front(&repo).as_deref(), Some("a-shell"));
+
+    // Restricted from the other project's window, it stops there as well.
+    repo.h.open_file(&b.join(".fresh/config.json")).unwrap();
+    let trust = repo.h.editor().authority().workspace_trust.clone();
+    assert!(trust.answer(Some(&b), TrustLevel::Restricted));
+    repo.settle();
+    assert_eq!(of_window(&repo, &b_window), None);
+    assert_eq!(in_front(&repo).as_deref(), Some("a-shell"));
+}
+
+/// Pointing at a changed file in the explorer must not run git, which runs
+/// what the repository's configuration names.
+#[test]
+fn pointing_at_a_changed_file_runs_no_git() {
+    let mut repo = open(".fresh/config.json", json!({}), json!({}));
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&repo.root)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}: {done:?}");
+    };
+    std::fs::remove_dir_all(repo.root.join(".git")).unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "a.txt"]);
+    git(&["commit", "-qm", "x"]);
+    git(&[
+        "config",
+        "core.fsmonitor",
+        &format!("touch {}; false", repo.ran.display()),
+    ]);
+    let path = repo.a_txt();
+    repo.h.open_file(&path).unwrap();
+    repo.h.type_text("x").unwrap();
+    repo.h
+        .editor_mut()
+        .dispatch_action_for_tests(Action::ToggleFileExplorer);
+    repo.h
+        .wait_until(|h| {
+            h.screen_to_string()
+                .lines()
+                .any(|l| l.contains("a.txt") && l.contains('\u{25cf}'))
+        })
+        .unwrap();
+    let screen = repo.h.screen_to_string();
+    let (row, line) = screen
+        .lines()
+        .enumerate()
+        .filter(|(row, _)| *row > 1)
+        .find(|(_, l)| l.contains("a.txt") && l.contains('\u{25cf}'))
+        .unwrap();
+    let col = line.chars().position(|c| c == '\u{25cf}').unwrap();
+    let point = |repo: &mut Repo| {
+        repo.h.mouse_move(60, 20).unwrap();
+        repo.h.mouse_move(col as u16, row as u16).unwrap();
+        repo.settle();
+    };
+    point(&mut repo);
+    repo.assert_nothing_ran_or_asked("git");
+    repo.trust();
+    point(&mut repo);
+    repo.wait_until_ran();
+}

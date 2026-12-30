@@ -119,8 +119,7 @@ impl Editor {
         }
 
         // Run on_save actions (linters, etc.)
-        let project_root = std::env::current_dir()
-            .unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
+        let project_root = self.tool_folder(&path);
 
         for action in &lang_config.on_save {
             if !action.enabled {
@@ -222,6 +221,25 @@ impl Editor {
         }
     }
 
+    /// Where a tool runs for the file at `file_path`: its own project's folder,
+    /// which is the one whose trust let it run ([`Self::trust_refuses`]). Many
+    /// tools load code from where they run (`npx` does), so never the folder
+    /// Fresh happened to be started in.
+    fn tool_folder(&self, file_path: &Path) -> std::path::PathBuf {
+        let authority = self.authority();
+        let project = file_path.parent().and_then(|dir| {
+            let trust = &authority.workspace_trust;
+            trust.of(authority.filesystem.as_ref(), dir).other
+        });
+        let folder = project.unwrap_or_else(|| self.working_dir().to_path_buf());
+        // A folder on another machine: the tool itself runs on this one.
+        if folder.is_dir() {
+            folder
+        } else {
+            dirs::home_dir().unwrap_or_else(std::env::temp_dir)
+        }
+    }
+
     /// Why `command` may not work on the file at `file_path`, if the trust of
     /// its project says so. A formatter or linter reads the project's own
     /// configuration, which can be code (`.prettierrc.js`, `.eslintrc.js`), so
@@ -273,8 +291,7 @@ impl Editor {
         let full_command = cmd_parts.join(" ");
 
         // Get project root for working directory
-        let project_root = std::env::current_dir()
-            .unwrap_or_else(|_| file_path.parent().unwrap_or(Path::new(".")).to_path_buf());
+        let project_root = self.tool_folder(file_path);
 
         // Set up the command
         let mut cmd = shell_command(&shell, &full_command);
