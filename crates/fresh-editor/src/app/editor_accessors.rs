@@ -69,11 +69,58 @@ impl Editor {
     /// `Arc::clone` is cheap, so this is a constant-time fanout per
     /// window. Called from `set_config` and at the end of any
     /// `config_mut()`-driven mutation that affects window-read fields.
+    ///
+    /// Except between projects with settings of their own: those are for
+    /// that project alone, so each window gets the config of its own.
     pub(crate) fn sync_windows_config(&mut self) {
-        let cfg = self.config.clone();
-        for w in self.windows.values_mut() {
-            w.resources.config = cfg.clone();
+        let configs: Vec<_> = self
+            .windows
+            .iter()
+            .map(|(id, w)| (id.clone(), self.config_of_project(&w.root)))
+            .collect();
+        for (id, config) in configs {
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.resources.config = config;
+            }
         }
+    }
+
+    /// The config for a window on the project at `root`.
+    pub(crate) fn config_of_project(&self, root: &std::path::Path) -> Arc<Config> {
+        let active = self.working_dir();
+        match super::editor_init::own_project_config(&self.dir_context, active, root) {
+            Some(mut own) => {
+                self.lay_session_config(&mut own);
+                Arc::new(own)
+            }
+            None => self.config.clone(),
+        }
+    }
+
+    /// The window in front changed from one of the project at `previous`:
+    /// the config is that of the project now in front, unless they share one.
+    pub(crate) fn follow_active_project_config(&mut self, previous: &std::path::Path) {
+        let now = self.working_dir();
+        if super::editor_init::own_project_config(&self.dir_context, previous, now).is_none() {
+            return;
+        }
+        // A reload shows the bars as the config says; the window's own stay.
+        let window = self.active_window();
+        let bars = (
+            window.menu_bar_visible,
+            window.tab_bar_visible,
+            window.status_bar_visible,
+            window.prompt_line_visible,
+        );
+        self.reload_config();
+        self.drop_servers_of(previous);
+        let window = self.active_window_mut();
+        (
+            window.menu_bar_visible,
+            window.tab_bar_visible,
+            window.status_bar_visible,
+            window.prompt_line_visible,
+        ) = bars;
     }
 
     /// Replace the cached raw user config. Like `set_config`, constructs

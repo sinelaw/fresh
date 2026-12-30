@@ -52,9 +52,10 @@ impl crate::app::Editor {
     /// where the inner type already holds `Arc`s, like `Authority`).
     /// Called by `create_window_at` and by the first-dive seed path in
     /// `set_active_window`; also by `editor_init` for the base window.
-    pub(crate) fn window_resources(&self) -> WindowResources {
+    /// The config is that of the project at `root`.
+    pub(crate) fn window_resources(&self, root: &std::path::Path) -> WindowResources {
         WindowResources {
-            config: std::sync::Arc::clone(&self.config),
+            config: self.config_of_project(root),
             grammar_registry: std::sync::Arc::clone(&self.grammar_registry),
             theme_registry: std::sync::Arc::clone(&self.theme_registry),
             theme_cache: std::sync::Arc::clone(&self.theme_cache),
@@ -252,7 +253,7 @@ impl crate::app::Editor {
         let id = WindowId::generate();
         let connection = self.adopt_connection(connection, &root, &id);
 
-        let mut resources = self.window_resources();
+        let mut resources = self.window_resources(&root);
         resources.fs_manager = std::sync::Arc::new(crate::services::fs::FsManager::new(
             std::sync::Arc::clone(&connection.authority.filesystem),
         ));
@@ -405,7 +406,7 @@ impl crate::app::Editor {
         // brings it there.
         let connection = self.adopt_connection(connection, &root, &id);
 
-        let mut resources = self.window_resources();
+        let mut resources = self.window_resources(&root);
         // Re-derive the window's `fs_manager` from *its* backend's filesystem
         // so the file explorer rides this session's backend, then build the
         // window owning `window_authority` outright.
@@ -441,6 +442,7 @@ impl crate::app::Editor {
         // a `[No Name]` seed) by writing the active-window pointer
         // directly.
         let previous_id = self.active_window.clone();
+        let previous_root = self.working_dir().to_path_buf();
         self.active_window = id.clone();
         self.shell_description_stale = true;
 
@@ -461,6 +463,7 @@ impl crate::app::Editor {
             // in it first needs trust.
             self.anchor_workspace_trust();
         }
+        self.follow_active_project_config(&previous_root);
 
         // The argv to re-run if this session is restored. `None` (plain
         // shell) is recorded as an empty vec: a present entry — even empty —
@@ -641,6 +644,7 @@ impl crate::app::Editor {
         // it doesn't). Only then do we re-point editor-wide caches + fire
         // the `authority_changed` hook.
         let previous = self.active_window().connection().clone();
+        let previous_root = self.working_dir().to_path_buf();
 
         // The outgoing window keeps its editor mode, floating panel or not:
         // that slot is its buffer's (a window-scoped plugin mode; vi's is the
@@ -691,6 +695,7 @@ impl crate::app::Editor {
 
         // Quick Open and the plugins go by the active window's backend.
         self.adopt_active_window_authority(&previous.authority);
+        self.follow_active_project_config(&previous_root);
 
         // Let this workspace claim its own unsaved work from the recovery
         // store — crash leftovers the workspace snapshot doesn't cover. Per
@@ -1620,7 +1625,7 @@ impl crate::app::Editor {
 
         // Resources rooted at this window's *own* backend filesystem (remote),
         // so its file explorer / quick-open ride the session's backend.
-        let mut resources = self.window_resources();
+        let mut resources = self.window_resources(&root);
         resources.fs_manager = std::sync::Arc::new(crate::services::fs::FsManager::new(
             std::sync::Arc::clone(&connection.authority.filesystem),
         ));
@@ -1719,7 +1724,7 @@ impl crate::app::Editor {
         let authority = self.local_session_authority(&root);
         let connection =
             self.open_connection(crate::services::authority::Connection::plain(authority));
-        let resources = self.window_resources();
+        let resources = self.window_resources(&root);
         let mut window = Window::new(id.clone(), label, root, connection, resources);
         window.terminal_width = self.terminal_width;
         window.terminal_height = self.terminal_height;
@@ -1787,7 +1792,7 @@ impl crate::app::Editor {
         let authority = self.local_session_authority(&root);
         let connection =
             self.open_connection(crate::services::authority::Connection::plain(authority));
-        let resources = self.window_resources();
+        let resources = self.window_resources(&root);
         let mut window = Window::new(id.clone(), label, root, connection, resources);
         window.terminal_width = self.terminal_width;
         window.terminal_height = self.terminal_height;

@@ -1904,10 +1904,19 @@ impl Editor {
             PluginCommand::ExecuteAction { action_name } => {
                 self.without_macro_recording(|editor| editor.handle_execute_action(action_name));
             }
-            // Asked at the end of this pass, with whatever else was refused
-            // (`ask_for_workspace_trust_if_needed`).
-            PluginCommand::RequestWorkspaceTrust { program } => {
-                self.authority().workspace_trust.request(&program);
+            // Asked at the end of this pass (`ask_for_workspace_trust_if_needed`),
+            // if the user hasn't answered already: the status bar says then
+            // why nothing happens.
+            PluginCommand::RequestWorkspaceTrust { program, path } => {
+                let authority = self.authority();
+                let level = authority.workspace_trust.ask_to_run(
+                    authority.filesystem.as_ref(),
+                    path.as_deref(),
+                    &program,
+                );
+                if let Some(why) = super::action_dispatch::trust_refusal(level, &program) {
+                    self.set_status_message(why);
+                }
             }
             PluginCommand::CompleteCommand {
                 request_id,
@@ -3538,6 +3547,10 @@ impl Editor {
         use crate::input::keybindings::Action;
         use std::collections::HashMap;
 
+        if refused_to_plugins(&action_name) {
+            return;
+        }
+
         // Parse the action name into an Action enum
         if let Some(action) = Action::from_str(&action_name, &HashMap::new()) {
             // Execute the action
@@ -3556,25 +3569,8 @@ impl Editor {
     fn handle_execute_actions(&mut self, actions: Vec<fresh_core::api::ActionSpec>) {
         use crate::input::keybindings::Action;
 
-        // Plugins may *request* the trust prompt (`workspace_trust_prompt`,
-        // which asks the user) but must never *set* the trust level
-        // themselves. Granting/lowering trust is a user+core decision — the
-        // same boundary VS Code, JetBrains, and Zed enforce: an extension can
-        // open the prompt, the user decides. Silently drop any attempt to
-        // dispatch the level-setting actions through this generic channel.
-        const PLUGIN_FORBIDDEN_ACTIONS: &[&str] = &[
-            "workspace_trust_trust",
-            "workspace_trust_restrict",
-            "workspace_trust_block",
-        ];
-
         for action_spec in actions {
-            if PLUGIN_FORBIDDEN_ACTIONS.contains(&action_spec.action.as_str()) {
-                tracing::warn!(
-                    "plugin attempted to set workspace trust via '{}' — denied; \
-                     plugins may request the prompt (workspace_trust_prompt), not set the level",
-                    action_spec.action
-                );
+            if refused_to_plugins(&action_spec.action) {
                 continue;
             }
             if let Some(action) = Action::from_str(&action_spec.action, &action_spec.args) {
@@ -7052,6 +7048,25 @@ impl Editor {
             Err(e) => tracing::warn!("SignalWindow {:?}: {e:#}", id),
         }
     }
+}
+
+/// Whether `action` is one a plugin may not run. Plugins may *request* the
+/// trust prompt (`workspace_trust_prompt`, which asks the user) but must
+/// never *set* the trust level themselves. Granting/lowering trust is a
+/// user+core decision — the same boundary VS Code, JetBrains, and Zed
+/// enforce: an extension can open the prompt, the user decides.
+fn refused_to_plugins(action: &str) -> bool {
+    let sets_trust = matches!(
+        action,
+        "workspace_trust_trust" | "workspace_trust_restrict" | "workspace_trust_block"
+    );
+    if sets_trust {
+        tracing::warn!(
+            "plugin attempted to set workspace trust via '{action}' — denied; \
+             plugins may request the prompt (workspace_trust_prompt), not set the level"
+        );
+    }
+    sets_trust
 }
 
 /// Clamp a plugin-requested `[start, end)` text range to a buffer's live

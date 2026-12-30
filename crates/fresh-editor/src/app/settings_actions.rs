@@ -67,6 +67,7 @@ impl Editor {
                 if let Ok(sources) = resolver.get_layer_sources() {
                     state.set_layer_sources(sources);
                 }
+                state.set_project_settings_off(!resolver.folder_is_trusted());
                 // Snapshot plugin-registered status-bar tokens for the dual-list picker.
                 let tokens = self.status_bar_token_registry.lock().unwrap().clone();
                 state.set_status_bar_tokens(tokens);
@@ -150,7 +151,10 @@ impl Editor {
         self.set_config(new_config.clone());
 
         // Refresh cached raw user config for plugins
-        self.set_user_config_raw(Config::read_user_config_raw(self.working_dir()));
+        self.set_user_config_raw(Config::read_user_config_raw(
+            &self.dir_context,
+            self.working_dir(),
+        ));
 
         // Apply runtime changes
         if old_bidi != self.config.editor.bidi_reordering {

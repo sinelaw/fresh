@@ -201,6 +201,7 @@
  *   setBufferGroupPanelBuffer: (groupId: Number, panelName: String, bufferId: Number) => Promise<Boolean>,
  *   setBufferGroupPanelVisible: (groupId: Number, panelName: String, visible: Boolean) => Boolean,
  *   setBufferGroupTitle: (groupId: Number, segments: BufferGroupTitleSegment[]) => Boolean,
+ *   requestWorkspaceTrust: (program: String, path?: String) => Boolean,
  *   setBufferLanguage: (bufferId: Number, name: String) => Boolean,
  *   setBufferMode: (bufferId: Number, mode: String) => Boolean,
  *   setBufferShowCursors: (bufferId: Number, show: Boolean) => Boolean,

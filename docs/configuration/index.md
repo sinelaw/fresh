@@ -47,6 +47,10 @@ Settings are loaded from multiple layers, with higher layers overriding lower on
 | **Project** | `.fresh/config.json` in project root | Single project | Project-specific settings |
 | **Session** | `.fresh/session.json` (temporary) | Current run | Temporary overrides |
 
+> **Note:** the **Project** and **Session** layers apply once you trust the
+> project. See
+> [Project Settings](../features/workspace-trust.md#project-settings).
+
 > **Note:** the **Session** layer here is a *config scope* — temporary
 > overrides for the current run, stored in `.fresh/session.json`. It is
 > unrelated to the [daemon](../features/session-persistence.md) you

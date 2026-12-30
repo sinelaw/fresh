@@ -37,6 +37,17 @@ impl Editor {
             }
         }
 
+        // On a page that can only be looked at, a press on a control selects
+        // its card and no more.
+        let read_only = self
+            .settings_state
+            .as_ref()
+            .is_some_and(|s| s.is_read_only());
+        let hit = match hit.control_item() {
+            Some(idx) if read_only => SettingsHit::Item(idx),
+            _ => hit,
+        };
+
         match hit {
             // The wide layout's tree answers for itself now: its rows carry
             // `UiFact::SettingsCategory` and `SettingsCategorySection` — the

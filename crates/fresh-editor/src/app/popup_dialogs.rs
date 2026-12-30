@@ -1491,9 +1491,9 @@ impl Editor {
 
     /// Point this workspace's trust at the decision recorded for it, and
     /// adopt it. Called from every path that opens or switches to a
-    /// workspace. Asks nothing: an undecided folder stays Restricted until
-    /// something needs trust, and then the editor asks
-    /// ([`Self::ask_for_workspace_trust_if_needed`]). What a folder holds when
+    /// workspace. Asks nothing and records nothing: an undecided folder stays
+    /// Restricted until the user does something that needs trust, and then the
+    /// editor asks ([`Self::ask_for_workspace_trust_if_needed`]). What a folder holds when
     /// it opens says nothing about what it holds after the next `git pull`, so
     /// no folder is trusted, or asked about, for what it looks like.
     ///
@@ -1511,9 +1511,10 @@ impl Editor {
         );
     }
 
-    /// Ask the trust question when something was refused for want of a
-    /// decision (git in a repository, a language server, a program inside
-    /// the project), naming what wanted to run: about one project at a time.
+    /// Ask the trust question when the user did something that needs a decision
+    /// (`WorkspaceTrust::ask_to_run`: a git command, Format Buffer, activating
+    /// the environment), naming what they ran: about one project at a time.
+    /// What runs by itself (a gutter's git, a language server) never asks.
     /// Once per session at most: "Not now" puts it off until the status bar's
     /// trust button is used. Waits while a prompt or another dialog has the
     /// keyboard, so it never lands on top of what the user is typing into.

@@ -1,7 +1,8 @@
 // Workspace Trust in the web client, as in the terminal editor: opening a
-// folder nobody has decided about asks nothing; something refused for want
-// of a decision (git in the repository, which the git plugins run) asks,
-// naming it, and the answer is the folder's, for every client.
+// folder nobody has decided about asks nothing, nor does what is refused in
+// it by itself (git in the repository, which the git plugins run); a command
+// of the person's that needs trust asks, naming what it runs, and the answer
+// is the folder's, for every client.
 
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
@@ -50,28 +51,34 @@ async function runToExit(server, program, args) {
   }
 }
 
-/** The page on the project, without waiting for the editor to have the
- * keyboard: the trust question may have it. */
+/** The page on the project, quiet: git is refused there and nothing is
+ * asked. */
 async function visit(ed) {
-  await ed.page.goto(ed.server.entry(), { waitUntil: "domcontentloaded" });
-  await expect(ed.page.locator(".pane.active .tab").first()).toBeVisible();
+  await ed.goto();
+  expect((await runToExit(ed.server, "git", ["status"])).code).toBeNull();
+  expect(await trustOf(ed.server)).toEqual({ level: "restricted", chosen: false, wanted: [] });
+  await expect(ed.prompt).toBeHidden();
 }
 
-/** The page loaded again, and git refused in the project once more: what
- * has a page ask where the question has no answer yet. Nothing waits for
- * one (`wanted`, what a page asks about). */
+/** The person asks for the log, which runs git. */
+const gitLog = (ed) => ed.commandThatAsks("Git Log");
+
+/** The page loaded again and the log asked for once more: answered or put
+ * off, the status bar says what it needs, and nothing asks. */
 async function reloadRefused(ed) {
   await ed.reload();
-  expect((await runToExit(ed.server, "git", ["status"])).code).toBeNull();
+  await gitLog(ed);
+  await expect(ed.status).toContainText("git needs trust");
   expect((await trustOf(ed.server)).wanted).toEqual([]);
 }
 
 test.describe("a folder nobody has trusted, kept restricted", () => {
   const server = useServer({}, null, null, { trusted: false });
 
-  test("git wanting to run asks, naming it; Keep restricted is an answer, kept", async ({ page }) => {
+  test("a git command asks, naming it; Keep restricted is an answer, kept", async ({ page }) => {
     const ed = new Editor(page, server());
     await visit(ed);
+    await gitLog(ed);
     await expect(ed.prompt).toContainText("Wants to run: git");
     await expect(ed.prompt.locator(".list .item.sel")).toContainText("Trust");
     await expect(ed.prompt.locator(".list .item")).toContainText(["Trust", "Keep restricted", "Trust every folder", "Keep every folder restricted"]);
@@ -93,6 +100,7 @@ test.describe("a folder nobody has trusted, the question put off", () => {
   test("Esc puts the question off for the session, every page; File > Trust Workspace still trusts it", async ({ page }) => {
     const ed = new Editor(page, server());
     await visit(ed);
+    await gitLog(ed);
     await expect(ed.prompt).toContainText("Wants to run: git");
     await ed.press("Escape");
     await expect(ed.prompt).toBeHidden();
@@ -113,6 +121,7 @@ test.describe("a folder nobody has trusted, trusted from the question", () => {
   test("Trust runs what was refused: git in the repository", async ({ page }) => {
     const ed = new Editor(page, server());
     await visit(ed);
+    await gitLog(ed);
     await expect(ed.prompt).toContainText("Wants to run: git");
     const git = () => runToExit(server(), "git", ["rev-parse", "--is-inside-work-tree"]);
     const refused = await git();
@@ -133,6 +142,7 @@ test.describe("a folder nobody has trusted, every folder trusted from the questi
   test("Trust every folder trusts this one by default, and is no decision about it", async ({ page }) => {
     const ed = new Editor(page, server());
     await visit(ed);
+    await gitLog(ed);
     await expect(ed.prompt).toContainText("Wants to run: git");
     await ed.press("ArrowDown");
     await ed.press("ArrowDown");

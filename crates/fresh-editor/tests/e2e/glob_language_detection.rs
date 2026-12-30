@@ -72,7 +72,9 @@ fn test_glob_pattern_language_detection_flow() {
         )
         .unwrap();
 
-        // Reload config to pick up the file we wrote
+        // Reload config to pick up the file we wrote, which counts only in a
+        // trusted folder
+        harness.trust_folder(&working_dir);
         harness.editor_mut().reload_config();
 
         // Verify the config was loaded
@@ -497,7 +499,9 @@ fn test_config_reload_updates_language_detection() {
         )
         .unwrap();
 
-        // Reload config to pick up the file we wrote
+        // Reload config to pick up the file we wrote, which counts only in a
+        // trusted folder
+        harness.trust_folder(&working_dir);
         harness.editor_mut().reload_config();
 
         // Verify config was loaded

@@ -1707,17 +1707,6 @@ impl Lsp {
         }
     }
 
-    /// `language`'s server asked for while the trust of the file's project
-    /// holds language servers back: the manager's gate refuses it, and one
-    /// that would start by itself asks for trust, as in the editor. Nothing
-    /// is started, and in a trusted project nothing is asked.
-    pub fn ask_for(&self, language: &str, file_path: Option<&Path>) {
-        let mut manager = self.shared.manager.lock().unwrap();
-        if !manager.trusts(language, file_path, false) {
-            let _held = manager.try_spawn(language, file_path);
-        }
-    }
-
     /// `language`'s running server, unless the file at `file_path` is kept
     /// from it (see `LspManager::refuses`).
     pub fn running_for(&self, language: &str, file_path: Option<&Path>) -> Option<Arc<Server>> {

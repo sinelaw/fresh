@@ -651,6 +651,7 @@ function commandHandle(started, as, id, done) {
  *   terminalsRunElsewhere: () => Boolean,
  *   trustLevel: (String | Null) => String,
  *   trustChosen: (String | Null) => Boolean,
+ *   askToRun: (WindowId, String, String | Null) => Promise<Undefined>,
  *   workspaces: () => WorkspaceEntry[],
  *   workspaceOpened: (WorkspaceEntry) => Undefined,
  *   runInTerminal: (String | Null, String | Null, String | Null) => Promise<Number>,
@@ -2327,10 +2328,14 @@ export class EditorPlugins {
     const named = (s) => (s.startsWith("%") ? t(s.slice(1), noArgs()) : s);
     const bufferPath = (id) => found(ed.buffer(id)).flatMap((b) => filePath(b.origin)).at(0) ?? "";
     // An editor action run as this client's command (none: it has none).
+    // Not the one that trusts the folder: a plugin may ask the user
+    // (`requestWorkspaceTrust`), never answer for them.
+    /** const actionCommands: (String) => String[] */
+    const actionCommands = (name) =>
+      commandOf({ keys: "", action: name, args: {} }, ed.pluginActions()).filter((id) => id !== "workspace.trust");
     /** const action: (String) => Promise<Boolean> | Null */
     const action = (name) => {
-      const ids = commandOf({ keys: "", action: name, args: {} }, ed.pluginActions());
-      for (const id of ids) return ed.run(id, undefined).then(() => true);
+      for (const id of actionCommands(name)) return ed.run(id, undefined).then(() => true);
       return null;
     };
     // A command's key, as the editor labels it: in a plugin's mode, that
@@ -2541,7 +2546,7 @@ export class EditorPlugins {
         let chain = Promise.resolve(true);
         for (const a of actions) {
           for (let i = 0; i < (a.count ?? 1); i++) {
-            if (commandOf({ keys: "", action: a.action, args: {} }, ed.pluginActions()).length === 0) { all = false; continue; }
+            if (actionCommands(a.action).length === 0) { all = false; continue; }
             chain = chain.then(() => action(a.action) ?? Promise.resolve(false));
           }
         }
@@ -2766,6 +2771,12 @@ export class EditorPlugins {
       // The window's Workspace Trust, as the editor's snapshot gives it.
       workspaceTrustLevel: (path) => ed.trustLevel(path ?? null),
       workspaceTrustChosen: (path) => ed.trustChosen(path ?? null),
+      // The user asked for something that runs `program`, which needs the
+      // project trusted: the page asks them, or says so.
+      requestWorkspaceTrust: (program, path) => {
+        ed.askToRun(windowOf(ed), program, path ?? null).catch((e) => { logged(plugin, "requestWorkspaceTrust", e); });
+        return true;
+      },
       // The plugins' namespaced state, in the editor's data folder: read
       // as the plugins load, answered at once, written through (a value
       // the server refuses is dropped once it says so).

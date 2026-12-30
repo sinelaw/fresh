@@ -2326,6 +2326,17 @@ export class App {
     for (const { level, everywhere } of answers) await rpcIn(w.id, "workspace.trust", { level, folder, everywhere });
   }
 
+  // The user did something in window `id` that runs `program` in the folder
+  // `path` (none: the workspace's). Where that needs a trust its project
+  // hasn't got, the server has every page ask, unless it was answered or put
+  // off already: the status bar says then why nothing happened.
+  /** method askToRun(id: WindowId, program: String, path: String | Null) => Promise<Undefined> */
+  async askToRun(id, program, path) {
+    const { level } = await rpcIn(id, "workspace.trust_ask", { program, path });
+    if (level === "trusted") return;
+    this.setStatus(level === "blocked" ? `${program} not run: this project is blocked` : `${program} needs trust: run Workspace Trust…`);
+  }
+
   // The project of the file shown, whose trust the commands are about.
   /** method shownTrust() => ProjectTrust */
   shownTrust() {

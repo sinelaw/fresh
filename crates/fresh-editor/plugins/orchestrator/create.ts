@@ -9,7 +9,7 @@ import { splitAgentCmd } from "../lib/agent_launch.ts";
 import { label, raw } from "../lib/widgets.ts";
 import { FRESH_CLI_ALLOW_SCRIPT, FRESH_CLI_SYSTEM_PROMPT, agentEntryForCmd, resolveAgentLaunch } from "./agents.ts";
 import { type DockStore, customNameFor, recordInteraction, workspaceCustomName } from "./dock_store.ts";
-import { classifyWorktree, detectDefaultBranch, pathIsInsideGitWorkTree, resolveCanonicalRepoRoot } from "./git.ts";
+import { classifyWorktree, detectDefaultBranch, gitRefusal, pathIsInsideGitWorkTree, resolveCanonicalRepoRoot } from "./git.ts";
 import { appendHistory } from "./history.ts";
 import { type HostKeyQuestion, offerHostKeyTrust } from "./hostkey.ts";
 import { REMOTE_CREATE_TIMEOUT_S, createRemoteWorktree, specSshArgv } from "./machines.ts";
@@ -448,6 +448,16 @@ export async function runLocalCreate(cr: Creator, id: WindowId): Promise<void> {
   // Re-probe is-git so we trust the latest filesystem state, not a UI flag.
   const isGit = await pathIsInsideGitWorkTree(projectPath);
   if (!getSession(cr.sessions, id)?.pending) return; // dismissed mid-probe
+  // Not trusted, git may not run there. The folder itself still opens; a
+  // branch was asked for by name, so without it the create fails.
+  if (!isGit && (spec.createWorktree || checkoutBranch || newBranch)) {
+    const refused = await gitRefusal(projectPath);
+    if (!getSession(cr.sessions, id)?.pending) return;
+    if (refused && (checkoutBranch || newBranch)) {
+      failPending(cr, id, refused);
+      return;
+    }
+  }
   const createWorktree = isGit === true && spec.createWorktree;
 
   let repoRoot = projectPath;

@@ -98,11 +98,15 @@ impl Editor {
         match self.workspace_trust_seen.get(&id).copied() {
             None => {
                 self.workspace_trust_seen.insert(id, now);
+                self.say_what_waits_for_trust();
                 false
             }
             // Another project's changed: what works on files opened from it.
             Some(seen) if (seen.0, seen.1) == (now.0, now.1) && seen.2 != now.2 => {
                 self.workspace_trust_seen.insert(id, now);
+                // A window on that project goes by its config, which may
+                // choose what runs only while it is trusted.
+                self.sync_windows_config();
                 if seen.2 .1 != now.2 .1 {
                     self.stop_language_servers_for_trust();
                 }
@@ -158,6 +162,11 @@ impl Editor {
         if level != TrustLevel::Trusted && self.authority().env_provider.is_active() {
             self.authority().env_provider.clear();
         }
+        // What the project's own config sets is part of the config
+        // only while the folder is trusted: before the servers below start.
+        if (was == TrustLevel::Trusted) != (level == TrustLevel::Trusted) {
+            self.follow_repo_config();
+        }
         // A language server is the project's tooling: one started while the
         // folder was trusted does not go on running under less. Trusting it
         // again starts them below, as for a folder trusted the first time.
@@ -176,6 +185,60 @@ impl Editor {
         }
         self.active_window_mut().status_message = Some(trust_message(level));
         self.tell_plugins_of_trust(level);
+    }
+
+    /// The project's config, resolved again now that the folder's trust
+    /// changed whether its settings count, if it has any.
+    fn follow_repo_config(&mut self) {
+        let resolver = self.config_resolver();
+        if !resolver.repo_has_settings() {
+            return;
+        }
+        self.reload_config();
+        let root = self.working_dir().to_path_buf();
+        self.drop_servers_of(&root);
+    }
+
+    /// The servers the config of the project at `root` sets, gone from the
+    /// config in use, must not be left to start by hand either: a reload only
+    /// sets those the config has.
+    pub(crate) fn drop_servers_of(&mut self, root: &std::path::Path) {
+        let gone: Vec<String> =
+            crate::config_io::ConfigResolver::new(self.dir_context.clone(), root.to_path_buf())
+                .repo_lsp_languages()
+                .into_iter()
+                .filter(|language| !self.config.lsp.contains_key(language))
+                .collect();
+        for language in gone {
+            self.active_window_mut()
+                .lsp
+                .set_language_configs(language, Vec::new());
+        }
+    }
+
+    /// Say, once as a folder opens, what is off in it that may surprise the
+    /// user: nobody has decided about it, and nobody is asked for opening it.
+    fn say_what_waits_for_trust(&mut self) {
+        let trust = &self.authority().workspace_trust;
+        if trust.is_chosen() {
+            return;
+        }
+        let button = t!("statusbar.trust.restricted");
+        let waiting = if trust.needs_trusting_again() {
+            t!("trust.again", button = button)
+        } else if self.config_resolver().repo_has_settings() {
+            t!("trust.settings_off", button = button)
+        } else {
+            return;
+        };
+        self.set_status_message(waiting.to_string());
+    }
+
+    fn config_resolver(&self) -> crate::config_io::ConfigResolver {
+        crate::config_io::ConfigResolver::new(
+            self.dir_context.clone(),
+            self.working_dir().to_path_buf(),
+        )
     }
 
     fn tell_plugins_of_trust(&mut self, level: crate::services::workspace_trust::TrustLevel) {
@@ -2542,6 +2605,27 @@ impl Editor {
     }
 }
 
+/// Why `program` did not run in a project whose trust is `level`, or `None`
+/// where it may.
+pub(crate) fn trust_refusal(
+    level: crate::services::workspace_trust::TrustLevel,
+    program: &str,
+) -> Option<String> {
+    use crate::services::workspace_trust::TrustLevel;
+    match level {
+        TrustLevel::Trusted => None,
+        TrustLevel::Restricted => Some(
+            t!(
+                "trust.needed",
+                program = program,
+                button = t!("statusbar.trust.restricted")
+            )
+            .to_string(),
+        ),
+        TrustLevel::Blocked => Some(t!("trust.blocks", program = program).to_string()),
+    }
+}
+
 fn trust_message(level: crate::services::workspace_trust::TrustLevel) -> String {
     use crate::services::workspace_trust::TrustLevel;
     match level {
@@ -2550,4 +2634,72 @@ fn trust_message(level: crate::services::workspace_trust::TrustLevel) -> String 
         TrustLevel::Blocked => t!("trust.now_blocked"),
     }
     .to_string()
+}
+
+#[cfg(test)]
+mod trust_notice_tests {
+    use crate::app::Editor;
+    use crate::config::Config;
+    use crate::config_io::DirectoryContext;
+
+    /// What the status bar says as the editor opens a folder with
+    /// `repo_config`, whose trust record (if any) is `record`. Nothing is
+    /// asked or written for it.
+    fn said_on_opening(repo_config: &str, record: Option<&str>) -> Option<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("repo");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".fresh")).unwrap();
+        std::fs::write(root.join(".fresh/config.json"), repo_config).unwrap();
+        let dirs = DirectoryContext::for_testing(&base.join("home"));
+        let recorded = dirs.project_state_dir(&root).join("trust.json");
+        if let Some(record) = record {
+            std::fs::create_dir_all(recorded.parent().unwrap()).unwrap();
+            std::fs::write(&recorded, record).unwrap();
+        }
+        let mut editor = Editor::for_test(
+            Config::load_with_layers(&dirs, &root),
+            100,
+            24,
+            Some(root),
+            crate::workspace_server::editor_client::start_server(&dirs.data_dir),
+            dirs,
+            crate::view::color_support::ColorCapability::TrueColor,
+            std::sync::Arc::new(crate::model::filesystem::StdFileSystem),
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        editor.anchor_workspace_trust();
+        editor.process_async_messages();
+        assert!(!editor.workspace_trust_on_top());
+        let on_disk = std::fs::read_to_string(&recorded).ok();
+        assert_eq!(on_disk.as_deref(), record);
+        editor.get_status_message().cloned()
+    }
+
+    const SETS: &str = r#"{"editor": {"tab_size": 7}}"#;
+    const NOTHING: &str = "{}";
+
+    #[test]
+    fn opening_says_what_is_off_until_the_folder_is_trusted() {
+        let said = said_on_opening(SETS, None).unwrap();
+        assert!(said.contains("Project settings off"), "{said}");
+        assert_eq!(said_on_opening(NOTHING, None), None);
+        for level in ["trusted", "restricted", "blocked"] {
+            let decided = format!(r#"{{"level":"{level}","chosen":true}}"#);
+            assert_eq!(said_on_opening(SETS, Some(&decided)), None, "{level}");
+        }
+    }
+
+    /// One an older version trusted, maybe by itself.
+    #[test]
+    fn opening_says_a_folder_needs_trusting_again() {
+        let said = said_on_opening(NOTHING, Some(r#"{"level":"trusted"}"#)).unwrap();
+        assert!(said.contains("again"), "{said}");
+    }
 }

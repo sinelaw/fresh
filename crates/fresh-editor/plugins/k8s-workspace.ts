@@ -435,6 +435,11 @@ async function connectWorkspace(): Promise<void> {
     const picked = await chooseTarget(config);
     if (!picked) return;
     [name, target] = picked;
+    // The project's file names what runs on this computer.
+    if (target.provider.kind !== "attach-existing" && editor.workspaceTrustLevel() !== "trusted") {
+      editor.requestWorkspaceTrust("kubectl");
+      return;
+    }
   } else {
     // Zero-config: attach to an existing pod chosen by prompt.
     name = "adhoc";

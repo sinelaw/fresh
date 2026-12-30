@@ -16,7 +16,7 @@ import { rememberTeleport } from "./external.ts";
 import { type NewSessionForm, type RunAgentTarget, type WorkspaceForm } from "./form_state.ts";
 import { activeAgentEntry, buildFormSpec, folderKnownRepo, formDefaultSessionName, formFolderPath, formIsSubmittable, formMachineKey, formMainClone, formNeedsPlace, formRepo, formRepoBlocker, localProjectDefault, machineOptions, projectPickIndex, promptApplies } from "./form_view.ts";
 import { FORM_HEIGHT_PCT, FORM_WIDTH_PCT, fieldOf } from "./form_widgets.ts";
-import { classifyWorktree, detectDefaultBranchWithFallback, pathIsInsideGitWorkTree, resolveCanonicalRepoRoot } from "./git.ts";
+import { classifyWorktree, detectDefaultBranchWithFallback, gitRefusal, pathIsInsideGitWorkTree, resolveCanonicalRepoRoot } from "./git.ts";
 import { HISTORY_FIELDS, type HistoryField, readHistory } from "./history.ts";
 import { openMachineDialog } from "./machine_dialog.ts";
 import { REMOTE_CREATE_TIMEOUT_S, REMOTE_PROBE_TIMEOUT_S, invalidateMachines, machineById, probeRemoteGit, sshTargetParts } from "./machines.ts";
@@ -701,6 +701,12 @@ export async function probeProjectPathDefaults(wf: WorkspaceForm): Promise<void>
   const isGit = await pathIsInsideGitWorkTree(effectivePath);
   if (!wf.form || wf.form.probeToken !== token) return;
   wf.form.projectPathIsGit = isGit;
+  // Opening the form on this project is asking for a workspace of it, and
+  // only git can tell what it offers. A path half typed asks nothing.
+  if (!isGit && !typedPath && wf.form.backend === "local") {
+    await gitRefusal(effectivePath);
+    if (!wf.form || wf.form.probeToken !== token) return;
+  }
   // A missing folder also reads as "not git", which would show the plan for a
   // plain folder; this is what tells the two apart.
   const here = await isLocalDir(effectivePath);
@@ -758,6 +764,12 @@ export async function probeProjectPathDefaults(wf: WorkspaceForm): Promise<void>
     wf.form.defaultSessionName = sessionName;
   }
   renderForm(wf);
+}
+
+/// The user trusted a project, or stopped trusting it: what git may say about
+/// the form's one is not what it was.
+export function onFormTrustChanged(wf: WorkspaceForm): void {
+  if (wf.form?.backend === "local") void probeProjectPathDefaults(wf);
 }
 
 /// Schedule a debounced re-probe after the user changes the

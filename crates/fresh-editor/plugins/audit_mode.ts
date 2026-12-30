@@ -18,7 +18,7 @@ import {
   fetchCommitShow,
   fetchGitLog,
 } from "./lib/git_history.ts";
-import { type GitRepo, diffArgs, resolveGitRepo, withDiffArgs } from "./lib/git_repo.ts";
+import { type GitRepo, diffArgs, gitCommandRefused, gitRepoForCommand, resolveGitRepo, withDiffArgs } from "./lib/git_repo.ts";
 import type { HintEntry, TreeNode, WidgetSpec } from "./lib/widgets.ts";
 import {
   WidgetPanel,
@@ -7717,7 +7717,9 @@ async function start_review_diff() {
 
     // Resolve the repo *before* any git call: getGitStatus/fetchDiffsForFiles
     // read gitCwd(), which derives from state.repo.
-    state.repo = await resolveGitRepo(editor);
+    const found = await gitRepoForCommand(editor);
+    if (found.refused) return;
+    state.repo = found.repo;
 
     // Fetch data using the git status approach.
     const status = await getGitStatus();
@@ -7933,7 +7935,9 @@ async function start_review_range(): Promise<void> {
     }
 
     // Resolve the repo before buildRangeSuggestions(), which reads gitCwd().
-    state.repo = await resolveGitRepo(editor);
+    const found = await gitRepoForCommand(editor);
+    if (found.refused) return;
+    state.repo = found.repo;
     const suggestions = await buildRangeSuggestions();
     const label = editor.t("prompt.review_range") || "Review range (A..B or commit):";
     editor.startPromptWithInitial(label, "review-range", "HEAD");
@@ -8206,6 +8210,7 @@ async function side_by_side_diff_current_file() {
         editor.setStatus(editor.t("status.no_file_open"));
         return;
     }
+    if (await gitCommandRefused(editor)) return;
 
     editor.setStatus(editor.t("status.loading_diff"));
 
@@ -8632,7 +8637,9 @@ async function start_branch_log(): Promise<void> {
     // picked last time in this session, or the repo's actual default
     // branch (main/master/etc.) on first use.
     // Resolve the repo before any git call in the branch-review flow.
-    state.repo = await resolveGitRepo(editor);
+    const found = await gitRepoForCommand(editor);
+    if (found.refused) return;
+    state.repo = found.repo;
     const suggested = branchState.baseRef || await detectDefaultBranch();
     const rawPromptText = editor.t("prompt.branch_base", { default: suggested });
     const promptText = (rawPromptText && !rawPromptText.startsWith("prompt."))

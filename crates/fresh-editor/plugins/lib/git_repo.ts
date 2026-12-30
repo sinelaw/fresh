@@ -41,28 +41,35 @@ export function gitCwdCandidate(editor: EditorAPI): string {
 }
 
 /** Resolve the git repo containing `dir`, or null if `dir` is not inside one. */
-async function repoAt(editor: EditorAPI, dir: string): Promise<GitRepo | null> {
+async function repoAt(editor: EditorAPI, dir: string): Promise<GitLookup> {
   try {
     const r = await editor.runOnTarget(
       "git",
       ["rev-parse", "--show-toplevel"],
       dir,
     );
-    if (r.code !== 0) return null;
-    const root = r.stdout.trim();
-    return root ? { root } : null;
+    const root = r.code === 0 ? r.stdout.trim() : "";
+    return {
+      repo: root ? { root } : null,
+      // -1: git was not started at all. In a project the user doesn't trust
+      // that is the refusal of git in its repository.
+      refused: r.code === -1 && editor.workspaceTrustLevel(dir) !== "trusted",
+    };
   } catch {
-    return null;
+    return { repo: null, refused: false };
   }
 }
+
+/** What looking for a repo found: `refused` when trust kept git from looking. */
+type GitLookup = { repo: GitRepo | null; refused: boolean };
 
 /**
  * Resolve the repo for the current context — the active buffer's directory,
  * falling back to the editor cwd — or `null` when not inside a repo. Use this
  * for buffer-scoped operations (grep, find-file, status bar).
  */
-export function resolveGitRepo(editor: EditorAPI): Promise<GitRepo | null> {
-  return repoAt(editor, gitCwdCandidate(editor));
+export async function resolveGitRepo(editor: EditorAPI): Promise<GitRepo | null> {
+  return (await repoAt(editor, gitCwdCandidate(editor))).repo;
 }
 
 /**
@@ -70,12 +77,40 @@ export function resolveGitRepo(editor: EditorAPI): Promise<GitRepo | null> {
  * per-file operations (blame, single-file log, merge-conflict) so the repo is
  * the file's own sub-project regardless of which buffer happens to be active.
  */
-export function resolveGitRepoForPath(
+export async function resolveGitRepoForPath(
   editor: EditorAPI,
   filePath: string,
 ): Promise<GitRepo | null> {
-  const dir = editor.pathDirname(filePath) || editor.getCwd();
-  return repoAt(editor, dir);
+  return (await repoAt(editor, editor.pathDirname(filePath) || editor.getCwd())).repo;
+}
+
+/**
+ * The repo for a git command the user just ran: of the file at `filePath`,
+ * else of the current context. Refused for want of trust, the editor asks the
+ * user or says that git needs it, so the command only has to stop. Not for
+ * git that runs by itself (a gutter, a status bar): that is refused quietly.
+ */
+export async function gitRepoForCommand(
+  editor: EditorAPI,
+  filePath: string | null = null,
+): Promise<GitLookup> {
+  const dir = filePath === null
+    ? gitCwdCandidate(editor)
+    : editor.pathDirname(filePath) || editor.getCwd();
+  const found = await repoAt(editor, dir);
+  if (found.refused) editor.requestWorkspaceTrust("git", dir);
+  return found;
+}
+
+/**
+ * Whether trust keeps a git command the user just ran from running, in which
+ * case the editor asks as `gitRepoForCommand` does. For a command that opens a
+ * prompt: asked first, since the question waits while a prompt is open. In a
+ * trusted project it runs nothing.
+ */
+export async function gitCommandRefused(editor: EditorAPI): Promise<boolean> {
+  if (editor.workspaceTrustLevel(gitCwdCandidate(editor)) === "trusted") return false;
+  return (await gitRepoForCommand(editor)).refused;
 }
 
 /**

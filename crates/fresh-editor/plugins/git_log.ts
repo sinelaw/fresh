@@ -10,8 +10,7 @@ import {
   type GitRepo,
   diffArgs,
   git,
-  resolveGitRepo,
-  resolveGitRepoForPath,
+  gitRepoForCommand,
 } from "./lib/git_repo.ts";
 import { button, list, row, selectMove, WidgetPanel, wrappingRow } from "./lib/index.ts";
 
@@ -614,11 +613,10 @@ async function openGitLog(pathFilter: string | null): Promise<void> {
   // scoped file's own directory (so a monorepo sub-project resolves to its
   // own repo); otherwise from the active buffer. Every later git call for
   // this view runs in `state.repo.root`.
-  state.repo = pathFilter !== null
-    ? await resolveGitRepoForPath(editor, pathFilter)
-    : await resolveGitRepo(editor);
+  const { repo, refused } = await gitRepoForCommand(editor, pathFilter);
+  state.repo = repo;
   if (state.repo === null) {
-    editor.setStatus(editor.t("status.no_commits"));
+    if (!refused) editor.setStatus(editor.t("status.no_commits"));
     return;
   }
 

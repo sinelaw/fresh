@@ -596,10 +596,6 @@ pub struct LspManager {
     /// servers. `None` (tests / not yet wired) means "allow".
     workspace_trust: Option<std::sync::Arc<crate::services::workspace_trust::WorkspaceTrust>>,
 
-    /// Programs of servers held back for want of trust that aren't installed:
-    /// not asked about, nor looked for again.
-    not_installed: HashSet<String>,
-
     /// Active authority's host↔remote workspace mapping. When set
     /// (devcontainer attach), [`Self::resolve_root_uri`] applies it to
     /// the marker-walked workspace root so an in-container LSP sees
@@ -658,7 +654,6 @@ impl LspManager {
             long_running_spawner: None,
             filesystem: None,
             workspace_trust: None,
-            not_installed: HashSet::new(),
             path_translation: None,
             restart_attempts: HashMap::new(),
             restart_cooldown: HashSet::new(),
@@ -762,8 +757,8 @@ impl LspManager {
     }
 
     /// Whether trust lets `language`'s servers start by themselves for
-    /// `file_path`. One set to that is noted when only the user's decision is
-    /// missing, for them to be asked.
+    /// `file_path`. One held back stays off quietly: nobody asked for it, so
+    /// nobody is asked about it.
     fn may_start(&mut self, language: &str, file_path: Option<&Path>) -> bool {
         use crate::services::workspace_trust::TrustLevel;
         if self.allowed_languages.contains(language) {
@@ -779,25 +774,6 @@ impl LspManager {
             "LSP for '{language}' not auto-started: its project is not trusted \
              (trust it to enable language servers)"
         );
-        let server = self
-            .config
-            .get(language)
-            .and_then(|cs| cs.iter().find(|c| c.enabled && c.auto_start));
-        let Some(server) = server.filter(|_| trust.undecided) else {
-            return false;
-        };
-        let (name, command) = (server.display_name(), server.command.clone());
-        // One that isn't installed is not worth asking about.
-        if self.not_installed.contains(&command) {
-            return false;
-        }
-        if !self.command_exists_via_authority(&command) {
-            self.not_installed.insert(command);
-            return false;
-        }
-        if let Some(own) = &self.workspace_trust {
-            own.request_in(trust.other.as_deref(), &name);
-        }
         false
     }
 
@@ -2592,10 +2568,9 @@ mod tests {
     }
 
     /// In a folder nobody has decided about, a server set to start by itself
-    /// is held back and asks for trust, by name; one that isn't asks nothing
-    /// (it wasn't going to run).
+    /// is held back, and nobody is asked: they only opened a file.
     #[test]
-    fn a_held_back_autostart_server_asks_for_trust() {
+    fn a_held_back_autostart_server_asks_nothing() {
         use crate::services::workspace_trust::{TrustLevel, TrustStore, WorkspaceTrust};
         let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
         let state = tempfile::tempdir().unwrap();
@@ -2606,12 +2581,12 @@ mod tests {
         manager.set_workspace_trust(trust.clone());
         // Some program there is.
         let program = std::env::current_exe().unwrap();
-        let server = |auto_start| LspServerConfig {
+        let server = LspServerConfig {
             enabled: true,
             command: program.to_string_lossy().into_owned(),
             args: Some(vec![]),
             process_limits: crate::services::process_limits::ProcessLimits::unlimited(),
-            auto_start,
+            auto_start: true,
             initialization_options: None,
             env: Default::default(),
             language_id_overrides: Default::default(),
@@ -2621,26 +2596,12 @@ mod tests {
             root_markers: Default::default(),
         };
 
-        manager.set_language_config("python".to_string(), server(false));
-        assert_eq!(
-            manager.try_spawn("python", None),
-            LspSpawnResult::NotAutoStart
-        );
-        assert!(trust.wanted().is_empty());
-
-        manager.set_language_config("rust".to_string(), server(true));
+        manager.set_language_config("rust".to_string(), server);
         assert_eq!(
             manager.try_spawn("rust", None),
             LspSpawnResult::NotAutoStart
         );
-        assert_eq!(trust.wanted(), [server(true).display_name()]);
-
-        // One that isn't installed asks nothing.
-        let mut missing = server(true);
-        missing.command = "/nowhere/gopls".to_string();
-        manager.set_language_config("go".to_string(), missing);
-        assert_eq!(manager.try_spawn("go", None), LspSpawnResult::NotAutoStart);
-        assert_eq!(trust.wanted().len(), 1);
+        assert!(trust.wanted().is_empty());
     }
 
     #[test]

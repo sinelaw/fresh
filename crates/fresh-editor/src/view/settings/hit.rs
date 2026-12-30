@@ -75,3 +75,39 @@ pub enum SettingsHit {
     /// Click on clear category button (for nullable categories)
     ClearCategoryButton,
 }
+
+impl SettingsHit {
+    /// The setting whose control was pressed (index), for a press that acts
+    /// on one.
+    pub fn control_item(&self) -> Option<usize> {
+        match *self {
+            Self::ControlToggle(i)
+            | Self::ControlDecrement(i)
+            | Self::ControlIncrement(i)
+            | Self::ControlNumberValue(i)
+            | Self::ControlDropdown(i)
+            | Self::ControlDropdownOption(i, _)
+            | Self::ControlText(i)
+            | Self::ControlTextListRow(i, _)
+            | Self::ControlTextListRemove(i, _)
+            | Self::ControlMapRow(i, _)
+            | Self::ControlMapAddNew(i)
+            | Self::ControlInherit(i)
+            | Self::ControlReset(i)
+            | Self::ControlDualListAvailable(i, _)
+            | Self::ControlDualListIncluded(i, _)
+            | Self::ControlDualListAdd(i)
+            | Self::ControlDualListRemove(i)
+            | Self::ControlDualListMoveUp(i)
+            | Self::ControlDualListMoveDown(i) => Some(i),
+            Self::Category(_)
+            | Self::Item(_)
+            | Self::SearchResult(_)
+            | Self::LayerButton
+            | Self::EditButton
+            | Self::SaveButton
+            | Self::CancelButton
+            | Self::ClearCategoryButton => None,
+        }
+    }
+}

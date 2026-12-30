@@ -585,3 +585,6 @@
 /** type WindowState = {state: Dict<Dict<Json>>} */
 
 /** type WorkspaceOpened = {workspace: Json} */
+
+// The trust of the project a `workspace.trust_ask` is about, now.
+/** type WorkspaceTrustAsked = {level: String} */

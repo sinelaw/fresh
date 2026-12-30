@@ -847,6 +847,7 @@ fn test_reload_config_reaches_every_open_document() {
         serde_json::json!({ "editor": { "line_numbers": false } }).to_string(),
     )
     .unwrap();
+    harness.trust_folder(&project_dir);
     harness.editor_mut().reload_config();
     harness.render().unwrap();
 
@@ -1258,6 +1259,8 @@ fn test_global_toggle_writes_the_layer_that_defines_the_key() {
     .unwrap();
     harness.open_file(&project_dir.join("a.txt")).unwrap();
     harness.render().unwrap();
+    // A project's settings count, and are written, only once it is trusted.
+    harness.trust_folder(&project_dir);
 
     run_command(&mut harness, "Toggle Line Wrap");
 

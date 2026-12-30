@@ -400,6 +400,11 @@ async function gitCommand(args: string[]): Promise<CommandResult> {
     ...args
   ];
   const result = await editor.runOnTarget("git", gitArgs);
+  // Not started, in a project the user doesn't trust: they just asked for a
+  // package, so the editor asks them.
+  if (result.code === -1 && editor.workspaceTrustLevel() !== "trusted") {
+    editor.requestWorkspaceTrust("git");
+  }
   return result;
 }
 

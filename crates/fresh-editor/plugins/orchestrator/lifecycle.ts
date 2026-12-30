@@ -7,7 +7,7 @@ import { type WidgetSpec, button, col, endRow, label, spacer, toggle } from "../
 import { FRESH_CLI_ALLOW_SCRIPT } from "./agents.ts";
 import { archivedPathFor, archivedRepoRoot, loadArchiveManifest, readArchiveManifestAt, saveArchiveManifest, writeArchiveManifestAt } from "./archive.ts";
 import { type DockStore, sessionShortName } from "./dock_store.ts";
-import { resolveCanonicalRepoRoot, worktreeRepoRoot } from "./git.ts";
+import { gitRefusal, resolveCanonicalRepoRoot, worktreeRepoRoot } from "./git.ts";
 import { looksLikeOurRemoteWorktree, remoteWorktreeReachable, removeRemoteWorktree } from "./machines.ts";
 import { type Probes, holdProbesOff } from "./probes.ts";
 import { type Sessions, allSessions, dropSession, forgetDiscoveredId, getSession, hasSession, markClosing, putSession, sessionIds, ownsWindow } from "./sessions.ts";
@@ -302,7 +302,7 @@ export function stopOne(lc: Lifecycle, id: WindowId): boolean {
 /// lifecycle cores.
 export async function unarchiveOne(e: ArchivedSession, foundAt: string): Promise<LifecycleResult> {
   const repoRoot = await archivedRepoRoot(e);
-  if (!repoRoot) return { ok: false, err: editor.t("err.not_git_repo") };
+  if (!repoRoot) return { ok: false, err: (await gitRefusal(e.root)) ?? editor.t("err.not_git_repo") };
 
   const moved = e.original_root !== e.root;
   if (moved) {
@@ -482,7 +482,7 @@ export async function archiveOneNow(lc: Lifecycle, dock: DockView, id: WindowId)
     // Owns a worktree: move it to the `.archived/` graveyard so git's
     // bookkeeping stays consistent and Unarchive can move it back.
     const repoRoot = await worktreeRepoRoot(s);
-    if (!repoRoot) return { ok: false, err: editor.t("err.not_git_repo") };
+    if (!repoRoot) return { ok: false, err: (await gitRefusal(s.root)) ?? editor.t("err.not_git_repo") };
     const archivedRoot = await archivedPathFor(repoRoot, s);
     const parent = editor.pathDirname(archivedRoot);
     if (!(await editor.createDirAsync(editor.localPath(parent)))) {
@@ -617,7 +617,7 @@ export async function deleteOneNow(lc: Lifecycle, dock: DockView, id: WindowId, 
   let repoRoot: string | undefined;
   if (removable) {
     const rr = await worktreeRepoRoot(s);
-    if (!rr) return { ok: false, err: editor.t("err.not_git_repo") };
+    if (!rr) return { ok: false, err: (await gitRefusal(s.root)) ?? editor.t("err.not_git_repo") };
     repoRoot = rr;
     // The repo root is resolved either way — the manifest entry below and the
     // session-list sync both need it — but the removal itself is the part the

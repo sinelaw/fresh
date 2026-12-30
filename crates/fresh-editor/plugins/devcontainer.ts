@@ -1098,6 +1098,15 @@ function surfaceLifecycleRuns(window: WindowRef, hook: LifecycleHook, runs: Life
   });
 }
 
+/// Whether the user trusts `window`'s project, whose configuration decides
+/// what is built, mounted and run (`initializeCommand` on this computer). If
+/// not, the editor asks them, naming `program`, which they just asked for.
+function trusted(window: WindowRef, program: string): boolean {
+  if (editor.workspaceTrustLevel(window.root) === "trusted") return true;
+  editor.requestWorkspaceTrust(program, window.root);
+  return false;
+}
+
 /// Run `hook` from the palette, on the machine the spec puts it on.
 async function runLifecycleHook(
   window: WindowRef,
@@ -1105,6 +1114,7 @@ async function runLifecycleHook(
   hook: LifecycleHook,
   cmd: LifecycleCommand,
 ): Promise<void> {
+  if (hookMachine(hook) === "host" && !trusted(window, hook)) return;
   setWindowStatus(window, editor.t("status.running", { name: hook }));
   if (hookMachine(hook) === "host") {
     const host = await openHost(window);
@@ -2086,6 +2096,7 @@ async function runDevcontainerUp(
     setWindowStatus(window, editor.t("status.attach_in_progress"));
     return;
   }
+  if (!trusted(window, "devcontainer")) return;
   const session: AttachSession = {
     window,
     cfg,
