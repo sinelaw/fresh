@@ -3681,14 +3681,15 @@ mod tests {
     #[test]
     fn the_projects_layers_are_read_only_while_its_settings_are_off() {
         let config = test_config();
-        let mut state = SettingsState::new(TEST_SCHEMA, &config).unwrap();
+        let mut state = SettingsState::new(TEST_SCHEMA_CONTROLS, &config).unwrap();
         state.set_project_settings_off(true);
         let edit = |state: &mut SettingsState| {
+            use crate::input::handler::{InputContext, InputHandler};
             select_tab_size(state);
-            state.activate_control();
-            press(state, KeyCode::Char('9'));
-            press(state, KeyCode::Enter);
-            press(state, KeyCode::Delete);
+            for key in [KeyCode::Enter, KeyCode::Char('7'), KeyCode::Enter] {
+                let key = KeyEvent::new(key, KeyModifiers::NONE);
+                state.handle_key_event(&key, &mut InputContext::new());
+            }
             state.has_changes() || state.live_control().is_some()
         };
         for layer in [ConfigLayer::Project, ConfigLayer::Session] {

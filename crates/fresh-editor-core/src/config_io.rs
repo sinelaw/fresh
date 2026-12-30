@@ -3589,7 +3589,7 @@ mod tests {
         use crate::trust_store::TrustLevel;
         for file in [".fresh/config.json", ".fresh/session.json", "config.json"] {
             let (_temp, resolver) = create_test_resolver();
-            let json = || serde_json::to_string(&resolver.resolve().unwrap()).unwrap();
+            let json = || serde_json::to_value(resolver.resolve().unwrap()).unwrap();
             let without = json();
             let path = resolver.working_dir.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
