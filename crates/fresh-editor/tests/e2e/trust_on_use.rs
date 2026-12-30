@@ -11,7 +11,6 @@
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::services::workspace_trust::{TrustLevel, TrustStore};
-use fresh_core::api::PluginCommand;
 
 const WIDTH: u16 = 120;
 const HEIGHT: u16 = 40;
@@ -56,16 +55,30 @@ fn run_git(harness: &EditorTestHarness) -> bool {
         .is_ok()
 }
 
+/// The user ran a git command on the files in `dir` (`None`: the workspace's),
+/// which git plugins ask for with `requestWorkspaceTrust`.
+fn ask_for_git(harness: &mut EditorTestHarness, dir: Option<&std::path::Path>) {
+    #[cfg(feature = "plugins")]
+    harness
+        .editor_mut()
+        .handle_plugin_command(fresh_core::api::PluginCommand::RequestWorkspaceTrust {
+            program: "git".into(),
+            path: dir.map(Into::into),
+        })
+        .unwrap();
+    #[cfg(not(feature = "plugins"))]
+    {
+        let authority = harness.editor().authority();
+        authority
+            .workspace_trust
+            .ask_to_run(authority.filesystem.as_ref(), dir, "git");
+    }
+}
+
 /// A git command of the user's: git is refused, and the plugin asks for it.
 fn user_runs_git(harness: &mut EditorTestHarness) {
     assert!(!run_git(harness), "git waits for trust in a repository");
-    harness
-        .editor_mut()
-        .handle_plugin_command(PluginCommand::RequestWorkspaceTrust {
-            program: "git".into(),
-            path: None,
-        })
-        .unwrap();
+    ask_for_git(harness, None);
 }
 
 /// What of the trust question is on disk: nothing, until it is answered.
@@ -142,7 +155,9 @@ fn cancel_puts_the_question_off_for_the_session() {
     for _ in 0..5 {
         harness.render().unwrap();
     }
-    assert!(harness.get_status_bar().contains("git needs trust"));
+    if cfg!(feature = "plugins") {
+        assert!(harness.get_status_bar().contains("git needs trust"));
+    }
     assert!(!recorded(&harness).exists(), "no answer, nothing written");
     let screen = harness.screen_to_string();
     assert!(
@@ -547,13 +562,7 @@ fn a_file_from_another_project_asks_about_its_own() {
         .running_lsp_servers()
         .is_empty());
 
-    harness
-        .editor_mut()
-        .handle_plugin_command(PluginCommand::RequestWorkspaceTrust {
-            program: "git".into(),
-            path: Some(other.join("src")),
-        })
-        .unwrap();
+    ask_for_git(&mut harness, Some(&other.join("src")));
     harness
         .wait_until(|h| h.screen_to_string().contains("Wants to run: git"))
         .unwrap();
@@ -600,13 +609,7 @@ fn git_in_the_repository_of_an_outside_file_goes_by_that_repository() {
     };
     assert!(git(harness.editor().working_dir()));
     assert!(!git(&other), "nobody trusted the other repository");
-    harness
-        .editor_mut()
-        .handle_plugin_command(PluginCommand::RequestWorkspaceTrust {
-            program: "git".into(),
-            path: Some(other.clone()),
-        })
-        .unwrap();
+    ask_for_git(&mut harness, Some(&other));
     harness
         .wait_until(|h| h.screen_to_string().contains("Wants to run: git"))
         .unwrap();
