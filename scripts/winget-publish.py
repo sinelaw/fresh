@@ -86,6 +86,18 @@ def locale_field(text: str, field: str) -> str | None:
     return m.group(1) if m else None
 
 
+def schema_header(manifest_type: str) -> str:
+    """The first line winget-pkgs requires of every manifest.
+
+    Its validation rejects a manifest without it (SchemaHeaderNotFound), or
+    with one that disagrees with the file's ManifestType or ManifestVersion.
+    """
+    return (
+        "# yaml-language-server: $schema=https://aka.ms/"
+        f"winget-manifest.{manifest_type}.{MANIFEST_VERSION}.schema.json\n"
+    )
+
+
 def render_gui_manifests(version: str, sha256: str, cli_locale: str) -> dict[str, str]:
     """The three manifests of `sinelaw.fresh-gui` at `version`.
 
@@ -100,13 +112,15 @@ def render_gui_manifests(version: str, sha256: str, cli_locale: str) -> dict[str
     pid = GUI_PACKAGE_ID
     footer = f"ManifestVersion: {MANIFEST_VERSION}\n"
     version_yaml = (
-        f"PackageIdentifier: {pid}\n"
+        schema_header("version")
+        + f"PackageIdentifier: {pid}\n"
         f"PackageVersion: {version}\n"
         "DefaultLocale: en-US\n"
         "ManifestType: version\n" + footer
     )
     installer_yaml = (
-        f"PackageIdentifier: {pid}\n"
+        schema_header("installer")
+        + f"PackageIdentifier: {pid}\n"
         f"PackageVersion: {version}\n"
         "InstallerLocale: en-US\n"
         "InstallerType: inno\n"
@@ -123,7 +137,8 @@ def render_gui_manifests(version: str, sha256: str, cli_locale: str) -> dict[str
         "ManifestType: installer\n" + footer
     )
     locale_yaml = (
-        f"PackageIdentifier: {pid}\n"
+        schema_header("defaultLocale")
+        + f"PackageIdentifier: {pid}\n"
         f"PackageVersion: {version}\n"
         "PackageLocale: en-US\n"
         f"Publisher: {publisher}\n"
