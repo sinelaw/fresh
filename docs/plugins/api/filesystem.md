@@ -530,19 +530,24 @@ workspaceTrustLevel(path?: string): string;
 
 ### `requestWorkspaceTrust`
 
-Say that this plugin wants to run `program` in the workspace, which
-needs it trusted. If nobody has decided about the folder yet (and the
-user hasn't put the question off), the trust prompt asks, naming
-`program`; otherwise nothing happens. Never grants trust: wait for the
-`trust_changed` hook. Returns whether the request was sent.
+Say that something the user just did (a command, a click) runs
+`program`, which needs the project trusted. If nobody has decided
+about the project yet (and the user hasn't put the question off), the
+trust prompt asks, naming `program`; otherwise the status bar says
+that it needs trust. Never grants trust: wait for the `trust_changed`
+hook. Returns whether the request was sent.
+
+Don't call it for work a plugin starts by itself, such as when a file
+or folder opens: skip that quietly, and do it on `trust_changed`.
 
 ```typescript
-requestWorkspaceTrust(program: string): boolean;
+requestWorkspaceTrust(program: string, path?: string): boolean;
 ```
 
 | Parameter | Description |
 |-----------|-------------|
-| `program` | What wants to run, e.g. "dotnet restore" or "direnv" |
+| `program` | What wants to run, e.g. "git" or "direnv" |
+| `path` | The folder it works in, when that can be in another project than the workspace's |
 
 ### `workspaceTrustChosen`
 

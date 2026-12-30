@@ -40,6 +40,14 @@ Layer file locations:
 | Session | a volatile `.fresh/session.json` under the working directory |
 | System | none; the hardcoded default config |
 
+The Project and Session layers are the repository's: until the user trusts its
+folder, `ConfigResolver::load_repo_layer` takes out of them what decides which
+programs run (`PartialConfig::take_what_runs`), using the folder's trust record
+and the user's `workspace_trust.default_level`. A new config field that can name
+a program, its arguments or an action belongs in `take_what_runs`; the terminal
+and language structs are destructured there so that a new field doesn't compile
+until someone decides.
+
 The config directory is OS-specific: macOS forces `~/.config/fresh`;
 Linux/Windows use the platform config directory under a `fresh` subfolder. A
 separate legacy search-path API also exists.

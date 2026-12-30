@@ -32,11 +32,11 @@
  * - **shell** (`.envrc` / `mise.toml` / `.mise.toml` / `.tool-versions`):
  *   activation runs `direnv export` / `mise env`, which evaluate user shell
  *   inside the repo. This is the dangerous case, so it is gated on Workspace
- *   Trust. The plugin does *not* ask the trust question itself — it tells core
- *   what wants to run (`requestWorkspaceTrust`), and the core workspace-trust
- *   modal, the single prompt, asks. When the user trusts the folder, core
- *   fires the `trust_changed` hook and this plugin activates the env in
- *   response. One decision, one prompt, no duplicate "Trust & activate" popup.
+ *   Trust. Opening the folder asks nothing: the env waits. `Env: Activate`
+ *   and the env pill open the core workspace-trust modal, the single prompt.
+ *   When the user trusts the folder, core fires the `trust_changed` hook and
+ *   this plugin activates the env in response. One decision, one prompt, no
+ *   duplicate "Trust & activate" popup.
  *
  * Coordination with the devcontainer plugin: if a `devcontainer.json` is
  * present and the current authority is local, env-manager defers entirely —
@@ -321,7 +321,7 @@ editor.on("trust_changed", (data) => {
  * Routing:
  * - No env detected → nothing.
  * - Path-only (`.venv`/`venv`) → auto-activate silently if trusted; if not,
- *   request trust (core asks only for an undecided folder).
+ *   nothing.
  * - Shell env, devcontainer present, local authority, no observed
  *   decline → defer entirely. The devcontainer attach popup goes first; we
  *   re-run after the post-attach restart inside the container, or when the
@@ -331,23 +331,16 @@ editor.on("trust_changed", (data) => {
  *   host.
  * - Shell env, already activated → nothing (the env is live; user can reload).
  * - Shell env, trusted → silent activation (trust is the green light; honor it).
- * - Shell env, not yet trusted → `requestWorkspaceTrust`: the core
- *   workspace-trust modal owns the ask, and asks only about an undecided
- *   folder; when the user trusts it, `trust_changed` re-runs this and we
- *   activate. We never surface our own trust popup here.
+ * - Shell env, not yet trusted → nothing: when the user trusts the folder,
+ *   `trust_changed` re-runs this and we activate.
  */
 function maybeAutoActivate(): void {
   const det = detect();
   if (!det) return;
 
   if (det.kind === "path-only") {
-    if (isTrusted()) {
-      if (!editor.envActive()) applyActivation(det);
-    } else {
-      // Activating runs the venv's interpreter: ask, if nobody has decided
-      // about this folder yet.
-      editor.requestWorkspaceTrust(det.name);
-    }
+    // Activating runs the venv's interpreter, so it waits for trust.
+    if (isTrusted() && !editor.envActive()) applyActivation(det);
     return;
   }
 
@@ -375,15 +368,10 @@ function maybeAutoActivate(): void {
     }
   }
 
-  if (isTrusted()) {
-    // Trust is granted (now or previously) → activate. Trust is the only gate.
-    applyActivation(det);
-    return;
-  }
-  // Not trusted yet: say what wants to run. Core asks if nobody has decided
-  // about this folder (and the user hasn't put it off); `trust_changed`
-  // brings us back here once the user trusts.
-  editor.requestWorkspaceTrust(det.name);
+  // Trust is the only gate. Not trusted, the env stays off quietly: opening a
+  // folder asks the user nothing. `trust_changed` brings us back here once
+  // they trust it; `Env: Activate` and the env pill ask.
+  if (isTrusted()) applyActivation(det);
 }
 
 registerHandler("env_maybe_auto_activate", maybeAutoActivate);

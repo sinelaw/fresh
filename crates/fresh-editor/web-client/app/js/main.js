@@ -443,6 +443,7 @@ async function main() {
     terminalsRunElsewhere: () => app.win.hello.terminals_run_elsewhere === true,
     trustLevel: (path) => app.trustAt(app.win, path).level,
     trustChosen: (path) => app.trustAt(app.win, path).chosen,
+    askToRun: (id, program, path) => app.askToRun(id, program, path),
     workspaces: () => app.workspaces.list,
     // A workspace the plugins opened, listed before the server's news of
     // it comes.

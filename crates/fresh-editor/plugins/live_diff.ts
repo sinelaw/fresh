@@ -1,4 +1,6 @@
 /// <reference path="./lib/fresh.d.ts" />
+
+import { gitCommandRefused } from "./lib/git_repo.ts";
 const editor = getEditor();
 
 /**
@@ -1284,6 +1286,7 @@ function live_diff_toggle_global(): void {
 registerHandler("live_diff_toggle_global", live_diff_toggle_global);
 
 async function live_diff_vs_head(): Promise<void> {
+  if (await gitCommandRefused(editor)) return;
   await setMode(editor.getActiveBufferId(), { kind: "head" });
   editor.setStatus(editor.t("status.mode_head"));
 }
@@ -1296,6 +1299,7 @@ async function live_diff_vs_disk(): Promise<void> {
 registerHandler("live_diff_vs_disk", live_diff_vs_disk);
 
 async function live_diff_vs_branch(): Promise<void> {
+  if (await gitCommandRefused(editor)) return;
   const last = (editor.getGlobalState("live_diff.last_branch") as string | null) ?? "main";
   const ref = await editor.prompt(editor.t("prompt.branch"), last);
   if (!ref || ref.trim().length === 0) return;
@@ -1307,6 +1311,7 @@ async function live_diff_vs_branch(): Promise<void> {
 registerHandler("live_diff_vs_branch", live_diff_vs_branch);
 
 async function live_diff_vs_default_branch(): Promise<void> {
+  if (await gitCommandRefused(editor)) return;
   const bid = editor.getActiveBufferId();
   const path = editor.getBufferPath(bid);
   if (!path) {

@@ -8,7 +8,7 @@
  */
 
 import { Finder, parseGrepOutput, type SearchCancellation } from "./lib/finder.ts";
-import { git, resolveGitRepo, toAbsInRepo } from "./lib/git_repo.ts";
+import { git, gitCommandRefused, resolveGitRepo, toAbsInRepo } from "./lib/git_repo.ts";
 import { label, row, spacer, toggle } from "./lib/widgets.ts";
 
 const editor = getEditor();
@@ -152,7 +152,8 @@ async function searchWithGitGrep(query: string, cancellation: SearchCancellation
 }
 
 // Global function to start git grep
-function start_git_grep() : void {
+async function start_git_grep() : Promise<void> {
+  if (await gitCommandRefused(editor)) return;
   finder.prompt({
     title: editor.t("prompt.grep"),
     source: {

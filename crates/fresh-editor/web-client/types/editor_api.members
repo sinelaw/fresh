@@ -212,6 +212,7 @@ setBufferDiffGutter
 setBufferGroupPanelBuffer
 setBufferGroupPanelVisible
 setBufferGroupTitle exact
+requestWorkspaceTrust
 setBufferLanguage
 setBufferMode
 setBufferShowCursors

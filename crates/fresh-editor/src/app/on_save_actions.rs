@@ -28,6 +28,8 @@ enum ActionResult {
     Success(String),
     /// Command not found
     CommandNotFound(String),
+    /// Not run: the file's project isn't trusted. Says so to the user.
+    Refused(String),
     /// Action failed with error
     Error(String),
 }
@@ -91,7 +93,7 @@ impl Editor {
         // Run formatter if format_on_save is enabled
         if lang_config.format_on_save {
             if let Some(ref formatter) = lang_config.formatter {
-                match self.run_formatter(formatter, &path, buffer_id) {
+                match self.run_formatter(formatter, &path, buffer_id, false) {
                     ActionResult::Success(output) => {
                         self.replace_buffer_content(buffer_id, &output)?;
                         // Re-save after formatting
@@ -105,6 +107,9 @@ impl Editor {
                             "Formatter '{}' not found (install it for auto-formatting)",
                             cmd
                         ));
+                    }
+                    ActionResult::Refused(why) => {
+                        self.active_window_mut().status_message = Some(why);
                     }
                     ActionResult::Error(e) => {
                         return Err(e);
@@ -128,6 +133,9 @@ impl Editor {
                 }
                 ActionResult::CommandNotFound(_) => {
                     // Skip missing optional commands silently
+                }
+                ActionResult::Refused(why) => {
+                    self.active_window_mut().status_message = Some(why);
                 }
                 ActionResult::Error(e) => {
                     return Err(e);
@@ -193,7 +201,7 @@ impl Editor {
             }
         };
 
-        match self.run_formatter(&formatter, &path, self.active_buffer()) {
+        match self.run_formatter(&formatter, &path, self.active_buffer(), true) {
             ActionResult::Success(output) => {
                 self.replace_buffer_with_output(&output)?;
                 self.set_status_message(
@@ -206,30 +214,33 @@ impl Editor {
                 Ok(())
             }
             ActionResult::CommandNotFound(cmd) => Err(format!("Formatter '{}' not found", cmd)),
+            ActionResult::Refused(why) => {
+                self.set_status_message(why);
+                Ok(())
+            }
             ActionResult::Error(e) => Err(e),
         }
     }
 
     /// Why `command` may not work on the file at `file_path`, if the trust of
-    /// its project says so.
-    fn trust_refuses(&self, command: &str, file_path: &Path) -> Option<ActionResult> {
-        use crate::services::workspace_trust::SpawnDecision;
-        let dir = file_path.parent()?.to_string_lossy();
-        // A path is relative to where it is run from, not to the file.
-        let command = match std::env::current_dir() {
-            Ok(cwd) if command.contains(['/', '\\']) => {
-                cwd.join(command).to_string_lossy().into_owned()
-            }
-            _ => command.to_string(),
+    /// its project says so. A formatter or linter reads the project's own
+    /// configuration, which can be code (`.prettierrc.js`, `.eslintrc.js`), so
+    /// like a language server it runs in a trusted project only, wherever the
+    /// program itself comes from. `asked`: the user ran it, and is asked to
+    /// trust the project; a save only says that it was skipped.
+    fn trust_refuses(&self, command: &str, file_path: &Path, asked: bool) -> Option<ActionResult> {
+        let authority = self.authority();
+        let trust = &authority.workspace_trust;
+        let dir = file_path.parent()?;
+        let program = Path::new(command)
+            .file_name()
+            .map_or(command.into(), |name| name.to_string_lossy());
+        let level = if asked {
+            trust.ask_to_run(authority.filesystem.as_ref(), Some(dir), &program)
+        } else {
+            trust.of(authority.filesystem.as_ref(), dir).level
         };
-        match self
-            .authority()
-            .workspace_trust
-            .decide(&command, Some(&dir))
-        {
-            SpawnDecision::Allow => None,
-            SpawnDecision::Deny(reason) => Some(ActionResult::Error(reason)),
-        }
+        super::action_dispatch::trust_refusal(level, &program).map(ActionResult::Refused)
     }
 
     /// Run a formatter on `buffer_id`'s content.
@@ -238,16 +249,16 @@ impl Editor {
         formatter: &FormatterConfig,
         file_path: &Path,
         buffer_id: BufferId,
+        asked: bool,
     ) -> ActionResult {
         let file_path_str = file_path.display().to_string();
 
-        if let Some(refused) = self.trust_refuses(&formatter.command, file_path) {
-            return refused;
-        }
-
-        // Check if command exists
+        // Checked first: trust is no help for one that isn't installed.
         if !command_exists(&formatter.command) {
             return ActionResult::CommandNotFound(formatter.command.clone());
+        }
+        if let Some(refused) = self.trust_refuses(&formatter.command, file_path, asked) {
+            return refused;
         }
 
         // Build the command
@@ -419,13 +430,12 @@ impl Editor {
     ) -> ActionResult {
         let file_path_str = file_path.display().to_string();
 
-        if let Some(refused) = self.trust_refuses(&action.command, file_path) {
-            return refused;
-        }
-
-        // Check if command exists
+        // Checked first: trust is no help for one that isn't installed.
         if !command_exists(&action.command) {
             return ActionResult::CommandNotFound(action.command.clone());
+        }
+        if let Some(refused) = self.trust_refuses(&action.command, file_path, false) {
+            return refused;
         }
 
         // Build the command

@@ -220,6 +220,7 @@ import {
 import {
   closeForm,
   formLink,
+  onFormTrustChanged,
   openForm,
   openWorkspaceForm,
   registerForm,
@@ -1471,6 +1472,8 @@ editor.on("ready", () => {
 });
 
 editor.on("config_changed", () => onConfigChanged(ctx.dockUi));
+
+editor.on("trust_changed", () => onFormTrustChanged(ctx.workspaceForm));
 
 editor.on("workspace_server_event", (args) => {
   const ev = args.event as { ev: string; [key: string]: unknown };

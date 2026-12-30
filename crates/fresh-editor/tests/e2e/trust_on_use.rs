@@ -3,14 +3,15 @@
 //!
 //! What a folder holds when it opens says nothing about what it holds after
 //! the next `git pull`, so no folder is trusted, or asked about, for what it
-//! looks like. An undecided folder is Restricted; the first time something is
-//! refused for want of a decision (git in a repository, a language server, a
-//! program inside the project), the prompt asks, naming what wanted to run.
-//! "Not now" puts the question off for the session.
+//! looks like. An undecided folder is Restricted, and what runs by itself there
+//! (a language server, a gutter's git) stays off without a word. The first time
+//! the user does something that needs trust (a git command), the prompt asks,
+//! naming what they ran. "Not now" puts the question off for the session.
 
 use crate::common::harness::EditorTestHarness;
 use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::services::workspace_trust::{TrustLevel, TrustStore};
+use fresh_core::api::PluginCommand;
 
 const WIDTH: u16 = 120;
 const HEIGHT: u16 = 40;
@@ -55,17 +56,42 @@ fn run_git(harness: &EditorTestHarness) -> bool {
         .is_ok()
 }
 
+/// A git command of the user's: git is refused, and the plugin asks for it.
+fn user_runs_git(harness: &mut EditorTestHarness) {
+    assert!(!run_git(harness), "git waits for trust in a repository");
+    harness
+        .editor_mut()
+        .handle_plugin_command(PluginCommand::RequestWorkspaceTrust {
+            program: "git".into(),
+            path: None,
+        })
+        .unwrap();
+}
+
+/// What of the trust question is on disk: nothing, until it is answered.
+fn recorded(harness: &EditorTestHarness) -> std::path::PathBuf {
+    harness
+        .editor()
+        .dir_context()
+        .project_state_dir(harness.editor().working_dir())
+        .join("trust.json")
+}
+
 #[test]
 fn opening_a_folder_with_project_files_asks_nothing() {
     let mut harness = undecided_repository();
+    // Nor does what runs by itself, refused.
+    assert!(!run_git(&harness), "git waits for trust in a repository");
     for _ in 0..5 {
+        harness.editor_mut().process_async_messages();
         harness.render().unwrap();
     }
     let screen = harness.screen_to_string();
     assert!(
         !screen.contains("Trust this project?"),
-        "nothing needed trust yet.\nScreen:\n{screen}"
+        "the user did nothing that needs trust.\nScreen:\n{screen}"
     );
+    assert!(!recorded(&harness).exists(), "and nothing is written");
     assert_eq!(
         harness.editor().authority().workspace_trust.level(),
         TrustLevel::Restricted
@@ -73,13 +99,13 @@ fn opening_a_folder_with_project_files_asks_nothing() {
 }
 
 #[test]
-fn git_in_an_undecided_repository_asks_naming_git() {
+fn a_git_command_in_an_undecided_repository_asks_naming_git() {
     let mut harness = undecided_repository();
-    assert!(!run_git(&harness), "git waits for trust in a repository");
+    user_runs_git(&mut harness);
 
     harness
         .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
-        .expect("a refusal for want of a decision asks");
+        .expect("what the user ran asks");
     let screen = harness.screen_to_string();
     assert!(
         screen.contains("Wants to run: git"),
@@ -95,7 +121,7 @@ fn git_in_an_undecided_repository_asks_naming_git() {
 #[test]
 fn cancel_puts_the_question_off_for_the_session() {
     let mut harness = undecided_repository();
-    assert!(!run_git(&harness));
+    user_runs_git(&mut harness);
     harness
         .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
@@ -111,11 +137,13 @@ fn cancel_puts_the_question_off_for_the_session() {
     let trust = &harness.editor().authority().workspace_trust;
     assert!(!trust.is_chosen(), "the folder stays undecided");
 
-    // Refused again, not asked again.
-    assert!(!run_git(&harness));
+    // Refused again, not asked again: the status bar says why.
+    user_runs_git(&mut harness);
     for _ in 0..5 {
         harness.render().unwrap();
     }
+    assert!(harness.get_status_bar().contains("git needs trust"));
+    assert!(!recorded(&harness).exists(), "no answer, nothing written");
     let screen = harness.screen_to_string();
     assert!(
         !screen.contains("Trust this project?"),
@@ -128,7 +156,7 @@ fn cancel_puts_the_question_off_for_the_session() {
 #[test]
 fn typing_into_the_prompt_never_trusts() {
     let mut harness = undecided_repository();
-    assert!(!run_git(&harness));
+    user_runs_git(&mut harness);
     harness
         .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
@@ -151,7 +179,7 @@ fn typing_into_the_prompt_never_trusts() {
 #[test]
 fn trusting_the_folder_from_the_prompt_lets_git_run() {
     let mut harness = undecided_repository();
-    assert!(!run_git(&harness));
+    user_runs_git(&mut harness);
     harness
         .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
@@ -221,7 +249,7 @@ fn git_outside_a_repository_runs_and_asks_nothing() {
 #[test]
 fn an_answer_in_another_client_closes_the_question_here() {
     let mut harness = undecided_repository();
-    assert!(!run_git(&harness));
+    user_runs_git(&mut harness);
     harness
         .wait_until(|h| h.screen_to_string().contains("Wants to run: git"))
         .unwrap();
@@ -242,7 +270,7 @@ fn an_answer_in_another_client_closes_the_question_here() {
 #[test]
 fn putting_it_off_in_another_client_closes_the_question_here() {
     let mut harness = undecided_repository();
-    assert!(!run_git(&harness));
+    user_runs_git(&mut harness);
     harness
         .wait_until(|h| h.screen_to_string().contains("Wants to run: git"))
         .unwrap();
@@ -251,7 +279,7 @@ fn putting_it_off_in_another_client_closes_the_question_here() {
     harness
         .wait_until(|h| !h.screen_to_string().contains("Trust this project?"))
         .expect("put off elsewhere: not asked here");
-    assert!(!run_git(&harness));
+    user_runs_git(&mut harness);
     for _ in 0..5 {
         harness.render().unwrap();
     }
@@ -410,7 +438,7 @@ fn checkbox_answers_for_every_folder() {
         .project_state_dir(harness.editor().working_dir())
         .join("trust.json");
     harness.editor_mut().anchor_workspace_trust();
-    assert!(!run_git(&harness));
+    user_runs_git(&mut harness);
     harness
         .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
@@ -481,8 +509,9 @@ fn project_config_and_plugins_cannot_set_the_default_level() {
     );
 }
 
-/// A language server for a file of another project asks about that project,
-/// also in a trusted workspace, and the answer is that project's.
+/// A file of another project opens without a question and without its language
+/// server, also in a trusted workspace. What the user runs on it asks about
+/// that project, and the answer is that project's.
 #[test]
 #[cfg(unix)]
 fn a_file_from_another_project_asks_about_its_own() {
@@ -507,8 +536,26 @@ fn a_file_from_another_project_asks_about_its_own() {
     harness.trust_folder(&harness.editor().working_dir().to_path_buf());
     harness.editor_mut().anchor_workspace_trust();
     harness.open_file(&other.join("src/main.rs")).unwrap();
+    for _ in 0..5 {
+        harness.editor_mut().process_async_messages();
+        harness.render().unwrap();
+    }
+    harness.assert_screen_not_contains("Trust this project?");
+    assert!(harness
+        .editor()
+        .active_window()
+        .running_lsp_servers()
+        .is_empty());
+
     harness
-        .wait_until(|h| h.screen_to_string().contains("Wants to run: cat"))
+        .editor_mut()
+        .handle_plugin_command(PluginCommand::RequestWorkspaceTrust {
+            program: "git".into(),
+            path: Some(other.join("src")),
+        })
+        .unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Wants to run: git"))
         .unwrap();
     harness.assert_screen_contains("other-project");
 
@@ -533,7 +580,8 @@ fn a_file_from_another_project_asks_about_its_own() {
 }
 
 /// git goes by the repository of the file it works on, not by the open
-/// folder: one nobody decided about asks, and its answer is its own.
+/// folder: a git command in one nobody decided about asks, and its answer is
+/// its own.
 #[test]
 fn git_in_the_repository_of_an_outside_file_goes_by_that_repository() {
     let temp = tempfile::tempdir().unwrap();
@@ -552,6 +600,13 @@ fn git_in_the_repository_of_an_outside_file_goes_by_that_repository() {
     };
     assert!(git(harness.editor().working_dir()));
     assert!(!git(&other), "nobody trusted the other repository");
+    harness
+        .editor_mut()
+        .handle_plugin_command(PluginCommand::RequestWorkspaceTrust {
+            program: "git".into(),
+            path: Some(other.clone()),
+        })
+        .unwrap();
     harness
         .wait_until(|h| h.screen_to_string().contains("Wants to run: git"))
         .unwrap();

@@ -279,7 +279,11 @@ fn repo_with_worktree() -> (tempfile::TempDir, PathBuf, PathBuf) {
 fn record_trusted_on_disk(h: &EditorTestHarness, root: &Path) {
     let dir = h.editor().dir_context().project_state_dir(root);
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("trust.json"), r#"{"level":"trusted"}"#).unwrap();
+    fs::write(
+        dir.join("trust.json"),
+        r#"{"level":"trusted","chosen":true}"#,
+    )
+    .unwrap();
 }
 
 /// Opening a linked worktree of an already-trusted repo must not re-ask the

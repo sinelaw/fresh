@@ -310,6 +310,24 @@ pub struct WorkspaceTrustLater {
     pub folder: Option<String>,
 }
 
+/// Something the person just did (a command, a click) runs `program`, which
+/// needs the project trusted. One nobody has decided about is asked about:
+/// every client hears it (`workspace.trust_state`'s `wanted`) and asks.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct WorkspaceTrustAsk {
+    pub program: String,
+    /// The folder it works in; absent: the workspace's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// The trust of the project a `workspace.trust_ask` is about, now.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct WorkspaceTrustAsked {
+    /// `trusted`, `restricted` or `blocked`.
+    pub level: String,
+}
+
 // ---- the editor's keymap and settings --------------------------------------
 
 /// The keys the editor acts on in a buffer: the active keymap with the
@@ -2558,6 +2576,7 @@ requests! {
     WindowMint = "window.mint" -> MintedWindow;
     WorkspaceTrust = "workspace.trust" -> Empty, ordered;
     WorkspaceTrustLater = "workspace.trust_later" -> Empty, ordered;
+    WorkspaceTrustAsk = "workspace.trust_ask" -> WorkspaceTrustAsked, ordered;
 
     // the editor's keymap and settings
     KeymapGet = "keymap.get" -> Keymap;

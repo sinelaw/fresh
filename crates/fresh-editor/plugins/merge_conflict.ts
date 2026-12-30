@@ -2,6 +2,7 @@
 import {
   git,
   repoRelativePath,
+  gitRepoForCommand,
   resolveGitRepoForPath,
 } from "./lib/git_repo.ts";
 
@@ -1230,9 +1231,9 @@ async function start_merge_conflict() : Promise<void> {
 
   // Resolve the file's repo (its own sub-project in a monorepo); all git
   // checks below run there.
-  const repo = await resolveGitRepoForPath(editor, info.path);
+  const { repo, refused } = await gitRepoForCommand(editor, info.path);
   if (!repo) {
-    editor.setStatus(editor.t("status.not_git_repo"));
+    if (!refused) editor.setStatus(editor.t("status.not_git_repo"));
     return;
   }
   editor.debug(`Merge: repo root is ${repo.root}`);

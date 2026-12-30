@@ -368,6 +368,9 @@ impl Workspace {
             (true, _) => TrustLevel::Trusted,
             (false, _) => was,
         };
+        if (was == TrustLevel::Trusted) != (now == TrustLevel::Trusted) {
+            self.follow_repo_config();
+        }
         if now == TrustLevel::Trusted {
             self.lsp_reopen();
         } else if was == TrustLevel::Trusted {
@@ -379,6 +382,27 @@ impl Workspace {
         }
         // Every client's list says so now, not at the next look.
         self.publish_status();
+    }
+
+    /// What the project's own config says about what runs counts only while
+    /// the project is trusted, and that just changed: its language servers
+    /// are configured again, and every client reads its settings again.
+    fn follow_repo_config(&self) {
+        let Some(dirs) = self.trust().directories() else {
+            return;
+        };
+        let root = &self.ws.root;
+        let resolver = crate::config_io::ConfigResolver::new(dirs.clone(), root.clone());
+        if !resolver.repo_config_needs_trust() {
+            return;
+        }
+        let config = crate::workspace_server::host::languages::config_at(&dirs, root);
+        for language in resolver.repo_lsp_languages() {
+            let servers = config.lsp.get(&language);
+            let servers = servers.map_or_else(Vec::new, |c| c.as_slice().to_vec());
+            self.lsp.configure(&language, servers);
+        }
+        self.room.broadcast(&json!({"ev": "settings.changed"}));
     }
 
     /// The documents open here, opened again on the language servers that
@@ -812,9 +836,6 @@ impl Workspace {
         let d = docs.get(id)?;
         if new {
             self.lsp_open(d)?;
-        }
-        if new {
-            self.lsp_wanted(d);
         }
         if !new || !self.trusted() {
             self.send_diagnostics(client, d);
@@ -1332,6 +1353,17 @@ impl Workspace {
                     self.trust().not_now();
                 }
                 json!(msg::Empty {})
+            }
+            msg::WorkspaceTrustAsk::OP => {
+                let r: msg::WorkspaceTrustAsk = args(op, m)?;
+                let path = r.path.map(|p| ws.resolve(&p));
+                let fs = self.ws.authority.fs();
+                let level = self
+                    .trust()
+                    .ask_to_run(fs.as_ref(), path.as_deref(), &r.program);
+                json!(msg::WorkspaceTrustAsked {
+                    level: level.as_str().to_string()
+                })
             }
             msg::WorkspaceSeen::OP => {
                 self.seen();
@@ -2623,21 +2655,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// A document opened while its project is not trusted: its language
-    /// server is held back, and one that would start by itself asks for
-    /// trust, as the editor's does (the language server manager's gate).
-    fn lsp_wanted(&self, d: &docs::Doc) {
-        if self.trust().level() == crate::services::workspace_trust::TrustLevel::Blocked
-            || d.buffer.is_large_file()
-            || d.buffer.is_binary()
-        {
-            return;
-        }
-        if let Some(lang) = d.language_id() {
-            self.lsp.ask_for(lang, d.origin.path());
-        }
-    }
-
     /// Hand a newly opened text document of an ordinary size to its
     /// language's server, starting the server if it is installed and the
     /// document's project is trusted.
@@ -3707,10 +3724,11 @@ mod tests {
     /// A folder nobody has decided about runs what is safe in any folder,
     /// for every client as for the editor: a program on `PATH`, files, a
     /// terminal. What needs more (git in a repository, a language server
-    /// that would start by itself) is refused and asked for: every client
+    /// that would start by itself) is refused quietly; what the user did
+    /// that needs it (`workspace.trust_ask`) is asked for: every client
     /// hears what is wanted, a client joining later too, and asks.
     #[test]
-    fn an_undecided_workspace_runs_what_is_safe_and_asks_for_the_rest() {
+    fn an_undecided_workspace_runs_what_is_safe_and_asks_for_what_the_user_did() {
         let (dir, orch, s) = app(false);
         assert!(std::process::Command::new("git")
             .args(["init", "-q"])
@@ -3755,6 +3773,12 @@ mod tests {
             refused["stderr"].as_str().unwrap().contains("trust"),
             "{refused}"
         );
+        let wanted =
+            || orch.ask(&c, "workspace.hello", &json!({})).unwrap()["trust_wanted"].clone();
+        assert_eq!(wanted(), json!([]), "a refusal asks nothing");
+        let ask = json!({"program": "git"});
+        let asked = orch.ask(&c, "workspace.trust_ask", &ask).unwrap();
+        assert_eq!(asked["level"], json!("restricted"));
         let state = rx.trust_wanting(json!(["git"])).expect("git is asked for");
         assert_eq!(
             (state["level"].clone(), state["chosen"].clone()),
@@ -3768,10 +3792,10 @@ mod tests {
         orch.ask(&c, "term.close", &json!({"term": term["term"]}))
             .unwrap();
 
-        // A document of a language whose server would start by itself asks
-        // for it; nothing is probed or started.
+        // A document of a language whose server would start by itself opens
+        // without it and without a question; nothing is probed or started.
         orch.ask(&c, "doc.open", &json!({"path": "a.py"})).unwrap();
-        assert!(rx.trust_wanting(json!(["git", "false"])).is_some());
+        assert_eq!(wanted(), json!(["git"]));
         assert!(!s.lsp.probed(), "nothing was run for it");
         assert_eq!(
             orch.ask(&c, "lsp.status", &json!({})).unwrap(),
@@ -3784,7 +3808,7 @@ mod tests {
         // A client joining now is asked too.
         let (later, _later_rx) = client(&orch);
         let hello = orch.ask(&later, "workspace.hello", &json!({})).unwrap();
-        assert_eq!(hello["trust_wanted"], json!(["git", "false"]));
+        assert_eq!(hello["trust_wanted"], json!(["git"]));
 
         // Trusting runs what was refused.
         orch.ask(&c, "workspace.trust", &json!({})).unwrap();
@@ -3808,13 +3832,17 @@ mod tests {
         let (c, rx) = client(&orch);
         let mut rx = Events::new(rx);
         let git = json!({"program": "git", "args": ["status"]});
-        run_to_exit(&orch, &c, &mut rx, &git);
+        let ask = || {
+            orch.ask(&c, "workspace.trust_ask", &json!({"program": "git"}))
+                .unwrap()
+        };
+        ask();
         assert!(rx.trust_wanting(json!(["git"])).is_some());
 
         orch.ask(&c, "workspace.trust_later", &json!({})).unwrap();
         let state = rx.trust_wanting(json!([])).unwrap();
         assert_eq!(state["chosen"], json!(false), "still undecided");
-        run_to_exit(&orch, &c, &mut rx, &git);
+        assert_eq!(ask()["level"], json!("restricted"));
         let hello = orch.ask(&c, "workspace.hello", &json!({})).unwrap();
         assert_eq!(hello["trust_wanted"], json!([]), "not asked again");
 

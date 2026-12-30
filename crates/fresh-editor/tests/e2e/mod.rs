@@ -499,6 +499,7 @@ pub mod tree_expansion_owner;
 pub mod tree_lateral_landing;
 pub mod trust_dialog_plain_folder;
 pub mod trust_on_use;
+pub mod trust_repo_config;
 #[cfg(feature = "plugins")]
 pub mod typst_compose;
 pub mod undo_bulk_edit_after_save;

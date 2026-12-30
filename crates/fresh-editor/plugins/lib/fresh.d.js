@@ -1548,7 +1548,7 @@
  *   replaceFileBase64Async: (path: String | LocalPath | WindowPath | AuthorityPath, base64: String) => Promise<Boolean>,
  *   replaceInFile: (filePath: String, matches: Number[][], replacement: String, bufferId?: Number, regex?: {pattern: String, caseSensitive?: Boolean, wholeWords?: Boolean}) => Promise<ReplaceResult>,
  *   replaceRange: (bufferId: Number, start: Number, end: Number, text: String, expectedVersion?: Number) => Promise<Boolean>,
- *   requestWorkspaceTrust: (program: String) => Boolean,
+ *   requestWorkspaceTrust: (program: String, path?: String) => Boolean,
  *   restartLspForLanguage: (language: String, server?: String) => Boolean,
  *   runCommand: (name: String) => Promise<Boolean>,
  *   runOnTarget: (program: String, args?: String[], cwd?: String, stdoutTo?: String) => ProcessHandle<CommandResult>,

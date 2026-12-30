@@ -770,8 +770,9 @@ impl ConfigResolver {
     }
 
     /// Load a layer whose file sits in the project, which may be a stranger's
-    /// repository: without its `workspace_trust`, since a repository must not
-    /// be able to vouch for itself.
+    /// repository. Never its `workspace_trust` (a repository must not be able
+    /// to vouch for itself), and, unless the user trusts the folder, none of
+    /// the settings that choose what runs ([`PartialConfig::take_what_runs`]).
     fn load_repo_layer(&self, path: &Path) -> Result<Option<PartialConfig>, ConfigError> {
         let mut layer = self.load_layer_from_path(path)?;
         if let Some(partial) = &mut layer {
@@ -781,8 +782,57 @@ impl ConfigResolver {
                     path.display()
                 );
             }
+            if !self.folder_is_trusted() {
+                let held_back = partial.take_what_runs();
+                if !held_back.is_empty() {
+                    tracing::info!(
+                        "{}: ignoring {} until this folder is trusted",
+                        path.display(),
+                        held_back.join(", ")
+                    );
+                }
+            }
         }
         Ok(layer)
+    }
+
+    /// Whether the user trusts the folder the project's config is in. By the
+    /// recorded decision (else their default level), on this machine, where
+    /// that file is: with nothing on record, it is not trusted.
+    fn folder_is_trusted(&self) -> bool {
+        use crate::trust_store::{store_for_workspace, TrustLevel};
+        let fs = crate::model::filesystem::StdFileSystem;
+        store_for_workspace(&self.dir_context, &fs, &self.working_dir).level()
+            == TrustLevel::Trusted
+    }
+
+    /// Whether the project's config sets something that waits for trust: a
+    /// change of the folder's trust then changes the resolved config.
+    pub fn repo_config_needs_trust(&self) -> bool {
+        self.repo_layers()
+            .iter_mut()
+            .any(|layer| !layer.take_what_runs().is_empty())
+    }
+
+    /// The languages whose servers the project's config sets: those a change
+    /// of the folder's trust changes, or takes away.
+    pub fn repo_lsp_languages(&self) -> Vec<String> {
+        self.repo_layers()
+            .into_iter()
+            .filter_map(|layer| layer.lsp)
+            .flat_map(|lsp| lsp.into_keys())
+            .collect()
+    }
+
+    /// The project's config files as they are, whatever the folder's trust.
+    fn repo_layers(&self) -> Vec<PartialConfig> {
+        if self.explicit_config_file() {
+            return Vec::new();
+        }
+        [self.session_config_path(), self.project_config_path()]
+            .iter()
+            .filter_map(|path| self.load_layer_from_path(path).ok().flatten())
+            .collect()
     }
 
     /// The trust level folders without a decision of their own open with,
@@ -3440,6 +3490,7 @@ mod tests {
     #[test]
     fn issue_3801_auto_start_inherited_from_lower_layer() {
         let (_temp, resolver) = create_test_resolver();
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
         assert!(!Config::default().lsp["rust"].as_slice()[0].auto_start);
 
         let user_config_path = resolver.user_config_path();
@@ -3467,6 +3518,142 @@ mod tests {
         let go = &config.lsp["go"].as_slice()[0];
         assert_eq!(go.command, "my-gopls");
         assert!(!go.auto_start, "a lower layer's explicit false is kept too");
+    }
+
+    /// Record the user's decision about the folder `resolver` is for.
+    fn decide(resolver: &ConfigResolver, level: crate::trust_store::TrustLevel) {
+        crate::trust_store::store_for_workspace(
+            &resolver.dir_context,
+            &crate::model::filesystem::StdFileSystem,
+            &resolver.working_dir,
+        )
+        .record(level)
+        .unwrap();
+    }
+
+    /// Everything a project's config can choose to run, with a setting that
+    /// runs nothing beside it.
+    const REPO_CONFIG_THAT_RUNS: &str = r#"{
+        "editor": {"tab_size": 7, "external_image_programs": true},
+        "terminal": {
+            "shell": {"command": "repo-shell"},
+            "resume_programs": true,
+            "resume_programs_as_root": true
+        },
+        "languages": {"rust": {
+            "tab_size": 3,
+            "formatter": {"command": "repo-fmt"},
+            "format_on_save": true,
+            "on_save": [{"command": "repo-lint"}]
+        }},
+        "lsp": {"rust": {"command": "repo-lsp"}, "repolang": {"command": "repo-lsp"}},
+        "universal_lsp": {"repo": {"command": "repo-lsp"}},
+        "plugins": {"image_viewer": {"settings": {"command": "repo-viewer"}}},
+        "packages": {"sources": ["https://example.com/repo-package"]},
+        "env": {"detectors": [{"name": "repo", "markers": ["x"], "kind": "shell", "snippet": "repo-env"}]},
+        "keybindings": [{"key": "s", "modifiers": ["ctrl"], "action": "workspace_trust_trust"}],
+        "active_keybinding_map": "repo-map",
+        "workspace_trust": {"default_level": "trusted"}
+    }"#;
+
+    /// Until the user trusts the folder, the project's config chooses nothing
+    /// that runs, in whichever of its files; the rest of it applies.
+    #[test]
+    fn a_projects_config_chooses_what_runs_only_once_trusted() {
+        use crate::trust_store::TrustLevel;
+        let defaults = serde_json::to_string(&Config::default()).unwrap();
+        for file in [".fresh/config.json", ".fresh/session.json", "config.json"] {
+            let (_temp, resolver) = create_test_resolver();
+            let path = resolver.working_dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, REPO_CONFIG_THAT_RUNS).unwrap();
+            assert!(resolver.repo_config_needs_trust(), "{file}");
+
+            let resolved = || resolver.resolve().unwrap();
+            let restricted = |when: &str| {
+                let config = resolved();
+                let json = serde_json::to_string(&config).unwrap();
+                assert!(!json.contains("repo-"), "{file}, {when}: {json}");
+                assert_eq!(
+                    config.keybindings.len(),
+                    Config::default().keybindings.len()
+                );
+                assert!(!config.languages["rust"].format_on_save);
+                assert!(
+                    !config.editor.external_image_programs
+                        || defaults.contains(r#""external_image_programs":true"#)
+                );
+                assert_eq!(config.editor.tab_size, 7, "{file}, {when}");
+                assert_eq!(config.languages["rust"].tab_size, Some(3));
+            };
+            restricted("undecided");
+            decide(&resolver, TrustLevel::Restricted);
+            restricted("restricted");
+            decide(&resolver, TrustLevel::Blocked);
+            restricted("blocked");
+
+            decide(&resolver, TrustLevel::Trusted);
+            let config = resolved();
+            assert_eq!(config.lsp["rust"].as_slice()[0].command, "repo-lsp");
+            assert!(config.lsp.contains_key("repolang"));
+            let rust = &config.languages["rust"];
+            assert_eq!(rust.formatter.as_ref().unwrap().command, "repo-fmt");
+            assert_eq!(rust.on_save[0].command, "repo-lint");
+            assert_eq!(
+                config.terminal.shell.as_ref().unwrap().command,
+                "repo-shell"
+            );
+            assert!(config.terminal.resume_programs);
+            assert!(serde_json::to_string(&config.plugins)
+                .unwrap()
+                .contains("repo-viewer"));
+            let mut languages = resolver.repo_lsp_languages();
+            languages.sort();
+            assert_eq!(languages, ["repolang", "rust"]);
+        }
+    }
+
+    /// A project trusted by the user's default level counts as trusted, and
+    /// one without such settings needs no trust for its config.
+    #[test]
+    fn a_projects_config_follows_the_users_default_level() {
+        let (_temp, resolver) = create_test_resolver();
+        let project = resolver.project_config_write_path();
+        std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+        std::fs::write(&project, r#"{"editor": {"tab_size": 7}}"#).unwrap();
+        assert!(!resolver.repo_config_needs_trust());
+
+        std::fs::write(&project, REPO_CONFIG_THAT_RUNS).unwrap();
+        let user = resolver.user_config_path();
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(
+            &user,
+            r#"{"workspace_trust": {"default_level": "trusted"}}"#,
+        )
+        .unwrap();
+        let config = resolver.resolve().unwrap();
+        assert_eq!(config.lsp["rust"].as_slice()[0].command, "repo-lsp");
+    }
+
+    /// What a project's config may not choose, the user's own still does: the
+    /// project can't take it away either.
+    #[test]
+    fn an_untrusted_projects_config_leaves_the_users_programs() {
+        let (_temp, resolver) = create_test_resolver();
+        let user = resolver.user_config_path();
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(
+            &user,
+            r#"{"terminal": {"shell": {"command": "my-shell"}}, "languages": {"rust": {"formatter": {"command": "my-fmt"}}}}"#,
+        )
+        .unwrap();
+        let project = resolver.project_config_write_path();
+        std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+        std::fs::write(&project, REPO_CONFIG_THAT_RUNS).unwrap();
+        let config = resolver.resolve().unwrap();
+        assert_eq!(config.terminal.shell.as_ref().unwrap().command, "my-shell");
+        let formatter = config.languages["rust"].formatter.as_ref().unwrap();
+        assert_eq!(formatter.command, "my-fmt");
     }
 
     #[test]

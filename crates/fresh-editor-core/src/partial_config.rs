@@ -115,6 +115,140 @@ pub struct PartialConfig {
     pub universal_lsp_auto_start_unset: HashSet<String>,
 }
 
+impl PartialConfig {
+    /// Take out every setting that chooses what program runs, or gives a key
+    /// an action that can run one (or grant trust): what a repository may not
+    /// set before the user trusts it. Returns the names of those it had.
+    ///
+    /// Every field is named here, so that a new one doesn't compile until
+    /// someone has said which kind it is.
+    pub(crate) fn take_what_runs(&mut self) -> Vec<&'static str> {
+        let Self {
+            // Choose what runs.
+            terminal,
+            keybindings,
+            keybinding_maps,
+            active_keybinding_map,
+            editor,
+            languages,
+            lsp,
+            universal_lsp,
+            lsp_auto_start_unset,
+            universal_lsp_auto_start_unset,
+            plugins,
+            packages,
+            env,
+            // Don't.
+            version: _,
+            theme: _,
+            locale: _,
+            check_for_updates: _,
+            self_update: _,
+            auto_attach: _,
+            open_last_workspace: _,
+            file_explorer: _,
+            file_browser: _,
+            clipboard: _,
+            sidebar: _,
+            default_language: _,
+            lsp_enabled: _,
+            diagnostic_classes: _,
+            code_action_menus: _,
+            warnings: _,
+            web: _,
+            workspace_trust: _,
+        } = self;
+        lsp_auto_start_unset.clear();
+        universal_lsp_auto_start_unset.clear();
+        let mut taken = Vec::new();
+        let mut note = |name, was_set: bool| {
+            if was_set {
+                taken.push(name);
+            }
+        };
+        note("lsp", lsp.take().is_some());
+        note("universal_lsp", universal_lsp.take().is_some());
+        // Any setting of a plugin's can name a program: only the plugin knows.
+        note("plugins", plugins.take().is_some());
+        note("packages", packages.take().is_some());
+        note("env", env.take().is_some());
+        note("keybindings", keybindings.take().is_some());
+        note("keybinding_maps", keybinding_maps.take().is_some());
+        note(
+            "active_keybinding_map",
+            active_keybinding_map.take().is_some(),
+        );
+        // The rest of `editor` is how text looks and is edited.
+        if let Some(editor) = editor {
+            note(
+                "editor.external_image_programs",
+                editor.external_image_programs.take().is_some(),
+            );
+        }
+        if let Some(PartialTerminalConfig {
+            shell,
+            resume_programs,
+            resume_programs_as_root,
+            jump_to_end_on_output: _,
+            skip_app_execution_alias: _,
+            // Only the agents Fresh knows, which the user ran there before.
+            resume_agents: _,
+            mouse_drag_selects: _,
+            mouse_forwarding: _,
+            kitty_graphics: _,
+            advertise_image_support: _,
+            graphics: _,
+            close_on_exit: _,
+            pass_ctrl_v_without_text: _,
+            clipboard_write: _,
+        }) = terminal
+        {
+            note("terminal.shell", shell.take().is_some());
+            note("terminal.resume_programs", resume_programs.take().is_some());
+            note(
+                "terminal.resume_programs_as_root",
+                resume_programs_as_root.take().is_some(),
+            );
+        }
+        let (mut any_formatter, mut any_on_save) = (false, false);
+        for PartialLanguageConfig {
+            formatter,
+            format_on_save,
+            on_save,
+            extensions: _,
+            filenames: _,
+            grammar: _,
+            comment_prefix: _,
+            block_comment_start: _,
+            block_comment_end: _,
+            auto_indent: _,
+            auto_close: _,
+            auto_surround: _,
+            textmate_grammar: _,
+            show_whitespace_tabs: _,
+            line_wrap: _,
+            wrap_column: _,
+            page_view: _,
+            page_width: _,
+            use_tabs: _,
+            tab_size: _,
+            word_characters: _,
+            indent: _,
+            indentation_guide: _,
+            // Text edits, no programs.
+            edit_rules: _,
+        } in languages.iter_mut().flat_map(|l| l.values_mut())
+        {
+            any_formatter |= formatter.take().is_some();
+            any_formatter |= format_on_save.take().is_some();
+            any_on_save |= on_save.take().is_some();
+        }
+        note("languages.*.formatter", any_formatter);
+        note("languages.*.on_save", any_on_save);
+        taken
+    }
+}
+
 impl Merge for PartialConfig {
     fn merge_from(&mut self, other: &Self) {
         self.version.merge_from(&other.version);
