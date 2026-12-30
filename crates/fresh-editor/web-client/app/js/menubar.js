@@ -104,6 +104,7 @@ const MENUS = [
     cmd("file.saveAs", "Save As…"),
     cmd("file.saveAll", "Save All"),
     cmd("file.revert", "Revert File"),
+    cmd("file.recoverUnsaved", "Recover Unsaved Buffer…"),
     SEP,
     cmd("file.language", "Set Language…"),
     cmd("file.encoding", "Set Encoding…"),

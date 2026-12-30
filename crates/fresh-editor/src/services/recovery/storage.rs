@@ -4,14 +4,13 @@
 //! to ensure data integrity even during crashes.
 
 use super::types::{
-    generate_buffer_id, path_hash, ChunkedRecoveryData, ChunkedRecoveryIndex, RecoveryChunk,
-    RecoveryEntry, RecoveryMetadata, SessionInfo,
+    generate_buffer_id, path_hash, ChunkedRecoveryData, ChunkedRecoveryIndex, OnDisk,
+    RecoveryChunk, RecoveryEntry, RecoveryMetadata, SessionInfo,
 };
 use fresh_editor_core::machine::Machine;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 /// Recovery storage manager
 ///
@@ -150,7 +149,7 @@ impl RecoveryStorage {
         self.save_recovery_owned(
             id,
             chunks,
-            original_path,
+            original_path.map(|path| (path, OnDisk::local(path))),
             buffer_name,
             line_count,
             original_file_size,
@@ -163,13 +162,14 @@ impl RecoveryStorage {
 
     /// [`Self::save_recovery`], recording whose work it is: the workspace
     /// (see [`RecoveryMetadata::workspace_id`]), project root and machine of
-    /// the buffer's window. `None` leaves what is recorded.
+    /// the buffer's window. `None` leaves what is recorded. `original`: its
+    /// file, and the version of it the content was made from.
     #[allow(clippy::too_many_arguments)]
     pub fn save_recovery_owned(
         &self,
         id: &str,
         chunks: Vec<RecoveryChunk>,
-        original_path: Option<&Path>,
+        original: Option<(&Path, OnDisk)>,
         buffer_name: Option<&str>,
         line_count: Option<usize>,
         original_file_size: usize,
@@ -208,15 +208,11 @@ impl RecoveryStorage {
         // Create the index (metadata without binary content)
         let index = chunked_data.to_index();
 
-        // Get original file's mtime if it exists. A remote file's path
-        // names nothing on this host.
-        let original_mtime = original_path.filter(|_| !remote).and_then(|p| {
-            fs::metadata(p)
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-        });
+        let (original_path, on_disk) = original.unzip();
+        // An earlier version would look for a remote file on this host
+        let original_mtime = on_disk
+            .filter(|_| !remote)
+            .and_then(|on_disk| on_disk.mtime_secs());
 
         // Create or update metadata
         let mut metadata = recorded.unwrap_or_else(|| {
@@ -237,6 +233,7 @@ impl RecoveryStorage {
         metadata.original_path = original_path.map(|p| p.to_path_buf());
         metadata.buffer_name = buffer_name.map(|s| s.to_string());
         metadata.original_mtime = original_mtime;
+        metadata.original = on_disk;
         metadata.remote = remote;
         if let Some(machine) = machine {
             metadata.machine = Some(machine.clone());

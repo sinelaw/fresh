@@ -2768,7 +2768,7 @@ impl crate::app::window::Window {
                     continue;
                 }
             };
-            let loaded = service.lock().unwrap().load_recovery(&entry);
+            let loaded = service.lock().unwrap().load_recovery(&entry, None);
             let content = match loaded {
                 Ok(RecoveryResult::Recovered { content, .. }) => content,
                 Ok(RecoveryResult::RecoveredPartial {

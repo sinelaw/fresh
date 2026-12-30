@@ -844,6 +844,12 @@ copy when it holds unsaved text of its own or its file changed on disk
 since; it answers the documents the text went to, and any other unsaved
 copy of those files no client shows, as `doc.unshown` lists them. The client
 asks it of each file it opens, and shows the copies in tabs beside it.
+`doc.unnamed` lists the unsaved text of unnamed buffers and untitled
+documents that nobody holds, any workspace's (`{kept: [{id, text, place}]}`:
+`text` its start, null when it can't be read; `place` the file it is a copy
+of, or the folder it was edited in), and `doc.recover_unnamed` (`{id}`)
+brings one back as an untitled document of this workspace, answered as
+`doc.unshown` lists it: the command Recover Unsaved Buffer.
 
 Events: `doc.ops`, `doc.saved`, `doc.renamed` (`{doc, from, info}`; `from`
 is null for an untitled document saved as a file),

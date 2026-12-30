@@ -119,6 +119,46 @@ impl ChunkedRecoveryData {
     }
 }
 
+/// What a file on disk was at one look: neither, when there was no file.
+/// Two that differ are two versions of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnDisk {
+    /// Its modification time: seconds since the epoch, and nanoseconds.
+    mtime: Option<(i64, u32)>,
+    len: Option<u64>,
+}
+
+impl OnDisk {
+    pub fn new(mtime: Option<SystemTime>, len: Option<u64>) -> Self {
+        let mtime = mtime.map(|t| match t.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(after) => (after.as_secs() as i64, after.subsec_nanos()),
+            Err(e) => (
+                -(e.duration().as_secs() as i64),
+                e.duration().subsec_nanos(),
+            ),
+        });
+        Self { mtime, len }
+    }
+
+    /// The file at `path` on this computer, now.
+    pub fn local(path: &Path) -> Self {
+        let meta = std::fs::metadata(path).ok();
+        Self::new(
+            meta.as_ref().and_then(|m| m.modified().ok()),
+            meta.as_ref().map(|m| m.len()),
+        )
+    }
+
+    pub fn exists(&self) -> bool {
+        self.mtime.is_some() || self.len.is_some()
+    }
+
+    /// Its modification time as versions before 0.5.14 recorded it.
+    pub fn mtime_secs(&self) -> Option<u64> {
+        self.mtime.and_then(|(secs, _)| secs.try_into().ok())
+    }
+}
+
 /// Metadata for a recovery file
 ///
 /// This is stored as JSON alongside the chunk files to track
@@ -143,8 +183,15 @@ pub struct RecoveryMetadata {
     /// Line count (if known)
     pub line_count: Option<usize>,
 
-    /// Original file's modification time (to detect external changes)
+    /// Original file's modification time, all that versions before 0.5.14
+    /// recorded of it (when they wrote the entry), and read.
     pub original_mtime: Option<u64>,
+
+    /// The version of the original file its unsaved text was made from: as
+    /// it was when the buffer read or last saved it, however it changed
+    /// while that was open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<OnDisk>,
 
     /// Version of the recovery format (for future compatibility)
     pub format_version: u32,
@@ -235,6 +282,7 @@ impl RecoveryMetadata {
             content_size,
             line_count,
             original_mtime,
+            original: None,
             format_version: Self::FORMAT_VERSION,
             chunk_count,
             original_file_size,
@@ -340,27 +388,18 @@ pub struct RecoveryEntry {
 }
 
 impl RecoveryEntry {
-    /// Check if the original file has been modified since recovery was saved.
-    /// Returns true if the file was modified (recovery may be invalid).
-    /// Returns false if the file is unchanged or doesn't exist.
-    pub fn original_file_modified(&self) -> bool {
-        if self.metadata.remote {
-            return false;
-        }
-        if let Some(ref path) = self.metadata.original_path {
-            if let Some(saved_mtime) = self.metadata.original_mtime {
-                if let Ok(metadata) = std::fs::metadata(path) {
-                    if let Ok(mtime) = metadata.modified() {
-                        let current_mtime = mtime
-                            .duration_since(SystemTime::UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0);
-                        return current_mtime != saved_mtime;
-                    }
-                }
+    /// Whether the original file, on disk as `now`, is another version than
+    /// the one the unsaved text was made from. One that is gone holds
+    /// nothing newer.
+    pub fn original_changed(&self, now: &OnDisk) -> bool {
+        now.exists()
+            && match &self.metadata.original {
+                Some(original) => original != now,
+                None => self
+                    .metadata
+                    .original_mtime
+                    .is_some_and(|mtime| now.mtime_secs() != Some(mtime)),
             }
-        }
-        false
     }
 
     /// Whether a save of this buffer wrote its file after the entry was
@@ -506,14 +545,13 @@ impl HotExitEntry {
         self.set_fields(&[("root", Some(root))])
     }
 
-    /// Record that it is now an untitled copy, named `name`, beside the file
-    /// `path`, which changed on disk since: never again that file's own
-    /// unsaved text.
-    pub fn set_copy_of(&self, path: &Path, name: &str) -> io::Result<bool> {
-        let path = serde_json::to_value(path).map_err(io::Error::other)?;
+    /// Record that it is now the text of the untitled document named `name`,
+    /// of no file: an unsaved copy of `copy_of`, when it is one.
+    pub fn set_untitled(&self, name: &str, copy_of: Option<&Path>) -> io::Result<bool> {
+        let copy_of = copy_of.map(serde_json::to_value).transpose();
         self.set_fields(&[
             ("original_path", None),
-            ("copy_of", Some(path)),
+            ("copy_of", copy_of.map_err(io::Error::other)?),
             ("buffer_name", Some(name.into())),
         ])
     }

@@ -552,6 +552,10 @@
 // 255).
 /** type TokenColor = [Number, Number, Number] | String */
 
+/** type Unnamed = {kept: UnnamedText[]} */
+
+/** type UnnamedText = {id: String, text: String | Null, place: String} */
+
 /** type Unsaved = {version: Number, ranges: [Number, Number][]} */
 
 /** type Unshown = {docs: UnshownDoc[]} */

@@ -37,7 +37,7 @@ pub use storage::RecoveryStorage;
 pub use store::{all_entries, entries_dir, entries_for_root};
 pub use types::{
     generate_buffer_id, path_hash, ChunkMeta, ChunkedRecoveryData, ChunkedRecoveryIndex,
-    HotExitEntry, InplaceWriteRecovery, RecoveryChunk, RecoveryEntry, RecoveryMetadata,
+    HotExitEntry, InplaceWriteRecovery, OnDisk, RecoveryChunk, RecoveryEntry, RecoveryMetadata,
     RecoveryResult, SaveOutcome, SessionInfo, MAX_CHUNK_SIZE,
 };
 
@@ -166,6 +166,17 @@ pub enum Taking {
     Gone,
 }
 
+/// An unnamed buffer's unsaved work that no running editor holds
+/// ([`RecoveryService::list_unnamed`]).
+pub struct Unnamed {
+    pub entry: RecoveryEntry,
+    /// The start of its text; none when that can't be read.
+    pub text: Option<String>,
+    /// Where it is from: the file it is an unsaved copy of, else the folder
+    /// it was last edited in; for one that can't be read, where it is kept.
+    pub place: String,
+}
+
 /// Replace `buffer`'s content with `content`, and mark it modified: its
 /// content is unsaved work again.
 pub fn fill(buffer: &mut TextBuffer, content: Content) {
@@ -259,7 +270,7 @@ impl RecoveryService {
         home: Home<'_>,
         id: &str,
         chunks: Vec<RecoveryChunk>,
-        original_path: Option<&Path>,
+        original: Option<(&Path, OnDisk)>,
         buffer_name: Option<&str>,
         line_count: Option<usize>,
         original_file_size: usize,
@@ -276,7 +287,7 @@ impl RecoveryService {
         storage.save_recovery_owned(
             id,
             chunks,
-            original_path,
+            original,
             buffer_name,
             line_count,
             original_file_size,
@@ -289,21 +300,22 @@ impl RecoveryService {
     }
 
     /// Write `buffer`'s unsaved content to entry `id`, as `home`'s work, a
-    /// buffer holding the file `path` (none: an unnamed buffer,
+    /// buffer holding the file `original`, read or last saved as that version
+    /// of it (none: an unnamed buffer,
     /// named `buffer_name` when it has a name), and make the buffer the one
     /// that entry backs. A large file's buffer writes only its changes to
-    /// the file. Returns whether it wrote: a large file with no changes, or
+    /// the file; an unnamed one, however large, its whole text. Returns whether it wrote: a large file with no changes, or
     /// content that could not be read (logged), writes nothing.
     pub fn back_up(
         &mut self,
         home: Home<'_>,
         id: &str,
         buffer: &mut TextBuffer,
-        path: Option<&Path>,
+        original: Option<(&Path, OnDisk)>,
         buffer_name: Option<&str>,
     ) -> io::Result<bool> {
         let line_count = buffer.line_count();
-        let (chunks, original_size, final_size) = if buffer.is_large_file() {
+        let (chunks, original_size, final_size) = if buffer.is_large_file() && original.is_some() {
             let chunks = match buffer.get_recovery_chunks() {
                 Ok(chunks) => chunks,
                 Err(e) => {
@@ -332,7 +344,7 @@ impl RecoveryService {
             home,
             id,
             chunks,
-            path,
+            original,
             buffer_name,
             line_count,
             original_size,
@@ -436,23 +448,33 @@ impl RecoveryService {
 
     /// Every unnamed buffer's unsaved work no running editor holds, newest
     /// first: of any workspace, folder and machine, there or not any more.
-    /// With each, the start of its text.
-    pub fn list_unnamed(&self) -> Vec<(RecoveryEntry, String)> {
-        self.list_recoverable(None, None)
-            .into_iter()
+    pub fn list_unnamed(&self) -> Vec<Unnamed> {
+        let entries = self.store.iter().flat_map(Store::recoverable_anywhere);
+        entries
             .filter(|entry| entry.metadata.original_path.is_none())
-            .filter_map(|entry| {
-                let text = match self.load_recovery(&entry) {
+            .map(|entry| {
+                let text = match self.load_recovery(&entry, None) {
                     Ok(RecoveryResult::Recovered { content, .. })
-                    | Ok(RecoveryResult::RecoveredPartial { content, .. }) => content,
+                    | Ok(RecoveryResult::RecoveredPartial { content, .. }) => {
+                        let text = String::from_utf8_lossy(&content);
+                        let line = text.lines().map(str::trim).find(|line| !line.is_empty());
+                        Some(line.unwrap_or_default().chars().take(60).collect())
+                    }
                     other => {
-                        tracing::warn!("Unsaved work in {} not listed: {other:?}", entry.id);
-                        return None;
+                        tracing::warn!("Unsaved work in {} can't be read: {other:?}", entry.id);
+                        None
                     }
                 };
-                let text = String::from_utf8_lossy(&text);
-                let line = text.lines().map(str::trim).find(|line| !line.is_empty());
-                Some((entry, line.unwrap_or_default().chars().take(60).collect()))
+                let place = match text {
+                    Some(_) => {
+                        let copy_of = entry.metadata.copy_of.as_deref();
+                        copy_of.or(entry.metadata.root.as_deref())
+                    }
+                    None => entry.metadata_path.parent(),
+                }
+                .map(|place| place.display().to_string())
+                .unwrap_or_default();
+                Unnamed { entry, text, place }
             })
             .collect()
     }
@@ -500,7 +522,13 @@ impl RecoveryService {
     /// For entries with original_file_size > 0, returns RecoveredChunks so the caller
     /// can apply chunks directly to the buffer (more efficient than full reconstruction).
     /// For new buffer entries (original_file_size == 0), the full content is in the chunks.
-    pub fn load_recovery(&self, entry: &RecoveryEntry) -> io::Result<RecoveryResult> {
+    /// `now`: the entry's file as it is on disk, for its text to go over (none:
+    /// it is not to go over a file).
+    pub fn load_recovery(
+        &self,
+        entry: &RecoveryEntry,
+        now: Option<&OnDisk>,
+    ) -> io::Result<RecoveryResult> {
         let storage = RecoveryStorage::with_dir(
             entry
                 .metadata_path
@@ -508,21 +536,19 @@ impl RecoveryService {
                 .unwrap_or(Path::new("."))
                 .to_path_buf(),
         );
-        // A remote file's path names nothing on this host
-        let local = !entry.metadata.remote;
         // Check if we need the original file for reconstruction
         if entry.metadata.original_file_size > 0 {
             // Large file recovery - return chunks to apply on top of original
             if let Some(ref original_path) = entry.metadata.original_path {
                 // Check if original file was modified since recovery was saved
-                if entry.original_file_modified() {
+                if now.is_some_and(|now| entry.original_changed(now)) {
                     return Ok(RecoveryResult::OriginalFileModified {
                         id: entry.id.clone(),
                         original_path: original_path.clone(),
                     });
                 }
 
-                if local && !original_path.exists() {
+                if !now.is_some_and(OnDisk::exists) {
                     return Ok(RecoveryResult::Corrupted {
                         id: entry.id.clone(),
                         reason: format!(
@@ -551,11 +577,13 @@ impl RecoveryService {
 
         // New buffer or small file - chunk contains full content
         // For file-backed small files, check if the original was modified on disk
-        if entry.metadata.original_path.is_some() && entry.original_file_modified() {
-            return Ok(RecoveryResult::OriginalFileModified {
-                id: entry.id.clone(),
-                original_path: entry.metadata.original_path.clone().unwrap(),
-            });
+        if let (Some(original_path), Some(now)) = (&entry.metadata.original_path, now) {
+            if entry.original_changed(now) {
+                return Ok(RecoveryResult::OriginalFileModified {
+                    id: entry.id.clone(),
+                    original_path: original_path.clone(),
+                });
+            }
         }
 
         // Load the chunk data directly
@@ -592,11 +620,11 @@ impl RecoveryService {
 
     /// Take `entry` (from [`Self::list_recoverable`]) over and read how it
     /// comes back ([`Self::restore`]): the one decision every restore
-    /// makes, the editor's and the workspace server's. `into_file`: it
-    /// goes into its file's buffer, which changes over the file (a large
-    /// file's) need; else they are kept. What is not restored is given
-    /// back.
-    pub fn take(&mut self, entry: &RecoveryEntry, into_file: bool) -> Taking {
+    /// makes, the editor's and the workspace server's. `file`: the version
+    /// of its file that its file's buffer holds, for the text to go into it,
+    /// which changes over the file (a large file's) need; none, for an
+    /// unnamed buffer's. What is not restored is given back.
+    pub fn take(&mut self, entry: &RecoveryEntry, file: Option<&OnDisk>) -> Taking {
         let entry = match self.claim(entry) {
             Ok(Some(entry)) => entry,
             Ok(None) => return Taking::Gone,
@@ -613,11 +641,11 @@ impl RecoveryService {
                 incomplete,
             })
         };
-        let (why, changed_on_disk) = match self.restore(&entry) {
+        let (why, changed_on_disk) = match self.restore(&entry, file) {
             Restore::Whole(content) => {
                 return Taking::Taken(taken(Content::Whole(content), None, None))
             }
-            Restore::Chunks(chunks) if into_file => {
+            Restore::Chunks(chunks) if file.is_some() => {
                 return Taking::Taken(taken(Content::Chunks(chunks), None, None))
             }
             Restore::Chunks(_) => ("changes to a file with no buffer for it".to_string(), None),
@@ -663,9 +691,9 @@ impl RecoveryService {
 
     /// How `entry` (one this editor claimed) comes back: whole, as changes
     /// over its file, as an incomplete only copy, as a copy beside a file
-    /// that changed since, or not at all for now.
-    pub fn restore(&self, entry: &RecoveryEntry) -> Restore {
-        match self.load_recovery(entry) {
+    /// that changed since, or not at all for now. `file`: see [`Self::take`].
+    pub fn restore(&self, entry: &RecoveryEntry, file: Option<&OnDisk>) -> Restore {
+        match self.load_recovery(entry, file) {
             Ok(RecoveryResult::Recovered { content, .. }) => Restore::Whole(content),
             Ok(RecoveryResult::RecoveredChunks { chunks, .. }) => Restore::Chunks(chunks),
             // A short read must never replace a file's contents: the next
@@ -695,10 +723,7 @@ impl RecoveryService {
             Ok(RecoveryResult::OriginalFileModified { original_path, .. })
                 if entry.metadata.original_file_size == 0 =>
             {
-                let mut unpinned = entry.clone();
-                unpinned.metadata.original_path = None;
-                unpinned.metadata.original_mtime = None;
-                match self.load_recovery(&unpinned) {
+                match self.load_recovery(entry, None) {
                     Ok(RecoveryResult::Recovered { content, .. }) => Restore::Copy {
                         content,
                         original_path,
@@ -765,8 +790,18 @@ mod tests {
     ) -> HotExitEntry {
         let id = RecoveryService::new_entry_id();
         let chunks = vec![RecoveryChunk::new(0, 0, text.to_vec())];
+        let original = path.map(|path| (path, OnDisk::local(path)));
         service
-            .save_buffer(on(root), &id, chunks, path, None, Some(1), 0, text.len())
+            .save_buffer(
+                on(root),
+                &id,
+                chunks,
+                original,
+                None,
+                Some(1),
+                0,
+                text.len(),
+            )
             .unwrap()
             .unwrap()
     }
@@ -841,7 +876,7 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert!(entries[0].metadata.saving.is_none());
         assert!(matches!(
-            next.load_recovery(&entries[0]).unwrap(),
+            next.load_recovery(&entries[0], None).unwrap(),
             RecoveryResult::Recovered { content, .. } if content == b"footnotes"
         ));
         std::fs::write(&target, b"someone else's").unwrap();
@@ -915,7 +950,7 @@ mod tests {
 
         let mut texts: Vec<Vec<u8>> = recoverable(&service(&base), &root)
             .iter()
-            .map(|e| match service(&base).load_recovery(e).unwrap() {
+            .map(|e| match service(&base).load_recovery(e, None).unwrap() {
                 RecoveryResult::Recovered { content, .. } => content,
                 other => panic!("{other:?}"),
             })
@@ -964,7 +999,8 @@ mod tests {
             ..on(&root)
         };
         let chunks = vec![RecoveryChunk::new(0, 0, b"remote".to_vec())];
-        let file = Some(Path::new("/srv/app.txt"));
+        let there = OnDisk::new(Some(std::time::SystemTime::now()), Some(3));
+        let file = Some((Path::new("/srv/app.txt"), there));
         crashed
             .save_buffer(home, "r", chunks, file, None, Some(1), 0, 6)
             .unwrap();
@@ -975,9 +1011,87 @@ mod tests {
         assert!(next.list_recoverable(None, Some(&two)).is_empty());
         let remote = next.list_recoverable(None, Some(&one));
         assert_eq!(remote.len(), 1);
-        assert_eq!(remote[0].metadata.original_mtime, None);
         // A version that reads no machine must not take it for a local file's
+        assert_eq!(remote[0].metadata.original_mtime, None);
         assert!(remote[0].metadata.remote);
+        assert_eq!(remote[0].metadata.original, Some(there));
+        // Its file there changed since
+        let now = OnDisk::new(Some(std::time::SystemTime::UNIX_EPOCH), Some(3));
+        assert!(remote[0].original_changed(&now));
+        assert!(!remote[0].original_changed(&there));
+    }
+
+    /// What an entry records of its file is the version its text was made
+    /// from, not the file as it was when the text was last written.
+    #[test]
+    fn text_typed_after_its_file_changed_comes_back_as_a_copy() {
+        let base = TempDir::new().unwrap();
+        let root = project(&base);
+        let file = root.join("a.txt");
+        std::fs::write(&file, "mine").unwrap();
+        let read = OnDisk::local(&file);
+        let mut buffer = TextBuffer::from_str_test("mine, edited");
+        let mut crashed = service(&base);
+        std::fs::write(&file, "theirs, newer").unwrap();
+        crashed
+            .back_up(on(&root), "e", &mut buffer, Some((&file, read)), None)
+            .unwrap();
+        drop(crashed);
+
+        let mut next = service(&base);
+        let entry = recoverable(&next, &root).remove(0);
+        let Taking::Taken(taken) = next.take(&entry, Some(&OnDisk::local(&file))) else {
+            panic!("not restored");
+        };
+        assert_eq!(taken.copy_of.as_deref(), Some(file.as_path()));
+        assert!(matches!(taken.content, Content::Whole(text) if text == b"mine, edited"));
+    }
+
+    /// An unnamed buffer has no file to keep only the changes to: however
+    /// large, its whole text is kept.
+    #[test]
+    fn a_large_unnamed_buffer_is_kept_whole() {
+        use crate::model::filesystem::StdFileSystem;
+        let base = TempDir::new().unwrap();
+        let root = project(&base);
+        let piped = root.join("piped");
+        std::fs::write(&piped, "0123456789\n".repeat(100)).unwrap();
+        let mut buffer =
+            TextBuffer::load_from_file_for_editing(&piped, 100, std::sync::Arc::new(StdFileSystem))
+                .unwrap();
+        assert!(buffer.is_large_file());
+        buffer.insert(0, "EDIT ");
+        service(&base)
+            .back_up(on(&root), "e", &mut buffer, None, None)
+            .unwrap();
+        std::fs::remove_file(&piped).unwrap();
+
+        let next = service(&base);
+        let kept = next.list_unnamed();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text.as_deref(), Some("EDIT 0123456789"));
+        assert!(matches!(
+            next.load_recovery(&kept[0].entry, None).unwrap(),
+            RecoveryResult::Recovered { content, .. } if content.len() == 5 + 1100
+        ));
+    }
+
+    /// Unnamed text that can't be read is listed all the same, with where it
+    /// is kept.
+    #[test]
+    fn unreadable_unnamed_text_is_listed() {
+        let base = TempDir::new().unwrap();
+        let root = project(&base);
+        let mut crashed = service(&base);
+        let entry = back_up(&mut crashed, &root, None, b"lost");
+        let dir = crashed.entry_dir(entry.id()).unwrap();
+        std::fs::remove_file(dir.join(format!("{}.chunk.0", entry.id()))).unwrap();
+        drop(crashed);
+
+        let kept = service(&base).list_unnamed();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text, None);
+        assert_eq!(kept[0].place, dir.display().to_string());
     }
 
     /// An entry of a version that recorded a machine as displayed is still
@@ -1031,7 +1145,7 @@ mod tests {
                     on(&root),
                     "big",
                     chunks,
-                    Some(&original_path),
+                    Some((&original_path, OnDisk::local(&original_path))),
                     None,
                     Some(1),
                     original_content.len(), // original_file_size > 0
@@ -1043,7 +1157,10 @@ mod tests {
         let next = service(&base);
         let entries = recoverable(&next, &root);
         assert_eq!(entries.len(), 1);
-        match next.load_recovery(&entries[0]).unwrap() {
+        match next
+            .load_recovery(&entries[0], Some(&OnDisk::local(&original_path)))
+            .unwrap()
+        {
             RecoveryResult::RecoveredChunks {
                 original_path: path,
                 chunks,
@@ -1089,7 +1206,7 @@ mod tests {
         let entry = recoverable(&next, &root)
             .pop()
             .expect("a truncated entry is still listed");
-        match next.load_recovery(&entry).unwrap() {
+        match next.load_recovery(&entry, None).unwrap() {
             RecoveryResult::Recovered { content: got, .. } => panic!(
                 "silently returned {} of {} bytes as a complete recovery: {:?}",
                 got.len(),

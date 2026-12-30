@@ -874,11 +874,11 @@ fn a_file_changed_on_disk_opens_with_its_unsaved_copy_beside_it() {
     }
     let file = project.join("changing.txt");
     std::fs::write(&file, "original on disk").unwrap();
-    let launch = |dir: &std::path::Path| {
+    let start = |dir: &std::path::Path| {
         let mut config = Config::default();
         config.editor.hot_exit = true;
         config.editor.animations = false;
-        let mut harness = EditorTestHarness::create(
+        EditorTestHarness::create(
             100,
             24,
             HarnessOptions::new()
@@ -887,7 +887,10 @@ fn a_file_changed_on_disk_opens_with_its_unsaved_copy_beside_it() {
                 .with_shared_dir_context(dir_context.clone())
                 .without_empty_plugins_dir(),
         )
-        .unwrap();
+        .unwrap()
+    };
+    let launch = |dir: &std::path::Path| {
+        let mut harness = start(dir);
         harness.open_file(&file).unwrap();
         harness.render().unwrap();
         harness
@@ -913,6 +916,16 @@ fn a_file_changed_on_disk_opens_with_its_unsaved_copy_beside_it() {
             .send_key(KeyCode::PageDown, KeyModifiers::CONTROL)
             .unwrap();
         harness.render().unwrap();
+        harness.assert_screen_contains("UNSAVED_EDIT original on disk");
+        harness.shutdown(true).unwrap();
+    }
+
+    // And with no file named and nothing else restored (`--no-restore`)
+    for _ in 0..2 {
+        let mut harness = start(&project);
+        harness.startup(false, &[]).unwrap();
+        harness.render().unwrap();
+        harness.assert_screen_contains("changing.txt (unsaved copy)");
         harness.assert_screen_contains("UNSAVED_EDIT original on disk");
         harness.shutdown(true).unwrap();
     }

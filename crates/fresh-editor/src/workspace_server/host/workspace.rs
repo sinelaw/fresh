@@ -797,25 +797,19 @@ impl Workspace {
     /// A new untitled document, held by `client`.
     fn doc_new(&self, client: u64) -> docs::DocInfo {
         let mut docs = self.docs.lock().unwrap();
-        self.restore_untitled(&mut docs);
-        let id = docs.create(client, self.ws.fs());
+        let kept = self.recovery.get().map(|r| r.untitled_numbers());
+        let id = docs.create(client, &kept.unwrap_or_default(), self.ws.fs());
         docs.get(id)
             .map(|d| d.info())
             .unwrap_or_else(|_| unreachable!())
     }
 
-    /// The workspace's untitled documents the recovery store has come back:
-    /// each keeps the number it is known by.
-    fn restore_untitled(&self, docs: &mut Docs) {
-        if let Some(recovery) = self.recovery.get() {
-            recovery.restore_untitled(docs, &self.ws.fs());
-        }
-    }
-
     /// Join the untitled document number `n`, kept for its unsaved text.
     fn doc_join_untitled(&self, client: u64, n: u64) -> Result<docs::DocInfo> {
         let mut docs = self.docs.lock().unwrap();
-        self.restore_untitled(&mut docs);
+        if let (Some(recovery), false) = (self.recovery.get(), docs.has_untitled(n)) {
+            recovery.restore_untitled(&mut docs, &self.ws.fs(), n);
+        }
         let id = docs.join_untitled(client, n)?;
         let d = docs.get(id)?;
         self.send_diagnostics(client, d);
@@ -1590,6 +1584,8 @@ impl Workspace {
                 })
             }
             msg::DocUnshown::OP => self.serve::<msg::DocUnshown>(client, m)?,
+            msg::DocUnnamed::OP => self.serve::<msg::DocUnnamed>(client, m)?,
+            msg::DocRecoverUnnamed::OP => self.serve::<msg::DocRecoverUnnamed>(client, m)?,
             msg::DocRecover::OP => self.serve::<msg::DocRecover>(client, m)?,
             msg::DocUnsaved::OP => {
                 let r: msg::DocUnsaved = args(op, m)?;
@@ -2193,6 +2189,32 @@ impl Workspace {
             .collect();
         out.sort_by_key(|d| d.doc);
         out
+    }
+
+    /// `doc.unnamed`: the unsaved text of unnamed buffers and untitled
+    /// documents nobody holds, any workspace's.
+    fn unnamed(&self) -> Vec<msg::UnnamedText> {
+        let kept = self.recovery.get().map(|recovery| recovery.list_unnamed());
+        kept.unwrap_or_default()
+            .into_iter()
+            .map(|u| msg::UnnamedText {
+                id: u.entry.id,
+                text: u.text,
+                place: u.place,
+            })
+            .collect()
+    }
+
+    /// `doc.recover_unnamed`: one of [`Self::unnamed`] comes back as an
+    /// untitled document of this workspace, which no client shows yet.
+    fn recover_unnamed(&self, id: &str) -> Result<msg::UnshownDoc> {
+        let mut docs = self.docs.lock().unwrap();
+        let recovery = self.recovery.get();
+        let doc = recovery.and_then(|r| r.restore_unnamed(&mut docs, &self.ws.fs(), id));
+        match doc {
+            Some(doc) => Ok(unshown_doc(docs.get(doc)?)),
+            None => fail!(NotFound, "that unsaved text cannot be brought back"),
+        }
     }
 
     /// A client is about to write document `doc`'s text, `size` bytes, to
@@ -3600,6 +3622,18 @@ impl Op for msg::FsUnwatch {
     fn run(self, w: &Workspace, _: u64) -> Result<msg::Empty> {
         w.watches.remove(self.watch);
         Ok(msg::Empty {})
+    }
+}
+
+impl Op for msg::DocUnnamed {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::Unnamed> {
+        Ok(msg::Unnamed { kept: w.unnamed() })
+    }
+}
+
+impl Op for msg::DocRecoverUnnamed {
+    fn run(self, w: &Workspace, _: u64) -> Result<msg::UnshownDoc> {
+        w.recover_unnamed(&self.id)
     }
 }
 

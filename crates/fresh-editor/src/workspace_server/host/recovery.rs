@@ -31,8 +31,12 @@
 //!   When a client asks what is left to show (`doc.unshown`), the rest of
 //!   its workspace's unsaved text comes back, as documents no client holds
 //!   yet, modified ([`Doc::unshown`]), with what was last edited on the root
-//!   and is no saved workspace's. Untitled documents come back too when a
-//!   client joins one by number, or makes one, which takes a number none has.
+//!   and is no saved workspace's: files', untitled documents' and an
+//!   editor's unnamed buffers', which a client that has no store of its own
+//!   (a browser) is shown as untitled documents. An untitled document comes
+//!   back too when a client joins it by number; a new one takes a number
+//!   that none kept has. A client can also pick any workspace's unnamed
+//!   text to bring back here (`doc.unnamed`, `doc.recover_unnamed`).
 //!   A file that changed on disk since comes back beside the file, as an
 //!   untitled copy ([`Doc::copy_of`]), and so does the copy from then on,
 //!   wherever the file is opened.
@@ -47,7 +51,7 @@
 
 use crate::model::ot::Prim;
 use crate::services::recovery::{
-    self, Content, Home, RecoveryConfig, RecoveryEntry, RecoveryService, Taken, Taking,
+    self, Content, Home, RecoveryConfig, RecoveryEntry, RecoveryService, Taken, Taking, Unnamed,
 };
 use crate::workspace::PersistedFileWorkspace;
 use crate::workspace_server::host::docs::{diff_bytes, Doc, Docs, Origin};
@@ -185,16 +189,10 @@ impl Recovery {
                 .clone();
             let name = d.origin.untitled().map(|n| format!("{UNTITLED}{n}"));
             let path = d.origin.path().map(Path::to_path_buf);
+            let original = path.as_deref().map(|path| (path, d.on_disk()));
             let owner = d.owner.get_or_insert_with(|| self.workspace.clone());
-            let home = Home {
-                workspace: owner,
-                saved: true,
-                root: &self.root,
-                machine: &self.machine,
-            };
-            if let Err(e) =
-                service.back_up(home, &id, &mut d.buffer, path.as_deref(), name.as_deref())
-            {
+            let home = self.home(owner);
+            if let Err(e) = service.back_up(home, &id, &mut d.buffer, original, name.as_deref()) {
                 tracing::warn!("Could not keep the unsaved text of {}: {e}", d.display());
                 continue;
             }
@@ -328,10 +326,10 @@ impl Recovery {
     }
 
     /// Bring back the unsaved text nobody holds that is `asking`'s to show,
-    /// as documents no client holds yet: files' (of any version's store) and
-    /// untitled documents'. Unnamed buffers of an editor's are its own to
-    /// restore. Asked for by a client about to show what came back. Returns
-    /// the documents that came back.
+    /// as documents no client holds yet: files' (of any version's store),
+    /// untitled documents', and an editor's unnamed buffers' (an editor
+    /// restores those itself before it asks). Asked for by a client about to
+    /// show what came back. Returns the documents that came back.
     pub fn restore(
         &self,
         docs: &mut Docs,
@@ -339,16 +337,58 @@ impl Recovery {
         asking: &Asking,
         held: EditHeld<'_>,
     ) -> Vec<u64> {
-        self.restore_for(docs, fs, asking, true, held)
+        let restored: Vec<u64> = self
+            .list(asking)
+            .iter()
+            .filter_map(|e| self.restore_entry(docs, fs, e, held))
+            .collect();
+        if !restored.is_empty() {
+            tracing::info!(
+                "Restored {} unsaved document(s) of {}",
+                restored.len(),
+                self.root.display()
+            );
+        }
+        restored
     }
 
-    /// Bring back the workspace's untitled documents that nobody holds, for
-    /// a client to join by number (a browser reopening its tabs).
-    pub fn restore_untitled(&self, docs: &mut Docs, fs: &Fs) -> Vec<u64> {
-        // Untitled documents come back as new ones, which no client holds.
-        self.restore_for(docs, fs, &self.asking(None, false), false, &mut |_, _| {
-            Ok(())
-        })
+    /// Bring back the workspace's untitled documents numbered `n` that nobody
+    /// holds, for a client to join by that number (a browser reopening its
+    /// tabs).
+    pub fn restore_untitled(&self, docs: &mut Docs, fs: &Fs, n: u64) {
+        for entry in self.list(&self.asking(None, false)) {
+            if untitled_number(&entry) == Some(n) {
+                // It comes back as a new one, which no client holds.
+                self.restore_entry(docs, fs, &entry, &mut |_, _| Ok(()));
+            }
+        }
+    }
+
+    /// The numbers of the untitled documents kept in the store that would
+    /// come back to this workspace: a new one takes none of them.
+    pub fn untitled_numbers(&self) -> HashSet<u64> {
+        let entries = self.list(&self.asking(None, false));
+        entries.iter().filter_map(untitled_number).collect()
+    }
+
+    /// The unsaved text of unnamed buffers and untitled documents that no
+    /// running editor holds, any workspace's, for the user to pick from.
+    pub fn list_unnamed(&self) -> Vec<Unnamed> {
+        self.service.lock().unwrap().list_unnamed()
+    }
+
+    /// Bring back entry `id`, picked from [`Self::list_unnamed`], as an
+    /// untitled document no client holds yet: this workspace's work from now
+    /// on, whosever it was. Returns the document.
+    pub fn restore_unnamed(&self, docs: &mut Docs, fs: &Fs, id: &str) -> Option<u64> {
+        let kept = self.list_unnamed().into_iter().find(|u| u.entry.id == id)?;
+        let doc = self.restore_entry(docs, fs, &kept.entry, &mut |_, _| Ok(()))?;
+        let d = docs.docs.get_mut(&doc)?;
+        if let Some(entry) = d.buffer.hot_exit_entry() {
+            self.home(&self.workspace).take(entry);
+        }
+        d.owner = Some(self.workspace.clone());
+        Some(doc)
     }
 
     /// The text to show in workspace `workspace` (none: the server's own).
@@ -360,37 +400,26 @@ impl Recovery {
         }
     }
 
-    fn restore_for(
-        &self,
-        docs: &mut Docs,
-        fs: &Fs,
-        asking: &Asking,
-        files: bool,
-        held: EditHeld<'_>,
-    ) -> Vec<u64> {
-        let entries = self.service.lock().unwrap().list_for_workspace(
+    /// The unsaved text nobody holds that is `asking`'s to show.
+    fn list(&self, asking: &Asking) -> Vec<RecoveryEntry> {
+        self.service.lock().unwrap().list_for_workspace(
             &asking.workspace,
             &self.root,
             &self.machine,
             [asking.workspace.clone()],
             &asking.saved,
             asking.everyones,
-        );
-        let restored: Vec<u64> = entries
-            .iter()
-            .filter(|e| {
-                (files && e.metadata.original_path.is_some()) || untitled_number(e).is_some()
-            })
-            .filter_map(|e| self.restore_entry(docs, fs, e, held))
-            .collect();
-        if !restored.is_empty() {
-            tracing::info!(
-                "Restored {} unsaved document(s) of {}",
-                restored.len(),
-                self.root.display()
-            );
+        )
+    }
+
+    /// Saved workspace `workspace` on this server's root.
+    fn home<'a>(&'a self, workspace: &'a WindowId) -> Home<'a> {
+        Home {
+            workspace,
+            saved: true,
+            root: &self.root,
+            machine: &self.machine,
         }
-        restored
     }
 
     /// The unsaved text kept for document `id`'s file that nobody holds,
@@ -437,9 +466,45 @@ impl Recovery {
         entry: &RecoveryEntry,
         held: EditHeld<'_>,
     ) -> Option<u64> {
+        // Its file as its document holds it, which its text goes over.
+        let file = match entry.metadata.original_path.as_deref() {
+            Some(path) => match docs.load(path, fs.clone()) {
+                Ok(file) => Some(file),
+                Err(e) => {
+                    tracing::warn!("Unsaved work {} waits: {}: {e:#}", entry.id, path.display());
+                    return None;
+                }
+            },
+            None => None,
+        };
+        let to = self.restore_beside(docs, fs, entry, file.map(|(id, _)| id), held);
+        if let Some((id, true)) = file {
+            if to != Some(id) {
+                // Opened only for this, and not what it went to
+                docs.release(id);
+            }
+        }
+        to
+    }
+
+    /// [`Self::restore_entry`], `file` its file's document.
+    fn restore_beside(
+        &self,
+        docs: &mut Docs,
+        fs: &Fs,
+        entry: &RecoveryEntry,
+        file: Option<u64>,
+        held: EditHeld<'_>,
+    ) -> Option<u64> {
+        // The numbers a copy must not take
+        let kept = self.untitled_numbers();
         let mut service = self.service.lock().unwrap();
-        let Taking::Taken(taken) = service.take(entry, entry.metadata.original_path.is_some())
-        else {
+        let file = file.and_then(|id| docs.docs.get(&id));
+        let on_disk = file.map(Doc::on_disk);
+        // Its file's document can hold unsaved text of its own (another
+        // version of the file): this one comes back beside it.
+        let into = file.filter(|d| !d.buffer.is_modified()).map(|d| d.id);
+        let Taking::Taken(taken) = service.take(entry, on_disk.as_ref()) else {
             return None;
         };
         let Taken {
@@ -452,25 +517,20 @@ impl Recovery {
             service.give_back_taken(&entry.id, why);
             None
         };
-        let id = match (&copy_of, entry.metadata.original_path.as_deref()) {
-            (None, Some(path)) => match docs.load(path, fs.clone()) {
-                // The file's document holds unsaved text of its own (another
-                // version of the file): this one comes back beside it.
-                Ok((id, _)) if docs.docs.get(&id).is_some_and(|d| d.buffer.is_modified()) => {
-                    if matches!(content, Content::Chunks(_)) {
-                        return give_back(
-                            &mut service,
-                            "its file's document holds other unsaved changes",
-                        );
-                    }
-                    copy_of = Some(path.to_path_buf());
-                    docs.create_untitled(None, fs.clone())
+        let id = match (&copy_of, entry.metadata.original_path.clone(), into) {
+            (None, Some(_), Some(id)) => id,
+            (None, Some(path), None) => {
+                if matches!(content, Content::Chunks(_)) {
+                    return give_back(
+                        &mut service,
+                        "its file's document holds other unsaved changes",
+                    );
                 }
-                Ok((id, _)) => id,
-                Err(e) => return give_back(&mut service, &format!("cannot open its file: {e}")),
-            },
-            (Some(_), _) => docs.create_untitled(None, fs.clone()),
-            (None, None) => docs.create_untitled(untitled_number(&entry), fs.clone()),
+                copy_of = Some(path);
+                docs.create_untitled(None, &kept, fs.clone())
+            }
+            (Some(_), ..) => docs.create_untitled(None, &kept, fs.clone()),
+            (None, None, _) => docs.create_untitled(untitled_number(&entry), &kept, fs.clone()),
         };
         let Some(d) = docs.docs.get_mut(&id) else {
             return give_back(&mut service, "its document went");
@@ -515,22 +575,23 @@ impl Recovery {
             // An untitled document's view state comes back with it.
             d.view = PersistedFileWorkspace::load_unnamed_in(&self.data_dir, &entry.id);
         }
-        if let Some(path) = &copy_of {
-            // The untitled document it now is, so it never comes back over
-            // the file it was copied from.
-            let name = d.origin.untitled().map(|n| format!("{UNTITLED}{n}"));
-            if let Err(e) = entry.handle().set_copy_of(path, &name.unwrap_or_default()) {
-                tracing::warn!("{}: not kept as a copy: {e}", path.display());
+        d.copy_of = copy_of.or_else(|| entry.metadata.copy_of.clone());
+        if let Some(n) = d.origin.untitled() {
+            // Kept as the untitled document it now is: a client can join it
+            // by its number, and a copy never comes back over the file it
+            // was copied from.
+            let name = format!("{UNTITLED}{n}");
+            if let Err(e) = entry.handle().set_untitled(&name, d.copy_of.as_deref()) {
+                tracing::warn!("{name}: not recorded as its number: {e}");
             }
         }
-        d.copy_of = copy_of.or_else(|| entry.metadata.copy_of.clone());
         Some(id)
     }
 }
 
 /// The number of the untitled document `entry` was written for; none for
 /// another kind of entry (a file's, an editor's unnamed buffer's).
-fn untitled_number(entry: &RecoveryEntry) -> Option<u64> {
+pub(crate) fn untitled_number(entry: &RecoveryEntry) -> Option<u64> {
     if entry.metadata.original_path.is_some() {
         return None;
     }
@@ -831,9 +892,78 @@ mod tests {
         home(&two, true).take(buffer.hot_exit_entry().unwrap());
         assert_eq!(owner(), two);
         assert!(matches!(
-            service.load_recovery(&entry()).unwrap(),
+            service.load_recovery(&entry(), None).unwrap(),
             recovery::RecoveryResult::Recovered { content, .. } if content == b"text"
         ));
+    }
+
+    /// An editor's unnamed buffer, which has no number, comes back as an
+    /// untitled document for a client with no store of its own (a browser):
+    /// that of a workspace on this root when it asks what is unshown, any
+    /// other's when the user picks it, and it is this one's from then on.
+    /// None of their numbers is one a kept document has.
+    #[test]
+    fn an_editors_unnamed_buffers_come_back_as_documents() {
+        let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let base = data.path().join("recovery");
+        let here = root.path().canonical().unwrap();
+        let far = data.path().canonical().unwrap();
+        {
+            let mut editor = RecoveryService::new(RecoveryConfig { enabled: true }, &base);
+            let of = WindowId::from_string("another");
+            for (root, id, name) in [
+                (&here, "note", None),
+                (&here, "numbered", Some("Untitled-1")),
+                (&far, "elsewhere", None),
+            ] {
+                let home = Home {
+                    workspace: &of,
+                    saved: true,
+                    root,
+                    machine: &Machine::ThisComputer,
+                };
+                let mut buffer = crate::model::buffer::TextBuffer::from_str_test(id);
+                editor.back_up(home, id, &mut buffer, None, name).unwrap();
+            }
+        }
+        let recovery = recovery_of(data.path(), root.path());
+        assert_eq!(recovery.untitled_numbers(), HashSet::from([1]));
+        let mut docs = Docs::default();
+        let asking = recovery.asking(None, false);
+        recovery.restore(&mut docs, &local(), &asking, &mut |_, _| Ok(()));
+        let shown = |docs: &mut Docs| {
+            let mut shown: Vec<_> = docs
+                .docs
+                .values_mut()
+                .map(|d| {
+                    let n = d.origin.untitled().unwrap();
+                    (d.full_text().unwrap(), n)
+                })
+                .collect();
+            shown.sort();
+            shown
+        };
+        let both = shown(&mut docs);
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[1], ("numbered".to_string(), 1));
+        // Each is kept as the document it now is
+        let mut names: Vec<_> = crate::services::recovery::entries_for_root(&base, &here)
+            .into_iter()
+            .map(|e| e.metadata.buffer_name.unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Untitled-1", "Untitled-2"]);
+
+        let kept = recovery.list_unnamed();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text.as_deref(), Some("elsewhere"));
+        let id = recovery.restore_unnamed(&mut docs, &local(), "elsewhere");
+        let d = docs.get(id.unwrap()).unwrap();
+        assert_eq!(d.owner, Some(recovery.workspace.clone()));
+        assert_eq!(shown(&mut docs)[0].0, "elsewhere");
+        assert!(recovery.list_unnamed().is_empty());
+        let owned = crate::services::recovery::entries_for_root(&base, &here);
+        assert_eq!(owned.len(), 3);
     }
 
     /// An untitled document's view state, set before its text had a

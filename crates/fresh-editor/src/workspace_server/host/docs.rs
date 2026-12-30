@@ -12,6 +12,7 @@
 //! in text it never fetched.
 
 use crate::model::ot::{self, transform_seqs, Prim};
+use crate::services::recovery::OnDisk;
 use crate::workspace_server::host::error::{err, Code};
 use crate::workspace_server::host::languages::{self, Language};
 use crate::workspace_server::host::root::{host, mtime, mtime_and_len, Fs};
@@ -633,6 +634,12 @@ impl Doc {
     /// Save through the document's filesystem; `recovery` is the host's
     /// recovery folder. Refused when the file changed on disk since it was
     /// loaded or last saved, unless `force`.
+    /// The version of its file it was read from or last saved as
+    /// ([`Self::disk`]).
+    pub fn on_disk(&self) -> OnDisk {
+        OnDisk::new(self.disk, self.disk_len)
+    }
+
     pub fn save(&mut self, recovery: &Path, force: bool) -> Result<()> {
         let Some(path) = self.origin.path().map(Path::to_path_buf) else {
             fail!(
@@ -791,9 +798,10 @@ impl Docs {
     }
 
     /// A new untitled document for `client`: empty, bound to no file,
-    /// numbered with the smallest number no open untitled document has.
-    pub fn create(&mut self, client: u64, fs: Fs) -> u64 {
-        let id = self.create_untitled(None, fs);
+    /// numbered with the smallest number no open untitled document has, nor
+    /// one of those `kept` in the recovery store.
+    pub fn create(&mut self, client: u64, kept: &HashSet<u64>, fs: Fs) -> u64 {
+        let id = self.create_untitled(None, kept, fs);
         if let Some(d) = self.docs.get_mut(&id) {
             d.clients.insert(client);
         }
@@ -802,8 +810,8 @@ impl Docs {
 
     /// A new untitled document held by no client: empty, bound to no file,
     /// numbered `n` when no open untitled document has that number, else
-    /// with the smallest number none has.
-    pub fn create_untitled(&mut self, n: Option<u64>, fs: Fs) -> u64 {
+    /// with the smallest number none has, nor one of `kept`.
+    pub fn create_untitled(&mut self, n: Option<u64>, kept: &HashSet<u64>, fs: Fs) -> u64 {
         let taken: HashSet<u64> = self
             .docs
             .values()
@@ -811,7 +819,7 @@ impl Docs {
             .collect();
         let n = n
             .filter(|n| !taken.contains(n))
-            .or_else(|| (1..).find(|n| !taken.contains(n)))
+            .or_else(|| (1..).find(|n| !taken.contains(n) && !kept.contains(n)))
             .unwrap_or(1);
         self.next_id += 1;
         let id = self.next_id;
@@ -841,6 +849,12 @@ impl Docs {
             },
         );
         id
+    }
+
+    /// Whether an untitled document numbered `n` is open.
+    pub fn has_untitled(&self, n: u64) -> bool {
+        let n = Origin::Untitled(n);
+        self.docs.values().any(|d| d.origin == n)
     }
 
     /// `client` joins untitled document `n` (one kept for its unsaved text
@@ -1438,7 +1452,7 @@ mod tests {
     fn a_language_server_names_a_file_or_an_untitled_document_by_uri() {
         let (_d, mut docs, id) = doc_with("x\n");
         let fs: Fs = std::sync::Arc::new(fresh_editor_core::model::filesystem::StdFileSystem);
-        let u = docs.create(1, fs);
+        let u = docs.create(1, &HashSet::new(), fs);
         let file_uri = docs.get(id).unwrap().uri().unwrap();
         assert!(file_uri.starts_with("file://"));
         assert_eq!(docs.by_uri(&file_uri), Some(id));
