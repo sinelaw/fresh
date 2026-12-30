@@ -896,10 +896,28 @@ jobs:
     uses: ./.github/workflows/cargo-publish.yml
     secrets: inherit
 
+  # winget installs both packages from the manifests publish-winget is about to
+  # submit. It needs the release's public URLs and nothing else, so it runs
+  # beside the verification jobs instead of adding to the wait after promotion.
+  # It holds back the winget submission only: a release is not withheld from
+  # everyone over one channel's packaging.
+  test-winget:
+    needs: [plan, release]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success'
+      && needs.plan.outputs.publishing == 'true'
+      && needs.plan.outputs.is_prerelease != 'true' }}
+    uses: ./.github/workflows/winget-test.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+
   # Publish to winget-pkgs
   publish-winget:
-    needs: [plan, promote]
-    if: ${{ !cancelled() && needs.promote.result == 'success' && needs.plan.outputs.publishing == 'true' }}
+    needs: [plan, promote, test-winget]
+    if: >-
+      ${{ !cancelled() && needs.promote.result == 'success'
+      && needs.test-winget.result == 'success'
+      && needs.plan.outputs.publishing == 'true' }}
     uses: ./.github/workflows/winget-publish.yml
     with:
       version: ${{ needs.plan.outputs.version }}

@@ -1,0 +1,89 @@
+# Both winget packages, installed by winget itself from the manifests that
+# winget-publish.yml would submit for a version: validate, install, run,
+# uninstall. See scripts/winget-test.ps1.
+#
+# Runs in the release flow, where it gates the submission (release.yml,
+# `test-winget`), and by hand. Not on pull requests: the manifests name release
+# downloads, so there is nothing to install until a version is published.
+name: winget test
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Published version to test (e.g., 0.1.99); empty for the latest release'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: winget install ${{ matrix.package }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: sinelaw.fresh-editor
+            flag: ''
+            command: fresh
+          - package: sinelaw.fresh-gui
+            flag: --gui
+            command: fresh-gui
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      # The image's winget is older than the schema of the manifests already in
+      # winget-pkgs, and winget-pkgs checks submissions with a current one.
+      - name: Update winget
+        timeout-minutes: 10
+        run: |
+          Install-Module Microsoft.WinGet.Client -Force -Scope CurrentUser -Repository PSGallery
+          Repair-WinGetPackageManager -Latest
+          winget --version
+
+      - name: Write the manifests
+        run: |
+          $version = $env:VERSION
+          if (-not $version) {
+            $tag = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $version = $tag -replace '^v', ''
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+          python scripts/winget-publish.py ${{ matrix.flag }} --render manifests $version
+
+      - name: Validate, install, run and uninstall
+        timeout-minutes: 10
+        run: scripts/winget-test.ps1 -Manifests manifests -Command ${{ matrix.command }} -Version $env:VERSION
+
+      - name: Upload manifests and winget logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: winget-test-${{ matrix.package }}
+          path: |
+            manifests
+            winget-logs
+          if-no-files-found: warn

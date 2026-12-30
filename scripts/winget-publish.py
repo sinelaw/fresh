@@ -2,7 +2,7 @@
 """
 Publish a new version to winget-pkgs.
 
-Usage: ./scripts/winget-publish.py [--gui] <version>
+Usage: ./scripts/winget-publish.py [--gui] [--render DIR] <version>
 Example: ./scripts/winget-publish.py 0.1.99
          ./scripts/winget-publish.py --gui 0.1.99
 
@@ -15,10 +15,15 @@ package of its own), installed by
 written whole every time (render_gui_manifests), so the first submission and
 every later one go the same way.
 
-Requirements: gh, git, curl (or Python requests)
+With --render DIR: write the manifests into DIR and stop. Nothing is cloned,
+pushed or submitted. .github/workflows/winget-test.yml installs from these.
+
+Requirements: gh, git (neither is needed for --render)
 """
 
+import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -184,28 +189,100 @@ def render_installers(version: str, hashes: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def main():
-    args = sys.argv[1:]
-    gui = "--gui" in args
-    args = [a for a in args if a != "--gui"]
-    if len(args) != 1:
-        print(f"Usage: {sys.argv[0]} [--gui] <version>")
-        print(f"Example: {sys.argv[0]} 0.1.99")
-        sys.exit(1)
+def update_cli_manifest(content: str, version: str, hashes: dict[str, str]) -> str:
+    """One of the terminal editor's manifests, moved on to `version`."""
+    # Update PackageVersion
+    content = re.sub(r"^PackageVersion:.*$", f"PackageVersion: {version}", content, flags=re.MULTILINE)
 
-    version = args[0]
-    package_id = GUI_PACKAGE_ID if gui else PACKAGE_ID
-    branch_name = f"{package_id}-{version}"
+    # Correct the license carried over from the previous version
+    content = re.sub(r"^License:.*$", f"License: {LICENSE}", content, flags=re.MULTILINE)
 
-    print(f"Publishing {package_id} version {version}")
-    print("Installer URLs:")
+    # Update installer entries only in the manifest file that owns them.
+    if "Installers:" in content:
+        # Keep this in sync with the existing multi-file manifest style in
+        # winget-pkgs: installer metadata at the root, arch-specific
+        # download details under Installers.
+        if "InstallerType:" not in content:
+            content = re.sub(
+                r"^(PackageVersion:.*)$",
+                r"\1\nInstallerLocale: en-US\nInstallerType: zip\nScope: user\nNestedInstallerType: portable\nUpgradeBehavior: uninstallPrevious\nNestedInstallerFiles:\n  - RelativeFilePath: fresh.exe\n    PortableCommandAlias: fresh",
+                content,
+                flags=re.MULTILINE,
+            )
+        content = re.sub(
+            r"(?ms)^Installers:\n.*?(?=^ManifestType:)",
+            render_installers(version, hashes) + "\n",
+            content,
+        )
+
+    # Update ReleaseNotesUrl
+    content = re.sub(
+        r"^ReleaseNotesUrl:.*$",
+        f"ReleaseNotesUrl: https://github.com/sinelaw/fresh/releases/tag/v{version}",
+        content,
+        flags=re.MULTILINE,
+    )
+
+    # Ensure UpgradeBehavior is set (needed for winget upgrade to replace instead of install alongside)
+    if "UpgradeBehavior" not in content:
+        content = re.sub(
+            r"^(\s*)(NestedInstallerType: portable)$",
+            r"\1\2\n\1UpgradeBehavior: uninstallPrevious",
+            content,
+            flags=re.MULTILINE,
+        )
+    return content
+
+
+def latest_version_name(names: list[str]) -> str | None:
+    """The newest version among a package directory's entries.
+
+    Version directories only: winget-pkgs nests a package whose id extends
+    this one's (`sinelaw.fresh-editor.X`) in a directory beside them.
+    """
+    versions = [n for n in names if VERSION_DIR_RE.match(n)]
+    return max(versions, key=lambda n: list(map(int, n.split("."))), default=None)
+
+
+def fetch_published_cli_manifests() -> dict[str, str]:
+    """The terminal editor's newest manifests in winget-pkgs, without a clone."""
+
+    def listing(path: str) -> list[dict]:
+        request = urllib.request.Request(
+            f"https://api.github.com/repos/{WINGET_REPO}/contents/{path}",
+            headers={"Accept": "application/vnd.github+json"},
+        )
+        if token := os.environ.get("GH_TOKEN"):
+            request.add_header("Authorization", f"Bearer {token}")
+        with urllib.request.urlopen(request) as response:
+            return json.load(response)
+
+    latest = latest_version_name([e["name"] for e in listing(MANIFEST_BASE) if e["type"] == "dir"])
+    if latest is None:
+        sys.exit(f"Error: No versions found in {WINGET_REPO}: {MANIFEST_BASE}")
+    print(f"Latest version in winget-pkgs: {latest}")
+    manifests = {}
+    for entry in listing(f"{MANIFEST_BASE}/{latest}"):
+        with urllib.request.urlopen(entry["download_url"]) as response:
+            manifests[entry["name"]] = response.read().decode("utf-8")
+    return manifests
+
+
+def render(out: Path, gui: bool, version: str, hashes: dict[str, str]) -> None:
+    """Write into `out` the manifests a submission of `version` would carry."""
+    published = fetch_published_cli_manifests()
     if gui:
-        print(f"  x64: {gui_installer_url(version)}")
+        cli_locale = published.get(f"{PACKAGE_ID}.locale.en-US.yaml", "")
+        manifests = render_gui_manifests(version, hashes["x64"], cli_locale)
     else:
-        for arch, target in WINDOWS_INSTALLERS:
-            print(f"  {arch}: {release_asset_url(version, target)}")
-    print()
+        manifests = {n: update_cli_manifest(t, version, hashes) for n, t in published.items()}
+    out.mkdir(parents=True, exist_ok=True)
+    for name, text in sorted(manifests.items()):
+        print(f"--- {name} ---\n{text}")
+        (out / name).write_text(text, encoding="utf-8", newline="\n")
 
+
+def check_gh_auth() -> None:
     # Check gh is authenticated. gh's own words are the whole diagnosis: an
     # expired token, one that lost a scope and one that was never set all fail
     # here identically, and in CI there is nobody at a terminal to re-run it
@@ -218,6 +295,30 @@ def main():
         print("In CI this is the WINGET_TOKEN secret; see gh's report above.")
         sys.exit(1)
 
+
+def main():
+    parser = argparse.ArgumentParser(description="Publish a new version to winget-pkgs.")
+    parser.add_argument("--gui", action="store_true", help=f"publish {GUI_PACKAGE_ID}, not {PACKAGE_ID}")
+    parser.add_argument("--render", metavar="DIR", type=Path, help="only write the manifests into DIR")
+    parser.add_argument("version", help="for example 0.1.99")
+    args = parser.parse_args()
+    gui = args.gui
+    version = args.version
+    package_id = GUI_PACKAGE_ID if gui else PACKAGE_ID
+    branch_name = f"{package_id}-{version}"
+
+    print(f"{'Publishing' if args.render is None else 'Rendering'} {package_id} version {version}")
+    print("Installer URLs:")
+    if gui:
+        print(f"  x64: {gui_installer_url(version)}")
+    else:
+        for arch, target in WINDOWS_INSTALLERS:
+            print(f"  {arch}: {release_asset_url(version, target)}")
+    print()
+
+    if args.render is None:
+        check_gh_auth()
+
     # Compute SHA256
     print("Computing SHA256...")
     hashes = {}
@@ -229,6 +330,10 @@ def main():
             hashes[arch] = get_sha256(release_asset_url(version, target))
             print(f"SHA256 ({arch}): {hashes[arch]}")
     print()
+
+    if args.render is not None:
+        render(args.render, gui, version, hashes)
+        return
 
     # Use cache directory for persistent clone
     cache_dir = Path.home() / ".cache" / "winget-publish"
@@ -277,17 +382,11 @@ def main():
         print("Please submit the initial version manually first.")
         sys.exit(1)
 
-    # Version directories only: winget-pkgs nests a package whose id extends
-    # this one's (`sinelaw.fresh-editor.X`) in a directory beside them.
-    versions = sorted(
-        (p for p in manifest_path.iterdir() if p.is_dir() and VERSION_DIR_RE.match(p.name)),
-        key=lambda p: list(map(int, p.name.split("."))),
-    )
-    if not versions:
+    latest_version = latest_version_name([p.name for p in manifest_path.iterdir() if p.is_dir()])
+    if latest_version is None:
         print("Error: No existing versions found")
         sys.exit(1)
 
-    latest_version = versions[-1].name
     print(f"Latest version: {latest_version}")
 
     # Create branch (delete if leftover from a previous attempt)
@@ -296,7 +395,7 @@ def main():
     run(["git", "checkout", "-b", branch_name])
 
     if gui:
-        cli_locale_path = versions[-1] / f"{PACKAGE_ID}.locale.en-US.yaml"
+        cli_locale_path = manifest_path / latest_version / f"{PACKAGE_ID}.locale.en-US.yaml"
         cli_locale = cli_locale_path.read_text() if cli_locale_path.exists() else ""
         # winget-pkgs titles a package's first submission differently.
         first = not (repo_path / GUI_MANIFEST_BASE).exists()
@@ -323,48 +422,7 @@ def main():
     for yaml_file in new_path.glob("*.yaml"):
         content = yaml_file.read_text()
 
-        # Update PackageVersion
-        content = re.sub(r"^PackageVersion:.*$", f"PackageVersion: {version}", content, flags=re.MULTILINE)
-
-        # Correct the license carried over from the previous version
-        content = re.sub(r"^License:.*$", f"License: {LICENSE}", content, flags=re.MULTILINE)
-
-        # Update installer entries only in the manifest file that owns them.
-        if "Installers:" in content:
-            # Keep this in sync with the existing multi-file manifest style in
-            # winget-pkgs: installer metadata at the root, arch-specific
-            # download details under Installers.
-            if "InstallerType:" not in content:
-                content = re.sub(
-                    r"^(PackageVersion:.*)$",
-                    r"\1\nInstallerLocale: en-US\nInstallerType: zip\nScope: user\nNestedInstallerType: portable\nUpgradeBehavior: uninstallPrevious\nNestedInstallerFiles:\n  - RelativeFilePath: fresh.exe\n    PortableCommandAlias: fresh",
-                    content,
-                    flags=re.MULTILINE,
-                )
-            content = re.sub(
-                r"(?ms)^Installers:\n.*?(?=^ManifestType:)",
-                render_installers(version, hashes) + "\n",
-                content,
-            )
-
-        # Update ReleaseNotesUrl
-        content = re.sub(
-            r"^ReleaseNotesUrl:.*$",
-            f"ReleaseNotesUrl: https://github.com/sinelaw/fresh/releases/tag/v{version}",
-            content,
-            flags=re.MULTILINE,
-        )
-
-        # Ensure UpgradeBehavior is set (needed for winget upgrade to replace instead of install alongside)
-        if "UpgradeBehavior" not in content:
-            content = re.sub(
-                r"^(\s*)(NestedInstallerType: portable)$",
-                r"\1\2\n\1UpgradeBehavior: uninstallPrevious",
-                content,
-                flags=re.MULTILINE,
-            )
-
-        yaml_file.write_text(content)
+        yaml_file.write_text(update_cli_manifest(content, version, hashes))
 
     publish(
         new_path,
