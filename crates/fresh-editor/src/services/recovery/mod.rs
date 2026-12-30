@@ -1076,22 +1076,25 @@ mod tests {
         ));
     }
 
-    /// Unnamed text that can't be read is listed all the same, with where it
-    /// is kept.
+    /// Unnamed text that can't be put together is listed all the same, with
+    /// where it is kept: an earlier version kept only the changes of a large
+    /// unnamed buffer.
     #[test]
     fn unreadable_unnamed_text_is_listed() {
         let base = TempDir::new().unwrap();
         let root = project(&base);
         let mut crashed = service(&base);
-        let entry = back_up(&mut crashed, &root, None, b"lost");
-        let dir = crashed.entry_dir(entry.id()).unwrap();
-        std::fs::remove_file(dir.join(format!("{}.chunk.0", entry.id()))).unwrap();
+        let chunks = vec![RecoveryChunk::new(0, 0, b"EDIT".to_vec())];
+        crashed
+            .save_buffer(on(&root), "large", chunks, None, None, Some(1), 1000, 1004)
+            .unwrap();
         drop(crashed);
 
         let kept = service(&base).list_unnamed();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].text, None);
-        assert_eq!(kept[0].place, dir.display().to_string());
+        let place = kept[0].entry.metadata_path.parent().unwrap();
+        assert_eq!(kept[0].place, place.display().to_string());
     }
 
     /// An entry of a version that recorded a machine as displayed is still

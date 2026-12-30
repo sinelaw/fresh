@@ -83,7 +83,6 @@ test("a file that changed on disk opens with its unsaved copy beside it", async 
   s.write("other.txt", "newer\n");
   leaveUnsaved(s, "left_of_a_file", "MINE older", join(realpathSync(s.project), "other.txt"));
   const ed = new Editor(page, s);
-  await ed.goto();
   await ed.open("other.txt");
   await ed.expectLines(["newer"]);
   const copy = page.locator(".pane .tab").filter({ hasText: /^● other\.txt \(unsaved copy\)×$/ });
@@ -97,7 +96,7 @@ test("Recover Unsaved Buffer brings back a note left in another folder", async (
   const s = server();
   leaveUnsaved(s, "left_note", "A NOTE FROM ELSEWHERE", null);
   const ed = new Editor(page, s);
-  await ed.goto();
+  await ed.open("draft.txt");
   await ed.commandThatAsks("Recover Unsaved Buffer…");
   const row = ed.prompt.locator(".list .item").first();
   await expect(row.locator(".t")).toHaveText("A NOTE FROM ELSEWHERE");

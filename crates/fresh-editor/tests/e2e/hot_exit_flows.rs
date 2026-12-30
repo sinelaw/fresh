@@ -920,9 +920,10 @@ fn a_file_changed_on_disk_opens_with_its_unsaved_copy_beside_it() {
         harness.shutdown(true).unwrap();
     }
 
-    // And with no file named and nothing else restored (`--no-restore`)
+    // And with no file named and nothing else restored (`--no-restore`), in
+    // the folder whose workspace opened it last: it is that one's work now
     for _ in 0..2 {
-        let mut harness = start(&project);
+        let mut harness = start(&other);
         harness.startup(false, &[]).unwrap();
         harness.render().unwrap();
         harness.assert_screen_contains("changing.txt (unsaved copy)");
