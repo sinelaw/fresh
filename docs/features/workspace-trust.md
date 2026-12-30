@@ -10,7 +10,7 @@ A project is always in one of three levels. The `{trust}` element at the left of
 
 | Level | What runs |
 |-------|-----------|
-| **Restricted** (default) | System tools found on `$PATH` (`ripgrep`, the system `python`), and `git` outside a repository. Blocks `git` inside a repository (a repository's settings can name programs git runs), executables and scripts *inside* the project (`./gradlew`, `.venv/bin/python`, `node_modules/.bin/*`), environment activation, language servers, formatters and `on_save` commands, and [project settings that run programs](#project-settings). |
+| **Restricted** (default) | System tools found on `$PATH` (`ripgrep`, the system `python`), and `git` outside a repository. Blocks `git` inside a repository (a repository's settings can name programs git runs), executables and scripts *inside* the project (`./gradlew`, `.venv/bin/python`, `node_modules/.bin/*`), environment activation, language servers, formatters and `on_save` commands, and the project's own [Fresh settings](#project-settings). |
 | **Trusted** | Everything: language servers, build scripts, tasks, environment activation, and the programs Markdown runs on code blocks. |
 | **Blocked** | Nothing — no system tools, language servers, scripts, or tasks. |
 
@@ -36,7 +36,7 @@ Click one, or go to it with the arrow keys or `Tab` and press `Enter`. Tick **Do
 
 **Not now** puts the question off: the folder stays Restricted and undecided, and Fresh doesn't ask again until you restart it or open the dialog yourself. **Keep restricted** is an answer: it is remembered, and Fresh stops asking. Either way, a command that needs trust says so in the status bar.
 
-Once you trust a folder, what waited starts: language servers for the files already open, git's status in the status bar, file explorer and gutter, the project's environment. Lowering a folder's trust, in the terminal or in a browser on the same folder, stops its language servers, drops the project's settings that run programs and deactivates its environment in both; trusting it again starts them again.
+Once you trust a folder, what waited starts: language servers for the files already open, git's status in the status bar, file explorer and gutter, the project's environment. Lowering a folder's trust, in the terminal or in a browser on the same folder, stops its language servers, drops the project's own settings and deactivates its environment in both; trusting it again starts them again.
 
 You can change the level any time:
 
@@ -62,18 +62,11 @@ Versions up to 0.5.11 trusted some folders by themselves, and up to 0.5.13 the r
 
 ## Project Settings
 
-A project's own config (`.fresh/config.json`, `.fresh/session.json`, or `config.json` in its root) applies as you open it, except for what decides which programs run. Until you trust the project, these are ignored there, and your own settings and the defaults apply:
-
-- `lsp` and `universal_lsp`
-- in `languages`: `formatter`, `format_on_save` and `on_save`
-- `terminal.shell`, resuming programs in restored terminals, and `terminal.clipboard_write`
-- `plugins`, `packages` and `env`
-- `keybindings` and keybinding maps
-- `editor.external_image_programs`
+A project's own Fresh config (`.fresh/config.json`, `.fresh/session.json`, or `config.json` in its root) is ignored until you trust the project: your own settings and the defaults apply. That covers all of it, the harmless settings too, so nothing in a project you just opened can change how Fresh works. A project's `.editorconfig` isn't a Fresh config, and applies as always.
 
 When a project has such settings, the status bar says that they are off as it opens. They take effect as soon as you trust the project, without a restart, and stop when you restrict it again. (Only turning a plugin on or off waits for the next start.) With several projects open, each window goes by its own project's settings.
 
-Changing one of them in the `[ Project ]` layer of Settings is refused until you trust the project; editing anything else there keeps them as they are.
+Until then, the `[ Project ]` and `[ Session ]` layers of Settings are read-only.
 
 Your own formatters and `on_save` commands run in the folder of the file's project, and wait for its trust too, since most formatters run code from the project (its plugins, a config script). Saving a file always works: it is saved unformatted, and the status bar says why.
 

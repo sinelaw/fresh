@@ -300,6 +300,13 @@ export class Editor {
    * menu (the palette's key is the keymap's: Ctrl+P in the editor's
    * default, Alt+X in Emacs). */
   async command(title) {
+    await this.commandThatAsks(title);
+    await expect(this.prompt).toBeHidden();
+  }
+
+  /** The same for a command that may ask something next: its question can
+   * take the palette's place before the prompt is ever seen hidden. */
+  async commandThatAsks(title) {
     const menu = await this.openMenu("View");
     await this.menuItem(menu, "Command Palette…").click();
     const input = this.prompt.locator("input");
@@ -308,7 +315,6 @@ export class Editor {
     await this.page.keyboard.type(title);
     await expect(this.prompt.locator(".list .item.sel .t")).toHaveText(title);
     await this.page.keyboard.press("Enter");
-    await expect(this.prompt).toBeHidden();
   }
 
   /** Open menu `label` from the menu bar; the open menu's element. */

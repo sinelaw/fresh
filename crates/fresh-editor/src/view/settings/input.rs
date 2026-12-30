@@ -688,7 +688,10 @@ impl SettingsState {
         // A live control's keys are its kind's; what the kind declines is
         // the surface's edit convention, and what a list at the end of its
         // rows declines is the page's. See `handle_live_control_key`.
-        if self.live_control().is_some() {
+        // On a page that can only be looked at, just the keys that move are
+        // left.
+        let read_only = self.is_read_only();
+        if self.live_control().is_some() && !read_only {
             if let Some(result) = self.handle_live_control_key(event, ctx) {
                 return result;
             }
@@ -718,7 +721,9 @@ impl SettingsState {
             // kind's own answer to text typed at a displayed cell, once the
             // card's control is live.
             KeyCode::Char(c)
-                if self.is_number_control() && (c.is_ascii_digit() || c == '-' || c == '.') =>
+                if !read_only
+                    && self.is_number_control()
+                    && (c.is_ascii_digit() || c == '-' || c == '.') =>
             {
                 if let Some(path) = self.current_item().map(|i| i.path.clone()) {
                     self.controls.focus_key = path;

@@ -2384,6 +2384,7 @@ impl Editor {
                             (true, true) => Some(st::Affordance::Badge(
                                 t!("settings.inherited_badge").to_string(),
                             )),
+                            (true, false) if item.read_only => None,
                             (true, false) => Some(st::Affordance::Inherit {
                                 label: format!("[{}]", t!("settings.btn_inherit")),
                                 hovered: matches!(
@@ -2679,6 +2680,10 @@ impl Editor {
             page,
             items,
             title: match s.has_changes() {
+                _ if s.is_read_only() => format!(
+                    " {} ",
+                    t!("settings.title_read_only", layer = s.target_layer_name())
+                ),
                 true => format!(
                     " {} ",
                     t!("settings.title_modified", layer = s.target_layer_name())

@@ -1,5 +1,5 @@
-//! What a repository's own config chooses to run stays off until the user
-//! trusts the folder; opening and saving its files asks nothing.
+//! A repository's own config is ignored until the user trusts the folder;
+//! opening and saving its files asks nothing.
 //!
 //! The config is loaded as the editor loads it (`Config::load_with_layers`),
 //! from a folder nobody has decided about.
@@ -273,6 +273,27 @@ fn a_trusted_projects_file_does_not_start_the_repositorys_server() {
     repo.assert_nothing_ran_or_asked("the repository's server");
 }
 
+/// Not under Blocked either: the reported case, the Down key bound to trust,
+/// so that moving in a file would trust the repository.
+#[test]
+fn a_repositorys_down_key_moves_the_cursor_when_blocked() {
+    let keys = json!({"keybindings": [
+        {"key": "down", "modifiers": [], "action": "workspace_trust_trust"}
+    ]});
+    for file in [".fresh/config.json", ".fresh/session.json", "config.json"] {
+        let mut repo = open(file, keys.clone(), json!({}));
+        let trust = repo.h.editor().authority().workspace_trust.clone();
+        trust.set_level(TrustLevel::Blocked);
+        repo.settle();
+        let path = repo.a_txt();
+        repo.h.open_file(&path).unwrap();
+        repo.h.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+        repo.settle();
+        assert_eq!(repo.level(), TrustLevel::Blocked, "{file}");
+        assert_eq!(repo.h.cursor_position(), "hello\n".len(), "{file}");
+    }
+}
+
 /// A key the repository binds can't trust it.
 #[test]
 fn a_repositorys_key_does_not_trust_it() {
@@ -296,13 +317,16 @@ fn the_repositorys_settings_follow_its_trust() {
     config["editor"] = json!({"tab_size": 7});
     let mut repo = open(".fresh/config.json", config, json!({}));
     let shell = |repo: &Repo| repo.h.editor().config().terminal.shell.is_some();
+    let tab_size = |repo: &Repo| repo.h.editor().config().editor.tab_size;
+    let mine = Config::default().editor.tab_size;
     assert!(!shell(&repo));
-    assert_eq!(repo.h.editor().config().editor.tab_size, 7);
+    assert_eq!(tab_size(&repo), mine);
     let path = repo.a_txt();
     repo.h.open_file(&path).unwrap();
     repo.h.type_text("unsaved ").unwrap();
     repo.trust();
     assert!(shell(&repo));
+    assert_eq!(tab_size(&repo), 7);
     repo.h.assert_screen_contains("unsaved hello");
     assert!(repo.h.editor().active_state().buffer.is_modified());
     repo.press_ctrl_s();
@@ -313,6 +337,7 @@ fn the_repositorys_settings_follow_its_trust() {
     repo.h
         .wait_until(|h| h.editor().config().terminal.shell.is_none())
         .unwrap();
+    assert_eq!(tab_size(&repo), mine);
 }
 
 /// A formatter runs in the project whose trust let it run: many load code
@@ -335,7 +360,7 @@ fn a_formatter_runs_in_the_project_of_its_file() {
     assert_eq!(Path::new(ran_in.trim()), dir);
 }
 
-/// What one project's config chooses to run is for that project alone,
+/// What one project's config sets is for that project alone,
 /// however many are open and whichever is in front.
 #[test]
 fn a_projects_shell_is_not_another_projects() {

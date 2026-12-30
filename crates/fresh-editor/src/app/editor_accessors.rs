@@ -70,9 +70,8 @@ impl Editor {
     /// window. Called from `set_config` and at the end of any
     /// `config_mut()`-driven mutation that affects window-read fields.
     ///
-    /// Except between projects whose own config chooses what runs: such a
-    /// choice is for that project alone, so each window gets the config of
-    /// its own.
+    /// Except between projects with settings of their own: those are for
+    /// that project alone, so each window gets the config of its own.
     pub(crate) fn sync_windows_config(&mut self) {
         let configs: Vec<_> = self
             .windows

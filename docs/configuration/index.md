@@ -47,9 +47,8 @@ Settings are loaded from multiple layers, with higher layers overriding lower on
 | **Project** | `.fresh/config.json` in project root | Single project | Project-specific settings |
 | **Session** | `.fresh/session.json` (temporary) | Current run | Temporary overrides |
 
-> **Note:** settings in the **Project** and **Session** layers that decide
-> which programs run (formatters, language servers, the terminal's shell,
-> key bindings, plugin settings) apply once you trust the project. See
+> **Note:** the **Project** and **Session** layers apply once you trust the
+> project. See
 > [Project Settings](../features/workspace-trust.md#project-settings).
 
 > **Note:** the **Session** layer here is a *config scope* — temporary

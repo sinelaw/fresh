@@ -63,11 +63,11 @@ pub struct Workspace<'a> {
 /// editor opens it (`open_settings`).
 fn state(w: &Workspace, layer: ConfigLayer) -> Result<SettingsState> {
     let mut state = SettingsState::new_with_plugin_schemas(SCHEMA_JSON, w.config, w.plugins)?;
-    if let Ok(sources) =
-        ConfigResolver::new(w.dirs.clone(), w.root.to_path_buf()).get_layer_sources()
-    {
+    let resolver = ConfigResolver::new(w.dirs.clone(), w.root.to_path_buf());
+    if let Ok(sources) = resolver.get_layer_sources() {
         state.set_layer_sources(sources);
     }
+    state.set_project_settings_off(!resolver.folder_is_trusted());
     state.set_theme_options(
         crate::workspace_server::host::themes::settings_theme_options()
             .into_iter()

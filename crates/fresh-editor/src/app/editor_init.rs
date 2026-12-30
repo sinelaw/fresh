@@ -671,18 +671,18 @@ fn load_prompt_histories(
 }
 
 /// The config of the project at `root`, if it can't go by that of the one at
-/// `shared`: what a project's own config chooses to run is for that project
-/// alone. `None` when they are one project, or neither chooses anything.
+/// `shared`: a project's own settings are for that project
+/// alone. `None` when they are one project, or neither has settings.
 pub(crate) fn own_project_config(
     dir_context: &DirectoryContext,
     shared: &std::path::Path,
     root: &std::path::Path,
 ) -> Option<crate::config::Config> {
-    let chooses = |root: &std::path::Path| {
+    let has_settings = |root: &std::path::Path| {
         crate::config_io::ConfigResolver::new(dir_context.clone(), root.to_path_buf())
-            .repo_config_needs_trust()
+            .repo_has_settings()
     };
-    (shared != root && (chooses(shared) || chooses(root)))
+    (shared != root && (has_settings(shared) || has_settings(root)))
         .then(|| crate::config::Config::load_with_layers(dir_context, root))
 }
 

@@ -384,8 +384,8 @@ impl Workspace {
         self.publish_status();
     }
 
-    /// What the project's own config says about what runs counts only while
-    /// the project is trusted, and that just changed: its language servers
+    /// The project's own settings count only while the project is trusted,
+    /// and that just changed: its language servers
     /// are configured again, and every client reads its settings again.
     fn follow_repo_config(&self) {
         let Some(dirs) = self.trust().directories() else {
@@ -393,7 +393,7 @@ impl Workspace {
         };
         let root = &self.ws.root;
         let resolver = crate::config_io::ConfigResolver::new(dirs.clone(), root.clone());
-        if !resolver.repo_config_needs_trust() {
+        if !resolver.repo_has_settings() {
             return;
         }
         let config = crate::workspace_server::host::languages::config_at(&dirs, root);

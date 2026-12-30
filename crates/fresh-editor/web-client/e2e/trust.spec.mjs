@@ -61,7 +61,7 @@ async function visit(ed) {
 }
 
 /** The person asks for the log, which runs git. */
-const gitLog = (ed) => ed.command("Git Log");
+const gitLog = (ed) => ed.commandThatAsks("Git Log");
 
 /** The page loaded again and the log asked for once more: answered or put
  * off, the status bar says what it needs, and nothing asks. */

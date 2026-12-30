@@ -41,12 +41,11 @@ Layer file locations:
 | System | none; the hardcoded default config |
 
 The Project and Session layers are the repository's: until the user trusts its
-folder, `ConfigResolver::load_repo_layer` takes out of them what decides which
-programs run (`PartialConfig::take_what_runs`), using the folder's trust record
-and the user's `workspace_trust.default_level`. A new config field that can name
-a program, its arguments or an action belongs in `take_what_runs`; the terminal
-and language structs are destructured there so that a new field doesn't compile
-until someone decides.
+folder, `ConfigResolver::load_repo_layer` loads neither, using the folder's trust
+record and the user's `workspace_trust.default_level`, and saving to them is
+refused. Don't let single settings through as harmless: which ones are is easy to
+get wrong (a key binding could grant trust), and every new field would need the
+decision made again.
 
 The config directory is OS-specific: macOS forces `~/.config/fresh`;
 Linux/Windows use the platform config directory under a `fresh` subfolder. A

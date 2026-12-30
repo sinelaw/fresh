@@ -162,7 +162,7 @@ impl Editor {
         if level != TrustLevel::Trusted && self.authority().env_provider.is_active() {
             self.authority().env_provider.clear();
         }
-        // What the project's own config chose to run is part of the config
+        // What the project's own config sets is part of the config
         // only while the folder is trusted: before the servers below start.
         if (was == TrustLevel::Trusted) != (level == TrustLevel::Trusted) {
             self.follow_repo_config();
@@ -188,10 +188,10 @@ impl Editor {
     }
 
     /// The project's config, resolved again now that the folder's trust
-    /// changed what of it counts, if it has any such setting.
+    /// changed whether its settings count, if it has any.
     fn follow_repo_config(&mut self) {
         let resolver = self.config_resolver();
-        if !resolver.repo_config_needs_trust() {
+        if !resolver.repo_has_settings() {
             return;
         }
         self.reload_config();
@@ -226,7 +226,7 @@ impl Editor {
         let button = t!("statusbar.trust.restricted");
         let waiting = if trust.needs_trusting_again() {
             t!("trust.again", button = button)
-        } else if self.config_resolver().repo_config_needs_trust() {
+        } else if self.config_resolver().repo_has_settings() {
             t!("trust.settings_off", button = button)
         } else {
             return;
@@ -2682,24 +2682,24 @@ mod trust_notice_tests {
         editor.get_status_message().cloned()
     }
 
-    const RUNS: &str = r#"{"terminal": {"shell": {"command": "repo-shell"}}}"#;
-    const QUIET: &str = r#"{"editor": {"tab_size": 7}}"#;
+    const SETS: &str = r#"{"editor": {"tab_size": 7}}"#;
+    const NOTHING: &str = "{}";
 
     #[test]
     fn opening_says_what_is_off_until_the_folder_is_trusted() {
-        let said = said_on_opening(RUNS, None).unwrap();
-        assert!(said.contains("Project tools off"), "{said}");
-        assert_eq!(said_on_opening(QUIET, None), None);
+        let said = said_on_opening(SETS, None).unwrap();
+        assert!(said.contains("Project settings off"), "{said}");
+        assert_eq!(said_on_opening(NOTHING, None), None);
         for level in ["trusted", "restricted", "blocked"] {
             let decided = format!(r#"{{"level":"{level}","chosen":true}}"#);
-            assert_eq!(said_on_opening(RUNS, Some(&decided)), None, "{level}");
+            assert_eq!(said_on_opening(SETS, Some(&decided)), None, "{level}");
         }
     }
 
     /// One an older version trusted, maybe by itself.
     #[test]
     fn opening_says_a_folder_needs_trusting_again() {
-        let said = said_on_opening(QUIET, Some(r#"{"level":"trusted"}"#)).unwrap();
+        let said = said_on_opening(NOTHING, Some(r#"{"level":"trusted"}"#)).unwrap();
         assert!(said.contains("again"), "{said}");
     }
 }
