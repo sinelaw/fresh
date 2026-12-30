@@ -44,6 +44,9 @@ GUI_MANIFEST_BASE = "manifests/s/sinelaw/fresh-gui"
 # recognises an installed copy, including one installed without winget.
 GUI_PRODUCT_CODE = "{FDA2A0D8-7990-42FE-AAB8-C5B632CF1566}_is1"
 MANIFEST_VERSION = "1.9.0"
+# Cargo.toml's `license`. Written into both packages' manifests every time: the
+# terminal editor's are copied from the previous version, which said GPL-2.0.
+LICENSE = "GPL-3.0-or-later"
 VERSION_DIR_RE = re.compile(r"^\d+(\.\d+)*$")
 
 
@@ -101,14 +104,13 @@ def schema_header(manifest_type: str) -> str:
 def render_gui_manifests(version: str, sha256: str, cli_locale: str) -> dict[str, str]:
     """The three manifests of `sinelaw.fresh-gui` at `version`.
 
-    Publisher, author and license are taken from the terminal editor's
+    Publisher and author are taken from the terminal editor's
     current locale manifest (`cli_locale`), so both packages name the same
     publisher however that is spelled in winget-pkgs.
     """
     publisher = locale_field(cli_locale, "Publisher") or "sinelaw"
     publisher_url = locale_field(cli_locale, "PublisherUrl") or "https://github.com/sinelaw"
     author = locale_field(cli_locale, "Author")
-    license_ = locale_field(cli_locale, "License") or "GPL-3.0-or-later"
     pid = GUI_PACKAGE_ID
     footer = f"ManifestVersion: {MANIFEST_VERSION}\n"
     version_yaml = (
@@ -146,7 +148,7 @@ def render_gui_manifests(version: str, sha256: str, cli_locale: str) -> dict[str
         + (f"Author: {author}\n" if author else "")
         + "PackageName: Fresh GUI\n"
         "PackageUrl: https://getfresh.dev\n"
-        f"License: {license_}\n"
+        f"License: {LICENSE}\n"
         "LicenseUrl: https://github.com/sinelaw/fresh/blob/master/LICENSE\n"
         "ShortDescription: Fresh, the fast and lightweight text editor, in its own window.\n"
         "Description: |-\n"
@@ -323,6 +325,9 @@ def main():
 
         # Update PackageVersion
         content = re.sub(r"^PackageVersion:.*$", f"PackageVersion: {version}", content, flags=re.MULTILINE)
+
+        # Correct the license carried over from the previous version
+        content = re.sub(r"^License:.*$", f"License: {LICENSE}", content, flags=re.MULTILINE)
 
         # Update installer entries only in the manifest file that owns them.
         if "Installers:" in content:
