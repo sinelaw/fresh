@@ -1,5 +1,77 @@
 # Release Notes
 
+## 0.5.14
+
+For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
+
+> Most config options below can be changed in the **Settings UI** - run **Open Settings** from the command palette (`Ctrl+P`).
+
+### Features
+
+* **Workspace Trust asks only when you run something that needs it** - no folder is trusted, or asked about, just for being opened. See [Workspace Trust](https://getfresh.dev/docs/features/workspace-trust) (#4028, #4054, #4113)
+  * One decision covers a whole repository, instead of one per directory (#4046, #4049, reported by @dmitryzan)
+  * A global default can trust or restrict every folder without asking (#3831, requested by @mxp231)
+  * Git, formatters, on-save commands and a project's own Fresh settings now wait for trust too
+  * Folders recorded as trusted by earlier versions, and remote folders, need your decision again
+* **Terminal colours match your theme or outer terminal** - the 16 ANSI colours are no longer hardcoded, and themes can set them. See [Terminal colors](https://getfresh.dev/docs/features/themes#terminal-colors) (#3210, reported by @Carlosgrr; #4071)
+* **Check Spelling** - Edit → Check Spelling underlines spelling and grammar mistakes in Markdown, text and Typst files, using [Harper](https://writewithharper.com); `Alt+.` or a right-click offers corrections (#4052, #4081, #4088, #4089, #4093)
+* **Right-click text marked by a language server** to open its code actions (#4093)
+* **Word count in the status bar** for Markdown, text, LaTeX and Typst files, and for the selection (#4052)
+* **View menu is shorter** - Markdown views (Source, Rendered, Side by Side) and splits have submenus, and menus taller than the terminal scroll (#4052, #4080)
+* **Markdown compose shows more of the document** - HTML images, front matter as a title block, footnote marks, raised and lowered text, table column alignment, and readable formulas without a math program (#4052, #4067)
+* **Export improvements** (#4052)
+  * Footnotes, figure captions, HTML images, and curly quotes (#4067)
+  * Front matter is no longer drawn on the page by default; an option draws it as a title block (#4079)
+  * The dialog counts PDF pages, warns before replacing a file, and can open the folder when done (#4079)
+* **Undo takes back typing a word at a time** (#4052)
+* **Recover Unsaved Buffer** - a new command lists unnamed buffers' unsaved text from any workspace or folder (#4109)
+* **A notice when a second terminal joins the same editor**, and clearer wording in the quit prompt (#4052)
+* **Workboard cards slide into place** when moved from the keyboard (#4045)
+* **Plugin API additions** - async file calls (the synchronous ones are deprecated), requesting workspace trust, storage keys for paths, and submenu items (#4027, #4028, #4065, #4080)
+
+### Bug Fixes
+
+* **Unsaved work comes back in its own workspace**, not whichever opens first; if the file changed on disk meanwhile, the unsaved version opens in a tab beside it (#4109)
+* **Files no longer fail to save with "not one of the workspace's documents"** - e.g. a file opened from a folder last used in a container, or a tab extracted to a new workspace (#4090, reported by @ianabrown; #4101)
+* **Toggle Comment fixes**
+  * Works in CSS, HTML and other languages with only block comments (#4061, reported by @mandolyte; #4096)
+  * The comment mark goes at the lines' indentation, not column 0 (#4014, reported by @IevgenSobko; #4085 by @Claniel)
+* **Security hardening** (#4028)
+  * Links in popups open only web pages and mail addresses
+  * The status bar says when a terminal program sets the clipboard, and a setting can block it
+  * The npm installer checks its download against the release's checksum
+  * The bundled QuickJS engine is updated for RUSTSEC-2026-0709 (#4058)
+* **Language servers from language packs receive edits and saves** in session mode (#4002, reported by @mommysgoodpuppy; #4094)
+* **Agents in remote (SSH) workspaces** are no longer given Fresh CLI settings that only work on your computer (#4057, reported by @anthongretter; #4097)
+* **Orchestrator worktrees on Windows** are created in the data directory, not inside the project (#3811, reported by @callumh-1990; #3848 by @lyn1dev; #4065)
+* **Suspending a session client (`Ctrl+Z`, then `fg`)** restores its screen, mouse and keyboard (#3603 by @neatsorg)
+* **Wrapped lines without spaces**, such as Japanese, Chinese or a long URL - End, Page Up/Down and clicks reach past the row's last character (#3895 by @neatsorg; #4068, #4073, #4075, #4095)
+* **Right-to-left fixes**
+  * The cursor at the end of a wrapped row is drawn on the correct side (#4074; #4091 by @jssrom)
+  * A new list item starts on the same side as the line above, and exported paragraphs follow the document's direction (#4051, #4052)
+* **Wide characters fit their space** in inline diagnostics, form labels and right-aligned card rows (#3945 by @neatsorg)
+* **Markdown compose fixes** (#4051, #4052)
+  * Styles stay on the right words after an edit
+  * Side by Side no longer shows a blank preview or gaps inside paragraphs, and Toggle Line Wrap works in its source pane (#4088)
+  * Diagnostic, git and fold markers show in Side by Side, and no longer touch the text (#4078, #4081, #4086)
+  * Short table columns keep their width
+  * Selecting down to a heading no longer takes its hidden `#` marks
+  * Pictures at the start or end of a document are drawn, and stay put while scrolling (#4067)
+  * Go to Line centres the target
+* **Clicks land in the right column** in a source pane with a page width set (#4087)
+* **Pictures no longer show through dialogs** opened over them (#4042)
+* **Export fixes** (#4051, #4052)
+  * Text no longer comes out in Greek letters, and downloading fonts no longer fails for some families (#4041)
+  * Fewer half-empty pages and needless hyphens, and no drop capital on a byline
+* **Ctrl+H explains itself** the first time it deletes a word, and offers Undo and Replace (#4052)
+* **LSP status fixes** - "LSP (off)" is highlighted only when the server is installed, and a failed server is reported by its own name (#4052)
+
+### Internals
+
+* **`cargo install fresh-editor` gets new releases again** (#4047, reported by @danslapman; #4035, #4050)
+* **The README's mise command installs `fresh` again** (#4069, reported by @MtkN1; #4092)
+* **Packaging** - the vendored Debian source builds offline again (#4033, reported by @K1ngfish3r), AUR packages depend on `libgcc` instead of `gcc-libs` (#4084, reported by @rsramkis; #4092), and Debian builds work on both testing and unstable (#4070)
+
 ## 0.5.13
 
 For live updates on Fresh, [follow me on X](https://x.com/TheNoamLewis).
