@@ -828,8 +828,9 @@ mod tests {
             let entries = crate::services::recovery::all_entries(&data.path().join("recovery"));
             assert_eq!(entries.len(), 1);
             let owner = entries[0].metadata.workspace_id.clone().unwrap();
-            let path = entries[0].metadata_path.to_string_lossy().into_owned();
-            (owner.to_string(), path.contains("/held/"))
+            let mut folders = entries[0].metadata_path.components();
+            let held = folders.any(|c| c.as_os_str() == "held");
+            (owner.to_string(), held)
         };
         let unshown = |c: &C, m: Value| {
             let docs = call(&orch, c, "doc.unshown", m)["docs"].clone();
