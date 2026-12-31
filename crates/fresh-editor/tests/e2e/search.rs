@@ -255,6 +255,72 @@ fn test_find_in_selection_command() {
     );
 }
 
+/// A replace started from a multi-line selection acts only inside it, so the
+/// highlights shown while typing stay inside it too: lighting up the matches
+/// outside would make the replace look buffer-wide.
+#[test]
+fn test_replace_prompt_highlights_only_within_selection() {
+    let temp_dir = TempDir::new().unwrap();
+    let file_path = temp_dir.path().join("replace_scope.txt");
+    std::fs::write(&file_path, "def\nabc def\nxyz\nqqq\n").unwrap();
+
+    let mut harness = EditorTestHarness::new(100, 24).unwrap();
+    harness.open_file(&file_path).unwrap();
+    harness.render().unwrap();
+
+    // Select the whole second line, newline included
+    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    harness.send_key(KeyCode::Home, KeyModifiers::NONE).unwrap();
+    harness
+        .send_key(KeyCode::Down, KeyModifiers::SHIFT)
+        .unwrap();
+    harness.render().unwrap();
+
+    // The plain background: a line outside the selection, without the cursor
+    let (plain_col, plain_row) = harness
+        .find_text_on_screen("qqq")
+        .expect("qqq should be visible");
+    let plain_bg = harness
+        .get_cell_style(plain_col, plain_row)
+        .and_then(|s| s.bg);
+    // The selection background: selected text that is not a match
+    let (sel_col, sel_row) = harness
+        .find_text_on_screen("abc")
+        .expect("abc should be visible");
+    let selection_bg = harness.get_cell_style(sel_col, sel_row).and_then(|s| s.bg);
+
+    harness
+        .send_key(KeyCode::Char('r'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.render().unwrap();
+    harness.type_text("def").unwrap();
+    harness.render().unwrap();
+
+    // The match on line 1 is outside the selection: not highlighted
+    let (col, row) = harness
+        .find_text_on_screen("def")
+        .expect("first def should be visible");
+    assert_eq!(row, plain_row - 3, "first match should be on line 1");
+    assert_eq!(
+        harness.get_cell_style(col, row).and_then(|s| s.bg),
+        plain_bg,
+        "a match outside the selection must not be highlighted while typing"
+    );
+
+    // The match on line 2 is inside: highlighted, and not hidden by the selection
+    let inside_bg = harness
+        .get_cell_style(sel_col + 4, sel_row)
+        .and_then(|s| s.bg);
+    assert_ne!(
+        inside_bg, selection_bg,
+        "a match inside the selection must stand out from the selection"
+    );
+    assert_ne!(
+        inside_bg, plain_bg,
+        "a match inside the selection must be highlighted"
+    );
+}
+
 /// Test incremental search highlighting as user types
 #[test]
 fn test_incremental_search_highlighting() {
