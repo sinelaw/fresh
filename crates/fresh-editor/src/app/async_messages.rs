@@ -1102,6 +1102,7 @@ impl Editor {
                         message,
                         percentage,
                         last_updated: std::time::Instant::now(),
+                        stalled: false,
                     },
                 );
             }
@@ -1113,6 +1114,7 @@ impl Editor {
                     info.message = message;
                     info.percentage = percentage;
                     info.last_updated = std::time::Instant::now();
+                    info.stalled = false;
                 }
             }
             LspProgressValue::End { .. } => {
@@ -1668,6 +1670,8 @@ impl Editor {
             | Pc::KillBackgroundProcess { .. }
             | Pc::WriteBackgroundProcessStdin { .. }
             | Pc::SpawnProcessWait { .. }
+            | Pc::SpawnHostProcess { .. }
+            | Pc::KillHostProcess { .. }
             | Pc::HttpFetch { .. }
             | Pc::WatchPath { .. }
             | Pc::UnwatchPath { .. }

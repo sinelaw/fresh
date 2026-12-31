@@ -142,7 +142,7 @@ pub(crate) fn compose_lsp_status(
     //    the live progress text (see `show_lsp_status_popup`).
     if lsp_progress
         .values()
-        .any(|info| info.is_fresh() && speaks_for_buffer(&info.language))
+        .any(|info| !info.stalled && speaks_for_buffer(&info.language))
     {
         const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
         // ~100ms per frame.  Using SystemTime (not Instant) keeps this a
@@ -247,6 +247,7 @@ mod tests {
                 message: None,
                 percentage: Some(42),
                 last_updated: std::time::Instant::now(),
+                stalled: false,
             },
         );
         m

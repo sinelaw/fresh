@@ -143,7 +143,7 @@ fn relay_loop_inner(
                         conn.send_resize(size.cols, size.rows)?;
                     }
                 }
-                Some(VtInputEvent::FocusGained | VtInputEvent::FocusLost | VtInputEvent::Wake) => {}
+                Some(VtInputEvent::FocusGained | VtInputEvent::FocusLost) => {}
                 None => break,
             }
         }

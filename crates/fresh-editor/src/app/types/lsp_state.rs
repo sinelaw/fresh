@@ -7,45 +7,10 @@ pub struct LspProgressInfo {
     pub title: String,
     pub message: Option<String>,
     pub percentage: Option<u32>,
-    /// When `Begin` or the last `Report` was received, used to stop spinning
-    /// the status-bar indicator if a server stalls without sending `End`.
+    /// When the server last reported on it.
     pub last_updated: std::time::Instant,
-}
-
-impl LspProgressInfo {
-    /// Whether this progress token was updated recently enough to keep
-    /// animating the status-bar spinner.
-    pub fn is_fresh(&self) -> bool {
-        self.last_updated.elapsed() < crate::app::window::Window::LSP_PROGRESS_STALE_AFTER
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lsp_progress_becomes_stale_after_timeout() {
-        let recent = LspProgressInfo {
-            language: "rust".into(),
-            title: "indexing".into(),
-            message: None,
-            percentage: Some(10),
-            last_updated: std::time::Instant::now(),
-        };
-        assert!(recent.is_fresh());
-
-        if let Some(old_ts) = std::time::Instant::now().checked_sub(
-            crate::app::window::Window::LSP_PROGRESS_STALE_AFTER
-                + std::time::Duration::from_secs(1),
-        ) {
-            let stale = LspProgressInfo {
-                last_updated: old_ts,
-                ..recent
-            };
-            assert!(!stale.is_fresh());
-        }
-    }
+    /// Silent for too long: no spinner until its next report.
+    pub stalled: bool,
 }
 
 // `LspMenuItem` lives in `fresh_core::api` (re-exported as

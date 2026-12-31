@@ -3384,8 +3384,8 @@ impl Editor {
 
     /// Fire every timer that has come due — called once per editor tick.
     ///
-    /// Returns whether anything fired, so the tick can decide to render. The
-    /// handler runs through `Action::PluginAction`, the same dispatch a
+    /// A fire asks for no frame: what the handler draws arrives as commands,
+    /// which do. The handler runs through `Action::PluginAction`, the same dispatch a
     /// command or keybinding uses — so a handler that throws is caught and
     /// logged here, and the timer's next tick still fires. That is the
     /// property a detached `delay` loop lacks: one unguarded rejection there
@@ -3396,11 +3396,11 @@ impl Editor {
     /// a later tick drains, so they cannot mutate it underneath us — but
     /// collecting first keeps that a property of this function rather than of
     /// the channel's timing.
-    pub fn check_plugin_timers(&mut self) -> bool {
+    pub fn check_plugin_timers(&mut self) {
         use crate::input::keybindings::Action;
 
         if self.plugin_timers.is_empty() {
-            return false;
+            return;
         }
         let now = self.time_source.now();
 
@@ -3416,7 +3416,7 @@ impl Editor {
             }
         }
         if due.is_empty() {
-            return false;
+            return;
         }
         // A one-shot is retired before its handler runs, so a handler that
         // throws can't leave a dead timer armed, and one that re-arms itself
@@ -3436,7 +3436,6 @@ impl Editor {
                 }
             }
         });
-        true
     }
 
     /// Re-read and run `~/.config/fresh/init.ts` — `editor.reloadInit()`, and
@@ -4212,7 +4211,6 @@ impl Editor {
                     stderr,
                     exit_code,
                 });
-                crate::services::async_bridge::wake_main_loop();
             });
         } else {
             self.plugin_manager
@@ -4294,7 +4292,6 @@ impl Editor {
                                 exit_code: -1,
                             },
                         ));
-                        crate::services::async_bridge::wake_main_loop();
                         tracing::error!("Failed to spawn background process: {}", e);
                         return;
                     }
@@ -4339,7 +4336,6 @@ impl Editor {
                                         data,
                                     },
                                 ));
-                            crate::services::async_bridge::wake_main_loop();
                         };
                         loop {
                             let n = match stdout.read(&mut buf).await {
@@ -4417,7 +4413,6 @@ impl Editor {
                         exit_code,
                     },
                 ));
-                crate::services::async_bridge::wake_main_loop();
             });
         } else {
             // No runtime - reject immediately
@@ -5680,7 +5675,6 @@ impl Editor {
                             stderr: result.stderr,
                             exit_code: result.exit_code,
                         });
-                        crate::services::async_bridge::wake_main_loop();
                     }
                     Err(e) => {
                         #[allow(clippy::let_underscore_must_use)]
@@ -5690,7 +5684,6 @@ impl Editor {
                             stderr: e.to_string(),
                             exit_code: -1,
                         });
-                        crate::services::async_bridge::wake_main_loop();
                     }
                 }
             });
@@ -5983,7 +5976,6 @@ impl Editor {
                         callback_id: callback_id_u64,
                     },
                 ));
-                crate::services::async_bridge::wake_main_loop();
             });
         } else {
             std::thread::sleep(std::time::Duration::from_millis(duration_ms));
@@ -6049,7 +6041,6 @@ impl Editor {
                     stderr,
                     exit_code,
                 });
-                crate::services::async_bridge::wake_main_loop();
             });
         } else {
             self.plugin_manager

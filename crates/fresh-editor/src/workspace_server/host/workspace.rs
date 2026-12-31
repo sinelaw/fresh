@@ -791,7 +791,6 @@ impl Workspace {
         let weak = Arc::downgrade(session);
         let gate = session.status_gate.clone();
         std::thread::spawn(move || {
-            crate::services::set_background_thread_qos();
             let mut last: Vec<Value> = Vec::new();
             let mut whole = std::time::Instant::now();
             loop {
@@ -2029,38 +2028,35 @@ impl Workspace {
     fn follow_disk(session: &Arc<Workspace>) {
         let weak = Arc::downgrade(session);
         let gate = session.disk_gate.clone();
-        std::thread::spawn(move || {
-            crate::services::set_utility_thread_qos();
-            loop {
-                let seen = gate.gen();
-                let active = {
-                    let Some(session) = weak.upgrade() else {
-                        return;
-                    };
-                    session.disk_pacers.lock().unwrap().is_empty()
-                        && session
-                            .docs
-                            .lock()
-                            .unwrap()
-                            .docs
-                            .values()
-                            .any(|d| d.origin.path().is_some())
-                };
-                if !active {
-                    if !gate.wait_if_unchanged(seen) {
-                        return;
-                    }
-                    continue;
-                }
-                if !gate.wait_interval(Duration::from_millis(500)) {
-                    return;
-                }
+        std::thread::spawn(move || loop {
+            let seen = gate.gen();
+            let active = {
                 let Some(session) = weak.upgrade() else {
                     return;
                 };
-                if session.disk_pacers.lock().unwrap().is_empty() {
-                    session.check_disk();
+                session.disk_pacers.lock().unwrap().is_empty()
+                    && session
+                        .docs
+                        .lock()
+                        .unwrap()
+                        .docs
+                        .values()
+                        .any(|d| d.origin.path().is_some())
+            };
+            if !active {
+                if !gate.wait_if_unchanged(seen) {
+                    return;
                 }
+                continue;
+            }
+            if !gate.wait_interval(Duration::from_millis(500)) {
+                return;
+            }
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            if session.disk_pacers.lock().unwrap().is_empty() {
+                session.check_disk();
             }
         });
     }
@@ -2094,16 +2090,13 @@ impl Workspace {
             return;
         }
         let weak = Arc::downgrade(self);
-        std::thread::spawn(move || {
-            crate::services::set_utility_thread_qos();
-            loop {
-                std::thread::sleep(interval);
-                let Some(session) = weak.upgrade() else {
-                    return;
-                };
-                if session.recovery_pacers.lock().unwrap().is_empty() {
-                    session.write_recovery();
-                }
+        std::thread::spawn(move || loop {
+            std::thread::sleep(interval);
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            if session.recovery_pacers.lock().unwrap().is_empty() {
+                session.write_recovery();
             }
         });
     }

@@ -207,9 +207,11 @@ impl Editor {
         // change — invisible locally, but real lag over serial (#2100).
         // A custom LSP notification is the same: it only feeds a plugin
         // hook, and chatty servers (clangd's per-edit fileStatus) send many.
+        // So is a finished process: it settles a plugin's promise.
         // The env probe's root watch only feeds the plugin snapshot.
         let needs_render = messages.iter().any(|m| match m {
             AsyncMessage::Plugin(fresh_core::api::PluginAsyncMessage::DelayComplete { .. })
+            | AsyncMessage::PluginProcessOutput { .. }
             | AsyncMessage::LspCustomNotification { .. } => false,
             AsyncMessage::PathChanged { handle, .. } => !self.is_detected_env_watch(*handle),
             _ => true,

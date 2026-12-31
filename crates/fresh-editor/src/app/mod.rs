@@ -202,7 +202,7 @@ pub fn editor_tick(
         if window.resync_desynced_lsp_documents() {
             needs_render = true;
         }
-        if window.prune_stale_lsp_progress() {
+        if window.stall_quiet_lsp_progress() {
             needs_render = true;
         }
     }
@@ -268,9 +268,7 @@ pub fn editor_tick(
     // one handler costs one tick instead of ending the schedule, and unload
     // can cancel it.
     #[cfg(feature = "plugins")]
-    if editor.check_plugin_timers() {
-        needs_render = true;
-    }
+    editor.check_plugin_timers();
     editor.active_window_mut().check_diagnostic_pull_timer();
     editor.check_inlay_hints_timer();
     if editor.check_warning_log() {

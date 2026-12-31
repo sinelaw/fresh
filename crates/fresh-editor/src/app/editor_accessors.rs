@@ -347,6 +347,29 @@ impl Editor {
             || self.terminal_titles_need_poll()
     }
 
+    /// How long a loop with no frame owed may wait, `since_input` after the
+    /// last input. Messages wake it, so this bounds only what the tick polls.
+    pub fn idle_wait(&self, since_input: std::time::Duration) -> std::time::Duration {
+        const ACTIVE: std::time::Duration = std::time::Duration::from_millis(50);
+        const IDLE: std::time::Duration = std::time::Duration::from_millis(500);
+        const IDLE_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+        // Nothing wakes the loop on Windows.
+        let wait = if cfg!(unix) && since_input >= IDLE_AFTER {
+            IDLE
+        } else {
+            ACTIVE
+        };
+        #[cfg(feature = "plugins")]
+        let wait = {
+            let now = self.time_source.now();
+            self.plugin_timers
+                .iter()
+                .map(|t| t.next_fire.saturating_duration_since(now))
+                .fold(wait, std::time::Duration::min)
+        };
+        wait
+    }
+
     /// The redraw deadline still owed a frame. A deadline owes exactly one
     /// frame: the first to begin at or after it. Once that frame has begun
     /// the deadline is served, whether or not its source cleared it (the

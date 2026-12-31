@@ -656,6 +656,20 @@ pub struct AsyncBridge {
     receiver: std::sync::Arc<std::sync::Mutex<mpsc::Receiver<AsyncMessage>>>,
 }
 
+/// Sends to an [`AsyncBridge`] and wakes the main loop, so no message waits
+/// for the loop's next tick.
+#[derive(Clone)]
+pub struct AsyncSender(mpsc::Sender<AsyncMessage>);
+
+impl AsyncSender {
+    pub fn send(&self, message: AsyncMessage) -> Result<(), mpsc::SendError<AsyncMessage>> {
+        self.0.send(message)?;
+        // After the send: the loop reads the channel once it wakes.
+        wake_main_loop();
+        Ok(())
+    }
+}
+
 /// A pipe whose read end the main loop waits on alongside its input, so a
 /// background thread can end that wait early.
 ///
@@ -716,69 +730,14 @@ fn wake_pipe() -> Option<&'static WakePipe> {
     PIPE.get_or_init(|| WakePipe::new().ok()).as_ref()
 }
 
-type MainLoopWakerSlot = std::sync::Mutex<Option<(u64, std::sync::Arc<dyn Fn() + Send + Sync>)>>;
-
-fn main_loop_waker_slot() -> &'static MainLoopWakerSlot {
-    static SLOT: std::sync::OnceLock<MainLoopWakerSlot> = std::sync::OnceLock::new();
-    SLOT.get_or_init(|| std::sync::Mutex::new(None))
-}
-
-/// RAII guard returned by [`register_main_loop_waker`]. Unregisters the waker
-/// on drop unless a newer registration has already replaced it.
-pub struct MainLoopWakerGuard {
-    token: u64,
-}
-
-impl Drop for MainLoopWakerGuard {
-    fn drop(&mut self) {
-        let old = main_loop_waker_slot().lock().ok().and_then(|mut slot| {
-            if slot.as_ref().is_some_and(|(t, _)| *t == self.token) {
-                slot.take()
-            } else {
-                None
-            }
-        });
-        drop(old);
-    }
-}
-
-/// Register a callback invoked by [`wake_main_loop`] on platforms without a
-/// Unix wake pipe (Windows). The returned guard clears the registration on drop.
-pub fn register_main_loop_waker(waker: impl Fn() + Send + Sync + 'static) -> MainLoopWakerGuard {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
-    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-    let old = main_loop_waker_slot()
-        .lock()
-        .ok()
-        .and_then(|mut slot| slot.replace((token, std::sync::Arc::new(waker))));
-    drop(old);
-    MainLoopWakerGuard { token }
-}
-
-/// Invoke the registered callback waker, if any.
-#[cfg(any(not(unix), test))]
-fn invoke_registered_waker() {
-    let cb = main_loop_waker_slot()
-        .lock()
-        .ok()
-        .and_then(|slot| slot.as_ref().map(|(_, cb)| cb.clone()));
-    if let Some(cb) = cb {
-        cb();
-    }
-}
-
-/// End the main loop's wait for input now (see [`AsyncBridge::wake`]), from
-/// any thread: for a message the loop should handle at once, such as a
-/// plugin's timer firing or a process it waits on finishing, and the
-/// commands a plugin sends in answer.
+/// End the main loop's wait for input now, from any thread, for work it
+/// cannot see arrive. What goes through an [`AsyncSender`] wakes it already.
+/// No-op on Windows, where the loop polls.
 pub fn wake_main_loop() {
     #[cfg(unix)]
     if let Some(pipe) = wake_pipe() {
         pipe.wake();
     }
-    #[cfg(not(unix))]
-    invoke_registered_waker();
 }
 
 /// Empty a wake pipe's read end (see [`AsyncBridge::wake_fd`]), so the next
@@ -806,17 +765,7 @@ impl AsyncBridge {
         }
     }
 
-    /// End the main loop's wait for input now, so what was just sent is
-    /// handled without waiting for a key or the wait's timeout. Call it
-    /// after sending: the loop reads the channel after it empties the pipe.
-    ///
-    /// For senders whose messages should show at once (a terminal's
-    /// output); everything else is picked up on the loop's next tick.
-    pub fn wake(&self) {
-        wake_main_loop();
-    }
-
-    /// The descriptor [`Self::wake`] makes readable (the same for every
+    /// The descriptor [`wake_main_loop`] makes readable (the same for every
     /// bridge), for the main loop to wait on with its input; empty it with
     /// [`drain_wake_fd`].
     #[cfg(unix)]
@@ -831,8 +780,8 @@ impl AsyncBridge {
     /// - Cloned freely (cheap Arc internally)
     /// - Sent to async tasks
     /// - Stored in LspClient instances
-    pub fn sender(&self) -> mpsc::Sender<AsyncMessage> {
-        self.sender.clone()
+    pub fn sender(&self) -> AsyncSender {
+        AsyncSender(self.sender.clone())
     }
 
     /// Try to receive pending messages (non-blocking)
@@ -930,7 +879,7 @@ mod tests {
         };
         // Many wakes, more than the pipe holds: none blocks.
         for _ in 0..100_000 {
-            window.wake();
+            wake_main_loop();
         }
         assert!(readable(1000));
         drain_wake_fd(fd);
@@ -1252,35 +1201,5 @@ mod tests {
         assert_eq!(received.len(), 2);
         // After all senders drop, recv_timeout_all also returns None immediately.
         assert!(rx.recv_timeout_all(Duration::from_secs(5)).is_none());
-    }
-
-    #[test]
-    fn registered_main_loop_waker_fires_and_unregisters_on_drop() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-
-        let hits1 = Arc::new(AtomicUsize::new(0));
-        let h1 = hits1.clone();
-        let guard1 = register_main_loop_waker(move || {
-            h1.fetch_add(1, Ordering::SeqCst);
-        });
-        invoke_registered_waker();
-        assert_eq!(hits1.load(Ordering::SeqCst), 1);
-
-        // Replacing the waker and dropping the older guard must not clear the newer one.
-        let hits2 = Arc::new(AtomicUsize::new(0));
-        let h2 = hits2.clone();
-        let guard2 = register_main_loop_waker(move || {
-            h2.fetch_add(1, Ordering::SeqCst);
-        });
-        drop(guard1);
-        invoke_registered_waker();
-        assert_eq!(hits1.load(Ordering::SeqCst), 1);
-        assert_eq!(hits2.load(Ordering::SeqCst), 1);
-
-        // Dropping the active guard unregisters it cleanly.
-        drop(guard2);
-        invoke_registered_waker();
-        assert_eq!(hits2.load(Ordering::SeqCst), 1);
     }
 }

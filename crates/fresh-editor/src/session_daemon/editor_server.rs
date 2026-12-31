@@ -342,11 +342,6 @@ impl EditorServer {
         let mut last_render = Instant::now();
         const FRAME_DURATION: Duration = Duration::from_millis(16); // 60fps
 
-        // Poll every 5ms for a second after any activity, so replies to a
-        // keystroke land promptly; once idle, once a frame.
-        const ACTIVE_POLL: Duration = Duration::from_millis(5);
-        const ACTIVE_WINDOW: Duration = Duration::from_secs(1);
-        let mut last_activity = Instant::now();
         let mut periodic_deadline: Option<Instant> = None;
 
         loop {
@@ -646,10 +641,6 @@ impl EditorServer {
                 }
             }
 
-            if needs_render {
-                last_activity = Instant::now();
-            }
-
             // Render and broadcast if needed.
             if needs_render && last_render.elapsed() >= FRAME_DURATION {
                 // The budget runs from the frame's start, as in the
@@ -666,21 +657,27 @@ impl EditorServer {
                     .any(|c| c.takes_frames() && c.needs_terminal_setup);
             }
 
-            let mut wait = if last_activity.elapsed() < ACTIVE_WINDOW {
-                ACTIVE_POLL
-            } else {
-                FRAME_DURATION
+            let until_frame = FRAME_DURATION.saturating_sub(last_render.elapsed());
+            let mut wait = match &self.editor {
+                _ if needs_render => until_frame,
+                Some(editor) => editor.idle_wait(self.last_client_activity.elapsed()),
+                None => Duration::from_millis(50),
             };
             if let Some(deadline) = periodic_deadline {
                 // A deadline already due waits for the frame it owes, not 0.
-                let until_frame = FRAME_DURATION.saturating_sub(last_render.elapsed());
                 wait = wait.min(
                     deadline
                         .saturating_duration_since(Instant::now())
                         .max(until_frame),
                 );
             }
-            std::thread::sleep(wait.max(Duration::from_millis(1)));
+            // A lone `ESC` becomes the Escape key without further input.
+            for client in &self.clients {
+                if let Some(deadline) = client.input_parser.escape_deadline() {
+                    wait = wait.min(deadline.saturating_duration_since(Instant::now()));
+                }
+            }
+            self.wait_for_work(wait.max(Duration::from_millis(1)), !needs_render);
         }
 
         // The same shutdown sequence as the normal (non-daemon) exit path in
@@ -1011,6 +1008,43 @@ impl EditorServer {
             control_buf: Vec::new(),
             cmd_token: hello.cmd_token,
         })
+    }
+
+    /// Wait for a client to connect or say something, at most `timeout`;
+    /// with `wake`, for [`wake_main_loop`] too. A loop that owes a frame
+    /// leaves that out: the frame's time is what it waits for.
+    ///
+    /// [`wake_main_loop`]: crate::services::async_bridge::wake_main_loop
+    #[cfg(unix)]
+    fn wait_for_work(&self, timeout: Duration, wake: bool) {
+        let mut fds = self.listener.poll_fds();
+        for client in &self.clients {
+            fds.push(client.conn.control.raw_fd());
+            // One waiting on a file stays after its data stream closed,
+            // which would read as ready forever.
+            if client.wait_id.is_none() {
+                fds.push(client.conn.data.raw_fd());
+            }
+        }
+        let bridge = self.editor.as_ref().and_then(|e| e.async_bridge());
+        let wake_fd = bridge.and_then(|b| b.wake_fd()).filter(|_| wake);
+        fds.extend(wake_fd);
+        crate::session_daemon::ipc::wait_sockets(&fds, timeout);
+        if let Some(fd) = wake_fd {
+            crate::services::async_bridge::drain_wake_fd(fd);
+        }
+    }
+
+    /// Named pipes cannot be waited on together, so look again soon: every
+    /// 5 ms for a second after input, then once a frame.
+    #[cfg(not(unix))]
+    fn wait_for_work(&self, timeout: Duration, _wake: bool) {
+        let poll = if self.last_client_activity.elapsed() < Duration::from_secs(1) {
+            Duration::from_millis(5)
+        } else {
+            Duration::from_millis(16)
+        };
+        std::thread::sleep(timeout.min(poll));
     }
 
     /// Process messages from connected clients
@@ -1816,7 +1850,7 @@ fn claims_session_size(event: &Event) -> bool {
 /// it, because the two coming apart is a spin: `needs_render` is re-armed
 /// from the scan on every iteration and cleared only by a render, so a debt
 /// the render skips keeps the loop drawing a frame every `FRAME_DURATION`
-/// and polling at `ACTIVE_POLL` until the client comes back.
+/// until the client comes back.
 fn frame_can_reach(wait_id: Option<u64>, suspended: bool) -> bool {
     wait_id.is_none() && !suspended
 }
@@ -2297,7 +2331,7 @@ mod terminal_setup_on_resume_tests {
     /// Letting them come apart is not a cosmetic slip: `needs_render` is
     /// re-armed from those scans on every iteration and cleared only by a
     /// render, so a debt the render skips keeps the daemon drawing a frame
-    /// every `FRAME_DURATION` and polling at `ACTIVE_POLL` for as long as the
+    /// every `FRAME_DURATION` for as long as the
     /// client stays away. Suspending marks `bidi_applied` as the terminal
     /// having its bidi back, so a suspended client owes a switch the whole
     /// time it is gone — which is exactly such a debt.

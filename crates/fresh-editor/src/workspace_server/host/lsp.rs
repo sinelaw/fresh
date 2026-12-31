@@ -205,7 +205,6 @@ fn map_uris(v: &mut Value, map: &dyn Fn(&Path) -> Option<PathBuf>) {
 fn send_to(editor: &AsyncBridge, m: AsyncMessage) {
     #[allow(clippy::let_underscore_must_use)]
     let _ = editor.sender().send(m);
-    editor.wake();
 }
 
 /// A copy of `m` for an attached editor, for the messages both it and the
@@ -708,7 +707,6 @@ impl Shared {
 /// and while a server is running it wakes only on incoming messages or every
 /// [`RESYNC_EVERY`] to check for diverged documents.
 fn pump(shared: Weak<Shared>, rx: crate::services::async_bridge::AsyncBridgeReceiver) {
-    crate::services::set_utility_thread_qos();
     let mut resync_due = Instant::now() + RESYNC_EVERY;
     loop {
         let has_running = {

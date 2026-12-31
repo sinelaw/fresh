@@ -336,7 +336,6 @@ fn accept_loop(
     waiters: Arc<Mutex<HashMap<u64, Sender<()>>>>,
     shutdown: Arc<AtomicBool>,
 ) {
-    crate::services::set_utility_thread_qos();
     let next_wait_id = Arc::new(AtomicU64::new(1));
 
     while !shutdown.load(Ordering::SeqCst) {

@@ -4326,27 +4326,25 @@ impl Window {
         }
     }
 
-    /// How long an LSP `$/progress` token may go without an update before we
-    /// stop animating the status-bar spinner (prevents a stalled server that
-    /// never sent `End` from forcing 10 Hz redraws forever).
-    pub(crate) const LSP_PROGRESS_STALE_AFTER: std::time::Duration =
-        std::time::Duration::from_secs(30);
-
-    /// Check if LSP has any active (non-stale) progress tasks (e.g., indexing)
-    /// in this window.
+    /// Check if LSP has any active progress tasks (e.g., indexing) in
+    /// this window. One gone quiet ([`Self::stall_quiet_lsp_progress`])
+    /// does not count.
     pub fn has_active_lsp_progress(&self) -> bool {
-        self.lsp_progress
-            .values()
-            .any(crate::app::LspProgressInfo::is_fresh)
+        self.lsp_progress.values().any(|p| !p.stalled)
     }
 
-    /// Drop LSP progress tokens that have gone stale without an `End`
-    /// notification. Returns `true` if any were removed (so the caller can
-    /// trigger one final repaint to clear the spinner).
-    pub fn prune_stale_lsp_progress(&mut self) -> bool {
-        let before = self.lsp_progress.len();
-        self.lsp_progress.retain(|_, info| info.is_fresh());
-        self.lsp_progress.len() != before
+    /// Stop the spinner of progress a server has not reported on for a
+    /// while: it redraws at 10 Hz. Returns whether one stopped.
+    pub fn stall_quiet_lsp_progress(&mut self) -> bool {
+        const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+        let mut stopped = false;
+        for p in self.lsp_progress.values_mut() {
+            if !p.stalled && p.last_updated.elapsed() >= QUIET {
+                p.stalled = true;
+                stopped = true;
+            }
+        }
+        stopped
     }
 
     /// Snapshot of the current LSP progress entries for this window:

@@ -7781,21 +7781,12 @@ fn run_event_loop(
     // as possible. This prevents the Windows console from dropping bytes
     // from VT mouse sequences under high event rates (1003 all-motion).
     let reader = VtInputReader::spawn();
-    let waker = reader.waker();
-    let wake_handle = waker.clone();
-    let _waker_guard =
-        fresh::services::async_bridge::register_main_loop_waker(move || wake_handle.wake());
 
     // A lone `ESC` stays buffered until the input goes idle for a grace
     // window; then it is the Escape key. `parse(b"")` does not resolve it.
     let mut input_parser = ClientInputParser::new();
     let mut event_buffer: std::collections::VecDeque<InputEvent> =
         std::collections::VecDeque::new();
-    // Remember a `Wake` observed during a `wake == false` poll (e.g. the
-    // zero-time pre-render probe) so the next `wake == true` poll returns
-    // immediately and `waker.ack()` stays suppressed until then (preventing
-    // repeated wake flooding during the drain).
-    let mut wake_owed = false;
 
     let result = run_event_loop_common(
         editor,
@@ -7803,32 +7794,27 @@ fn run_event_loop(
         workspace_enabled,
         key_translator,
         terminal_modes,
-        |timeout, wake| -> AnyhowResult<Option<InputEvent>> {
+        // Windows has no wake descriptor to wait on: output is drawn on the
+        // next tick, as before.
+        |timeout, _wake| -> AnyhowResult<Option<InputEvent>> {
             // Return buffered events first
             if let Some(event) = event_buffer.pop_front() {
                 return Ok(Some(event));
             }
 
-            // Wake in time to resolve a buffered `ESC`, or immediately if a
-            // wake was already observed while `wake == false`.
-            let wait = if wake && wake_owed {
-                Duration::ZERO
-            } else {
-                match input_parser.escape_deadline() {
-                    Some(deadline) => {
-                        timeout.min(deadline.saturating_duration_since(std::time::Instant::now()))
-                    }
-                    None => timeout,
+            // Wake in time to resolve a buffered `ESC`.
+            let wait = match input_parser.escape_deadline() {
+                Some(deadline) => {
+                    timeout.min(deadline.saturating_duration_since(std::time::Instant::now()))
                 }
+                None => timeout,
             };
-            let wait_deadline = std::time::Instant::now() + wait;
 
             // Drain all available events from the reader thread
             let mut got_any = false;
             loop {
                 let event = if !got_any {
-                    let rem = wait_deadline.saturating_duration_since(std::time::Instant::now());
-                    reader.poll(rem)
+                    reader.poll(wait)
                 } else {
                     // Subsequent: non-blocking drain of anything queued
                     reader.try_recv()
@@ -7856,24 +7842,8 @@ fn run_event_loop(
                         event_buffer.push_back(InputEvent::FocusLost);
                         got_any = true;
                     }
-                    Some(VtInputEvent::Wake) => {
-                        wake_owed = true;
-                        // Stop blocking when `wake` is true (or on a zero-time
-                        // probe), while still draining any real input queued
-                        // behind the wake. Leave `waker` unacked until a
-                        // `wake == true` poll consumes it so bursts cannot
-                        // prolong the drain.
-                        if wake || wait.is_zero() {
-                            got_any = true;
-                        }
-                    }
                     None => break,
                 }
-            }
-
-            if wake && wake_owed {
-                wake_owed = false;
-                waker.ack();
             }
 
             // A buffered `ESC` with nothing after it for the grace window is
@@ -7980,22 +7950,6 @@ fn update_graphics_cell_size(editor: &Editor) {
             size.width,
             size.height,
         );
-    }
-}
-
-const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(50);
-const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(500);
-const IDLE_BACKOFF_AFTER: Duration = Duration::from_secs(2);
-
-/// Adaptive main-loop idle poll timeout: keep 50 ms while actively editing so
-/// LSP, hover, and plugin ticks stay snappy, then back off to 500 ms (2 Hz)
-/// once the user has been idle for 2 s. Both Unix (`wake_fd()`) and Windows
-/// (`VtInputEvent::Wake`) wake immediately on `wake_main_loop()`.
-fn idle_poll_timeout(elapsed_since_input: Duration) -> Duration {
-    if elapsed_since_input >= IDLE_BACKOFF_AFTER {
-        IDLE_POLL_INTERVAL
-    } else {
-        ACTIVE_POLL_INTERVAL
     }
 }
 
@@ -8161,7 +8115,7 @@ where
             let mut timeout = if needs_render {
                 FRAME_DURATION.saturating_sub(last_render.elapsed())
             } else {
-                idle_poll_timeout(editor.time_source().elapsed_since(last_input_time))
+                editor.idle_wait(editor.time_source().elapsed_since(last_input_time))
             };
             // Wake for the next time-driven frame
             // (`next_periodic_redraw_deadline`), but never before the frame
@@ -8451,20 +8405,6 @@ fn coalesce_mouse_moves(event: InputEvent) -> AnyhowResult<(InputEvent, Option<I
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn idle_poll_timeout_backs_off_after_idle_threshold() {
-        assert_eq!(idle_poll_timeout(Duration::ZERO), ACTIVE_POLL_INTERVAL);
-        assert_eq!(
-            idle_poll_timeout(IDLE_BACKOFF_AFTER - Duration::from_millis(1)),
-            ACTIVE_POLL_INTERVAL
-        );
-        assert_eq!(idle_poll_timeout(IDLE_BACKOFF_AFTER), IDLE_POLL_INTERVAL);
-        assert_eq!(
-            idle_poll_timeout(IDLE_BACKOFF_AFTER + Duration::from_secs(60)),
-            IDLE_POLL_INTERVAL
-        );
-    }
 
     /// A remote launch works in the folder the path names there, or the
     /// one holding the file it names, also a file not made yet; a relative

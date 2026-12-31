@@ -363,7 +363,6 @@ impl Watches {
     pub fn start(&self, room: Room, ws: Arc<Root>) {
         let state = self.state.clone();
         std::thread::spawn(move || {
-            crate::services::set_background_thread_qos();
             let (lock, cvar) = &*state;
             loop {
                 let paths: Vec<(u64, PathBuf)> = {

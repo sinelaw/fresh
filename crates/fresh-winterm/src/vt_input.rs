@@ -180,37 +180,6 @@ pub enum VtInputEvent {
     FocusGained,
     /// Focus lost
     FocusLost,
-    /// Synthetic wake from a background thread to unblock [`VtInputReader::poll`].
-    Wake,
-}
-
-/// Coalesced handle for waking a blocked [`VtInputReader::poll`] from any thread.
-///
-/// Multiple calls to [`Self::wake`] before the reader acknowledges the wake via
-/// [`Self::ack`] enqueue at most one [`VtInputEvent::Wake`] so bursts from
-/// background threads cannot grow the unbounded channel.
-#[derive(Clone)]
-pub struct VtInputWaker {
-    tx: std::sync::mpsc::Sender<VtInputEvent>,
-    pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl VtInputWaker {
-    /// Signal the reader thread's channel if a wake is not already pending.
-    pub fn wake(&self) {
-        if !self.pending.swap(true, std::sync::atomic::Ordering::AcqRel)
-            && self.tx.send(VtInputEvent::Wake).is_err()
-        {
-            self.pending
-                .store(false, std::sync::atomic::Ordering::Release);
-        }
-    }
-
-    /// Clear the pending flag after consuming a [`VtInputEvent::Wake`].
-    pub fn ack(&self) {
-        self.pending
-            .swap(false, std::sync::atomic::Ordering::AcqRel);
-    }
 }
 
 /// Threaded VT input reader with corrupt mouse sequence detection.
@@ -220,7 +189,6 @@ impl VtInputWaker {
 /// The reader detects these corrupted batches and discards them.
 pub struct VtInputReader {
     rx: std::sync::mpsc::Receiver<VtInputEvent>,
-    waker: VtInputWaker,
     /// Windows Event handle, signaled by the reader thread when data is queued.
     pub event_handle: *mut c_void,
     _thread: std::thread::JoinHandle<()>,
@@ -235,10 +203,6 @@ impl VtInputReader {
         use windows_sys::Win32::System::Threading::CreateEventW;
 
         let (tx, rx) = std::sync::mpsc::channel();
-        let waker = VtInputWaker {
-            tx: tx.clone(),
-            pending: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
 
         let event_handle = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
         assert!(!event_handle.is_null(), "CreateEventW failed");
@@ -253,15 +217,9 @@ impl VtInputReader {
 
         Self {
             rx,
-            waker,
             event_handle,
             _thread: thread,
         }
-    }
-
-    /// Return a cloneable handle that wakes [`Self::poll`] from any thread.
-    pub fn waker(&self) -> VtInputWaker {
-        self.waker.clone()
     }
 
     /// Try to receive an event with a timeout.
@@ -453,32 +411,5 @@ fn trace_key_records(records: &[MaybeUninit<INPUT_RECORD>]) {
 impl Drop for VtInputReader {
     fn drop(&mut self) {
         unsafe { windows_sys::Win32::Foundation::CloseHandle(self.event_handle) };
-    }
-}
-
-#[cfg(test)]
-mod waker_tests {
-    use super::*;
-
-    #[test]
-    fn vt_input_waker_coalesces_bursts_until_acked() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let waker = VtInputWaker {
-            tx,
-            pending: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
-
-        // Burst of 10 wakes enqueues only a single Wake event.
-        for _ in 0..10 {
-            waker.wake();
-        }
-        assert!(matches!(rx.try_recv(), Ok(VtInputEvent::Wake)));
-        assert!(rx.try_recv().is_err());
-
-        // After ack(), a subsequent wake enqueues again.
-        waker.ack();
-        waker.wake();
-        assert!(matches!(rx.try_recv(), Ok(VtInputEvent::Wake)));
-        assert!(rx.try_recv().is_err());
     }
 }
