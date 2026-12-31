@@ -387,7 +387,11 @@ impl Backend for CaptureBackend {
 ///
 /// The keyboard enhancement flags `keyboard` enables are pushed as in direct
 /// mode, so an attached client's terminal reports Super and the other
-/// modifiers legacy encoding can't carry (#3618).
+/// modifiers legacy encoding can't carry (#3618). Not on Windows, where direct
+/// mode pushes none either (crossterm refuses to): the client asks for
+/// win32-input-mode, which carries Shift, Ctrl and Alt on every key, and a
+/// terminal that honours both may encode keys the kitty way and lose some
+/// (WezTerm drops a single character committed by an IME).
 pub fn terminal_setup_sequences(
     mouse_hover_enabled: bool,
     keyboard: &crate::services::terminal_modes::KeyboardConfig,
@@ -402,7 +406,7 @@ pub fn terminal_setup_sequences(
     // Push keyboard enhancement flags, after entering the alternate screen:
     // the kitty protocol keeps a separate stack per screen, so this push must
     // land on the alternate one (see `TerminalModes::enable`).
-    if keyboard.any_enabled() {
+    if cfg!(not(windows)) && keyboard.any_enabled() {
         buf.extend_from_slice(&seq::push_keyboard_enhancement(keyboard.to_flags()));
     }
     // Enable mouse tracking (SGR format)
@@ -464,7 +468,9 @@ pub fn terminal_teardown_sequences(bidi: crate::services::terminal_modes::BidiSe
     // Pop the keyboard enhancement flags the setup pushed, while still on the
     // alternate screen whose stack holds them. With nothing pushed, the pop
     // leaves the flags at their default.
-    buf.extend_from_slice(seq::POP_KEYBOARD_ENHANCEMENT);
+    if cfg!(not(windows)) {
+        buf.extend_from_slice(seq::POP_KEYBOARD_ENHANCEMENT);
+    }
     // Leave alternate screen
     buf.extend_from_slice(seq::LEAVE_ALTERNATE_SCREEN);
 
@@ -660,6 +666,7 @@ mod tests {
     /// Issue #3618: an attached client gets the same keyboard enhancement
     /// push a standalone editor writes (`CSI > 5 u` for disambiguate +
     /// alternate keys), on the alternate screen, and teardown pops it there.
+    #[cfg(not(windows))]
     #[test]
     fn test_setup_pushes_configured_keyboard_flags_on_the_alternate_screen() {
         let keyboard = KeyboardConfig {
@@ -682,6 +689,26 @@ mod tests {
             String::from_utf8(terminal_teardown_sequences(auto(BidiTerminal::Plain))).unwrap();
         let pop = teardown.find("\x1b[<1u").expect("keyboard flags popped");
         assert!(pop < teardown.find("\x1b[?1049l").unwrap());
+    }
+
+    /// On Windows keys come by win32-input-mode; asking for the kitty encoding
+    /// too would let the terminal pick that one.
+    #[cfg(windows)]
+    #[test]
+    fn test_windows_neither_pushes_nor_pops_keyboard_flags() {
+        let keyboard = KeyboardConfig::default();
+        assert!(keyboard.any_enabled());
+        let setup = String::from_utf8(terminal_setup_sequences(
+            true,
+            &keyboard,
+            auto(BidiTerminal::Plain),
+        ))
+        .unwrap();
+        // (`CSI > q` is the XTVERSION question, not a push.)
+        assert!(!setup.replace("\x1b[>q", "").contains("\x1b[>"));
+        let teardown =
+            String::from_utf8(terminal_teardown_sequences(auto(BidiTerminal::Plain))).unwrap();
+        assert!(!teardown.contains("\x1b[<1u"));
     }
 
     #[test]

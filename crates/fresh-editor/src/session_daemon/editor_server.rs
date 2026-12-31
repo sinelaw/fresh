@@ -2230,9 +2230,11 @@ mod terminal_setup_on_resume_tests {
             "the default config asks for kitty flags"
         );
         let push = sequences::push_keyboard_enhancement(keyboard.to_flags());
-        assert!(
+        assert_eq!(
             out.windows(push.len()).any(|w| w == push.as_slice()),
-            "the kitty flags have to be pushed again, got {out:?}"
+            cfg!(not(windows)),
+            "the kitty flags have to be pushed again, except on Windows, \
+             where the setup never pushes them, got {out:?}"
         );
         let cursor = CursorStyle::Default.to_escape_sequence();
         assert!(
