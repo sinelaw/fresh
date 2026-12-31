@@ -1987,10 +1987,13 @@
   "dialog.title.large_file": "ملف كبير",
   "dialog.title.go_to_line": "الانتقال إلى سطر",
   "prompt.cancelled": "تم الإلغاء",
+  "prompt.label.recover_unsaved_buffer": "استعادة مخزن مؤقت غير محفوظ: ",
   "explorer.title": "مستكشف الملفات",
   "action.bidi_toggle_control_markers": "ثنائي الاتجاه: تبديل علامات أحرف التحكم",
   "cmd.bidi_toggle_control_markers": "ثنائي الاتجاه: تبديل علامات أحرف التحكم",
   "cmd.bidi_toggle_control_markers_desc": "إظهار أحرف التحكم ثنائية الاتجاه (RLO، LRI، RLM...) كعلامات مرئية",
+  "cmd.recover_unsaved_buffer": "استعادة مخزن مؤقت غير محفوظ",
+  "cmd.recover_unsaved_buffer_desc": "استرجاع النص غير المحفوظ لمخزن مؤقت بلا اسم تُرك في أي مساحة عمل أو مجلد",
   "status.bidi_control_markers": "علامات التحكم ثنائية الاتجاه: %{state}",
   "settings.field.clipboard.use_system_clipboard_desc": "استخدام حافظة نظام X11/Wayland (الافتراضي: true). يُعطَّل إذا لم يوجد\nخادم عرض أو تسبب في مشكلات.",
   "settings.field.default_language": "اللغة الافتراضية",
@@ -2546,6 +2549,7 @@
   "action.bidi_paragraph_auto": "ثنائي الاتجاه: اتجاه المستند تلقائي",
   "action.bidi_paragraph_rtl": "ثنائي الاتجاه: اتجاه المستند من اليمين إلى اليسار",
   "action.bidi_paragraph_ltr": "ثنائي الاتجاه: اتجاه المستند من اليسار إلى اليمين",
+  "action.recover_unsaved_buffer": "استعادة النص غير المحفوظ لمخزن مؤقت بلا اسم",
   "menu.view.bidi_markers": "إظهار محارف التحكم",
   "notice.ctrl_h.title": "حذف Ctrl+H كلمة",
   "notice.ctrl_h.message": "ترسل الطرفيات Ctrl+H بدلًا من Ctrl+Backspace، لذا يحذف الكلمة التي قبل المؤشر. للبحث عن نص واستبداله، استخدم الاستبدال.",
@@ -2574,5 +2578,6 @@
   "status.terminals_left.few": "صار مفتوحًا في %{count} طرفيات",
   "status.terminals_left.many": "صار مفتوحًا في %{count} طرفية",
   "status.terminals_left.other": "صار مفتوحًا في %{count} طرفية",
-  "status.bidi_reordering": "النص ثنائي الاتجاه: %{mode}"
+  "status.bidi_reordering": "النص ثنائي الاتجاه: %{mode}",
+  "status.no_unsaved_buffers": "لا توجد مخازن مؤقتة غير محفوظة لاستعادتها"
 }

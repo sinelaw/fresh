@@ -169,14 +169,31 @@ no unsaved text (saved, reloaded, undone back to its file, discarded). A
 workspace that stops lets its entries go as unsaved work; one that dies
 leaves them under a dead lease, which the next start takes as the same.
 
+Each entry says whose it is: the workspace it was last edited or opened in,
+and the machine its file is on. Editor windows on one folder share a server,
+so a window names itself when it asks for its documents to be written
+(`recovery.write`, `window`); a window on a server of another process names
+none, as it shows that server's own workspace. A workspace is saved as soon
+as it has unsaved text, and work whose workspace is not saved is the next
+one's opened on the folder. A window that is no saved workspace (`fresh
+FILE`) leaves a saved one's work to it, edited or not.
+
 A document a client opens for a file takes the unsaved text kept for that
-file that nobody holds. When a client asks what is left to show
-(`doc.unshown`), the rest of the unsaved text last edited on the root comes
-back as documents no client shows yet, modified: not when the workspace
-starts, since another workspace on the same root may open the file first,
-and then it is that one's. Untitled documents come back when the workspace
-starts, for a client to join by number. A file changed on disk since comes
-back as an untitled copy beside it. The
+file that nobody holds, whoever's it was: it is that client's from then on.
+When a client asks what is left to show (`doc.unshown`), the rest of its
+workspace's comes back as documents no client shows yet, modified, with
+what was last edited on the root and is no saved workspace's; another saved
+workspace's is left to it. A window that restores nothing (`--no-restore`)
+is shown every workspace's (`everyones`), which stays each one's until it is
+edited. When a window closes, the unsaved text that is its own goes back to
+the store, for wherever its workspace is opened next. An editor's unnamed
+buffers come back the same way for a client with no store of its own (a
+browser), as untitled documents; an editor restores its own itself. An
+untitled document also comes back when a client joins it by number, and a new
+one takes a number none kept has. `doc.unnamed` lists the unnamed text left
+anywhere, and `doc.recover_unnamed` brings one back here. A file that is
+another version than the one the document was read from or last saved as
+comes back as an untitled copy beside it. The
 terminal editor opens what came back as tabs at startup, and so does the
 web client, after the tabs it remembers: modified, and a copy named as the
 file's unsaved copy (the document's info says whose copy it is, `copy_of`).

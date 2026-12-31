@@ -1400,80 +1400,20 @@ pub fn workspace_ids_for_root(root: &Path) -> std::collections::HashSet<fresh_co
     ids
 }
 
-/// The unnamed buffers the saved workspaces on `root` other than `except`
-/// place in their layouts, by recovery id: the unsaved work those
-/// workspaces come back with, which another window on the root leaves to
-/// them.
-pub fn unnamed_refs_for_root(
-    root: &Path,
-    except: &fresh_core::WindowId,
-) -> std::collections::HashSet<String> {
-    let mut refs = std::collections::HashSet::new();
-    for id in workspace_ids_for_root(root) {
-        if &id == except {
-            continue;
-        }
-        let Ok(path) = workspace_path_for(root, &id) else {
-            continue;
-        };
-        if let Ok(Some(workspace)) = Workspace::load_from_path(&path, root) {
-            refs.extend(workspace.unnamed_buffers.into_iter().map(|r| r.recovery_id));
-        }
-    }
-    refs
-}
-
-/// The files the saved workspaces on `root` of `machine` other than `except` place in
-/// their layouts, as absolute paths (canonical where the file exists): the
-/// files whose unsaved work those workspaces come back with, which another
-/// workspace on the root leaves to them, as it does their unnamed buffers
-/// ([`unnamed_refs_for_root`]).
-pub fn files_placed_for_root(
-    root: &Path,
-    machine: &Machine,
-    except: &fresh_core::WindowId,
-) -> std::collections::HashSet<PathBuf> {
-    let canonical_root = root.canonical().unwrap_or_else(|_| root.to_path_buf());
-    let mut files = std::collections::HashSet::new();
-    for id in workspace_ids_for_root(root) {
-        if &id == except {
-            continue;
-        }
-        let Ok(path) = workspace_path_for(root, &id) else {
-            continue;
-        };
-        let Ok(Some(workspace)) = Workspace::load_from_path(&path, root) else {
-            continue;
-        };
-        if workspace.authority_spec.machine() != *machine {
-            continue;
-        }
-        let tabs = workspace.split_states.values().flat_map(|split| {
-            split
-                .open_tabs
-                .iter()
-                .filter_map(|tab| match tab {
-                    SerializedTabRef::File(file) => Some(file),
-                    SerializedTabRef::Terminal(_) | SerializedTabRef::Unnamed(_) => None,
-                })
-                .chain(&split.open_files)
-        });
-        for file in tabs.chain(&workspace.external_files) {
-            let file = canonical_root.join(file);
-            files.insert(file.canonical().unwrap_or(file));
-        }
-    }
-    files
-}
-
 /// The stable ids of every saved workspace, whatever its root, read from
 /// the names of the `<encoded root>.<id>.json` files: an id never holds a
-/// dot, and an encoded root never ends in one. Recovery uses it to tell an
-/// entry stamped for some other project's workspace from one whose
-/// workspace was never saved.
+/// dot, and an encoded root never ends in one. Recovery uses it to tell work
+/// that is another saved workspace's from work that is none's.
 pub fn all_workspace_ids() -> std::collections::HashSet<fresh_core::WindowId> {
+    get_workspaces_dir()
+        .map(|dir| workspace_ids_in(&dir))
+        .unwrap_or_default()
+}
+
+/// [`all_workspace_ids`] of the workspaces kept in `workspaces_dir`.
+pub fn workspace_ids_in(workspaces_dir: &Path) -> std::collections::HashSet<fresh_core::WindowId> {
     let mut ids = std::collections::HashSet::new();
-    let Ok(entries) = get_workspaces_dir().and_then(std::fs::read_dir) else {
+    let Ok(entries) = std::fs::read_dir(workspaces_dir) else {
         return ids;
     };
     for entry in entries.flatten() {

@@ -1652,17 +1652,41 @@ export class App {
     return this.adoptDoc(w, await rpcIn(w.id, "doc.open", { untitled: n }));
   }
   // The documents holding unsaved text no client shows (`doc.unshown`:
-  // what the server brought back from recovery when the workspace
-  // started, or kept when its last client let it go), each in a tab, as
+  // what the server brings back from recovery now, an editor's unnamed
+  // buffers among it, or kept when its last client let it go), each in a tab, as
   // the editor shows them at startup: a file's, an untitled document's,
   // and an unsaved copy of a file that changed on disk since, said in the
   // status bar. Each goes behind as it comes, and one is shown only if the
   // split shows nothing: what the user opened while they were loading stays
   // in front (as the remembered tabs do: layout_memory.js).
   /** method showUnshown(w: EditorWindow) => Promise<Undefined> */
-  async showUnshown(w) {
-    /** const docs: UnshownDoc[] */
-    const docs = (await rpcIn(w.id, "doc.unshown", {})).docs;
+  async showUnshown(w) { await this.showKept(w, (await rpcIn(w.id, "doc.unshown", {})).docs); }
+  // The unsaved copies beside `b`'s file, which changed on disk since they
+  // were kept (`doc.recover`), each in a tab behind.
+  /** method showCopies(b: Buffer) => Promise<Undefined> */
+  async showCopies(b) {
+    for (const f of b.file) {
+      const w = this.windowById(f.workspace);
+      const docs = (await rpcIn(w.id, "doc.recover", { docs: [f.doc] })).docs;
+      await this.showKept(w, docs.filter((d) => d.copy_of !== null));
+    }
+  }
+  // Pick unsaved text of an unnamed buffer or an untitled document that
+  // nobody holds, any workspace's (`doc.unnamed`), and bring it back here,
+  // in front.
+  /** method recoverUnnamed() => Promise<Undefined> */
+  async recoverUnnamed() {
+    const w = this.win;
+    const kept = (await rpcIn(w.id, "doc.unnamed", {})).kept;
+    if (kept.length === 0) { this.setStatus("No unsaved buffers to recover"); return; }
+    const choices = kept.map((k) => ({ label: k.text ?? "(can't be read)", detail: k.place, value: k.id }));
+    for (const id of await pickAmong(this.prompt, "Recover unsaved buffer", choices, null)) {
+      const d = await rpcIn(w.id, "doc.recover_unnamed", { id });
+      for (const n of listOf(d.untitled)) this.showBufferIn(w.activePane, await this.loadUntitled(w, n), "tab", { preview: null, focus: true });
+    }
+  }
+  /** method showKept(w: EditorWindow, docs: UnshownDoc[]) => Promise<Undefined> */
+  async showKept(w, docs) {
     /** const place: (Buffer) => Undefined */
     const place = (b) => {
       const pane = this.tabHost(w.activePane);
@@ -2610,6 +2634,7 @@ export class App {
     // file operations), which then opens; the original stays as it is.
     cmd("file.saveAs", "File: Save As…", () => { for (const v of listOf(this.view())) this.saveBufferAs(v.buf); });
     cmd("file.new", "File: New File", () => this.newUntitled());
+    cmd("file.recoverUnsaved", "Recover Unsaved Buffer…", () => this.recoverUnnamed());
     cmd("file.language", "Set Language…", () => this.docFormat.pickLanguage());
     cmd("file.encoding", "Set Encoding… (reopen or save with)", () => this.docFormat.pickEncoding());
     cmd("file.lineEnding", "Set Line Ending…", () => this.docFormat.pickLineEnding());

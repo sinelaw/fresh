@@ -361,11 +361,10 @@ impl Editor {
     /// The editor's recovery clock paces the server's from then on. Returns
     /// whether the documents' recovery is in the server's hands.
     pub(crate) fn write_shared_recovery(&mut self, window: fresh_core::WindowId) -> bool {
-        let Some(docs) = self
-            .windows
-            .get(&window)
-            .and_then(|w| w.authority().shared_docs.clone())
-        else {
+        let Some((docs, served)) = self.windows.get(&window).and_then(|w| {
+            let docs = w.authority().shared_docs.clone()?;
+            Some((docs, w.as_served()))
+        }) else {
             return false;
         };
         if !self.settle_shared_docs(window) {
@@ -374,7 +373,7 @@ impl Editor {
             );
             return false;
         }
-        docs.write_recovery();
+        docs.write_recovery(served);
         true
     }
 

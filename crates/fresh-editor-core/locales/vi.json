@@ -2456,6 +2456,7 @@
   "dialog.title.large_file": "Tệp lớn",
   "dialog.title.go_to_line": "Đến dòng",
   "prompt.cancelled": "Đã hủy",
+  "prompt.label.recover_unsaved_buffer": "Khôi phục bộ đệm chưa lưu: ",
   "explorer.title": "Trình duyệt tệp",
   "action.bidi_cycle_paragraph_direction": "Bidi: chuyển hướng tài liệu",
   "action.bidi_toggle_ui_direction": "Bidi: bật/tắt giao diện phải sang trái",
@@ -2471,6 +2472,8 @@
   "action.bidi_toggle_control_markers": "Bidi: bật/tắt dấu ký tự điều khiển",
   "cmd.bidi_toggle_control_markers": "Bidi: Bật/tắt dấu ký tự điều khiển",
   "cmd.bidi_toggle_control_markers_desc": "Hiển thị các ký tự điều khiển bidi (RLO, LRI, RLM...) thành dấu nhìn thấy được",
+  "cmd.recover_unsaved_buffer": "Khôi phục bộ đệm chưa lưu",
+  "cmd.recover_unsaved_buffer_desc": "Đưa trở lại văn bản chưa lưu của bộ đệm không tên còn lại ở bất kỳ không gian làm việc hoặc thư mục nào",
   "status.bidi_control_markers": "Dấu ký tự điều khiển bidi: %{state}",
   "action.bidi_reorder_auto": "Bidi: Fresh sắp xếp và tắt sắp xếp của terminal",
   "action.bidi_reorder_editor": "Bidi: Fresh sắp xếp",
@@ -2487,6 +2490,7 @@
   "action.bidi_paragraph_auto": "Bidi: hướng tài liệu tự động",
   "action.bidi_paragraph_rtl": "Bidi: tài liệu phải sang trái",
   "action.bidi_paragraph_ltr": "Bidi: tài liệu trái sang phải",
+  "action.recover_unsaved_buffer": "Khôi phục văn bản chưa lưu của bộ đệm không tên",
   "menu.view.bidi_markers": "Hiện ký tự điều khiển",
   "notice.ctrl_h.title": "Ctrl+H đã xóa một từ",
   "notice.ctrl_h.message": "Terminal gửi Ctrl+H cho Ctrl+Backspace, nên phím này xóa từ trước con trỏ. Để tìm và thay thế văn bản, hãy dùng Thay thế.",
@@ -2495,5 +2499,6 @@
   "status.restored.other": "Đã mở lại %{count} tệp",
   "status.restored_session.other": "Đã mở lại %{count} tệp từ '%{name}'",
   "status.terminals_left.other": "Giờ đang mở trong %{count} terminal",
-  "status.bidi_reordering": "Văn bản hai chiều: %{mode}"
+  "status.bidi_reordering": "Văn bản hai chiều: %{mode}",
+  "status.no_unsaved_buffers": "Không có bộ đệm chưa lưu nào để khôi phục"
 }

@@ -2465,6 +2465,7 @@
   "dialog.title.large_file": "Fichier volumineux",
   "dialog.title.go_to_line": "Aller à la ligne",
   "prompt.cancelled": "Annulé",
+  "prompt.label.recover_unsaved_buffer": "Récupérer un tampon non enregistré : ",
   "explorer.title": "Explorateur de fichiers",
   "action.bidi_cycle_paragraph_direction": "Bidi : changer la direction du document",
   "action.bidi_toggle_ui_direction": "Bidi : basculer l'interface de droite à gauche",
@@ -2480,6 +2481,8 @@
   "action.bidi_toggle_control_markers": "Bidi : basculer les marqueurs de caractères de contrôle",
   "cmd.bidi_toggle_control_markers": "Bidi : Basculer les marqueurs de caractères de contrôle",
   "cmd.bidi_toggle_control_markers_desc": "Affiche les caractères de contrôle bidi (RLO, LRI, RLM...) sous forme de marqueurs visibles",
+  "cmd.recover_unsaved_buffer": "Récupérer un tampon non enregistré",
+  "cmd.recover_unsaved_buffer_desc": "Récupérer le texte non enregistré d'un tampon sans nom laissé dans n'importe quel espace de travail ou dossier",
   "status.bidi_control_markers": "Marqueurs de contrôle bidi : %{state}",
   "action.bidi_reorder_auto": "Bidi : Fresh réordonne et désactive le réordonnancement du terminal",
   "action.bidi_reorder_editor": "Bidi : Fresh réordonne",
@@ -2496,6 +2499,7 @@
   "action.bidi_paragraph_auto": "Bidi : direction du document automatique",
   "action.bidi_paragraph_rtl": "Bidi : document de droite à gauche",
   "action.bidi_paragraph_ltr": "Bidi : document de gauche à droite",
+  "action.recover_unsaved_buffer": "Récupérer le texte non enregistré d'un tampon sans nom",
   "menu.view.bidi_markers": "Afficher les caractères de contrôle",
   "notice.ctrl_h.title": "Ctrl+H a supprimé un mot",
   "notice.ctrl_h.message": "Les terminaux envoient Ctrl+H pour Ctrl+Retour arrière : il supprime donc le mot avant le curseur. Pour rechercher et remplacer du texte, utilisez Remplacer.",
@@ -2508,5 +2512,6 @@
   "status.restored_session.other": "%{count} fichiers rouverts depuis « %{name} »",
   "status.terminals_left.one": "Désormais ouvert dans %{count} terminal",
   "status.terminals_left.other": "Désormais ouvert dans %{count} terminaux",
-  "status.bidi_reordering": "Texte bidirectionnel : %{mode}"
+  "status.bidi_reordering": "Texte bidirectionnel : %{mode}",
+  "status.no_unsaved_buffers": "Aucun tampon non enregistré à récupérer"
 }

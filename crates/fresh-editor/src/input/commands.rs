@@ -335,6 +335,13 @@ static COMMAND_DEFS: &[CommandDef] = &[
         custom_contexts: &[],
     },
     CommandDef {
+        name_key: "cmd.recover_unsaved_buffer",
+        desc_key: "cmd.recover_unsaved_buffer_desc",
+        action: || Action::RecoverUnsavedBuffer,
+        contexts: &[],
+        custom_contexts: &[],
+    },
+    CommandDef {
         name_key: "cmd.format_buffer",
         desc_key: "cmd.format_buffer_desc",
         action: || Action::FormatBuffer,

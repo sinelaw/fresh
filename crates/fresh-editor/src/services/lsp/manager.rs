@@ -2415,6 +2415,29 @@ mod tests {
         assert!(result.is_none());
     }
 
+    /// Starts nothing and never answers, so a server stays starting: one
+    /// that fails to start may do so before or after it is initialized.
+    struct NeverStarts;
+
+    #[async_trait::async_trait]
+    impl crate::services::remote::LongRunningSpawner for NeverStarts {
+        async fn spawn_stdio(
+            &self,
+            _command: &str,
+            _args: &[String],
+            _env: Vec<(String, String)>,
+            _cwd: Option<&Path>,
+            _limits: Option<&crate::services::process_limits::ProcessLimits>,
+        ) -> Result<crate::services::remote::StdioChild, crate::services::remote::SpawnError>
+        {
+            std::future::pending().await
+        }
+
+        async fn command_exists(&self, _command: &str) -> bool {
+            true
+        }
+    }
+
     /// A name says which server only with its language: servers of two
     /// languages, and one for every language, may share it.
     #[test]
@@ -2422,8 +2445,9 @@ mod tests {
         let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
         let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
         manager.set_runtime(rt.clone(), AsyncBridge::new());
+        manager.set_long_running_spawner(std::sync::Arc::new(NeverStarts));
         let same = LspServerConfig {
-            command: "fresh-test-no-such-server".to_string(),
+            command: "never-run".to_string(),
             name: Some("Same".to_string()),
             enabled: true,
             ..Default::default()
@@ -2436,7 +2460,7 @@ mod tests {
         for language in [UNIVERSAL_LABEL, "markdown", "text"] {
             let (started, message) = manager.manual_restart_server(language, "Same", None);
             assert!(started, "{message}");
-            let server = manager.server(language, "Same").expect("it runs");
+            let server = manager.server(language, "Same").expect("it is kept");
             assert_eq!(server.key(), (language.to_string(), "Same".to_string()));
         }
         // Any other language has only the universal one.

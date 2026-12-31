@@ -371,23 +371,6 @@ impl Editor {
         // Read-only if another editor has it open
         self.sync_file_locks();
 
-        // Its unsaved work, wherever it was left: the file's entry finds it
-        // from any project. A preview is only a look, and shows the file.
-        if kind == OpenKind::Commit && !self.adopting_recovery {
-            if let Some(file) = self
-                .buffers()
-                .get(&buffer_id)
-                .and_then(|state| state.buffer.file_path())
-                .map(Path::to_path_buf)
-            {
-                self.adopt_recovery_for_window(
-                    self.active_window.clone(),
-                    Some(std::slice::from_ref(&file)),
-                    super::recovery_actions::AdoptScope::OpenFiles,
-                );
-            }
-        }
-
         // Deliberately opening the file that is currently being previewed is
         // the commitment the preview was waiting for, so the tab stops being
         // ephemeral here rather than at each gesture that can mean "open".
@@ -459,6 +442,27 @@ impl Editor {
                 t!("buffer.opened", name = display_name)
             };
             self.active_window_mut().status_message = Some(message.to_string());
+        }
+
+        // Its unsaved work, wherever it was left: the file's entry finds it
+        // from any project. A preview is only a look, and shows the file.
+        // Last, so that what it says of that work is what the status bar shows.
+        if kind == OpenKind::Commit && !self.adopting_recovery {
+            if let Some(file) = self
+                .buffers()
+                .get(&buffer_id)
+                .and_then(|state| state.buffer.file_path())
+                .map(Path::to_path_buf)
+            {
+                self.adopt_recovery_for_window(
+                    self.active_window.clone(),
+                    Some(std::slice::from_ref(&file)),
+                    super::recovery_actions::AdoptScope::OpenFiles,
+                );
+                // An unsaved copy beside it, when it changed on disk since,
+                // is a tab of its own: the file stays in front.
+                self.set_active_buffer(buffer_id);
+            }
         }
 
         Ok(buffer_id)
@@ -1277,18 +1281,16 @@ impl crate::app::window::Window {
         self.authority_spec.remote_backend_info(false).is_none()
     }
 
-    /// The host the recovery store keeps this window's unsaved work under:
-    /// `None` for this computer, else what its connection calls it. A window
-    /// not connected yet has none there: a name no work is kept under.
-    pub(crate) fn recovery_host(&self) -> Option<String> {
-        let machine = self.machine();
-        if machine == Machine::ThisComputer {
-            return None;
-        }
-        match self.authority().filesystem.remote_connection_info() {
-            Some(host) => Some(host.to_owned()),
-            None => Some(format!("unconnected:{machine:?}")),
-        }
+    /// Whether a workspace is saved for the window.
+    pub(crate) fn is_saved(&self) -> bool {
+        crate::workspace::workspace_path_for(&self.root, &self.id).is_ok_and(|path| path.exists())
+    }
+
+    /// The window as its workspace server knows it: as a workspace of its
+    /// own; or, on a server of another process, whose workspace is kept
+    /// there and not here, none: it shows that one's.
+    pub(crate) fn as_served(&self) -> Option<fresh_core::WindowId> {
+        self.machine().is_named_for_good().then(|| self.id.clone())
     }
 
     /// This window's file buffers that have a tab, with their files: what a

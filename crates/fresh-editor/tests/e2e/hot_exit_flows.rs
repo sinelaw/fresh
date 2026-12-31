@@ -861,6 +861,77 @@ fn test_flow_f_mtime_mismatch_skips_recovery() {
     }
 }
 
+/// The same file opened by itself (`fresh FILE`), from another folder: the
+/// file is in front, its unsaved version in a tab beside it, that time and
+/// the next.
+#[test]
+fn a_file_changed_on_disk_opens_with_its_unsaved_copy_beside_it() {
+    let sandbox = TempDir::new().unwrap();
+    let dir_context = DirectoryContext::for_testing(sandbox.path());
+    let (project, other) = (sandbox.path().join("project"), sandbox.path().join("other"));
+    for dir in [&project, &other] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let file = project.join("changing.txt");
+    std::fs::write(&file, "original on disk").unwrap();
+    let start = |dir: &std::path::Path| {
+        let mut config = Config::default();
+        config.editor.hot_exit = true;
+        config.editor.animations = false;
+        EditorTestHarness::create(
+            100,
+            24,
+            HarnessOptions::new()
+                .with_config(config)
+                .with_working_dir(dir.to_path_buf())
+                .with_shared_dir_context(dir_context.clone())
+                .without_empty_plugins_dir(),
+        )
+        .unwrap()
+    };
+    let launch = |dir: &std::path::Path| {
+        let mut harness = start(dir);
+        harness.open_file(&file).unwrap();
+        harness.render().unwrap();
+        harness
+    };
+
+    let mut harness = launch(&project);
+    harness.type_text("UNSAVED_EDIT ").unwrap();
+    harness.shutdown(true).unwrap();
+    drop(harness);
+
+    // Dated a while on: a change is told by the modification time, in whole
+    // seconds
+    std::fs::write(&file, "externally modified on disk").unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let written = std::fs::File::options().write(true).open(&file).unwrap();
+    written.set_modified(later).unwrap();
+
+    for _ in 0..2 {
+        let mut harness = launch(&other);
+        harness.assert_screen_contains("changing.txt (unsaved copy)");
+        harness.assert_screen_contains("externally modified on disk");
+        harness
+            .send_key(KeyCode::PageDown, KeyModifiers::CONTROL)
+            .unwrap();
+        harness.render().unwrap();
+        harness.assert_screen_contains("UNSAVED_EDIT original on disk");
+        harness.shutdown(true).unwrap();
+    }
+
+    // And with no file named and nothing else restored (`--no-restore`), in
+    // the folder whose workspace opened it last: it is that one's work now
+    for _ in 0..2 {
+        let mut harness = start(&other);
+        harness.startup(false, &[]).unwrap();
+        harness.render().unwrap();
+        harness.assert_screen_contains("changing.txt (unsaved copy)");
+        harness.assert_screen_contains("UNSAVED_EDIT original on disk");
+        harness.shutdown(true).unwrap();
+    }
+}
+
 // =========================================================================
 // Additional edge case tests
 // =========================================================================

@@ -4199,6 +4199,7 @@ pub fn action_to_events_with_edit_rules(
         | Action::Revert
         | Action::ToggleAutoRevert
         | Action::ReviewInterruptedSaves
+        | Action::RecoverUnsavedBuffer
         | Action::UpdateFresh
         | Action::OpenUpdateLog
         | Action::FormatBuffer

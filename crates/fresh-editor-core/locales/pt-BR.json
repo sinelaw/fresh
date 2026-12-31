@@ -2465,6 +2465,7 @@
   "dialog.title.large_file": "Arquivo grande",
   "dialog.title.go_to_line": "Ir para a linha",
   "prompt.cancelled": "Cancelado",
+  "prompt.label.recover_unsaved_buffer": "Recuperar buffer não salvo: ",
   "explorer.title": "Explorador de arquivos",
   "action.bidi_cycle_paragraph_direction": "Bidi: alternar a direção do documento",
   "action.bidi_toggle_ui_direction": "Bidi: alternar a interface da direita para a esquerda",
@@ -2480,6 +2481,8 @@
   "action.bidi_toggle_control_markers": "Bidi: alternar os marcadores de caracteres de controle",
   "cmd.bidi_toggle_control_markers": "Bidi: Alternar marcadores de caracteres de controle",
   "cmd.bidi_toggle_control_markers_desc": "Mostra os caracteres de controle bidi (RLO, LRI, RLM...) como marcadores visíveis",
+  "cmd.recover_unsaved_buffer": "Recuperar buffer não salvo",
+  "cmd.recover_unsaved_buffer_desc": "Recuperar o texto não salvo de um buffer sem nome deixado em qualquer espaço de trabalho ou pasta",
   "status.bidi_control_markers": "Marcadores de controle bidi: %{state}",
   "action.bidi_reorder_auto": "Bidi: o Fresh reordena e desativa a reordenação do terminal",
   "action.bidi_reorder_editor": "Bidi: o Fresh reordena",
@@ -2496,6 +2499,7 @@
   "action.bidi_paragraph_auto": "Bidi: direção do documento automática",
   "action.bidi_paragraph_rtl": "Bidi: documento da direita para a esquerda",
   "action.bidi_paragraph_ltr": "Bidi: documento da esquerda para a direita",
+  "action.recover_unsaved_buffer": "Recuperar o texto não salvo de um buffer sem nome",
   "menu.view.bidi_markers": "Mostrar caracteres de controle",
   "notice.ctrl_h.title": "Ctrl+H apagou uma palavra",
   "notice.ctrl_h.message": "Os terminais enviam Ctrl+H para Ctrl+Backspace, então ele apaga a palavra antes do cursor. Para localizar e substituir texto, use Substituir.",
@@ -2508,5 +2512,6 @@
   "status.restored_session.other": "%{count} arquivos de “%{name}” reabertos",
   "status.terminals_left.one": "Agora aberto em %{count} terminal",
   "status.terminals_left.other": "Agora aberto em %{count} terminais",
-  "status.bidi_reordering": "Texto bidirecional: %{mode}"
+  "status.bidi_reordering": "Texto bidirecional: %{mode}",
+  "status.no_unsaved_buffers": "Nenhum buffer não salvo para recuperar"
 }

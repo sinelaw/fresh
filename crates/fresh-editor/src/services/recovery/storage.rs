@@ -4,13 +4,13 @@
 //! to ensure data integrity even during crashes.
 
 use super::types::{
-    generate_buffer_id, path_hash, ChunkedRecoveryData, ChunkedRecoveryIndex, RecoveryChunk,
-    RecoveryEntry, RecoveryMetadata, SessionInfo,
+    generate_buffer_id, path_hash, ChunkedRecoveryData, ChunkedRecoveryIndex, OnDisk,
+    RecoveryChunk, RecoveryEntry, RecoveryMetadata, SessionInfo,
 };
+use fresh_editor_core::machine::Machine;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 /// Recovery storage manager
 ///
@@ -149,7 +149,7 @@ impl RecoveryStorage {
         self.save_recovery_owned(
             id,
             chunks,
-            original_path,
+            original_path.map(|path| (path, OnDisk::local(path))),
             buffer_name,
             line_count,
             original_file_size,
@@ -160,28 +160,32 @@ impl RecoveryStorage {
         )
     }
 
-    /// [`Self::save_recovery`], recording the project root the buffer is
-    /// edited in (see [`RecoveryMetadata::root`]) and, for a file on another
-    /// host, which one (see [`RecoveryMetadata::host`]). `workspace_id` writes
-    /// the stamp earlier versions filed entries by, for their tests.
+    /// [`Self::save_recovery`], recording whose work it is: the workspace
+    /// (see [`RecoveryMetadata::workspace_id`]), project root and machine of
+    /// the buffer's window. `None` leaves what is recorded. `original`: its
+    /// file, and the version of it the content was made from.
     #[allow(clippy::too_many_arguments)]
     pub fn save_recovery_owned(
         &self,
         id: &str,
         chunks: Vec<RecoveryChunk>,
-        original_path: Option<&Path>,
+        original: Option<(&Path, OnDisk)>,
         buffer_name: Option<&str>,
         line_count: Option<usize>,
         original_file_size: usize,
         final_size: usize,
         workspace_id: Option<&fresh_core::WindowId>,
         root: Option<&Path>,
-        host: Option<&str>,
+        machine: Option<&Machine>,
     ) -> io::Result<RecoveryMetadata> {
-        let remote = host.is_some();
         self.ensure_dir()?;
 
         let (meta_path, _content_path) = self.recovery_paths(id);
+        let recorded = self.read_metadata(id)?;
+        let remote = match machine {
+            Some(machine) => *machine != Machine::ThisComputer,
+            None => recorded.as_ref().is_some_and(|m| m.remote),
+        };
 
         // Delete any existing chunk files first
         self.delete_chunk_files(id)?;
@@ -204,31 +208,14 @@ impl RecoveryStorage {
         // Create the index (metadata without binary content)
         let index = chunked_data.to_index();
 
-        // Get original file's mtime if it exists. A remote file's path
-        // names nothing on this host.
-        let original_mtime = original_path.filter(|_| !remote).and_then(|p| {
-            fs::metadata(p)
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-        });
+        let (original_path, on_disk) = original.unzip();
+        // An earlier version would look for a remote file on this host
+        let original_mtime = on_disk
+            .filter(|_| !remote)
+            .and_then(|on_disk| on_disk.mtime_secs());
 
         // Create or update metadata
-        let mut metadata = if meta_path.exists() {
-            self.read_metadata(id)?.unwrap_or_else(|| {
-                RecoveryMetadata::new(
-                    original_path.map(|p| p.to_path_buf()),
-                    buffer_name.map(|s| s.to_string()),
-                    total_chunk_bytes,
-                    line_count,
-                    original_mtime,
-                    chunked_data.chunks.len(),
-                    original_file_size,
-                    workspace_id.cloned(),
-                )
-            })
-        } else {
+        let mut metadata = recorded.unwrap_or_else(|| {
             RecoveryMetadata::new(
                 original_path.map(|p| p.to_path_buf()),
                 buffer_name.map(|s| s.to_string()),
@@ -239,15 +226,19 @@ impl RecoveryStorage {
                 original_file_size,
                 workspace_id.cloned(),
             )
-        };
+        });
 
         // Update metadata fields. The buffer is the same, but what it is for
         // may not be: a Save As names it, or names it anew.
         metadata.original_path = original_path.map(|p| p.to_path_buf());
         metadata.buffer_name = buffer_name.map(|s| s.to_string());
         metadata.original_mtime = original_mtime;
+        metadata.original = on_disk;
         metadata.remote = remote;
-        metadata.host = host.map(str::to_owned);
+        if let Some(machine) = machine {
+            metadata.machine = Some(machine.clone());
+            metadata.host = None;
+        }
         metadata.original_file_size = original_file_size;
         // This content is newer than anything a save recorded before it
         // (see `SaveIntent`), so that save no longer says anything about it.

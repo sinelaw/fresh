@@ -1951,10 +1951,13 @@
   "dialog.title.large_file": "Large File",
   "dialog.title.go_to_line": "Go to Line",
   "prompt.cancelled": "Cancelled",
+  "prompt.label.recover_unsaved_buffer": "Recover unsaved buffer: ",
   "explorer.title": "File Explorer",
   "action.bidi_toggle_control_markers": "Bidi: toggle control character markers",
   "cmd.bidi_toggle_control_markers": "Bidi: Toggle Control Character Markers",
   "cmd.bidi_toggle_control_markers_desc": "Show bidi control characters (RLO, LRI, RLM...) as visible markers",
+  "cmd.recover_unsaved_buffer": "Recover Unsaved Buffer",
+  "cmd.recover_unsaved_buffer_desc": "Bring back the unsaved text of an unnamed buffer left in any workspace or folder",
   "status.bidi_control_markers": "Bidi control markers: %{state}",
   "action.bidi_reorder_auto": "Bidi: Fresh reorders, switching the terminal's own off",
   "action.bidi_reorder_editor": "Bidi: Fresh reorders",
@@ -1971,6 +1974,7 @@
   "action.bidi_paragraph_auto": "Bidi: document direction automatic",
   "action.bidi_paragraph_rtl": "Bidi: document direction right to left",
   "action.bidi_paragraph_ltr": "Bidi: document direction left to right",
+  "action.recover_unsaved_buffer": "Recover an unnamed buffer's unsaved text",
   "menu.view.bidi_markers": "Show Control Characters",
   "notice.ctrl_h.title": "Ctrl+H deleted a word",
   "notice.ctrl_h.message": "Terminals send Ctrl+H for Ctrl+Backspace, so it deletes the word before the cursor. To find and replace text, use Replace.",
@@ -1983,5 +1987,6 @@
   "status.restored_session.other": "Reopened %{count} files from '%{name}'",
   "status.terminals_left.one": "Now open in %{count} terminal",
   "status.terminals_left.other": "Now open in %{count} terminals",
-  "status.bidi_reordering": "Bidirectional text: %{mode}"
+  "status.bidi_reordering": "Bidirectional text: %{mode}",
+  "status.no_unsaved_buffers": "No unsaved buffers to recover"
 }

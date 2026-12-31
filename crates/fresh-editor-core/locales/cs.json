@@ -2474,6 +2474,7 @@
   "dialog.title.large_file": "Velký soubor",
   "dialog.title.go_to_line": "Přejít na řádek",
   "prompt.cancelled": "Zrušeno",
+  "prompt.label.recover_unsaved_buffer": "Obnovit neuložený buffer: ",
   "explorer.title": "Průzkumník souborů",
   "action.bidi_cycle_paragraph_direction": "Bidi: přepnout směr dokumentu",
   "action.bidi_toggle_ui_direction": "Bidi: přepnout rozhraní zprava doleva",
@@ -2489,6 +2490,8 @@
   "action.bidi_toggle_control_markers": "Bidi: přepnout značky řídicích znaků",
   "cmd.bidi_toggle_control_markers": "Bidi: Přepnout značky řídicích znaků",
   "cmd.bidi_toggle_control_markers_desc": "Zobrazí řídicí znaky bidi (RLO, LRI, RLM...) jako viditelné značky",
+  "cmd.recover_unsaved_buffer": "Obnovit neuložený buffer",
+  "cmd.recover_unsaved_buffer_desc": "Vrátit neuložený text nepojmenovaného bufferu z libovolného pracovního prostoru nebo složky",
   "status.bidi_control_markers": "Značky řídicích znaků bidi: %{state}",
   "action.bidi_reorder_auto": "Bidi: řadí Fresh a vypne řazení terminálu",
   "action.bidi_reorder_editor": "Bidi: řadí Fresh",
@@ -2505,6 +2508,7 @@
   "action.bidi_paragraph_auto": "Bidi: směr dokumentu automaticky",
   "action.bidi_paragraph_rtl": "Bidi: dokument zprava doleva",
   "action.bidi_paragraph_ltr": "Bidi: dokument zleva doprava",
+  "action.recover_unsaved_buffer": "Obnovit neuložený text nepojmenovaného bufferu",
   "menu.view.bidi_markers": "Zobrazit řídicí znaky",
   "notice.ctrl_h.title": "Ctrl+H smazal slovo",
   "notice.ctrl_h.message": "Terminály posílají Ctrl+H za Ctrl+Backspace, proto maže slovo před kurzorem. K hledání a nahrazení textu použijte Nahradit.",
@@ -2521,5 +2525,6 @@
   "status.terminals_left.one": "Teď otevřeno v %{count} terminálu",
   "status.terminals_left.few": "Teď otevřeno ve %{count} terminálech",
   "status.terminals_left.other": "Teď otevřeno v %{count} terminálech",
-  "status.bidi_reordering": "Obousměrný text: %{mode}"
+  "status.bidi_reordering": "Obousměrný text: %{mode}",
+  "status.no_unsaved_buffers": "Žádné neuložené buffery k obnovení"
 }

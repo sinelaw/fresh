@@ -2465,6 +2465,7 @@
   "dialog.title.large_file": "Голям файл",
   "dialog.title.go_to_line": "Отиди на ред",
   "prompt.cancelled": "Отменено",
+  "prompt.label.recover_unsaved_buffer": "Възстановяване на незаписан буфер: ",
   "explorer.title": "Файлов браузър",
   "action.bidi_cycle_paragraph_direction": "Bidi: смяна на посоката на документа",
   "action.bidi_toggle_ui_direction": "Bidi: превключване на интерфейс отдясно наляво",
@@ -2480,6 +2481,8 @@
   "action.bidi_toggle_control_markers": "Bidi: превключване на маркерите за управляващи знаци",
   "cmd.bidi_toggle_control_markers": "Bidi: Превключване на маркерите за управляващи знаци",
   "cmd.bidi_toggle_control_markers_desc": "Показва управляващите bidi знаци (RLO, LRI, RLM...) като видими маркери",
+  "cmd.recover_unsaved_buffer": "Възстановяване на незаписан буфер",
+  "cmd.recover_unsaved_buffer_desc": "Връща незаписания текст на буфер без име, оставен в което и да е работно пространство или папка",
   "status.bidi_control_markers": "Маркери за bidi управляващи знаци: %{state}",
   "action.bidi_reorder_auto": "Bidi: Fresh подрежда и изключва подреждането на терминала",
   "action.bidi_reorder_editor": "Bidi: Fresh подрежда",
@@ -2496,6 +2499,7 @@
   "action.bidi_paragraph_auto": "Bidi: автоматична посока на документа",
   "action.bidi_paragraph_rtl": "Bidi: документът отдясно наляво",
   "action.bidi_paragraph_ltr": "Bidi: документът отляво надясно",
+  "action.recover_unsaved_buffer": "Възстановяване на незаписания текст на буфер без име",
   "menu.view.bidi_markers": "Показване на управляващите знаци",
   "notice.ctrl_h.title": "Ctrl+H изтри дума",
   "notice.ctrl_h.message": "Терминалите изпращат Ctrl+H за Ctrl+Backspace, затова той изтрива думата преди курсора. За търсене и замяна на текст използвайте Замяна.",
@@ -2508,5 +2512,6 @@
   "status.restored_session.other": "Отворени отново %{count} файла от „%{name}“",
   "status.terminals_left.one": "Вече е отворен в %{count} терминал",
   "status.terminals_left.other": "Вече е отворен в %{count} терминала",
-  "status.bidi_reordering": "Двупосочен текст: %{mode}"
+  "status.bidi_reordering": "Двупосочен текст: %{mode}",
+  "status.no_unsaved_buffers": "Няма незаписани буфери за възстановяване"
 }

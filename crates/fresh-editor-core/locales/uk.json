@@ -2483,6 +2483,7 @@
   "dialog.title.large_file": "Великий файл",
   "dialog.title.go_to_line": "Перейти до рядка",
   "prompt.cancelled": "Скасовано",
+  "prompt.label.recover_unsaved_buffer": "Відновити незбережений буфер: ",
   "explorer.title": "Провідник файлів",
   "action.bidi_cycle_paragraph_direction": "Bidi: змінити напрямок документа",
   "action.bidi_toggle_ui_direction": "Bidi: перемкнути інтерфейс справа наліво",
@@ -2498,6 +2499,8 @@
   "action.bidi_toggle_control_markers": "Bidi: перемкнути маркери керівних символів",
   "cmd.bidi_toggle_control_markers": "Bidi: Перемкнути маркери керівних символів",
   "cmd.bidi_toggle_control_markers_desc": "Показує керівні символи bidi (RLO, LRI, RLM...) як видимі маркери",
+  "cmd.recover_unsaved_buffer": "Відновити незбережений буфер",
+  "cmd.recover_unsaved_buffer_desc": "Повернути незбережений текст безіменного буфера з будь-якого робочого простору або теки",
   "status.bidi_control_markers": "Маркери керівних символів bidi: %{state}",
   "action.bidi_reorder_auto": "Bidi: Fresh упорядковує і вимикає впорядкування термінала",
   "action.bidi_reorder_editor": "Bidi: Fresh упорядковує",
@@ -2514,6 +2517,7 @@
   "action.bidi_paragraph_auto": "Bidi: напрямок документа автоматично",
   "action.bidi_paragraph_rtl": "Bidi: документ справа наліво",
   "action.bidi_paragraph_ltr": "Bidi: документ зліва направо",
+  "action.recover_unsaved_buffer": "Відновити незбережений текст безіменного буфера",
   "menu.view.bidi_markers": "Показувати керівні символи",
   "notice.ctrl_h.title": "Ctrl+H видалив слово",
   "notice.ctrl_h.message": "Термінали надсилають Ctrl+H замість Ctrl+Backspace, тож він видаляє слово перед курсором. Щоб знайти й замінити текст, скористайтеся «Замінити».",
@@ -2534,5 +2538,6 @@
   "status.terminals_left.few": "Тепер відкрито в %{count} терміналах",
   "status.terminals_left.many": "Тепер відкрито в %{count} терміналах",
   "status.terminals_left.other": "Тепер відкрито в %{count} терміналах",
-  "status.bidi_reordering": "Двонапрямлений текст: %{mode}"
+  "status.bidi_reordering": "Двонапрямлений текст: %{mode}",
+  "status.no_unsaved_buffers": "Немає незбережених буферів для відновлення"
 }

@@ -573,8 +573,10 @@ Operations:
   it failed), `doc.torn_write`; `disk.pace` (from now on, while the
   client is connected, the server looks at the documents' files for
   changes only when asked) and `disk.check` (look now); `recovery.write`
-  (write the documents' unsaved text to recovery now; the server's own
-  clock stops while the client is connected)
+  (`{window}`: write the documents' unsaved text to recovery now, that of
+  those the client holds as editor window `window`'s work, or without it
+  the server's workspace's; the server's own clock stops while the client
+  is connected)
 - `proc.run` (`{program, args, cwd, stdout_to, host}`: answers `{proc}`;
   `proc.exit` says how it ended; with `host`, it runs on the server's own
   computer whatever host the workspace is on, as the editor's
@@ -829,15 +831,25 @@ untitled, len, version, lines, large, modified, language, encoding,
 line_ending, readonly, binary, copy_of}`; `path` is null and `untitled` the
 number for an untitled document, and `copy_of` names the file an untitled
 document is an unsaved copy of (restored after that file changed on disk).
-`doc.unshown` lists the documents holding unsaved text no client shows
-(`{docs: [{doc, path, untitled, copy_of}]}`); the client opens them in tabs
-when it starts. `doc.recover` (`{docs}`, documents clients hold) brings
+`doc.unshown` (`{window, everyones}`) lists the documents holding unsaved
+text no client shows (`{docs: [{doc, path, untitled, copy_of}]}`): editor
+window `window`'s, or without it the server's workspace's; `everyones`:
+other saved workspaces' on the folder too, which stay theirs until they are
+edited. The client opens them in tabs when
+it starts. `doc.recover` (`{docs}`, documents clients hold) brings
 back the unsaved text kept for their files that nobody held when they were
 opened (another editor had the file open, and let it go): into each as an
 edit from the server (`doc.ops`, client 0), or beside it as an untitled
 copy when it holds unsaved text of its own or its file changed on disk
-since; it answers the documents the text went to, as `doc.unshown` lists
-them.
+since; it answers the documents the text went to, and any other unsaved
+copy of those files no client shows, as `doc.unshown` lists them. The client
+asks it of each file it opens, and shows the copies in tabs beside it.
+`doc.unnamed` lists the unsaved text of unnamed buffers and untitled
+documents that nobody holds, any workspace's (`{kept: [{id, text, place}]}`:
+`text` its start, null when it can't be read; `place` the file it is a copy
+of, or the folder it was edited in), and `doc.recover_unnamed` (`{id}`)
+brings one back as an untitled document of this workspace, answered as
+`doc.unshown` lists it: the command Recover Unsaved Buffer.
 
 Events: `doc.ops`, `doc.saved`, `doc.renamed` (`{doc, from, info}`; `from`
 is null for an untitled document saved as a file),

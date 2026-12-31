@@ -1,56 +1,8 @@
-//! The machine a backend's files are on: what is compared to tell two
-//! apart. Never a label or a connection's display string, which two can
-//! share.
+//! Which machine each kind of backend's files are on ([`Machine`]).
 
 use super::{AuthorityPayload, FilesystemSpec, RemoteTransportSpec, SessionAuthoritySpec};
 use crate::services::remote::{ConnectionParams, KubeTarget};
-
-/// The machine a backend's files are on. The same path on two machines names
-/// two files.
-///
-/// A machine is what its connection was asked for. Two ways to ask for one
-/// (`far`, `me@far`) are two machines: nothing here knows they are one, and
-/// taking two for one would write one's file over the other's.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
-pub enum Machine {
-    ThisComputer,
-    Ssh {
-        user: Option<String>,
-        host: String,
-        port: Option<u16>,
-        /// They can choose the host too (`-J`, `-o HostName=…`).
-        extra_args: Vec<String>,
-    },
-    Kube {
-        context: Option<String>,
-        namespace: String,
-        pod: String,
-        container: Option<String>,
-    },
-    /// Whatever machine the workspace server at this address is on, for this
-    /// run ([`Self::is_named_for_good`]).
-    WorkspaceServer {
-        addr: String,
-    },
-    /// The remote agent, run on this computer without `ssh`.
-    LocalAgent,
-}
-
-impl Machine {
-    /// Whether the machine has the same name in another run of the editor,
-    /// so what is kept for its folders and files is found again under it.
-    /// Not a workspace server's: its address changes from run to run, and
-    /// another server's can be the same.
-    pub fn is_named_for_good(&self) -> bool {
-        match self {
-            Machine::WorkspaceServer { .. } => false,
-            Machine::ThisComputer
-            | Machine::Ssh { .. }
-            | Machine::Kube { .. }
-            | Machine::LocalAgent => true,
-        }
-    }
-}
+pub use fresh_editor_core::machine::Machine;
 
 impl From<&ConnectionParams> for Machine {
     fn from(params: &ConnectionParams) -> Self {

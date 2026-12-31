@@ -1501,7 +1501,13 @@ pub struct DiskCheck {}
 /// paces the recovery from then on, while it is connected: the server's own
 /// clock stands aside.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct RecoveryWrite {}
+pub struct RecoveryWrite {
+    /// The editor window asking, when it is a workspace of its own: the
+    /// documents it holds are its work. None: the server's own workspace's.
+    #[serde(default)]
+    #[ts(optional)]
+    pub window: Option<WindowId>,
+}
 
 /// Replace the document's text, every client's unsaved edits included,
 /// with its file's (sent to every client as edits).
@@ -1655,11 +1661,23 @@ pub struct DocLineStart {
 }
 
 /// The documents holding unsaved text no client shows: brought back from
-/// recovery when the workspace started, or left by the last client to let
-/// them go. A client shows one by opening it (`doc.open`, by its path or
-/// its untitled number).
+/// recovery now, or left by the last client to
+/// let them go. A client shows one by opening it (`doc.open`, by its path or
+/// its untitled number). Those of its workspace, and those of none that is
+/// saved: another saved workspace on the folder shows its own.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct DocUnshown {}
+pub struct DocUnshown {
+    /// The editor window asking, when it is a workspace of its own; none
+    /// (a browser, an editor's window on a server of another process) shows
+    /// the server's own workspace's.
+    #[serde(default)]
+    #[ts(optional)]
+    pub window: Option<WindowId>,
+    /// Every workspace's on the folder: each stays that one's work until it
+    /// is edited here.
+    #[serde(default)]
+    pub everyones: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Unshown {
@@ -1677,7 +1695,7 @@ pub struct DocRecover {
 }
 
 /// The documents `doc.recover` brought text back into: those asked about,
-/// and the untitled copies made beside them.
+/// and the untitled copies beside them that no client shows yet.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Recovered {
     pub docs: Vec<UnshownDoc>,
@@ -1693,6 +1711,35 @@ pub struct UnshownDoc {
     /// The file it is an unsaved copy of, beside it: that file changed on
     /// disk after this text was kept.
     pub copy_of: Option<String>,
+}
+
+/// The unsaved text of unnamed buffers and untitled documents that nobody
+/// holds, any workspace's on any machine, for the user to pick from
+/// (`doc.recover_unnamed`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct DocUnnamed {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Unnamed {
+    /// Newest first.
+    pub kept: Vec<UnnamedText>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct UnnamedText {
+    pub id: String,
+    /// The start of its text; none when that can't be read.
+    pub text: Option<String>,
+    /// The file it is an unsaved copy of, else the folder it was last edited
+    /// in; for one that can't be read, where it is kept.
+    pub place: String,
+}
+
+/// Bring back the unsaved text `id` (one `doc.unnamed` listed) as an
+/// untitled document of this workspace, which no client shows yet.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DocRecoverUnnamed {
+    pub id: String,
 }
 
 /// The byte ranges where the document differs from its saved text (the
@@ -2661,6 +2708,8 @@ requests! {
     DocLineStart = "doc.line_start" -> Found;
     DocUnshown = "doc.unshown" -> Unshown;
     DocRecover = "doc.recover" -> Recovered, ordered;
+    DocUnnamed = "doc.unnamed" -> Unnamed;
+    DocRecoverUnnamed = "doc.recover_unnamed" -> UnshownDoc, ordered;
     DocUnsaved = "doc.unsaved" -> Unsaved;
     DocCompare = "doc.compare" -> fresh_core::api::CompareResult;
     DocSaveAs = "doc.save_as" -> DocInfo, ordered;

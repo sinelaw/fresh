@@ -367,7 +367,7 @@
  * } */
 
 // The documents `doc.recover` brought text back into: those asked about,
-// and the untitled copies made beside them.
+// and the untitled copies beside them that no client shows yet.
 /** type Recovered = {docs: UnshownDoc[]} */
 
 // The latest release's notes. Returned by `editor.releaseNotes()`.
@@ -551,6 +551,10 @@
 // A 256-color palette value is written as `"Indexed:N"` (N from 0 to
 // 255).
 /** type TokenColor = [Number, Number, Number] | String */
+
+/** type Unnamed = {kept: UnnamedText[]} */
+
+/** type UnnamedText = {id: String, text: String | Null, place: String} */
 
 /** type Unsaved = {version: Number, ranges: [Number, Number][]} */
 

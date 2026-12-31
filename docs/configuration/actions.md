@@ -278,6 +278,7 @@ In `config.json`, a keybinding takes the same `args` object next to its `"action
 | `quit` | Quit editor |
 | `recent_files` | Recent files |
 | `recenter` | Recenter view on cursor |
+| `recover_unsaved_buffer` | Recover an unnamed buffer's unsaved text |
 | `redo` | Redo |
 | `redraw_screen` | Redraw screen |
 | `reload_with_encoding` | Reload file with specific encoding |
