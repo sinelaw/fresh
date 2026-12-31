@@ -100,6 +100,14 @@ fn containers_dir(state: &Path) -> PathBuf {
     state.join("containers")
 }
 
+/// Append `line` in one write, so that lines of fakes running at once stay
+/// whole: `writeln!` to a file writes each piece of its format on its own.
+fn append_line(path: &Path, line: &str) {
+    if let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(path) {
+        let _ = f.write_all(format!("{line}\n").as_bytes());
+    }
+}
+
 fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path)
         .ok()
@@ -291,13 +299,7 @@ struct Progress {
 impl Progress {
     fn emit(&self, line: &str) {
         eprintln!("{line}");
-        if let Ok(mut f) = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&self.logs)
-        {
-            let _ = writeln!(f, "{line}");
-        }
+        append_line(&self.logs, line);
     }
 
     fn pause(&self) {
@@ -336,13 +338,7 @@ fn cmd_up(args: &[String]) -> Result<ExitCode, String> {
 
     let state = state_dir()?;
     fs::create_dir_all(containers_dir(&state)).map_err(|e| e.to_string())?;
-    if let Ok(mut f) = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(state.join("up_history"))
-    {
-        let _ = writeln!(f, "{}", args.join("\t"));
-    }
+    append_line(&state.join("up_history"), &args.join("\t"));
     let delay_ms: u64 = std::env::var("FAKE_DC_UP_DELAY_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -703,18 +699,14 @@ fn cmd_exec(args: &[String]) -> Result<ExitCode, String> {
     let cdir = containers_dir(&state).join(&container_id);
 
     // What reached the "container", for tests to assert on.
-    if let Ok(mut f) = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(state.join("exec_history"))
-    {
-        let _ = writeln!(
-            f,
+    append_line(
+        &state.join("exec_history"),
+        &format!(
             "{container_id}\t{}\t{}",
             env_pairs.join(";"),
             argv.join(" ")
-        );
-    }
+        ),
+    );
 
     if is_env_probe(&argv) {
         match fs::read_to_string(state.join("probe_response")) {
