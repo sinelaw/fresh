@@ -334,39 +334,78 @@ struct Watch {
     last: Option<(u64, u64)>,
 }
 
+#[derive(Default)]
+struct WatchesInner {
+    map: HashMap<u64, Watch>,
+    closed: bool,
+}
+
 /// Paths watched by polling their size and modification time.
 #[derive(Default)]
 pub struct Watches {
-    map: Arc<Mutex<HashMap<u64, Watch>>>,
+    state: Arc<(Mutex<WatchesInner>, std::sync::Condvar)>,
     next: AtomicU64,
+}
+
+impl Drop for Watches {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.state;
+        lock.lock().unwrap().closed = true;
+        cvar.notify_all();
+    }
 }
 
 impl Watches {
     /// Poll every watched path's (size, mtime) through the workspace's
     /// filesystem, so a remote host's paths are watched the same way.
-    /// Stops when the watches go (their workspace was closed).
+    /// Parks on a condvar while no paths are watched (0 idle wakeups) and
+    /// stops immediately when the watches go (their workspace was closed).
     pub fn start(&self, room: Room, ws: Arc<Root>) {
-        let weak = Arc::downgrade(&self.map);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(500));
-            let Some(map) = weak.upgrade() else { return };
-            let paths: Vec<(u64, PathBuf)> = map
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(id, w)| (*id, w.path.clone()))
-                .collect();
-            let sigs: Vec<(u64, Option<(u64, u64)>)> =
-                paths.iter().map(|(id, p)| (*id, ws.signature(p))).collect();
-            let mut m = map.lock().unwrap();
-            for (id, now) in sigs {
-                let Some(w) = m.get_mut(&id) else { continue };
-                if now != w.last {
-                    w.last = now;
-                    room.send(
-                        w.client,
-                        &json!({"ev": "fs.changed", "watch": id, "path": w.path.to_string_lossy()}),
-                    );
+        let state = self.state.clone();
+        std::thread::spawn(move || {
+            crate::services::set_background_thread_qos();
+            let (lock, cvar) = &*state;
+            loop {
+                let paths: Vec<(u64, PathBuf)> = {
+                    let mut inner = lock.lock().unwrap();
+                    while !inner.closed && inner.map.is_empty() {
+                        inner = cvar.wait(inner).unwrap();
+                    }
+                    if inner.closed {
+                        return;
+                    }
+                    let (inner, _) = cvar
+                        .wait_timeout(inner, Duration::from_millis(500))
+                        .unwrap();
+                    if inner.closed {
+                        return;
+                    }
+                    inner
+                        .map
+                        .iter()
+                        .map(|(id, w)| (*id, w.path.clone()))
+                        .collect()
+                };
+                if paths.is_empty() {
+                    continue;
+                }
+                let sigs: Vec<(u64, Option<(u64, u64)>)> =
+                    paths.iter().map(|(id, p)| (*id, ws.signature(p))).collect();
+                let mut inner = lock.lock().unwrap();
+                if inner.closed {
+                    return;
+                }
+                for (id, now) in sigs {
+                    let Some(w) = inner.map.get_mut(&id) else {
+                        continue;
+                    };
+                    if now != w.last {
+                        w.last = now;
+                        room.send(
+                            w.client,
+                            &json!({"ev": "fs.changed", "watch": id, "path": w.path.to_string_lossy()}),
+                        );
+                    }
                 }
             }
         });
@@ -375,24 +414,92 @@ impl Watches {
     pub fn add(&self, ws: &Root, client: u64, path: PathBuf) -> u64 {
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let last = ws.signature(&path);
-        self.map
-            .lock()
-            .unwrap()
-            .insert(id, Watch { client, path, last });
+        let (lock, cvar) = &*self.state;
+        let was_empty = {
+            let mut inner = lock.lock().unwrap();
+            let was_empty = inner.map.is_empty();
+            inner.map.insert(id, Watch { client, path, last });
+            was_empty
+        };
+        if was_empty {
+            cvar.notify_one();
+        }
         id
     }
 
     pub fn remove(&self, id: u64) {
-        self.map.lock().unwrap().remove(&id);
+        self.state.0.lock().unwrap().map.remove(&id);
     }
 
     pub fn drop_client(&self, client: u64) {
-        self.map.lock().unwrap().retain(|_, w| w.client != client);
+        self.state
+            .0
+            .lock()
+            .unwrap()
+            .map
+            .retain(|_, w| w.client != client);
     }
 
     /// How many paths are watched.
     #[cfg(test)]
     pub fn count(&self) -> usize {
-        self.map.lock().unwrap().len()
+        self.state.0.lock().unwrap().map.len()
+    }
+}
+
+#[cfg(test)]
+mod watches_tests {
+    use super::*;
+    use crate::workspace_server::host::hub::Hub;
+
+    #[test]
+    fn watches_parks_when_empty_wakes_on_add_and_exits_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("watched.txt");
+        std::fs::write(&file, "v1").unwrap();
+
+        let hub = Arc::new(Hub::default());
+        let client = hub.register();
+        let wid = fresh_core::WindowId::from_string("test-ws");
+        hub.join(client, &wid).unwrap();
+        let room = Room::new(hub.clone(), &wid);
+        let crate::workspace_server::host::hub::Opened::Open(mut stream) =
+            hub.open_stream(client, None)
+        else {
+            panic!("expected open stream");
+        };
+        let ws = Arc::new(Root {
+            root: dir.path().to_path_buf(),
+            authority: Arc::new(crate::workspace_server::host::authority::Authority::local()),
+        });
+
+        let watches = Watches::default();
+        watches.start(room, ws.clone());
+
+        // Let the thread park while the watch map is empty.
+        std::thread::sleep(Duration::from_millis(20));
+        let watch_id = watches.add(&ws, client, file.clone());
+        assert_eq!(watches.count(), 1);
+
+        // Modify the watched file and confirm the parked thread woke and sent `fs.changed`.
+        std::fs::write(&file, "v2-changed").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let ev = loop {
+            if let Ok(msg) = stream.rx.try_recv() {
+                break msg;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "expected fs.changed event after waking Watches"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(ev["ev"], "fs.changed");
+        assert_eq!(ev["watch"], watch_id);
+
+        // Dropping `watches` marks `closed = true` and notifies the condvar so the thread exits.
+        let state = watches.state.clone();
+        drop(watches);
+        assert!(state.0.lock().unwrap().closed);
     }
 }

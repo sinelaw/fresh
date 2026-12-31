@@ -186,6 +186,19 @@ pub struct Workspace {
     /// The user's patterns for files a project listing leaves out (the
     /// editor's `file_explorer.custom_ignore_patterns`).
     custom_ignore: crate::view::file_tree::ignore::CustomIgnore,
+    /// Wakes [`Self::follow_disk`] when a file-backed document opens or the
+    /// last disk-pacing client leaves, and closes it when the workspace drops.
+    disk_gate: Arc<super::hub::IdleGate>,
+    /// Wakes [`Self::follow_status`] when a terminal opens or HTTP serving
+    /// starts, and closes it when the workspace drops.
+    status_gate: Arc<super::hub::IdleGate>,
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        self.disk_gate.close();
+        self.status_gate.close();
+    }
 }
 
 impl Workspace {
@@ -279,8 +292,11 @@ impl Workspace {
                     &ws.root,
                     &config.file_explorer.custom_ignore_patterns,
                 ),
+                disk_gate: Arc::new(super::hub::IdleGate::default()),
+                status_gate: Arc::new(super::hub::IdleGate::default()),
             }
         });
+        session.hub.on_served(&session.status_gate);
         // Its trust, the folder's record, is the one gate: what it allows
         // runs, whichever client asks. Every client hears when it changes
         // or something wants it, and asks the person then.
@@ -773,18 +789,31 @@ impl Workspace {
     /// clients that list workspaces connect over HTTP.
     fn follow_status(session: &Arc<Workspace>) {
         let weak = Arc::downgrade(session);
+        let gate = session.status_gate.clone();
         std::thread::spawn(move || {
+            crate::services::set_background_thread_qos();
             let mut last: Vec<Value> = Vec::new();
             let mut whole = std::time::Instant::now();
             loop {
-                std::thread::sleep(TERMS_EVERY);
-                let Some(s) = weak.upgrade() else { return };
-                let terms = s.terms.list();
-                let due = s.hub.served() && whole.elapsed() >= STATUS_EVERY;
-                if terms != last || due {
-                    whole = std::time::Instant::now();
-                    last = terms;
-                    s.publish_status();
+                let seen = gate.gen();
+                let (terms, served) = {
+                    let Some(s) = weak.upgrade() else { return };
+                    let terms = s.terms.list();
+                    let served = s.hub.served();
+                    let due = served && whole.elapsed() >= STATUS_EVERY;
+                    if terms != last || due {
+                        whole = std::time::Instant::now();
+                        last = terms.clone();
+                        s.publish_status();
+                    }
+                    (terms, served)
+                };
+                if terms.is_empty() && !served {
+                    if !gate.wait_if_unchanged(seen) {
+                        return;
+                    }
+                } else if !gate.wait_interval(TERMS_EVERY) {
+                    return;
                 }
             }
         });
@@ -837,6 +866,7 @@ impl Workspace {
             }
         }
         docs.open(client, &path, self.ws.fs())?;
+        self.disk_gate.notify();
         let d = docs.get(id)?;
         if new {
             self.lsp_open(d)?;
@@ -1885,6 +1915,7 @@ impl Workspace {
             command,
             resume,
         )?;
+        self.status_gate.notify();
         self.publish_status();
         Ok(id)
     }
@@ -1997,13 +2028,39 @@ impl Workspace {
     /// handled by [`Self::disk_changed`]. Stops when the session goes.
     fn follow_disk(session: &Arc<Workspace>) {
         let weak = Arc::downgrade(session);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(500));
-            let Some(session) = weak.upgrade() else {
-                return;
-            };
-            if session.disk_pacers.lock().unwrap().is_empty() {
-                session.check_disk();
+        let gate = session.disk_gate.clone();
+        std::thread::spawn(move || {
+            crate::services::set_utility_thread_qos();
+            loop {
+                let seen = gate.gen();
+                let active = {
+                    let Some(session) = weak.upgrade() else {
+                        return;
+                    };
+                    session.disk_pacers.lock().unwrap().is_empty()
+                        && session
+                            .docs
+                            .lock()
+                            .unwrap()
+                            .docs
+                            .values()
+                            .any(|d| d.origin.path().is_some())
+                };
+                if !active {
+                    if !gate.wait_if_unchanged(seen) {
+                        return;
+                    }
+                    continue;
+                }
+                if !gate.wait_interval(Duration::from_millis(500)) {
+                    return;
+                }
+                let Some(session) = weak.upgrade() else {
+                    return;
+                };
+                if session.disk_pacers.lock().unwrap().is_empty() {
+                    session.check_disk();
+                }
             }
         });
     }
@@ -2037,13 +2094,16 @@ impl Workspace {
             return;
         }
         let weak = Arc::downgrade(self);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(interval);
-            let Some(session) = weak.upgrade() else {
-                return;
-            };
-            if session.recovery_pacers.lock().unwrap().is_empty() {
-                session.write_recovery();
+        std::thread::spawn(move || {
+            crate::services::set_utility_thread_qos();
+            loop {
+                std::thread::sleep(interval);
+                let Some(session) = weak.upgrade() else {
+                    return;
+                };
+                if session.recovery_pacers.lock().unwrap().is_empty() {
+                    session.write_recovery();
+                }
             }
         });
     }
@@ -2167,6 +2227,9 @@ impl Workspace {
             let restored = recovery.restore(&mut docs, &self.ws.fs(), asking, &mut |d, prims| {
                 self.edit_held(d, prims)
             });
+            if !restored.is_empty() {
+                self.disk_gate.notify();
+            }
             // Edited for the user, as a language server's edit of an
             // unopened file is: its language server hears of it now.
             for id in restored {
@@ -2554,6 +2617,7 @@ impl Workspace {
         let change = self.change_to(&path);
         let saved = docs.save_as(id, &path, &self.recovery_dir(), overwrite);
         if saved.is_ok() {
+            self.disk_gate.notify();
             self.files_changed(&[(path.clone(), change)]);
         }
         let d = docs.get(id)?;
@@ -3092,6 +3156,9 @@ impl Workspace {
                 self.broadcast_ops(d, 0, ops);
             }
         }
+        if !loaded.is_empty() {
+            self.disk_gate.notify();
+        }
         Ok(files.iter().map(|f| f.edits.len()).sum())
     }
 
@@ -3160,7 +3227,10 @@ impl Workspace {
         self.procs.drop_client(client);
         self.terms.drop_client(client);
         self.fs_calls.drop_client(client);
-        self.disk_pacers.lock().unwrap().remove(&client);
+        let removed_disk_pacer = self.disk_pacers.lock().unwrap().remove(&client);
+        if removed_disk_pacer {
+            self.disk_gate.notify();
+        }
         let window = self.recovery_pacers.lock().unwrap().remove(&client);
         let mut docs = self.docs.lock().unwrap();
         let held: Vec<u64> = docs

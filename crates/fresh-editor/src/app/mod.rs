@@ -202,6 +202,9 @@ pub fn editor_tick(
         if window.resync_desynced_lsp_documents() {
             needs_render = true;
         }
+        if window.prune_stale_lsp_progress() {
+            needs_render = true;
+        }
     }
     let search_scan = {
         let _s = tracing::info_span!("process_search_scan").entered();

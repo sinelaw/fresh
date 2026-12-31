@@ -4326,10 +4326,27 @@ impl Window {
         }
     }
 
-    /// Check if LSP has any active progress tasks (e.g., indexing) in
-    /// this window.
+    /// How long an LSP `$/progress` token may go without an update before we
+    /// stop animating the status-bar spinner (prevents a stalled server that
+    /// never sent `End` from forcing 10 Hz redraws forever).
+    pub(crate) const LSP_PROGRESS_STALE_AFTER: std::time::Duration =
+        std::time::Duration::from_secs(30);
+
+    /// Check if LSP has any active (non-stale) progress tasks (e.g., indexing)
+    /// in this window.
     pub fn has_active_lsp_progress(&self) -> bool {
-        !self.lsp_progress.is_empty()
+        self.lsp_progress
+            .values()
+            .any(crate::app::LspProgressInfo::is_fresh)
+    }
+
+    /// Drop LSP progress tokens that have gone stale without an `End`
+    /// notification. Returns `true` if any were removed (so the caller can
+    /// trigger one final repaint to clear the spinner).
+    pub fn prune_stale_lsp_progress(&mut self) -> bool {
+        let before = self.lsp_progress.len();
+        self.lsp_progress.retain(|_, info| info.is_fresh());
+        self.lsp_progress.len() != before
     }
 
     /// Snapshot of the current LSP progress entries for this window:

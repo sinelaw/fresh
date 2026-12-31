@@ -687,6 +687,48 @@ impl ServerListener {
         }))
     }
 
+    /// Block until a listening socket (or any in-flight unpaired stream) is
+    /// readable, or `timeout` elapses. Avoids polling `accept()` in a tight
+    /// `thread::sleep` loop when no clients are connecting.
+    #[cfg(unix)]
+    pub fn wait_ready(&self, timeout: std::time::Duration) {
+        use std::os::fd::{AsFd, AsRawFd};
+
+        let mut fds = Vec::with_capacity(2 + self.pending_controls.len() + self.pending_data.len());
+        let push = |fds: &mut Vec<libc::pollfd>, fd: libc::c_int| {
+            fds.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        };
+        let Listener::UdSocket(ref s) = self.control_listener;
+        push(&mut fds, s.as_fd().as_raw_fd());
+        let Listener::UdSocket(ref s) = self.data_listener;
+        push(&mut fds, s.as_fd().as_raw_fd());
+        for p in &self.pending_controls {
+            // Only poll streams that `PendingControl::advance` will still read;
+            // once the Hello/token has been parsed, `advance` stops reading until
+            // its partner arrives, so polling it could spin on POLLHUP/unconsumed data.
+            if p.token().is_none() {
+                let Stream::UdSocket(ref s) = *p.stream.0.lock().unwrap();
+                push(&mut fds, s.as_fd().as_raw_fd());
+            }
+        }
+        for p in &self.pending_data {
+            if p.token.is_none() {
+                let Stream::UdSocket(ref s) = *p.stream.0.lock().unwrap();
+                push(&mut fds, s.as_fd().as_raw_fd());
+            }
+        }
+        let ms = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
+        // SAFETY: `fds` is a valid slice of `pollfd` structs for the duration
+        // of the syscall.
+        unsafe {
+            libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms);
+        }
+    }
+
     /// Get the socket paths
     pub fn paths(&self) -> &SocketPaths {
         &self.paths
@@ -1646,5 +1688,30 @@ mod tests {
         }
 
         reader.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_ready_wakes_immediately_on_incoming_connection() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = SocketPaths::for_session_name_in_dir("wait-ready-test", temp_dir.path());
+        let listener = ServerListener::bind(paths.clone()).unwrap();
+
+        // Connect a client shortly after wait_ready begins blocking with a 5s timeout.
+        let client_paths = paths.clone();
+        let connector = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            ClientConnection::connect(&client_paths)
+        });
+
+        let t0 = std::time::Instant::now();
+        listener.wait_ready(Duration::from_secs(5));
+        let elapsed = t0.elapsed();
+        connector.join().unwrap().expect("client should connect");
+
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "wait_ready should wake promptly on connect, took {elapsed:?}"
+        );
     }
 }

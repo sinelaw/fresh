@@ -716,17 +716,69 @@ fn wake_pipe() -> Option<&'static WakePipe> {
     PIPE.get_or_init(|| WakePipe::new().ok()).as_ref()
 }
 
+type MainLoopWakerSlot = std::sync::Mutex<Option<(u64, std::sync::Arc<dyn Fn() + Send + Sync>)>>;
+
+fn main_loop_waker_slot() -> &'static MainLoopWakerSlot {
+    static SLOT: std::sync::OnceLock<MainLoopWakerSlot> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// RAII guard returned by [`register_main_loop_waker`]. Unregisters the waker
+/// on drop unless a newer registration has already replaced it.
+pub struct MainLoopWakerGuard {
+    token: u64,
+}
+
+impl Drop for MainLoopWakerGuard {
+    fn drop(&mut self) {
+        let old = main_loop_waker_slot().lock().ok().and_then(|mut slot| {
+            if slot.as_ref().is_some_and(|(t, _)| *t == self.token) {
+                slot.take()
+            } else {
+                None
+            }
+        });
+        drop(old);
+    }
+}
+
+/// Register a callback invoked by [`wake_main_loop`] on platforms without a
+/// Unix wake pipe (Windows). The returned guard clears the registration on drop.
+pub fn register_main_loop_waker(waker: impl Fn() + Send + Sync + 'static) -> MainLoopWakerGuard {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    let old = main_loop_waker_slot()
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.replace((token, std::sync::Arc::new(waker))));
+    drop(old);
+    MainLoopWakerGuard { token }
+}
+
+/// Invoke the registered callback waker, if any.
+#[cfg(any(not(unix), test))]
+fn invoke_registered_waker() {
+    let cb = main_loop_waker_slot()
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().map(|(_, cb)| cb.clone()));
+    if let Some(cb) = cb {
+        cb();
+    }
+}
+
 /// End the main loop's wait for input now (see [`AsyncBridge::wake`]), from
 /// any thread: for a message the loop should handle at once, such as a
 /// plugin's timer firing or a process it waits on finishing, and the
-/// commands a plugin sends in answer. Without it the loop finds them on its
-/// next tick, up to 50 ms later when idle, and a plugin waiting on a chain of
-/// them waits that long at each step.
+/// commands a plugin sends in answer.
 pub fn wake_main_loop() {
     #[cfg(unix)]
     if let Some(pipe) = wake_pipe() {
         pipe.wake();
     }
+    #[cfg(not(unix))]
+    invoke_registered_waker();
 }
 
 /// Empty a wake pipe's read end (see [`AsyncBridge::wake_fd`]), so the next
@@ -798,6 +850,57 @@ impl AsyncBridge {
         }
 
         messages
+    }
+
+    /// Consume this bridge handle into a receiver-only handle that does not
+    /// keep the channel open. Once all other [`AsyncBridge`] clones and
+    /// senders are dropped, blocking receives on the returned handle unblock
+    /// immediately with `None`.
+    pub fn into_receiver(self) -> AsyncBridgeReceiver {
+        AsyncBridgeReceiver {
+            receiver: self.receiver,
+        }
+    }
+}
+
+/// Receiver-only side of an [`AsyncBridge`] for background pump threads.
+///
+/// Unlike [`AsyncBridge`], holding this does not keep the underlying channel
+/// alive, so blocking waits terminate automatically when the owning subsystem
+/// drops its senders.
+pub struct AsyncBridgeReceiver {
+    receiver: std::sync::Arc<std::sync::Mutex<mpsc::Receiver<AsyncMessage>>>,
+}
+
+impl AsyncBridgeReceiver {
+    /// Block until at least one message arrives, then drain any additional
+    /// queued messages. Returns `None` when all senders have been dropped.
+    pub fn recv_all(&self) -> Option<Vec<AsyncMessage>> {
+        let receiver = self.receiver.lock().ok()?;
+        let first = receiver.recv().ok()?;
+        let mut messages = vec![first];
+        while let Ok(msg) = receiver.try_recv() {
+            messages.push(msg);
+        }
+        Some(messages)
+    }
+
+    /// Block until at least one message arrives or `timeout` elapses, then
+    /// drain any additional queued messages. Returns `None` when all senders
+    /// have been dropped, or `Some(Vec::new())` on timeout.
+    pub fn recv_timeout_all(&self, timeout: std::time::Duration) -> Option<Vec<AsyncMessage>> {
+        let receiver = self.receiver.lock().ok()?;
+        match receiver.recv_timeout(timeout) {
+            Ok(first) => {
+                let mut messages = vec![first];
+                while let Ok(msg) = receiver.try_recv() {
+                    messages.push(msg);
+                }
+                Some(messages)
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Some(Vec::new()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        }
     }
 }
 
@@ -1112,5 +1215,72 @@ mod tests {
             }
             _ => panic!("Expected ordered LspInitialized messages"),
         }
+    }
+
+    #[test]
+    fn into_receiver_blocks_until_message_and_unblocks_on_disconnect() {
+        use std::time::Duration;
+
+        let bridge = AsyncBridge::new();
+        let sender = bridge.sender();
+        let rx = bridge.into_receiver();
+
+        // Empty channel times out cleanly without disconnecting.
+        let empty = rx.recv_timeout_all(Duration::from_millis(10));
+        assert!(matches!(empty, Some(ref v) if v.is_empty()));
+
+        // Spawn a thread that sends two messages shortly, then drops the sender.
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            for lang in ["rust", "python"] {
+                sender
+                    .send(AsyncMessage::LspInitialized {
+                        handle_id: 0,
+                        language: lang.to_string(),
+                        server_name: "test".to_string(),
+                        capabilities: Default::default(),
+                    })
+                    .unwrap();
+            }
+        });
+
+        let mut received = Vec::new();
+        while let Some(batch) = rx.recv_all() {
+            received.extend(batch);
+        }
+        handle.join().unwrap();
+        assert_eq!(received.len(), 2);
+        // After all senders drop, recv_timeout_all also returns None immediately.
+        assert!(rx.recv_timeout_all(Duration::from_secs(5)).is_none());
+    }
+
+    #[test]
+    fn registered_main_loop_waker_fires_and_unregisters_on_drop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let hits1 = Arc::new(AtomicUsize::new(0));
+        let h1 = hits1.clone();
+        let guard1 = register_main_loop_waker(move || {
+            h1.fetch_add(1, Ordering::SeqCst);
+        });
+        invoke_registered_waker();
+        assert_eq!(hits1.load(Ordering::SeqCst), 1);
+
+        // Replacing the waker and dropping the older guard must not clear the newer one.
+        let hits2 = Arc::new(AtomicUsize::new(0));
+        let h2 = hits2.clone();
+        let guard2 = register_main_loop_waker(move || {
+            h2.fetch_add(1, Ordering::SeqCst);
+        });
+        drop(guard1);
+        invoke_registered_waker();
+        assert_eq!(hits1.load(Ordering::SeqCst), 1);
+        assert_eq!(hits2.load(Ordering::SeqCst), 1);
+
+        // Dropping the active guard unregisters it cleanly.
+        drop(guard2);
+        invoke_registered_waker();
+        assert_eq!(hits2.load(Ordering::SeqCst), 1);
     }
 }

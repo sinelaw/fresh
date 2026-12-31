@@ -1101,6 +1101,7 @@ impl Editor {
                         title,
                         message,
                         percentage,
+                        last_updated: std::time::Instant::now(),
                     },
                 );
             }
@@ -1111,6 +1112,7 @@ impl Editor {
                 if let Some(info) = self.active_window_mut().lsp_progress.get_mut(&token) {
                     info.message = message;
                     info.percentage = percentage;
+                    info.last_updated = std::time::Instant::now();
                 }
             }
             LspProgressValue::End { .. } => {
