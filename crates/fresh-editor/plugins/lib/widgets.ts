@@ -212,7 +212,7 @@ export function raw(entries: TextPropertyEntry[], key?: string): WidgetSpec {
  *
  * Use `padToChars` / `truncateToChars` to constrain the entry's
  * total width — both are applied AFTER segment concatenation (so
- * `padToChars: 80` pads the full row to 80 codepoints, regardless
+ * `padToChars: 80` pads the full row to 80 display columns, regardless
  * of how the segments split it).
  *
  * `trailing` is the row's end group: segments drawn flush against the

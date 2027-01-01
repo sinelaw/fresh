@@ -6,6 +6,7 @@
 //! each line might represent a diagnostic, search result, or other structured data.
 
 use crate::api::OverlayOptions;
+use crate::display_width::{clusters, prefix_within_cols};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -166,9 +167,9 @@ pub struct TextPropertyEntry {
     /// truncate/pad/char-byte conversion in `normalize_widths`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub segments: Vec<StyledSegment>,
-    /// Pad `text` with spaces to this many display columns
-    /// (Unicode codepoints). No-op when `text` already has at
-    /// least this many codepoints. Applied before overlays are
+    /// Pad `text` with spaces to this many display columns, measured
+    /// per grapheme cluster as the row is drawn (a CJK character is
+    /// two). No-op when `text` is already at least this wide. Applied before overlays are
     /// resolved.
     ///
     /// Applied by `normalize_widths`: where the entry is drawn (a widget's
@@ -176,10 +177,11 @@ pub struct TextPropertyEntry {
     /// holds the padding (`getBufferText()` returns it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad_to_chars: Option<u32>,
-    /// Truncate `text` to at most this many display columns
-    /// (Unicode codepoints). When the budget is greater than
-    /// 3 the truncated tail is replaced with `...`; when it is
-    /// 3 or less the text is cut at exactly the budget. Applied
+    /// Truncate `text` to at most this many display columns,
+    /// measured per grapheme cluster. When the budget is greater
+    /// than 3 the truncated tail is replaced with `...`; when it is
+    /// 3 or less the text is cut to fit the budget. A cluster that
+    /// would straddle the edge is left out whole. Applied
     /// before overlays are resolved.
     ///
     /// Applied by `normalize_widths`, as `pad_to_chars` is.
@@ -268,7 +270,8 @@ impl TextPropertyEntry {
     /// row fitting reads). Idempotent: an entry with no segments,
     /// pad/truncate hints, or char-unit overlays is left untouched.
     ///
-    /// Truncation rounds the byte cut to a UTF-8 codepoint boundary.
+    /// The two width hints count display columns, not codepoints (#3185),
+    /// and truncation cuts on a grapheme-cluster boundary.
     /// Char-offset overlays beyond the resulting codepoint count are
     /// clamped to that count.
     pub fn normalize_widths(&mut self) {
@@ -280,35 +283,22 @@ impl TextPropertyEntry {
             self.push_segments(segments);
         }
 
-        if let Some(max_chars) = self.truncate_to_chars {
-            let max = max_chars as usize;
-            let cur = self.text.chars().count();
-            if cur > max {
-                if max <= 3 {
-                    let cut_byte = self
-                        .text
-                        .char_indices()
-                        .nth(max)
-                        .map(|(b, _)| b)
-                        .unwrap_or(self.text.len());
-                    self.text.truncate(cut_byte);
-                } else {
-                    let keep = max - 3;
-                    let cut_byte = self
-                        .text
-                        .char_indices()
-                        .nth(keep)
-                        .map(|(b, _)| b)
-                        .unwrap_or(self.text.len());
-                    self.text.truncate(cut_byte);
+        if let Some(max_cols) = self.truncate_to_chars {
+            let max = max_cols as usize;
+            let fits_whole = prefix_within_cols(&self.text, max).0.len() == self.text.len();
+            if !fits_whole {
+                let keep = if max <= 3 { max } else { max - 3 };
+                let cut_byte = prefix_within_cols(&self.text, keep).0.len();
+                self.text.truncate(cut_byte);
+                if max > 3 {
                     self.text.push_str("...");
                 }
             }
         }
 
-        if let Some(min_chars) = self.pad_to_chars {
-            let cur = self.text.chars().count();
-            let target = min_chars as usize;
+        if let Some(min_cols) = self.pad_to_chars {
+            let cur: usize = clusters(&self.text).map(|(_, _, width)| width).sum();
+            let target = min_cols as usize;
             if target > cur {
                 let pad = target - cur;
                 self.text.reserve(pad);
@@ -495,6 +485,51 @@ mod normalize_tests {
         e.truncate_to_chars = Some(2);
         e.normalize_widths();
         assert_eq!(e.text, "éé");
+    }
+
+    // The hints are budgets in display columns, the unit the row is drawn in
+    // (#3185). A wide character is one codepoint and two columns, so counting
+    // codepoints under-cut and over-padded every row that held one.
+
+    #[test]
+    fn pad_to_chars_pads_wide_text_to_columns() {
+        // Two CJK characters are four columns: two spaces reach six.
+        let mut e = entry("漢漢");
+        e.pad_to_chars = Some(6);
+        e.normalize_widths();
+        assert_eq!(e.text, "漢漢  ");
+    }
+
+    #[test]
+    fn truncate_to_chars_fits_wide_text_to_columns() {
+        // Twenty columns into eight: five columns of text, then `...`. A
+        // third CJK character would make six, so two fit.
+        let mut e = entry(&"漢".repeat(10));
+        e.truncate_to_chars = Some(8);
+        e.normalize_widths();
+        assert_eq!(e.text, "漢漢...");
+    }
+
+    #[test]
+    fn truncate_to_chars_cuts_wide_text_wider_than_a_small_budget() {
+        // Three codepoints but six columns: over a budget of three, so cut,
+        // although the codepoint count alone says it already fits.
+        let mut e = entry("漢漢漢");
+        e.truncate_to_chars = Some(3);
+        e.normalize_widths();
+        assert_eq!(e.text, "漢");
+    }
+
+    #[test]
+    fn truncate_to_chars_keeps_a_grapheme_cluster_whole() {
+        // `⚠️` is U+26A0 plus VARIATION SELECTOR-16: two codepoints, one
+        // two-column cell. Cutting by codepoint left a bare `⚠` with its
+        // selector stripped off.
+        let warn = "\u{26A0}\u{FE0F}";
+        let mut e = entry(&warn.repeat(3));
+        e.truncate_to_chars = Some(3);
+        e.normalize_widths();
+        assert_eq!(e.text, warn);
     }
 
     #[test]
