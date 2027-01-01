@@ -8850,7 +8850,13 @@ impl Config {
                 name: None,
                 only_features: None,
                 except_features: None,
-                root_markers: Default::default(),
+                root_markers: vec![
+                    "tsconfig.json".to_string(),
+                    "jsconfig.json".to_string(),
+                    "svelte.config.js".to_string(),
+                    "package.json".to_string(),
+                    ".git".to_string(),
+                ],
             }]),
         );
 
@@ -10707,6 +10713,24 @@ mod tests {
                 Some(vec![LspFeature::Diagnostics]),
                 "{language}: asm-lsp must exclude pull diagnostics"
             );
+        }
+    }
+
+    #[test]
+    fn test_svelte_lsp_has_default_root_markers() {
+        let config = Config::default();
+        let LspLanguageConfig::Multi(servers) = &config.lsp["svelte"] else {
+            panic!("expected Multi LSP config for svelte");
+        };
+        let markers = &servers[0].root_markers;
+        for m in [
+            "tsconfig.json",
+            "jsconfig.json",
+            "svelte.config.js",
+            "package.json",
+            ".git",
+        ] {
+            assert!(markers.iter().any(|x| x == m), "missing root marker {m}");
         }
     }
 }
