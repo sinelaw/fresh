@@ -1,0 +1,72 @@
+_pkgname=fresh-editor
+_giturl='https://github.com/sinelaw/fresh'
+
+pkgname="${_pkgname}-git-master"
+pkgver=0
+pkgrel=1
+pkgdesc="Terminal based IDE & text editor: easy, powerful and fast"
+arch=('x86_64' 'aarch64')
+license=("GPL-3.0-only")
+depends=()
+conflicts=('fresh-editor')
+provides=('fresh-editor')
+makedepends=('cargo' 'git')
+source=("${_pkgname}::""git+${_giturl}")
+sha256sums=('SKIP')
+options=('!debug')
+
+pkgver() {
+    cd "${srcdir}/${_pkgname}/";
+    git rev-parse HEAD;
+}
+
+build() {
+    cd "${srcdir}/${_pkgname}/";
+    export CFLAGS="${CFLAGS/-fexceptions}"
+    export CC=clang
+    export FRESH_BUILD_CHANNEL=sur
+    export CARGO_TARGET_DIR=target
+    cargo build --release;
+}
+
+package() {
+    cd "${srcdir}/${_pkgname}/";
+    # Binary (installed alongside plugins, symlinked from /usr/bin)
+    install -Dm755 target/release/fresh "$pkgdir/usr/share/$pkgname/fresh"
+    install -dm755 "$pkgdir/usr/bin"
+    ln -s "/usr/share/$pkgname/fresh" "$pkgdir/usr/bin/fresh"
+
+    # Documentation
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+
+    # License
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+    # Provenance receipt (belt-and-suspenders alongside the embedded channel).
+    cat > "$pkgdir/usr/share/$pkgname/install-receipt.toml" <<EOF
+schema = 1
+channel = "aur"
+version = "$pkgver"
+package_name = "fresh-editor-git-master"
+managed = true
+self_update = false
+
+[hints]
+aur_pkg = "fresh-editor-git-master"
+EOF
+
+    # Plugins
+    cp -r crates/fresh-editor/plugins "$pkgdir/usr/share/$pkgname/"
+
+    # Keymaps
+    cp -r crates/fresh-editor-core/keymaps "$pkgdir/usr/share/$pkgname/"
+
+    # Desktop file
+    install -Dm644 crates/fresh-editor/resources/fresh.desktop "$pkgdir/usr/share/applications/fresh.desktop"
+
+    # Hicolor icons
+    for icon in docs/icons/linux/hicolor/*/apps/fresh.png; do
+        size=$(basename $(dirname $(dirname "$icon")))
+        install -Dm644 "$icon" "$pkgdir/usr/share/icons/hicolor/${size}/apps/fresh.png"
+    done
+}
