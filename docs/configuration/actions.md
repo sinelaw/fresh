@@ -143,6 +143,7 @@ In `config.json`, a keybinding takes the same `args` object next to its `"action
 | `focus_next_sidebar_section` | Focus next sidebar section |
 | `focus_prev_sidebar_section` | Focus previous sidebar section |
 | `focus_terminal` | Focus terminal |
+| `fold_all` | Fold all |
 | `force_quit` | Quit editor (discard unsaved changes) |
 | `format_buffer` | Format buffer with configured formatter |
 | `goto_line` | Go to line number |
@@ -414,6 +415,7 @@ In `config.json`, a keybinding takes the same `args` object next to its `"action
 | `trigger_wave_animation` | Wave animation |
 | `trim_trailing_whitespace` | Remove trailing whitespace from all lines |
 | `undo` | Undo |
+| `unfold_all` | Unfold all |
 | `update_fresh` | Update fresh |
 | `vi_move_down` | Move cursor down |
 | `vi_move_up` | Move cursor up |

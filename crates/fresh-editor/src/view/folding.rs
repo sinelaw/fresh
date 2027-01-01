@@ -1015,9 +1015,133 @@ pub mod indent_folding {
         }
     }
 
+    /// Every indent block in `text`, nested ones included, as
+    /// `(header_byte, start_byte, end_byte)` in the sense of
+    /// [`find_fold_range_at_byte`], sorted by header.
+    ///
+    /// A block is what [`scan_fold_end`] finds from its header line: the
+    /// header is followed by a more indented non-blank line, and the block
+    /// runs to the last non-blank line before the next line indented no more
+    /// than the header. One pass over the lines with a stack of open headers,
+    /// rather than a scan per header. A block whose hidden bytes run past
+    /// `max_fold_bytes` is left out, as Toggle Fold refuses it.
+    pub fn all_fold_ranges(
+        text: &[u8],
+        tab_size: usize,
+        max_fold_bytes: usize,
+    ) -> Vec<(usize, usize, usize)> {
+        let mut starts = vec![0];
+        starts.extend(
+            text.iter()
+                .enumerate()
+                .filter(|&(i, &b)| b == b'\n' && i + 1 < text.len())
+                .map(|(i, _)| i + 1),
+        );
+        let line_end = |line: usize| starts.get(line + 1).copied().unwrap_or(text.len());
+
+        let mut ranges = Vec::new();
+        // A header closes on its last body line; with none, it is not a fold.
+        let mut close = |header: usize, last: usize| {
+            if last > header {
+                let (start, end) = (starts[header + 1], line_end(last));
+                if end - start <= max_fold_bytes {
+                    ranges.push((starts[header], start, end));
+                }
+            }
+        };
+
+        // Open headers, innermost last, each with its indent.
+        let mut open: Vec<(usize, usize)> = Vec::new();
+        let mut last_content = 0;
+        for line in 0..starts.len() {
+            let (indent, blank) = slice_indent(&text[starts[line]..line_end(line)], tab_size);
+            if blank {
+                continue;
+            }
+            // Every non-blank line since a header still open is more indented
+            // than it, so the last one is where a header this line closes ends.
+            while let Some(&(header, header_indent)) = open.last() {
+                if header_indent < indent {
+                    break;
+                }
+                open.pop();
+                close(header, last_content);
+            }
+            open.push((line, indent));
+            last_content = line;
+        }
+        while let Some((header, _)) = open.pop() {
+            close(header, last_content);
+        }
+
+        ranges.sort_unstable();
+        ranges
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// `all_fold_ranges` finds, for every line, the block Toggle Fold's
+        /// scan finds from that line as a header, and no others.
+        fn assert_all_fold_ranges_match_scan(text: &str, tab_size: usize) {
+            let buffer = Buffer::from_str_test(text);
+            let mut expected = Vec::new();
+            let mut header = 0;
+            loop {
+                if let FoldEndScan::End(end) =
+                    scan_fold_end(&mut &buffer, header, tab_size, usize::MAX)
+                {
+                    let start = find_next_line_start_byte(&buffer, header).unwrap();
+                    let end = find_next_line_start_byte(&buffer, end).unwrap();
+                    expected.push((header, start, end));
+                }
+                match text[header..].find('\n') {
+                    Some(i) if header + i + 1 < text.len() => header += i + 1,
+                    _ => break,
+                }
+            }
+            assert_eq!(
+                all_fold_ranges(text.as_bytes(), tab_size, usize::MAX),
+                expected,
+                "{text:?}"
+            );
+        }
+
+        #[test]
+        fn test_all_fold_ranges_match_the_toggle_fold_scan() {
+            for text in [
+                "",
+                "a\nb\n",
+                "fn a() {\n    one\n\n  \t two\n    three\n}\nnext\n",
+                "class A:\n    def f(self):\n        pass\n\n    def g(self):\n        return 1\n\nx = 1\n",
+                "a\n  b\n    c\n  d\ne\n  f",
+                "a\r\n  b\r\n\r\n  c\r\nd\r\n",
+                "\tif x {\n\t\ty()\n\t}\n",
+                "  \n  a\n    b\n   \n",
+                "a\n  b\n    c\n",
+            ] {
+                assert_all_fold_ranges_match_scan(text, 4);
+            }
+        }
+
+        #[test]
+        fn test_all_fold_ranges_nested_and_size_limit() {
+            let text = "outer\n  inner\n    body\n  tail\nnext\n";
+            let inner = text.find("  inner").unwrap();
+            let body = text.find("    body").unwrap();
+            let tail = text.find("  tail").unwrap();
+            let next = text.find("next").unwrap();
+            assert_eq!(
+                all_fold_ranges(text.as_bytes(), 4, usize::MAX),
+                vec![(0, inner, next), (inner, body, tail)]
+            );
+            // The outer block hides more than 20 bytes, the inner one fewer.
+            assert_eq!(
+                all_fold_ranges(text.as_bytes(), 4, 20),
+                vec![(inner, body, tail)]
+            );
+        }
 
         /// Run the scanner over `text` (header at byte 0) fed `piece` bytes
         /// at a time.
