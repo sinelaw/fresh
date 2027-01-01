@@ -84,15 +84,11 @@ pub enum ServerEvent<'a> {
 /// records what it could not send).
 const QUEUE_WAIT: Duration = Duration::from_secs(2);
 
-/// How often the client's messages are looked for: soon after the last
-/// ones (a server answering tends to say more), less often while quiet.
-const PUMP_SOON: Duration = Duration::from_millis(1);
-const PUMP_QUIET: Duration = Duration::from_millis(20);
-
 /// How often the servers are looked over for a document whose copy has
 /// diverged (see [`ServerEvent::Desynced`]). Rare: on the healthy path it is
 /// one lock and an `is_empty` per server, and a repair that cannot be queued
-/// is simply tried again at the next one.
+/// is simply tried again at the next one. Only runs while at least one server
+/// is running.
 const RESYNC_EVERY: Duration = Duration::from_millis(500);
 
 /// The versions a document was sent with, as the editor's client numbers
@@ -209,7 +205,6 @@ fn map_uris(v: &mut Value, map: &dyn Fn(&Path) -> Option<PathBuf>) {
 fn send_to(editor: &AsyncBridge, m: AsyncMessage) {
     #[allow(clippy::let_underscore_must_use)]
     let _ = editor.sender().send(m);
-    editor.wake();
 }
 
 /// A copy of `m` for an attached editor, for the messages both it and the
@@ -694,29 +689,51 @@ impl Shared {
             _ => None,
         }
     }
+    /// Whether at least one language server is currently running (not ended).
+    fn has_running_server(&self) -> bool {
+        self.slots
+            .lock()
+            .unwrap()
+            .values()
+            .any(|slot| slot.running().is_some())
+    }
 }
 
 /// Hand what the editor's client reports to the session, until the
 /// workspace's servers go.
-fn pump(shared: Weak<Shared>, bridge: AsyncBridge) {
-    let mut wait = PUMP_SOON;
+///
+/// Blocks on the bridge receiver instead of polling with `thread::sleep`:
+/// when no server is running this thread stays completely parked (0 wakeups),
+/// and while a server is running it wakes only on incoming messages or every
+/// [`RESYNC_EVERY`] to check for diverged documents.
+fn pump(shared: Weak<Shared>, rx: crate::services::async_bridge::AsyncBridgeReceiver) {
     let mut resync_due = Instant::now() + RESYNC_EVERY;
     loop {
-        let messages = bridge.try_recv_all();
+        let has_running = {
+            let Some(s) = shared.upgrade() else {
+                return;
+            };
+            s.has_running_server()
+        };
+        let messages = if has_running {
+            let wait = resync_due.saturating_duration_since(Instant::now());
+            match rx.recv_timeout_all(wait) {
+                Some(m) => m,
+                None => return,
+            }
+        } else {
+            match rx.recv_all() {
+                Some(m) => m,
+                None => return,
+            }
+        };
         let Some(s) = shared.upgrade() else {
             return;
         };
-        if Instant::now() >= resync_due {
+        if has_running && Instant::now() >= resync_due {
             s.resync_diverged_documents();
             resync_due = Instant::now() + RESYNC_EVERY;
         }
-        if messages.is_empty() {
-            drop(s);
-            std::thread::sleep(wait);
-            wait = (wait * 2).min(PUMP_QUIET);
-            continue;
-        }
-        wait = PUMP_SOON;
         for m in messages {
             s.route(m);
         }
@@ -1497,7 +1514,8 @@ impl Lsp {
         shared.manager.lock().unwrap().set_server_request_hook(hook);
         {
             let shared = Arc::downgrade(&shared);
-            std::thread::spawn(move || pump(shared, bridge));
+            let rx = bridge.into_receiver();
+            std::thread::spawn(move || pump(shared, rx));
         }
         let lsp = Lsp {
             ws,

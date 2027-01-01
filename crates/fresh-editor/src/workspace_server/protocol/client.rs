@@ -289,6 +289,7 @@ impl Client {
                 bell.wait();
                 let Some(inner) = weak.upgrade() else { return };
                 inner.pump();
+                crate::services::async_bridge::wake_main_loop();
             });
         if let Err(e) = started {
             tracing::warn!("workspace server: its events wait for the editor's ticks: {e}");
@@ -350,6 +351,7 @@ impl Client {
                 read_events(events, |ev| {
                     if let Some(inner) = weak.upgrade() {
                         inner.deliver(ev);
+                        crate::services::async_bridge::wake_main_loop();
                     }
                 })
                 .await;

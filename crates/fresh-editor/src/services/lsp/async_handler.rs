@@ -39,7 +39,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{mpsc as std_mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -1109,7 +1109,7 @@ struct LspState {
     initialized: Arc<AtomicBool>,
 
     /// Sender for async messages to main loop
-    async_tx: std_mpsc::Sender<AsyncMessage>,
+    async_tx: crate::services::async_bridge::AsyncSender,
 
     /// Language ID (for error reporting)
     language: Arc<String>,
@@ -3185,7 +3185,7 @@ struct LspTask {
     initialized: bool,
 
     /// Sender for async messages to main loop
-    async_tx: std_mpsc::Sender<AsyncMessage>,
+    async_tx: crate::services::async_bridge::AsyncSender,
 
     /// Language ID (for error reporting)
     language: String,
@@ -3227,7 +3227,7 @@ impl LspTask {
         language: String,
         server_name: String,
         handle_id: u64,
-        async_tx: std_mpsc::Sender<AsyncMessage>,
+        async_tx: crate::services::async_bridge::AsyncSender,
         process_limits: &ProcessLimits,
         stderr_log_path: std::path::PathBuf,
         language_id_overrides: HashMap<String, String>,
@@ -3344,7 +3344,7 @@ impl LspTask {
     fn spawn_stdout_reader(
         mut stdout: BufReader<ChildStdout>,
         pending: PendingRequests,
-        async_tx: std_mpsc::Sender<AsyncMessage>,
+        async_tx: crate::services::async_bridge::AsyncSender,
         language: String,
         server_name: String,
         server_command: String,
@@ -4483,7 +4483,7 @@ fn parse_progress_notification(
 async fn handle_message_dispatch(
     message: JsonRpcMessage,
     pending: &PendingRequests,
-    async_tx: &std_mpsc::Sender<AsyncMessage>,
+    async_tx: &crate::services::async_bridge::AsyncSender,
     language: &str,
     server_name: &str,
     server_command: &str,
@@ -4762,7 +4762,7 @@ async fn handle_message_dispatch(
 #[allow(clippy::let_underscore_must_use)] // async_tx.send() is best-effort; receiver drop means editor shutdown
 async fn handle_notification_dispatch(
     notification: JsonRpcNotification,
-    async_tx: &std_mpsc::Sender<AsyncMessage>,
+    async_tx: &crate::services::async_bridge::AsyncSender,
     language: &str,
     server_name: &str,
     document_versions: &Arc<std::sync::Mutex<HashMap<PathBuf, i64>>>,

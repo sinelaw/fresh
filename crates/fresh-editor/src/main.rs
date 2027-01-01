@@ -8115,7 +8115,7 @@ where
             let mut timeout = if needs_render {
                 FRAME_DURATION.saturating_sub(last_render.elapsed())
             } else {
-                Duration::from_millis(50)
+                editor.idle_wait(editor.time_source().elapsed_since(last_input_time))
             };
             // Wake for the next time-driven frame
             // (`next_periodic_redraw_deadline`), but never before the frame

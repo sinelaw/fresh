@@ -687,6 +687,29 @@ impl ServerListener {
         }))
     }
 
+    /// Wait until a client connects (or one connecting sends its first
+    /// bytes), at most `timeout`.
+    #[cfg(unix)]
+    pub fn wait_ready(&self, timeout: Duration) {
+        wait_sockets(&self.poll_fds(), timeout);
+    }
+
+    /// The descriptors that turn readable when [`Self::accept`] has work.
+    #[cfg(unix)]
+    pub fn poll_fds(&self) -> Vec<std::os::fd::RawFd> {
+        use std::os::fd::{AsFd, AsRawFd};
+        let Listener::UdSocket(ref control) = self.control_listener;
+        let Listener::UdSocket(ref data) = self.data_listener;
+        let mut fds = vec![control.as_fd().as_raw_fd(), data.as_fd().as_raw_fd()];
+        // One whose token was read is not read again until its partner comes:
+        // waiting on it could spin.
+        let controls = self.pending_controls.iter().filter(|p| p.token().is_none());
+        let datas = self.pending_data.iter().filter(|p| p.token.is_none());
+        fds.extend(controls.map(|p| p.stream.raw_fd()));
+        fds.extend(datas.map(|p| p.stream.raw_fd()));
+        fds
+    }
+
     /// Get the socket paths
     pub fn paths(&self) -> &SocketPaths {
         &self.paths
@@ -726,7 +749,36 @@ impl Drop for ServerListener {
 #[derive(Clone)]
 pub struct StreamWrapper(Arc<Mutex<LocalStream>>);
 
+/// Wait until one of the sockets `fds` is readable or closed, at most
+/// `timeout`. `fd_wait` does this for the terminal's few descriptors; a
+/// daemon has two per client.
+#[cfg(unix)]
+pub fn wait_sockets(fds: &[std::os::fd::RawFd], timeout: Duration) {
+    let mut fds: Vec<libc::pollfd> = fds
+        .iter()
+        .map(|&fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    // Rounded up: a wait cut to 0 ms would spin until its deadline.
+    let ms = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as libc::c_int;
+    // SAFETY: `fds` is a valid slice of `pollfd`s for the whole call. An
+    // error (a signal) is an early return, like any other wake.
+    unsafe {
+        libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms);
+    }
+}
+
 impl StreamWrapper {
+    #[cfg(unix)]
+    pub fn raw_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::{AsFd, AsRawFd};
+        let Stream::UdSocket(ref s) = *self.0.lock().unwrap_or_else(|e| e.into_inner());
+        s.as_fd().as_raw_fd()
+    }
+
     /// Create a new StreamWrapper from a LocalStream
     fn new(stream: LocalStream) -> Self {
         Self(Arc::new(Mutex::new(stream)))
@@ -1646,5 +1698,30 @@ mod tests {
         }
 
         reader.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_ready_wakes_immediately_on_incoming_connection() {
+        let temp_dir = TempDir::new().unwrap();
+        let paths = SocketPaths::for_session_name_in_dir("wait-ready-test", temp_dir.path());
+        let listener = ServerListener::bind(paths.clone()).unwrap();
+
+        // Connect a client shortly after wait_ready begins blocking with a 5s timeout.
+        let client_paths = paths.clone();
+        let connector = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            ClientConnection::connect(&client_paths)
+        });
+
+        let t0 = std::time::Instant::now();
+        listener.wait_ready(Duration::from_secs(5));
+        let elapsed = t0.elapsed();
+        connector.join().unwrap().expect("client should connect");
+
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "wait_ready should wake promptly on connect, took {elapsed:?}"
+        );
     }
 }

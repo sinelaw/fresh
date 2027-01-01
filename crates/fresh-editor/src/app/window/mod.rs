@@ -4327,9 +4327,24 @@ impl Window {
     }
 
     /// Check if LSP has any active progress tasks (e.g., indexing) in
-    /// this window.
+    /// this window. One gone quiet ([`Self::stall_quiet_lsp_progress`])
+    /// does not count.
     pub fn has_active_lsp_progress(&self) -> bool {
-        !self.lsp_progress.is_empty()
+        self.lsp_progress.values().any(|p| !p.stalled)
+    }
+
+    /// Stop the spinner of progress a server has not reported on for a
+    /// while: it redraws at 10 Hz. Returns whether one stopped.
+    pub fn stall_quiet_lsp_progress(&mut self) -> bool {
+        const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+        let mut stopped = false;
+        for p in self.lsp_progress.values_mut() {
+            if !p.stalled && p.last_updated.elapsed() >= QUIET {
+                p.stalled = true;
+                stopped = true;
+            }
+        }
+        stopped
     }
 
     /// Snapshot of the current LSP progress entries for this window:

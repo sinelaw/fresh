@@ -1101,6 +1101,8 @@ impl Editor {
                         title,
                         message,
                         percentage,
+                        last_updated: std::time::Instant::now(),
+                        stalled: false,
                     },
                 );
             }
@@ -1111,6 +1113,8 @@ impl Editor {
                 if let Some(info) = self.active_window_mut().lsp_progress.get_mut(&token) {
                     info.message = message;
                     info.percentage = percentage;
+                    info.last_updated = std::time::Instant::now();
+                    info.stalled = false;
                 }
             }
             LspProgressValue::End { .. } => {
@@ -1666,6 +1670,8 @@ impl Editor {
             | Pc::KillBackgroundProcess { .. }
             | Pc::WriteBackgroundProcessStdin { .. }
             | Pc::SpawnProcessWait { .. }
+            | Pc::SpawnHostProcess { .. }
+            | Pc::KillHostProcess { .. }
             | Pc::HttpFetch { .. }
             | Pc::WatchPath { .. }
             | Pc::UnwatchPath { .. }

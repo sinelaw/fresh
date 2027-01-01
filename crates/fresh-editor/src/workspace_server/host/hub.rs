@@ -143,6 +143,51 @@ impl Slot {
     }
 }
 
+/// Generation-counted condvar gate so background workspace followers can park
+/// with zero wakeups while idle, without missing notifications or holding a
+/// strong reference to [`super::workspace::Workspace`].
+#[derive(Default)]
+pub(crate) struct IdleGate {
+    state: Mutex<(u64, bool)>,
+    cvar: std::sync::Condvar,
+}
+
+impl IdleGate {
+    pub(crate) fn gen(&self) -> u64 {
+        self.state.lock().unwrap().0
+    }
+
+    pub(crate) fn notify(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.0 = s.0.wrapping_add(1);
+        self.cvar.notify_all();
+    }
+
+    pub(crate) fn close(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.1 = true;
+        self.cvar.notify_all();
+    }
+
+    /// Park until [`Self::notify`] advances the generation past `seen` or
+    /// [`Self::close`] is called. Returns `false` if closed.
+    pub(crate) fn wait_if_unchanged(&self, seen: u64) -> bool {
+        let mut s = self.state.lock().unwrap();
+        while !s.1 && s.0 == seen {
+            s = self.cvar.wait(s).unwrap();
+        }
+        !s.1
+    }
+
+    /// Sleep up to `timeout`, waking early only on [`Self::close`]. Returns
+    /// `false` if closed.
+    pub(crate) fn wait_interval(&self, timeout: std::time::Duration) -> bool {
+        let s = self.state.lock().unwrap();
+        let (s, _) = self.cvar.wait_timeout_while(s, timeout, |s| !s.1).unwrap();
+        !s.1
+    }
+}
+
 #[derive(Default)]
 pub struct Hub {
     clients: Mutex<HashMap<u64, Slot>>,
@@ -150,17 +195,40 @@ pub struct Hub {
     /// Served over HTTP: clients that list the workspaces (browsers) can
     /// connect, so the workspaces' status is followed for them.
     served: AtomicBool,
+    /// Gates to wake when [`Self::set_served`] flips `served` from false to true.
+    served_wakers: Mutex<Vec<std::sync::Weak<IdleGate>>>,
 }
 
 impl Hub {
     /// Clients may connect over HTTP from now on.
     pub fn set_served(&self) {
-        self.served.store(true, Ordering::SeqCst);
+        let wakers = {
+            let mut guard = self.served_wakers.lock().unwrap();
+            self.served.store(true, Ordering::SeqCst);
+            std::mem::take(&mut *guard)
+        };
+        for w in wakers {
+            if let Some(gate) = w.upgrade() {
+                gate.notify();
+            }
+        }
     }
 
     /// Whether clients may connect over HTTP.
     pub fn served(&self) -> bool {
         self.served.load(Ordering::SeqCst)
+    }
+
+    /// Register `gate` to be notified if [`Self::set_served`] is called later.
+    pub(crate) fn on_served(&self, gate: &Arc<IdleGate>) {
+        let mut wakers = self.served_wakers.lock().unwrap();
+        if self.served.load(Ordering::SeqCst) {
+            drop(wakers);
+            gate.notify();
+            return;
+        }
+        wakers.retain(|w| w.strong_count() > 0);
+        wakers.push(Arc::downgrade(gate));
     }
 
     /// A new client, working in no workspace yet.
@@ -649,6 +717,37 @@ mod stream_tests {
         assert!(hub.close_stream(c, s.rx, s.sent).is_none());
         assert!(!hub.expire(c, 1));
         assert!(refused(hub.open_stream(c, None)));
+    }
+
+    #[test]
+    fn idle_gate_does_not_miss_notify_between_gen_and_wait() {
+        let gate = Arc::new(IdleGate::default());
+        let seen = gate.gen();
+        // Notify happens before wait_if_unchanged is entered.
+        gate.notify();
+        assert!(gate.wait_if_unchanged(seen));
+
+        // Closing unblocks a parked waiter promptly and returns false.
+        let seen2 = gate.gen();
+        let g = gate.clone();
+        let t = std::thread::spawn(move || g.wait_if_unchanged(seen2));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        gate.close();
+        assert!(!t.join().unwrap());
+    }
+
+    #[test]
+    fn hub_set_served_wakes_registered_gates() {
+        let hub = Hub::default();
+        let gate = Arc::new(IdleGate::default());
+        hub.on_served(&gate);
+        let seen = gate.gen();
+
+        let g = gate.clone();
+        let t = std::thread::spawn(move || g.wait_if_unchanged(seen));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        hub.set_served();
+        assert!(t.join().unwrap());
     }
 }
 

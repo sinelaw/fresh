@@ -42,7 +42,7 @@ use crate::services::runtime::LiveRuntime;
 /// is needed to prove it is alive at the moment of spawning.
 pub(crate) struct OffLoop {
     pub filesystem: Arc<dyn FileSystem + Send + Sync>,
-    pub sender: std::sync::mpsc::Sender<AsyncMessage>,
+    pub sender: crate::services::async_bridge::AsyncSender,
     /// Set when nobody is waiting for the work any more. It is the machine
     /// handle's flag (`OpenMachine::cancel`), so closing the handle stops the
     /// work. Work with no handle gets a flag nothing ever sets.
@@ -456,7 +456,9 @@ mod tests {
         std::fs::write(&path, "reference\n").unwrap();
 
         let runtime = LiveRuntime::multi_thread("offloop-test", 2).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
+        let bridge = crate::services::async_bridge::AsyncBridge::new();
+        let tx = bridge.sender();
+        let rx = bridge.into_receiver();
         let store = BaselineStore::default();
         store.inner.lock().unwrap().entries.insert(
             7,
@@ -498,7 +500,11 @@ mod tests {
              up and keep working into a bridge nobody is reading"
         );
 
-        let result = match rx.recv().expect("the load must settle exactly once") {
+        let result = match rx
+            .recv_all()
+            .and_then(|mut m| m.pop())
+            .expect("the load must settle exactly once")
+        {
             AsyncMessage::Plugin(PluginAsyncMessage::OffLoopSettled { result, .. }) => result,
             other => panic!("unexpected message: {other:?}"),
         };
@@ -537,7 +543,9 @@ mod tests {
         std::fs::write(&path, encoding_rs::SHIFT_JIS.encode(text).0).unwrap();
 
         let runtime = LiveRuntime::multi_thread("offloop-test", 2).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
+        let bridge = crate::services::async_bridge::AsyncBridge::new();
+        let tx = bridge.sender();
+        let rx = bridge.into_receiver();
         let store = BaselineStore::default();
         store.inner.lock().unwrap().entries.insert(
             3,
@@ -569,7 +577,11 @@ mod tests {
                 is_registration: true,
             },
         );
-        match rx.recv().expect("the load must settle exactly once") {
+        match rx
+            .recv_all()
+            .and_then(|mut m| m.pop())
+            .expect("the load must settle exactly once")
+        {
             AsyncMessage::Plugin(PluginAsyncMessage::OffLoopSettled { result, .. }) => {
                 result.expect("a readable baseline file should resolve");
             }

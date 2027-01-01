@@ -656,6 +656,20 @@ pub struct AsyncBridge {
     receiver: std::sync::Arc<std::sync::Mutex<mpsc::Receiver<AsyncMessage>>>,
 }
 
+/// Sends to an [`AsyncBridge`] and wakes the main loop, so no message waits
+/// for the loop's next tick.
+#[derive(Clone)]
+pub struct AsyncSender(mpsc::Sender<AsyncMessage>);
+
+impl AsyncSender {
+    pub fn send(&self, message: AsyncMessage) -> Result<(), mpsc::SendError<AsyncMessage>> {
+        self.0.send(message)?;
+        // After the send: the loop reads the channel once it wakes.
+        wake_main_loop();
+        Ok(())
+    }
+}
+
 /// A pipe whose read end the main loop waits on alongside its input, so a
 /// background thread can end that wait early.
 ///
@@ -716,12 +730,9 @@ fn wake_pipe() -> Option<&'static WakePipe> {
     PIPE.get_or_init(|| WakePipe::new().ok()).as_ref()
 }
 
-/// End the main loop's wait for input now (see [`AsyncBridge::wake`]), from
-/// any thread: for a message the loop should handle at once, such as a
-/// plugin's timer firing or a process it waits on finishing, and the
-/// commands a plugin sends in answer. Without it the loop finds them on its
-/// next tick, up to 50 ms later when idle, and a plugin waiting on a chain of
-/// them waits that long at each step.
+/// End the main loop's wait for input now, from any thread, for work it
+/// cannot see arrive. What goes through an [`AsyncSender`] wakes it already.
+/// No-op on Windows, where the loop polls.
 pub fn wake_main_loop() {
     #[cfg(unix)]
     if let Some(pipe) = wake_pipe() {
@@ -754,17 +765,7 @@ impl AsyncBridge {
         }
     }
 
-    /// End the main loop's wait for input now, so what was just sent is
-    /// handled without waiting for a key or the wait's timeout. Call it
-    /// after sending: the loop reads the channel after it empties the pipe.
-    ///
-    /// For senders whose messages should show at once (a terminal's
-    /// output); everything else is picked up on the loop's next tick.
-    pub fn wake(&self) {
-        wake_main_loop();
-    }
-
-    /// The descriptor [`Self::wake`] makes readable (the same for every
+    /// The descriptor [`wake_main_loop`] makes readable (the same for every
     /// bridge), for the main loop to wait on with its input; empty it with
     /// [`drain_wake_fd`].
     #[cfg(unix)]
@@ -779,8 +780,8 @@ impl AsyncBridge {
     /// - Cloned freely (cheap Arc internally)
     /// - Sent to async tasks
     /// - Stored in LspClient instances
-    pub fn sender(&self) -> mpsc::Sender<AsyncMessage> {
-        self.sender.clone()
+    pub fn sender(&self) -> AsyncSender {
+        AsyncSender(self.sender.clone())
     }
 
     /// Try to receive pending messages (non-blocking)
@@ -798,6 +799,57 @@ impl AsyncBridge {
         }
 
         messages
+    }
+
+    /// Consume this bridge handle into a receiver-only handle that does not
+    /// keep the channel open. Once all other [`AsyncBridge`] clones and
+    /// senders are dropped, blocking receives on the returned handle unblock
+    /// immediately with `None`.
+    pub fn into_receiver(self) -> AsyncBridgeReceiver {
+        AsyncBridgeReceiver {
+            receiver: self.receiver,
+        }
+    }
+}
+
+/// Receiver-only side of an [`AsyncBridge`] for background pump threads.
+///
+/// Unlike [`AsyncBridge`], holding this does not keep the underlying channel
+/// alive, so blocking waits terminate automatically when the owning subsystem
+/// drops its senders.
+pub struct AsyncBridgeReceiver {
+    receiver: std::sync::Arc<std::sync::Mutex<mpsc::Receiver<AsyncMessage>>>,
+}
+
+impl AsyncBridgeReceiver {
+    /// Block until at least one message arrives, then drain any additional
+    /// queued messages. Returns `None` when all senders have been dropped.
+    pub fn recv_all(&self) -> Option<Vec<AsyncMessage>> {
+        let receiver = self.receiver.lock().ok()?;
+        let first = receiver.recv().ok()?;
+        let mut messages = vec![first];
+        while let Ok(msg) = receiver.try_recv() {
+            messages.push(msg);
+        }
+        Some(messages)
+    }
+
+    /// Block until at least one message arrives or `timeout` elapses, then
+    /// drain any additional queued messages. Returns `None` when all senders
+    /// have been dropped, or `Some(Vec::new())` on timeout.
+    pub fn recv_timeout_all(&self, timeout: std::time::Duration) -> Option<Vec<AsyncMessage>> {
+        let receiver = self.receiver.lock().ok()?;
+        match receiver.recv_timeout(timeout) {
+            Ok(first) => {
+                let mut messages = vec![first];
+                while let Ok(msg) = receiver.try_recv() {
+                    messages.push(msg);
+                }
+                Some(messages)
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Some(Vec::new()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        }
     }
 }
 
@@ -827,7 +879,7 @@ mod tests {
         };
         // Many wakes, more than the pipe holds: none blocks.
         for _ in 0..100_000 {
-            window.wake();
+            wake_main_loop();
         }
         assert!(readable(1000));
         drain_wake_fd(fd);
@@ -1112,5 +1164,42 @@ mod tests {
             }
             _ => panic!("Expected ordered LspInitialized messages"),
         }
+    }
+
+    #[test]
+    fn into_receiver_blocks_until_message_and_unblocks_on_disconnect() {
+        use std::time::Duration;
+
+        let bridge = AsyncBridge::new();
+        let sender = bridge.sender();
+        let rx = bridge.into_receiver();
+
+        // Empty channel times out cleanly without disconnecting.
+        let empty = rx.recv_timeout_all(Duration::from_millis(10));
+        assert!(matches!(empty, Some(ref v) if v.is_empty()));
+
+        // Spawn a thread that sends two messages shortly, then drops the sender.
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            for lang in ["rust", "python"] {
+                sender
+                    .send(AsyncMessage::LspInitialized {
+                        handle_id: 0,
+                        language: lang.to_string(),
+                        server_name: "test".to_string(),
+                        capabilities: Default::default(),
+                    })
+                    .unwrap();
+            }
+        });
+
+        let mut received = Vec::new();
+        while let Some(batch) = rx.recv_all() {
+            received.extend(batch);
+        }
+        handle.join().unwrap();
+        assert_eq!(received.len(), 2);
+        // After all senders drop, recv_timeout_all also returns None immediately.
+        assert!(rx.recv_timeout_all(Duration::from_secs(5)).is_none());
     }
 }
