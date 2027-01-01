@@ -1015,7 +1015,7 @@ pub(crate) fn wrap_index_geometry_for(
             content_width: wrap_config
                 .first_line_width
                 .saturating_add(gutter_width)
-                .max(2),
+                .max(1),
             gutter_width,
             hanging_indent: wrap_config.hanging_indent,
             tab_size: wrap_config.tab_size,
