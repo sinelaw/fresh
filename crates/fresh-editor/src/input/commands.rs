@@ -827,6 +827,20 @@ static COMMAND_DEFS: &[CommandDef] = &[
         custom_contexts: &[],
     },
     CommandDef {
+        name_key: "cmd.fold_all",
+        desc_key: "cmd.fold_all_desc",
+        action: || Action::FoldAll,
+        contexts: &[Normal],
+        custom_contexts: &[],
+    },
+    CommandDef {
+        name_key: "cmd.unfold_all",
+        desc_key: "cmd.unfold_all_desc",
+        action: || Action::UnfoldAll,
+        contexts: &[Normal],
+        custom_contexts: &[],
+    },
+    CommandDef {
         name_key: "cmd.debug_toggle_highlight",
         desc_key: "cmd.debug_toggle_highlight_desc",
         action: || Action::ToggleDebugHighlights,

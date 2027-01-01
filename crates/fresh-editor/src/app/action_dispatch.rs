@@ -1596,6 +1596,12 @@ impl Editor {
             Action::ToggleFold => {
                 self.active_window_mut().toggle_fold_at_cursor();
             }
+            Action::FoldAll => {
+                self.active_window_mut().fold_all();
+            }
+            Action::UnfoldAll => {
+                self.active_window_mut().unfold_all();
+            }
             Action::GoToMatchingBracket => {
                 self.goto_matching_bracket();
             }

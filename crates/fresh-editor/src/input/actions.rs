@@ -4038,6 +4038,8 @@ pub fn action_to_events_with_edit_rules(
         | Action::ToggleComment
         | Action::DabbrevExpand
         | Action::ToggleFold
+        | Action::FoldAll
+        | Action::UnfoldAll
         | Action::SetBookmark(_)
         | Action::JumpToBookmark(_)
         | Action::ClearBookmark(_)

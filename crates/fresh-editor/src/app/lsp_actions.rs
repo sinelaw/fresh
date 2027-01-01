@@ -860,6 +860,109 @@ impl crate::app::window::Window {
             self.set_status_message(message);
         }
     }
+
+    /// Collapse every foldable block in the active buffer, nested ones
+    /// included, in the pane the user is in.
+    ///
+    /// Blocks are chosen as Toggle Fold chooses them: the LSP's folding
+    /// ranges when the buffer has any (the smallest per header line),
+    /// indentation otherwise. Existing folds are replaced. Folds are planted
+    /// outermost first, so a cursor inside one ends on the outermost visible
+    /// header.
+    pub fn fold_all(&mut self) {
+        if self.buffers.splits().is_none() {
+            return;
+        }
+        let buffer_id = self.active_buffer();
+        let split_id = self.effective_active_split();
+        if let Some(vs) = self.split_view_states_mut().get_mut(&split_id) {
+            vs.ensure_buffer_state(buffer_id);
+        }
+
+        let status = self
+            .buffers
+            .with_buffer_and_split(buffer_id, split_id, |state, buf_state| {
+                let mut ranges: Vec<(usize, usize, usize, Option<String>)> = Vec::new();
+                if !state.folding_ranges.is_empty() {
+                    let mut by_header: std::collections::BTreeMap<usize, lsp_types::FoldingRange> =
+                        std::collections::BTreeMap::new();
+                    for range in state
+                        .folding_ranges
+                        .resolved(&state.buffer, &state.marker_list)
+                    {
+                        if range.end_line <= range.start_line {
+                            continue;
+                        }
+                        let span = range.end_line - range.start_line;
+                        let header = range.start_line as usize;
+                        if by_header
+                            .get(&header)
+                            .is_none_or(|kept| kept.end_line - kept.start_line > span)
+                        {
+                            by_header.insert(header, range);
+                        }
+                    }
+                    for (header_line, range) in by_header {
+                        let (Some(hb), Some(sb)) = (
+                            state.buffer.line_start_offset(header_line),
+                            state.buffer.line_start_offset(header_line + 1),
+                        ) else {
+                            continue;
+                        };
+                        let eb = state
+                            .buffer
+                            .line_start_offset(range.end_line as usize + 1)
+                            .unwrap_or_else(|| state.buffer.len());
+                        let placeholder =
+                            range.collapsed_text.filter(|text| !text.trim().is_empty());
+                        ranges.push((hb, sb, eb, placeholder));
+                    }
+                } else {
+                    // Finding every block reads the whole buffer, which a
+                    // lazily loaded one is too big for.
+                    if state.buffer.is_large_file() {
+                        return Some("Fold All: not available for large files".to_string());
+                    }
+                    use crate::view::folding::indent_folding;
+                    let text = state
+                        .buffer
+                        .get_text_range_mut(0, state.buffer.len())
+                        .ok()?;
+                    ranges.extend(
+                        indent_folding::all_fold_ranges(
+                            &text,
+                            state.buffer_settings.tab_size,
+                            crate::config::INDENT_FOLD_MAX_SCAN_BYTES,
+                        )
+                        .into_iter()
+                        .map(|(hb, sb, eb)| (hb, sb, eb, None)),
+                    );
+                }
+
+                buf_state.folds.clear(&mut state.marker_list);
+                for (hb, sb, eb, placeholder) in ranges {
+                    create_fold(state, buf_state, sb, eb, hb, placeholder);
+                }
+                None
+            })
+            .flatten();
+        if let Some(message) = status {
+            self.set_status_message(message);
+        }
+    }
+
+    /// Expand every fold of the active buffer in the pane the user is in.
+    pub fn unfold_all(&mut self) {
+        if self.buffers.splits().is_none() {
+            return;
+        }
+        let buffer_id = self.active_buffer();
+        let split_id = self.effective_active_split();
+        self.buffers
+            .with_buffer_and_split(buffer_id, split_id, |state, buf_state| {
+                buf_state.folds.clear(&mut state.marker_list);
+            });
+    }
 }
 
 /// Plant a fold over the byte range, moving cursors out of the

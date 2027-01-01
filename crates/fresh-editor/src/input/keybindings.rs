@@ -511,6 +511,8 @@ pub enum Action {
     ToggleComment,
     DabbrevExpand,
     ToggleFold,
+    FoldAll,
+    UnfoldAll,
 
     // Bookmarks
     SetBookmark(char),
@@ -1138,6 +1140,8 @@ impl Action {
             "toggle_comment" => ToggleComment,
             "dabbrev_expand" => DabbrevExpand,
             "toggle_fold" => ToggleFold,
+            "fold_all" => FoldAll,
+            "unfold_all" => UnfoldAll,
 
             "list_bookmarks" => ListBookmarks,
 
@@ -3594,6 +3598,8 @@ impl KeybindingResolver {
             Action::ToggleComment => t!("action.toggle_comment"),
             Action::DabbrevExpand => std::borrow::Cow::Borrowed("Expand abbreviation (dabbrev)"),
             Action::ToggleFold => t!("action.toggle_fold"),
+            Action::FoldAll => t!("action.fold_all"),
+            Action::UnfoldAll => t!("action.unfold_all"),
             Action::SetBookmark(c) => t!("action.set_bookmark", key = c),
             Action::JumpToBookmark(c) => t!("action.jump_to_bookmark", key = c),
             Action::ClearBookmark(c) => t!("action.clear_bookmark", key = c),

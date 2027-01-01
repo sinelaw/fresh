@@ -2050,3 +2050,89 @@ fn test_folded_json_brackets_get_no_overlays() {
         "only drawn brackets get overlays, found {rainbow}"
     );
 }
+
+/// Fold All collapses every block, nested ones included, and moves a cursor
+/// it hides to the outermost visible header; Unfold All brings every line
+/// back (#4104, #3203).
+#[test]
+fn test_fold_all_and_unfold_all_commands() {
+    let content = "\
+class Alpha:
+    def one(self):
+        one_body
+    def two(self):
+        two_body
+class Beta:
+    beta_body
+";
+    let fixture = TestFixture::new("fold_all.py", content).unwrap();
+    let mut harness = EditorTestHarness::new(80, 30).unwrap();
+    harness.open_file(&fixture.path).unwrap();
+    harness.render().unwrap();
+
+    // The cursor sits two blocks deep.
+    let cursors = harness.editor_mut().active_cursors_mut();
+    cursors.primary_mut().position = content.find("one_body").unwrap();
+    cursors.primary_mut().anchor = None;
+    harness.render().unwrap();
+    harness.assert_screen_contains("Ln 3, Col 9");
+
+    harness.run_palette_command("Fold All").unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("class Alpha:");
+    harness.assert_screen_contains("class Beta:");
+    for hidden in ["def one", "one_body", "def two", "two_body", "beta_body"] {
+        harness.assert_screen_not_contains(hidden);
+    }
+
+    // The cursor moved to the outermost header it was hidden under.
+    harness.assert_screen_contains("Ln 1, Col 1");
+
+    // Opening the outer block shows its methods still folded.
+    harness
+        .editor_mut()
+        .active_window_mut()
+        .toggle_fold_at_cursor();
+    harness.render().unwrap();
+    harness.assert_screen_contains("def one");
+    harness.assert_screen_contains("def two");
+    harness.assert_screen_not_contains("one_body");
+    harness.assert_screen_not_contains("beta_body");
+
+    harness.run_palette_command("Unfold All").unwrap();
+    harness.render().unwrap();
+    for shown in ["one_body", "two_body", "beta_body"] {
+        harness.assert_screen_contains(shown);
+    }
+}
+
+/// With LSP folding ranges, Fold All folds exactly those ranges, not the
+/// indentation blocks.
+#[test]
+fn test_fold_all_uses_lsp_ranges_when_present() {
+    let content = "\
+fn alpha() {
+    alpha_body
+}
+// lsp_region_start
+lsp_region_body
+// lsp_region_end
+    indented_but_not_a_range
+";
+    let fixture = TestFixture::new("fold_all_lsp.rs", content).unwrap();
+    let mut harness = EditorTestHarness::new(80, 30).unwrap();
+    harness.open_file(&fixture.path).unwrap();
+    harness.render().unwrap();
+    // Line 0..1 is alpha's body; lines 3..5 a region the server reports.
+    set_fold_ranges(&mut harness, &[(0, 1), (3, 5)]);
+
+    harness.run_palette_command("Fold All").unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("fn alpha()");
+    harness.assert_screen_contains("lsp_region_start");
+    harness.assert_screen_not_contains("alpha_body");
+    harness.assert_screen_not_contains("lsp_region_body");
+    harness.assert_screen_not_contains("lsp_region_end");
+    // Indentation would fold this under `// lsp_region_end`; no range does.
+    harness.assert_screen_contains("indented_but_not_a_range");
+}
