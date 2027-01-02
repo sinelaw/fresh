@@ -25,7 +25,7 @@
 use crate::config::Config;
 use crate::services::async_bridge::{AsyncBridge, AsyncMessage, LspServerStatus};
 use crate::services::authority::PathTranslation;
-use crate::services::lsp::async_handler::{LspHandle, ServerRequestHook};
+use crate::services::lsp::async_handler::{LspHandle, QueueRoom, ServerRequestHook};
 use crate::services::lsp::manager::{
     configure_lsp_servers, LspManager, LspSpawnResult, ServerHandle,
 };
@@ -83,6 +83,19 @@ pub enum ServerEvent<'a> {
 /// server that is behind, before it is handed over anyway (and the client
 /// records what it could not send).
 const QUEUE_WAIT: Duration = Duration::from_secs(2);
+
+/// Wait until `deadline` while the queue is full, as `room` reads it
+/// (`None`: the client no longer has the handle). Only a full queue gains
+/// room; waiting on a closed one stalled quitting (#4043).
+fn wait_for_room_until(
+    deadline: Instant,
+    ended: impl Fn() -> bool,
+    mut room: impl FnMut() -> Option<QueueRoom>,
+) {
+    while Instant::now() < deadline && !ended() && room() == Some(QueueRoom::Full) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
 
 /// How often the servers are looked over for a document whose copy has
 /// diverged (see [`ServerEvent::Desynced`]). Rare: on the healthy path it is
@@ -854,13 +867,11 @@ impl Server {
     /// Wait (a while) for room in the client's queue to it, so a burst of
     /// edits to a server that is behind is not dropped.
     fn wait_for_room(&self, shared: &Shared) {
-        let end = Instant::now() + QUEUE_WAIT;
-        while Instant::now() < end && !self.has_ended() {
-            match self.on_handle(shared, LspHandle::has_command_capacity) {
-                Some(false) => std::thread::sleep(Duration::from_millis(2)),
-                _ => return,
-            }
-        }
+        wait_for_room_until(
+            Instant::now() + QUEUE_WAIT,
+            || self.has_ended(),
+            || self.on_handle(shared, LspHandle::queue_room),
+        );
     }
 
     /// Send it a notification. The documents' (`textDocument/didOpen`,
@@ -2009,6 +2020,19 @@ mod tests {
             &json!({"unregisterations": [{"id": "b", "method": "textDocument/diagnostic"}]}),
         );
         assert!(!c.offers().contains(&"textDocument/diagnostic"));
+    }
+
+    /// A wait for room on a server that is gone returns at once. The
+    /// deadline is a day off, so waiting on a closed queue hangs this test
+    /// until nextest times it out (#4043).
+    #[test]
+    fn a_wait_for_room_ends_when_the_server_is_gone() {
+        let never = || Instant::now() + Duration::from_secs(24 * 60 * 60);
+        wait_for_room_until(never(), || false, || Some(QueueRoom::Closed));
+        wait_for_room_until(never(), || false, || None);
+        wait_for_room_until(never(), || true, || Some(QueueRoom::Full));
+        let mut reads = [QueueRoom::Full, QueueRoom::HasRoom].into_iter();
+        wait_for_room_until(never(), || false, || reads.next());
     }
 
     #[test]

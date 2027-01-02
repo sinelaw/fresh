@@ -4967,6 +4967,17 @@ impl Clone for LspHandle {
 /// and the text the document had when it was saved.
 type PendingSaves = HashMap<PathBuf, (Uri, Option<String>)>;
 
+/// How much room an [`LspHandle`]'s command queue has. A closed queue has
+/// no room and never will, so it is not waited on (#4043).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueRoom {
+    HasRoom,
+    /// Full, and still read: room will come.
+    Full,
+    /// Nothing reads it any more: the server is gone.
+    Closed,
+}
+
 // Channel sends and state transitions in LspHandle are best-effort: async_tx.send()
 // failures mean the editor is shutting down, state transition errors in error-handling
 // paths are secondary, and try_send in Drop is inherently best-effort cleanup.
@@ -5393,40 +5404,41 @@ impl LspHandle {
         self.desynced.lock().unwrap().iter().cloned().collect()
     }
 
-    /// Whether the command queue can accept a notification right now.
-    ///
-    /// Lets a caller skip assembling an expensive payload (a whole-buffer
-    /// resync) that `try_send` would only reject.
-    pub fn has_command_capacity(&self) -> bool {
+    /// How much room the command queue has for another notification.
+    pub fn queue_room(&self) -> QueueRoom {
         // A closed channel still reports its free slots, but nothing will
         // ever read what is sent into it (#3794).
-        !self.command_tx.is_closed() && self.command_tx.capacity() > 0
+        if self.command_tx.is_closed() {
+            QueueRoom::Closed
+        } else if self.command_tx.capacity() > 0 {
+            QueueRoom::HasRoom
+        } else {
+            QueueRoom::Full
+        }
     }
 
-    /// Send didClose notification
+    /// Send didClose notification. Closing a document on a server that is
+    /// gone succeeds: nothing holds the document any more, as when every
+    /// open one is closed after the servers on quitting (#4043).
     pub fn did_close(&self, uri: Uri) -> Result<(), String> {
         let path = PathBuf::from(uri.path().as_str());
-        self.command_tx
-            .try_send(LspCommand::DidClose { uri })
-            .map(|()| {
-                // Only once the close is actually queued is there nothing left
-                // to repair.
+        match self.command_tx.try_send(LspCommand::DidClose { uri }) {
+            // Only once the close is actually queued, or no server is left
+            // to hold the document (#3794), is there nothing to repair.
+            Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {
                 self.desynced.lock().unwrap().remove(&path);
-            })
-            .map_err(|e| {
-                if matches!(e, mpsc::error::TrySendError::Closed(_)) {
-                    // No server holds the document any more (#3794).
-                    self.desynced.lock().unwrap().remove(&path);
-                    return "LSP server is not running".to_string();
-                }
-                // A dropped didClose leaves the server holding the document,
-                // and the task never forgets its version — so a later didOpen
-                // for it would be discarded as a duplicate and the server would
-                // keep serving text from a buffer that is gone. Flag it so the
-                // repair pass retries the close.
+                Ok(())
+            }
+            // A dropped didClose leaves the server holding the document,
+            // and the task never forgets its version — so a later didOpen
+            // for it would be discarded as a duplicate and the server would
+            // keep serving text from a buffer that is gone. Flag it so the
+            // repair pass retries the close.
+            Err(mpsc::error::TrySendError::Full(_)) => {
                 self.desynced.lock().unwrap().insert(path);
-                "Failed to send did_close command".to_string()
-            })
+                Err("Failed to send did_close command".to_string())
+            }
+        }
     }
 
     /// Send didSave notification
@@ -6993,7 +7005,7 @@ mod tests {
                 let state = SyncState {
                     server_sync: crate::services::lsp::sync_policy::ServerSync::Incremental,
                     desynced: self.handle.needs_full_resync(&self.path),
-                    has_capacity: self.handle.has_command_capacity(),
+                    has_capacity: self.handle.queue_room() == QueueRoom::HasRoom,
                     text_available: true,
                     resync_only,
                 };
@@ -7017,7 +7029,7 @@ mod tests {
             /// The repair pass, as `resync_desynced_lsp_documents` runs it.
             fn tick(&mut self) {
                 self.handle.retry_pending_saves();
-                if !self.handle.has_command_capacity() {
+                if self.handle.queue_room() != QueueRoom::HasRoom {
                     return;
                 }
                 let stale = self.handle.desynced_documents();
@@ -7360,15 +7372,28 @@ mod tests {
         drop(command_rx);
         let uri: Uri = "file:///test.rs".parse().unwrap();
 
-        assert!(!handle.has_command_capacity());
+        assert_eq!(handle.queue_room(), QueueRoom::Closed);
         assert!(handle
             .did_change(uri.clone(), insert_at_origin("a"))
             .is_err());
         assert!(!handle.needs_full_resync(&path));
         assert!(handle.did_save(uri.clone(), None).is_err());
         assert!(!handle.retry_pending_saves());
-        assert!(handle.did_close(uri).is_err());
+        assert!(handle.did_close(uri).is_ok());
         assert!(handle.desynced_documents().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_queue_room_tells_full_from_closed() {
+        let (handle, command_rx, _path) = handle_with_undrained_queue(1);
+        assert_eq!(handle.queue_room(), QueueRoom::HasRoom);
+
+        let uri: Uri = "file:///test.rs".parse().unwrap();
+        assert!(handle.did_change(uri, insert_at_origin("a")).is_ok());
+        assert_eq!(handle.queue_room(), QueueRoom::Full);
+
+        drop(command_rx);
+        assert_eq!(handle.queue_room(), QueueRoom::Closed);
     }
 
     /// A dropped `didClose` leaves the server holding the document, so the
