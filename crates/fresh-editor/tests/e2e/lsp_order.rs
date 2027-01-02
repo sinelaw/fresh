@@ -196,3 +196,83 @@ fn test_hover_pressed_before_server_initialized_is_sent() -> anyhow::Result<()> 
     );
     Ok(())
 }
+
+/// Types `keys` after the `item` in a file open on the logging server, and
+/// returns the edits and the `request`s the server got, in order, once it has
+/// some of both.
+///
+/// The keys are sent without the tick the editor's loop runs after each: the
+/// tick sends the edits too, and would hide a request that left before them.
+fn edits_and_requests(keys: &str, request: &str) -> anyhow::Result<Vec<String>> {
+    let temp_dir = tempfile::tempdir()?;
+    let _fake_server = FakeLspServer::spawn_with_logging(temp_dir.path())?;
+    let log_file = temp_dir.path().join("lsp_order_test_log.txt");
+    let test_file = temp_dir.path().join("test.rs");
+    std::fs::write(&test_file, "item")?;
+
+    let mut config = logging_lsp_config(temp_dir.path(), &log_file);
+    config.editor.completion_popup_auto_show = true;
+    let mut harness = EditorTestHarness::create(
+        120,
+        30,
+        crate::common::harness::HarnessOptions::new()
+            .with_config(config)
+            .with_working_dir(temp_dir.path().to_path_buf()),
+    )?;
+    harness.open_file(&test_file)?;
+    harness.wait_for_lsp_ready("rust")?;
+    harness.send_key(KeyCode::End, KeyModifiers::NONE)?;
+    for key in keys.chars() {
+        harness.send_key_without_drain(KeyCode::Char(key), KeyModifiers::NONE)?;
+    }
+
+    let got = || -> Vec<String> {
+        std::fs::read_to_string(&log_file)
+            .unwrap_or_default()
+            .lines()
+            .filter(|m| *m == "textDocument/didChange" || *m == request)
+            .map(str::to_string)
+            .collect()
+    };
+    harness.wait_until(|_| {
+        let got = got();
+        got.iter().any(|m| m == request) && got.iter().any(|m| m != request)
+    })?;
+    Ok(got())
+}
+
+/// **The completion a typed `.` triggers is asked for after the server has
+/// the `.`** (#4100). The workspace server passes the edit on, and used to get
+/// it only on the next tick: the request went ahead of it and was answered for
+/// the text without the `.`, with every name in scope.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses Bash-based fake LSP server
+fn test_did_change_sent_before_triggered_completion() -> anyhow::Result<()> {
+    const DID_CHANGE: &str = "textDocument/didChange";
+    const COMPLETION: &str = "textDocument/completion";
+    assert_eq!(
+        edits_and_requests(".", COMPLETION)?,
+        [DID_CHANGE, COMPLETION],
+        "the server must have the '.' before it is asked to complete after it"
+    );
+    // The signature help of the `(` sent its edit, which the editor has not
+    // seen acknowledged yet when the `.` is typed.
+    assert_eq!(
+        edits_and_requests("(.", COMPLETION)?,
+        [DID_CHANGE, DID_CHANGE, COMPLETION],
+        "an edit still unacknowledged must not hold back the one after it"
+    );
+    Ok(())
+}
+
+/// The same for the signature help a typed `(` triggers.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses Bash-based fake LSP server
+fn test_did_change_sent_before_triggered_signature_help() -> anyhow::Result<()> {
+    assert_eq!(
+        edits_and_requests("(", "textDocument/signatureHelp")?,
+        ["textDocument/didChange", "textDocument/signatureHelp"],
+        "the server must have the '(' before it is asked for the signature there"
+    );
+    Ok(())
+}
