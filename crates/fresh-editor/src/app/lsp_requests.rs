@@ -457,7 +457,7 @@ impl Editor {
         }
 
         // Ensure didOpen is sent to all handles
-        self.ensure_did_open_all(buffer_id, &uri, &language)?;
+        self.ensure_did_open_all(buffer_id, &uri, &language, feature)?;
 
         // Dispatch to the first handle that allows this feature
         let lsp = self.lsp_mut()?;
@@ -512,7 +512,7 @@ impl Editor {
 
         // Ensure didOpen is sent to all handles
         if self
-            .ensure_did_open_all(buffer_id, &uri, &language)
+            .ensure_did_open_all(buffer_id, &uri, &language, feature)
             .is_none()
         {
             return Vec::new();
@@ -572,7 +572,7 @@ impl Editor {
         }
 
         if self
-            .ensure_did_open_all(buffer_id, &uri, &language)
+            .ensure_did_open_all(buffer_id, &uri, &language, feature)
             .is_none()
         {
             return Vec::new();
@@ -588,15 +588,23 @@ impl Editor {
             .collect()
     }
 
-    /// Ensure didOpen has been sent to all handles for the given buffer's language.
+    /// Ensure didOpen has been sent to all handles for the given buffer's language,
+    /// and every edit made so far when one of them is to be asked for `feature`.
     /// Returns Some(()) on success, None if we can't access required state.
     fn ensure_did_open_all(
         &mut self,
         buffer_id: BufferId,
         uri: &crate::app::types::LspUri,
         language: &str,
+        feature: LspFeature,
     ) -> Option<()> {
         let workspace_synced = self.active_window().lsp_synced_by_server(buffer_id);
+        if workspace_synced && self.lsp()?.handle_for_feature(language, feature).is_some() {
+            // The workspace server tells its servers of an edit when it gets
+            // it, which is on the next tick: a request made by the key that
+            // edited the buffer would overtake it (#4100).
+            self.sync_shared_doc(self.active_window.clone(), buffer_id);
+        }
         let lsp = self.lsp_mut()?;
         let handles: Vec<(u64, bool)> = lsp
             .get_handles(language)
