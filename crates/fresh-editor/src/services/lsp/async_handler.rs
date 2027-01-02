@@ -5417,30 +5417,28 @@ impl LspHandle {
         }
     }
 
-    /// Send didClose notification
+    /// Send didClose notification. Closing a document on a server that is
+    /// gone succeeds: nothing holds the document any more, as when every
+    /// open one is closed after the servers on quitting (#4043).
     pub fn did_close(&self, uri: Uri) -> Result<(), String> {
         let path = PathBuf::from(uri.path().as_str());
-        self.command_tx
-            .try_send(LspCommand::DidClose { uri })
-            .map(|()| {
-                // Only once the close is actually queued is there nothing left
-                // to repair.
+        match self.command_tx.try_send(LspCommand::DidClose { uri }) {
+            // Only once the close is actually queued, or no server is left
+            // to hold the document (#3794), is there nothing to repair.
+            Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {
                 self.desynced.lock().unwrap().remove(&path);
-            })
-            .map_err(|e| {
-                if matches!(e, mpsc::error::TrySendError::Closed(_)) {
-                    // No server holds the document any more (#3794).
-                    self.desynced.lock().unwrap().remove(&path);
-                    return "LSP server is not running".to_string();
-                }
-                // A dropped didClose leaves the server holding the document,
-                // and the task never forgets its version — so a later didOpen
-                // for it would be discarded as a duplicate and the server would
-                // keep serving text from a buffer that is gone. Flag it so the
-                // repair pass retries the close.
+                Ok(())
+            }
+            // A dropped didClose leaves the server holding the document,
+            // and the task never forgets its version — so a later didOpen
+            // for it would be discarded as a duplicate and the server would
+            // keep serving text from a buffer that is gone. Flag it so the
+            // repair pass retries the close.
+            Err(mpsc::error::TrySendError::Full(_)) => {
                 self.desynced.lock().unwrap().insert(path);
-                "Failed to send did_close command".to_string()
-            })
+                Err("Failed to send did_close command".to_string())
+            }
+        }
     }
 
     /// Send didSave notification
@@ -7381,7 +7379,7 @@ mod tests {
         assert!(!handle.needs_full_resync(&path));
         assert!(handle.did_save(uri.clone(), None).is_err());
         assert!(!handle.retry_pending_saves());
-        assert!(handle.did_close(uri).is_err());
+        assert!(handle.did_close(uri).is_ok());
         assert!(handle.desynced_documents().is_empty());
     }
 
