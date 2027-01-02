@@ -6,7 +6,7 @@
 // of look, so there is no theme picker here, and the editor's `theme`
 // setting stays the terminal's (the Classic skin paints in it).
 
-import { NAMED } from "../js/highlight.js";
+import { ANSI_NAMES, NAMED, ansiVar } from "../js/highlight.js";
 import * as fresh from "../js/api.js";
 
 // A theme colour as the server sends it (src/themes.rs): a colour's name,
@@ -141,7 +141,8 @@ function colorAt(theme, key) {
   return section ? rgb(section[key.slice(dot + 1)]) : null;
 }
 
-// A theme file as {"--var": css} for every variable.
+// A theme file as {"--var": css} for every variable ("": as the
+// stylesheet has it).
 /** function themeVars(theme: ThemeFile) => Dict<String> */
 export function themeVars(theme) {
   // The page's own colours first: "Default" for those is the terminal's,
@@ -156,6 +157,12 @@ export function themeVars(theme) {
   // The active buffer's file in the explorer: the cursor's colour where
   // the theme names none, as the editor's loader has it.
   out["--explorer-current-fg"] = hex(colorAt(theme, "ui.file_explorer_current_fg") ?? k("editor.cursor", "fg"));
+  // An ANSI colour the theme leaves unset is the stylesheet's ("" takes a
+  // former theme's off the page).
+  for (const name of ANSI_NAMES) {
+    const own = colorAt(theme, `ui.terminal_ansi_${name}`);
+    out[ansiVar(name)] = own === null ? "" : hex(own);
+  }
   out["--shadow"] = luminance(c.bg) > 0.5 ? "rgba(0,0,0,.18)" : "rgba(0,0,0,.5)";
   return out;
 }

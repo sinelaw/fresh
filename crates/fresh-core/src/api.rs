@@ -164,8 +164,14 @@ pub struct TerminalScreen {
     /// continues are joined into one
     pub lines: Vec<String>,
     /// The same lines in their colors: styles as SGR escape codes, as the
-    /// backing file holds its lines
+    /// backing file holds its lines. The 16 ANSI colors are by number
+    /// (`38;5;n`): see `palette`
     pub styled: Vec<String>,
+    /// The 16 ANSI colors as the terminal is drawn now, each `[r, g, b]`:
+    /// black, red, green, yellow, blue, magenta, cyan, white, then their
+    /// bright forms
+    #[ts(type = "Array<[number, number, number]>")]
+    pub palette: [(u8, u8, u8); 16],
     /// The terminal's backing file (in `getTerminalDir()`), or "" when it
     /// has none. A checkpoint leaves the screen there too, after the
     /// scrollback, until the next one replaces it.
@@ -617,6 +623,13 @@ pub struct BufferInfo {
     /// `tab_size` spaces, resolved the same way as `tab_size`.
     #[serde(default)]
     pub use_tabs: bool,
+    /// The direction the file is written in, as View ▸ Bidirectional Text
+    /// ▸ Document Direction sets it: "auto" (each paragraph's own letters
+    /// decide), "ltr" or "rtl". A plugin that lays the text out elsewhere
+    /// (an export, a preview) should follow it.
+    #[serde(default = "default_paragraph_direction")]
+    #[ts(type = "\"auto\" | \"ltr\" | \"rtl\"")]
+    pub paragraph_direction: String,
     /// Whether this tab was opened in "preview" (ephemeral) mode — true when
     /// opened via single-click in the file explorer and not yet committed
     /// (no edit, no double-click, no tab-click, no layout change). Plugins
@@ -638,6 +651,10 @@ pub struct BufferInfo {
 
 fn default_buffer_tab_size() -> usize {
     4
+}
+
+fn default_paragraph_direction() -> String {
+    "auto".to_string()
 }
 
 fn serialize_path<S: serde::Serializer>(path: &Option<PathBuf>, s: S) -> Result<S::Ok, S::Error> {
@@ -1949,6 +1966,17 @@ pub struct PluginMarker {
     pub payload: serde_json::Value,
 }
 
+/// The trust of a project other than the workspace's: files opened from it go
+/// by it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProjectTrust {
+    pub folder: String,
+    /// `trusted`, `restricted` or `blocked`.
+    pub level: String,
+    /// Whether the user chose it.
+    pub chosen: bool,
+}
+
 /// Snapshot of editor state for plugin queries
 /// This is updated by the editor on each loop iteration
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -2021,6 +2049,14 @@ pub struct EditorStateSnapshot {
     /// attached" without having to track state across editor restarts.
     #[serde(default)]
     pub authority_label: String,
+    /// Whether a terminal the active window opens runs on another machine
+    /// (an SSH host, a container) rather than on this computer.
+    ///
+    /// `false` for the local default, so a snapshot that has not been filled
+    /// in reads as "here". Plugins read it via
+    /// `editor.terminalsRunElsewhere()`.
+    #[serde(default)]
+    pub terminals_run_elsewhere: bool,
     /// Current Workspace Trust level for the active project: `"restricted"`,
     /// `"trusted"`, or `"blocked"`. Empty when trust state is unavailable
     /// (e.g. the default local authority before a guarded one is installed).
@@ -2035,6 +2071,9 @@ pub struct EditorStateSnapshot {
     /// (Markdown code-block renderers) wait for a chosen trust.
     #[serde(default)]
     pub workspace_trust_chosen: bool,
+    /// The trust of the other projects files were opened from.
+    #[serde(default)]
+    pub project_trust: Vec<ProjectTrust>,
     /// Whether an environment is currently active (the env-manager has set a
     /// recipe via `editor.setEnv`). Plugins read this via `editor.envActive()`
     /// to reflect activation in the status bar and re-establish file watches
@@ -2289,8 +2328,10 @@ impl EditorStateSnapshot {
             windows: Vec::new(),
             active_window_id: None,
             authority_label: String::new(),
+            terminals_run_elsewhere: false,
             workspace_trust_level: String::new(),
             workspace_trust_chosen: false,
+            project_trust: Vec::new(),
             env_active: false,
             orchestrator_mode: false,
             file_launch: false,
@@ -3084,9 +3125,12 @@ pub enum WidgetSpec {
     /// the keyboard (Left/Down decrement, Right/Up increment) in
     /// `step` units, clamped to `[min, max]` when set; Enter, a click
     /// on the value cell, or typing a digit begins an in-place edit
-    /// that Enter commits (Tab commits before it advances) and Escape
-    /// abandons. The draft is the widget's own state; the plugin sees
-    /// the `change` a commit fires.
+    /// that Enter commits and Escape abandons; any other key the edit
+    /// does not take, and a dialog-wide shortcut (`defineMode`'s
+    /// `"shortcut"`), commits it before acting (Tab before it advances,
+    /// Alt+Enter before it submits). The draft is the widget's own
+    /// state; the plugin sees the `change` a commit fires, ahead of the
+    /// shortcut's action.
     ///
     /// Like `Text`/`List`, the *value* is host-owned instance state
     /// after first render: the spec's `value` is initial-only. Every
@@ -3904,8 +3948,9 @@ pub enum WidgetSpec {
         /// with a `▼` in the last cell inside its `]` (`▲` while its
         /// completion list is open), so the field says it has a list before
         /// it is focused. The list itself is still the plugin's
-        /// `completions`: with the list closed, ↓ / Alt+↓ or a press on the
-        /// arrow fires `completion_request`, which the plugin answers with
+        /// `completions`: with the list closed, ↓ / Alt+↓, Enter in an empty
+        /// field (as a dropdown opens on Enter) or a press on the arrow
+        /// fires `completion_request`, which the plugin answers with
         /// `setCompletions`; a press on the arrow with the list open closes
         /// it (`completion_dismiss`). Opening on focus is left out on
         /// purpose — a list that opens as a form is walked covers the fields
@@ -4635,6 +4680,14 @@ pub enum PluginCommand {
         /// rendering (markdown compose's frames, rendered blocks).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         compose_only: bool,
+        /// Buffer version `range` was computed against (from the
+        /// `lines_changed` epoch, auto-stamped). When set, the editor remaps
+        /// the range forward to the current buffer state before anchoring, as
+        /// it does a conceal's: otherwise a hook handler that runs after more
+        /// edits have landed styles the wrong bytes (markdown compose's bold
+        /// and italic a few characters off). `None` anchors verbatim.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
     },
 
     /// Remove an overlay by its opaque handle
@@ -5147,6 +5200,10 @@ pub enum PluginCommand {
         buffer_id: BufferId,
         start: usize,
         end: usize,
+        /// Hook epoch the range was computed against (auto-stamped); the
+        /// editor remaps it forward. See [`Self::AddOverlay::epoch`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
     },
 
     /// Remove overlays in a namespace that overlap with a byte range.
@@ -5158,6 +5215,10 @@ pub enum PluginCommand {
         namespace: OverlayNamespace,
         start: usize,
         end: usize,
+        /// Hook epoch the range was computed against (auto-stamped); the
+        /// editor remaps it forward. See [`Self::AddOverlay::epoch`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
     },
 
     /// Add virtual text (inline text that doesn't exist in the buffer)
@@ -5790,6 +5851,9 @@ pub enum PluginCommand {
     /// Add a menu item to an existing menu
     AddMenuItem {
         menu_label: String,
+        /// The submenu of that menu the item goes in, by its label; made
+        /// when the menu has none. `None`: the menu itself.
+        submenu: Option<String>,
         item: MenuItem,
         position: MenuPosition,
     },
@@ -6342,6 +6406,16 @@ pub enum PluginCommand {
         action_name: String,
     },
 
+    /// The user asked a plugin for something that runs `program`, which
+    /// needs the project trusted: ask them if nobody has decided about it yet.
+    RequestWorkspaceTrust {
+        /// What wants to run, as the trust prompt names it.
+        program: String,
+        /// The folder it works in, for the project it is in; the workspace's
+        /// own when absent.
+        path: Option<PathBuf>,
+    },
+
     /// Report the outcome of a command dispatched with a request id — the
     /// answer to a `RunCommand` from the agent command channel.
     ///
@@ -6622,6 +6696,11 @@ pub enum PluginCommand {
     RestartLspForLanguage {
         /// The language to restart LSP for (e.g., "python", "rust")
         language: String,
+        /// Just this server of the language's, by its name: started anew
+        /// from the language's settings, or stopped if they no longer have
+        /// it. `None`: every server of the language's.
+        #[serde(default)]
+        server: Option<String>,
     },
 
     /// Claim an LSP URI scheme (e.g. `slang-synth`). When an LSP navigation
@@ -7252,19 +7331,17 @@ pub enum PluginCommand {
         payload: JsonValue,
     },
 
-    /// Restore the default local authority. Same semantics as
-    /// `SetAuthority` with a local payload — triggers an editor
-    /// restart.
+    /// Leave where the active window's programs run, or its machine: a
+    /// window on this computer has its programs run here again, and one on
+    /// another machine closes, for one on this computer.
     ClearAuthority,
 
     /// Attach to a remote agent over a transport that requires a live
     /// connection (today: `kubectl exec` into a K8s pod). Unlike
-    /// `SetAuthority` — which builds a synchronously-constructible
-    /// backend and restarts immediately — this kicks off an *async*
-    /// connect (spawn the carrier, bootstrap the agent, await `ready`);
-    /// only on success does the editor install the resulting authority
-    /// and restart. On failure the editor surfaces the error and stays
-    /// put.
+    /// `SetAuthority`, whose backend is built at once, this kicks off an
+    /// *async* connect (spawn the carrier, bootstrap the agent, await
+    /// `ready`); only on success does the editor open a window on it. On
+    /// failure the editor surfaces the error and opens none.
     ///
     /// `payload` is opaque at the fresh-core boundary; the concrete
     /// schema (`RemoteAgentSpec`) lives in `fresh-editor` so core stays
@@ -7907,6 +7984,13 @@ pub struct AddMenuItemOptions {
     /// "File", …) first and its display label second. A menu that matches
     /// neither is left alone and the call is a no-op.
     pub menu: String,
+    /// Submenu of that menu to put the row in, by its label (e.g.
+    /// `"Markdown"`). When the menu has no submenu of that name, one is made
+    /// holding this row, so plugins that name the same submenu share it.
+    /// Omit to put the row in the menu itself.
+    #[serde(default)]
+    #[ts(optional)]
+    pub submenu: Option<String>,
     /// Row label, already localised by the plugin (`editor.t(…)`).
     pub label: String,
     /// Action dispatched when the row is chosen. A name the editor doesn't
@@ -7914,32 +7998,38 @@ pub struct AddMenuItemOptions {
     /// handler registered with `registerHandler`.
     pub action: String,
     /// Menu-context key whose boolean value renders the row's checkmark
-    /// (e.g. `"dock"`). Omit for a plain action row.
+    /// (e.g. `"dock"`), or a context the plugin sets with `setContext`,
+    /// checked while set. Omit for a plain action row.
     #[serde(default)]
     #[ts(optional)]
     pub checkbox: Option<String>,
-    /// Menu-context key gating whether the row is enabled. Omit for a row
-    /// that is always available.
+    /// Menu-context key gating whether the row is enabled, or a context the
+    /// plugin sets with `setContext`, enabled while set. Omit for a row that
+    /// is always available.
     #[serde(default)]
     #[ts(optional)]
     pub when: Option<String>,
     /// Insert directly after the existing row whose action or label this
-    /// names. Ignored when nothing matches (the row is appended instead).
+    /// names, or after the submenu holding that row. Ignored when nothing
+    /// matches (the row is appended instead).
+    /// With `submenu`, the rows looked at are the submenu's; when the row
+    /// makes the submenu, they are the menu's, and this places the submenu.
     #[serde(default)]
     #[ts(optional)]
     pub after: Option<String>,
     /// Insert directly before the existing row whose action or label this
-    /// names. Ignored when `after` is set, or when nothing matches.
+    /// names, of the same rows as `after`. Ignored when `after` is set, or
+    /// when nothing matches.
     #[serde(default)]
     #[ts(optional)]
     pub before: Option<String>,
 }
 
 impl AddMenuItemOptions {
-    /// Split into the `(menu_label, item, position)` triple
-    /// `PluginCommand::AddMenuItem` carries. `after` wins over `before`
-    /// when a plugin passes both; with neither, the row is appended.
-    pub fn into_parts(self) -> (String, MenuItem, MenuPosition) {
+    /// The `PluginCommand::AddMenuItem` this asks for. `after` wins over
+    /// `before` when a plugin passes both; with neither, the row is
+    /// appended.
+    pub fn into_command(self) -> PluginCommand {
         let position = match (self.after, self.before) {
             (Some(a), _) => MenuPosition::After(a),
             (None, Some(b)) => MenuPosition::Before(b),
@@ -7952,7 +8042,12 @@ impl AddMenuItemOptions {
             when: self.when,
             checkbox: self.checkbox,
         };
-        (self.menu, item, position)
+        PluginCommand::AddMenuItem {
+            menu_label: self.menu,
+            submenu: self.submenu,
+            item,
+            position,
+        }
     }
 }
 
@@ -8864,6 +8959,14 @@ pub struct CreateTerminalOptions {
     /// The grant is all-or-nothing on purpose: a script can call
     /// anything the plugin API exposes, so a narrower list would
     /// describe a boundary that isn't there.
+    ///
+    /// Nothing is minted or injected — whatever this is set to — when
+    /// the terminal will run on another machine, because the token,
+    /// `FRESH_SESSION` and `FRESH_BIN` all name this computer and mean
+    /// nothing there. Ask for it unconditionally and let the host
+    /// decide; `editor.terminalsRunElsewhere()` is the same answer, for
+    /// a plugin that needs to know in advance. Setting `local` brings
+    /// the terminal back to this computer, so it is granted again.
     #[serde(default, rename = "allowScript")]
     #[ts(optional, rename = "allowScript")]
     pub allow_script: Option<bool>,
@@ -8967,6 +9070,11 @@ pub struct CreateWindowWithTerminalOptions {
     /// The grant is all-or-nothing on purpose: a script can call
     /// anything the plugin API exposes, so a narrower list would
     /// describe a boundary that isn't there.
+    ///
+    /// Nothing is minted or injected — whatever this is set to — when
+    /// the new window's backend runs its terminals on another machine,
+    /// because the token, `FRESH_SESSION` and `FRESH_BIN` all name this
+    /// computer and mean nothing there.
     #[serde(default, rename = "allowScript")]
     #[ts(optional, rename = "allowScript")]
     pub allow_script: Option<bool>,
@@ -9543,6 +9651,7 @@ impl PluginApi {
             range,
             options,
             compose_only: false,
+            epoch: None,
         })
     }
 
@@ -9574,6 +9683,7 @@ impl PluginApi {
             buffer_id,
             start,
             end,
+            epoch: None,
         })
     }
 
@@ -9592,6 +9702,7 @@ impl PluginApi {
             namespace: OverlayNamespace::from_string(namespace),
             start,
             end,
+            epoch: None,
         })
     }
 
@@ -9713,11 +9824,13 @@ impl PluginApi {
     pub fn add_menu_item(
         &self,
         menu_label: String,
+        submenu: Option<String>,
         item: MenuItem,
         position: MenuPosition,
     ) -> Result<(), String> {
         self.send_command(PluginCommand::AddMenuItem {
             menu_label,
+            submenu,
             item,
             position,
         })
@@ -10213,6 +10326,7 @@ mod tests {
                 range,
                 options,
                 compose_only,
+                ..
             } => {
                 assert!(!compose_only);
                 assert_eq!(buffer_id.0, 1);
@@ -10299,6 +10413,7 @@ mod tests {
                 language: "text".to_string(),
                 tab_size: 4,
                 use_tabs: false,
+                paragraph_direction: "auto".to_string(),
                 is_preview: false,
                 splits: Vec::new(),
             };
@@ -10352,6 +10467,7 @@ mod tests {
                     language: "text".to_string(),
                     tab_size: 4,
                     use_tabs: false,
+                    paragraph_direction: "auto".to_string(),
                     is_preview: false,
                     splits: Vec::new(),
                 },
@@ -10375,6 +10491,7 @@ mod tests {
                     language: "text".to_string(),
                     tab_size: 4,
                     use_tabs: false,
+                    paragraph_direction: "auto".to_string(),
                     is_preview: false,
                     splits: Vec::new(),
                 },
@@ -10400,6 +10517,7 @@ mod tests {
                     language: "text".to_string(),
                     tab_size: 4,
                     use_tabs: false,
+                    paragraph_direction: "auto".to_string(),
                     is_preview: false,
                     splits: Vec::new(),
                 },
@@ -10853,7 +10971,7 @@ mod tests {
         // clear_overlays_in_range
         assert_dispatches!(
             |a: &PluginApi| a.clear_overlays_in_range(BufferId(4), 10, 20),
-            PluginCommand::ClearOverlaysInRange { buffer_id, start, end }
+            PluginCommand::ClearOverlaysInRange { buffer_id, start, end, .. }
                 if buffer_id == BufferId(4) && start == 10 && end == 20
         );
 
@@ -10865,7 +10983,7 @@ mod tests {
                 10,
                 20
             ),
-            PluginCommand::ClearOverlaysInRangeForNamespace { buffer_id, namespace, start, end }
+            PluginCommand::ClearOverlaysInRangeForNamespace { buffer_id, namespace, start, end, .. }
                 if buffer_id == BufferId(5)
                     && namespace.as_str() == "md-emphasis"
                     && start == 10
@@ -10928,11 +11046,13 @@ mod tests {
         assert_dispatches!(
             |a: &PluginApi| a.add_menu_item(
                 "File".into(),
+                Some("More".into()),
                 MenuItem::Label { info: "info".into() },
                 MenuPosition::Bottom,
             ),
-            PluginCommand::AddMenuItem { menu_label, item, position }
+            PluginCommand::AddMenuItem { menu_label, submenu, item, position }
                 if menu_label == "File"
+                    && submenu.as_deref() == Some("More")
                     && matches!(item, MenuItem::Label { ref info } if info == "info")
                     && matches!(position, MenuPosition::Bottom)
         );

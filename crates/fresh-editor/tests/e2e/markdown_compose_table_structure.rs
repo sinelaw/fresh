@@ -58,8 +58,10 @@ fn compose_harness(md: &str, width: u16, height: u16) -> (EditorTestHarness, tem
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     harness.wait_for_prompt().unwrap();
-    harness.type_text("Toggle Compose").unwrap();
-    harness.wait_for_screen_contains("Toggle Compose").unwrap();
+    harness.type_text("Markdown: Rendered View").unwrap();
+    harness
+        .wait_for_screen_contains("Markdown: Rendered View")
+        .unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();

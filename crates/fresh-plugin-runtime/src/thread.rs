@@ -1336,7 +1336,7 @@ async fn handle_request(
             runtime
                 .borrow_mut()
                 .resolve_callback(callback_id, &result_json);
-            // resolve_callback now runs execute_pending_job() internally
+            // resolve_callback now drains the job queue internally
             tracing::trace!(
                 "ResolveCallback: done resolving callback_id={}",
                 callback_id
@@ -1345,7 +1345,7 @@ async fn handle_request(
 
         PluginRequest::RejectCallback { callback_id, error } => {
             runtime.borrow_mut().reject_callback(callback_id, &error);
-            // reject_callback now runs execute_pending_job() internally
+            // reject_callback now drains the job queue internally
         }
 
         PluginRequest::TrackAsyncResource {

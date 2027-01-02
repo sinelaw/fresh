@@ -367,7 +367,6 @@ fn overlay_extend_to_line_end_leaves_the_next_line_s_hints_alone() {
 
 #[test]
 fn conceal_replacement_keeps_overlay_foreground_and_underline() {
-    use fresh::model::event::UnderlineStyle;
     use ratatui::style::Modifier;
 
     let mut harness = EditorTestHarness::new(80, 24).unwrap();
@@ -388,7 +387,6 @@ fn conceal_replacement_keeps_overlay_foreground_and_underline() {
             range: 0..12,
             face: OverlayFace::Underline {
                 color: (10, 200, 100),
-                style: UnderlineStyle::Straight,
             },
             priority: 50,
             message: None,

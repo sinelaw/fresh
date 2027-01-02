@@ -10,7 +10,8 @@ import type { Ctx, Doc } from "./context.ts";
 import { drawLine, textLines, type FlowLine } from "./draw.ts";
 import { digits, EMPTY_LINE, padTop, type Env, type Laid, type Prep } from "./env.ts";
 import { objectSize, oneLine, setParagraph, widths } from "./paragraph.ts";
-import type { Attrs, Look, Span } from "./text.ts";
+import { formulaSpans } from "./inline.ts";
+import type { Attrs, InlineObject, Look, Span } from "./text.ts";
 import { framedRows, type Row } from "./terminal.ts";
 
 /** `line` with its tabs as spaces, to stops every `tab` columns, from
@@ -49,14 +50,30 @@ export function prepareMath(source: string, doc: Doc, ctx: Ctx): Prep {
     };
   }
   if (d?.kind === "text") return prepareTextDrawing(d.text, d.title ?? "math", doc, ctx);
-  return prepareSource(source, "", doc, ctx);
+  const spans = formulaSpans(source, ctx.look);
+  return spans ? prepareFormula(spans, doc, ctx) : prepareSource(source, "", doc, ctx);
+}
+
+/** A formula no program drew, set as text on lines of its own: centred
+ * (at the start in the terminal style), left to right on any page. */
+function prepareFormula(spans: Span[], doc: Doc, ctx: Ctx): Prep {
+  const spec = doc.spec;
+  const id = doc.c.para(spans, { lang: doc.lang, dir: "ltr" });
+  const space = 1.1 * spec.body;
+  return (env, box) => {
+    const inner = env.inner(box, env.col);
+    const lines = setParagraph(env.m, id, { width: () => inner, justify: false, align: spec.terminal ? "start" : "center" });
+    const fl = textLines(lines, { size: ctx.look.size, leading: spec.leading, x: () => env.left(box), primary: env.primary(id) });
+    fl.forEach((l, i) => (l.canBreak = i === 0));
+    return { lines: fl, before: space, after: space };
+  };
 }
 
 /** A picture on its own line: no wider than the column nor taller than a
  * page, centred (at the start in the terminal style). */
-export function prepareDrawing(pic: { image: number; w?: number; h?: number }, doc: Doc, _ctx: Ctx): Prep {
+export function prepareDrawing(pic: Omit<InlineObject, "align">, doc: Doc, _ctx: Ctx): Prep {
   const spec = doc.spec;
-  const attrs: Attrs = { face: "text", size: spec.body, color: spec.ink.fg, object: { image: pic.image, w: pic.w || undefined, h: pic.h || undefined, align: "bottom" } };
+  const attrs: Attrs = { face: "text", size: spec.body, color: spec.ink.fg, object: { ...pic, w: pic.w || undefined, h: pic.h || undefined, align: "bottom" } };
   return (env, box) => {
     const inner = env.inner(box, env.col);
     let { w, h } = objectSize(env.m, attrs, inner);
@@ -68,7 +85,8 @@ export function prepareDrawing(pic: { image: number; w?: number; h?: number }, d
     const at = spec.terminal ? 0 : (inner - w) / 2;
     const x = env.left(box) + (env.dir === "rtl" ? inner - at - w : at);
     const line: FlowLine = { h, before: 0, canBreak: true, items: [{ t: "image", x, y: 0, w, h, image: pic.image }] };
-    return { lines: [line], before: 0, after: spec.gap || spec.body, glued: true };
+    // Space about it, in a design whose paragraphs have none between them.
+    return { lines: [line], before: 0.5 * spec.body, after: spec.gap || spec.body, glued: true };
   };
 }
 

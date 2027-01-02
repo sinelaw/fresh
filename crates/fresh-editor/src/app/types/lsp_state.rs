@@ -7,6 +7,10 @@ pub struct LspProgressInfo {
     pub title: String,
     pub message: Option<String>,
     pub percentage: Option<u32>,
+    /// When the server last reported on it.
+    pub last_updated: std::time::Instant,
+    /// Silent for too long: no spinner until its next report.
+    pub stalled: bool,
 }
 
 // `LspMenuItem` lives in `fresh_core::api` (re-exported as

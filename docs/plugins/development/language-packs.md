@@ -74,9 +74,9 @@ The manifest configures the language pack:
 
 | Field | Description |
 |-------|-------------|
-| `commentPrefix` | Line comment prefix (e.g., `//`, `#`, `--`) |
-| `blockCommentStart` | Block comment opening (e.g., `/*`, `<!--`) |
-| `blockCommentEnd` | Block comment closing (e.g., `*/`, `-->`) |
+| `commentPrefix` | Line comment prefix (e.g., `//`, `#`, `--`), which Toggle Comment puts a line behind |
+| `blockCommentStart` | Block comment opening (e.g., `/*`, `<!--`). Toggle Comment wraps each line in the pair when there is no `commentPrefix` |
+| `blockCommentEnd` | Block comment closing (e.g., `*/`, `-->`). Needed for `blockCommentStart` to be used |
 | `tabSize` | Default indentation width |
 | `useTabs` | Use tabs instead of spaces |
 | `autoIndent` | Enable automatic indentation |

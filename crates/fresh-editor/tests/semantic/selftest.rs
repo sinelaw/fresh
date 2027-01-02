@@ -145,18 +145,20 @@ fn metatheorem_trace_wrong_forward_panics() {
 #[test]
 #[should_panic(expected = "reverse trace failed")]
 fn metatheorem_trace_wrong_undo_count_panics() {
-    // Forward trace inserts 3 chars (3 undo units). Claiming undo_count
-    // = 1 leaves the buffer with 2 chars still inserted, so reverse
-    // trace fails its equality.
+    // Forward trace types 3 words (3 undo units: typing is undone a word
+    // at a time). Claiming undo_count = 1 leaves "a b" still inserted, so
+    // reverse trace fails its equality.
     assert_trace_scenario(TraceScenario {
         description: "should_panic: too few undos".into(),
         initial_text: "".into(),
         actions: vec![
             Action::InsertChar('a'),
+            Action::InsertChar(' '),
             Action::InsertChar('b'),
+            Action::InsertChar(' '),
             Action::InsertChar('c'),
         ],
-        expected_text: "abc".into(),
+        expected_text: "a b c".into(),
         undo_count: 1,
     });
 }

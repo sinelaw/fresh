@@ -67,6 +67,7 @@ export function createTypstDialect(host: TypstHost): Dialect {
     imageLine: (trimmed) => typstImageLine(trimmed),
     isTableRow: () => false,
     endsWithHardBreak: (text) => typstHardBreak(text) !== null,
+    opensBlock: () => false,
     verbatimStates: (lines) => typstVerbatimStates(lines),
     singleLineDisplayMath: () => null,
     displayMathBlocks: () => [],

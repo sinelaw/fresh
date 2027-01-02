@@ -808,7 +808,7 @@ impl Editor {
                 underline: true,
                 ..Default::default()
             };
-            self.handle_add_overlay(buffer_id, namespace.clone(), range, options, false);
+            self.handle_add_overlay(buffer_id, namespace.clone(), range, options, false, None);
         }
     }
 
@@ -826,7 +826,7 @@ impl Editor {
         }
         let namespace =
             crate::view::overlay::OverlayNamespace::from_string(Self::LINE_TARGET_NS.to_string());
-        self.handle_clear_overlays_in_range_for_namespace(buffer_id, namespace, 0, len);
+        self.handle_clear_overlays_in_range_for_namespace(buffer_id, namespace, 0, len, None);
     }
 
     /// The 0-indexed line the primary cursor is on, in the active buffer.

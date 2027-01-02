@@ -9,6 +9,7 @@ import { type Creator, claimPendingRemoteFacet, settleDismissed } from "./create
 import { type DockStore, customNameFor, workspaceCustomName } from "./dock_store.ts";
 import { isInternalWorktreePath, listLinkedWorktrees, resolveCanonicalRepoRoot } from "./git.ts";
 import { type PlaceholderPages, applyResolvedLabel } from "./placeholder.ts";
+import { type Probes, runForSession } from "./probes.ts";
 import { type Sessions, allSessions, discoveredIdFor, dropSession, forgetDiscoveredId, getSession, isClosing, putSession, sessionEntries, sessionIds, settleClosing, ownsWindow } from "./sessions.ts";
 import { configuredWorktreeRefreshMs } from "./settings.ts";
 import { type AgentSession, type DockView, type SessionBackend } from "./types.ts";
@@ -26,6 +27,8 @@ export interface SessionSync {
   dockStore: DockStore;
   placeholders: PlaceholderPages;
   creator: Creator;
+  // Runs the worktree scan's git for each session on that session's window.
+  probes: Probes;
   sessionContentByRoot: Map<string, SessionContent>;
   // The editor reads only the launch directory's workspaces at startup; the
   // rest of the registry is read once something lists them to the user. The
@@ -42,13 +45,14 @@ export interface SessionSync {
   worktreeRefreshPeriodMs: number;
 }
 
-export function createSessionSync(dock: DockView, sessions: Sessions, dockStore: DockStore, placeholders: PlaceholderPages, creator: Creator): SessionSync {
+export function createSessionSync(dock: DockView, sessions: Sessions, dockStore: DockStore, placeholders: PlaceholderPages, creator: Creator, probes: Probes): SessionSync {
   return {
     dock,
     sessions,
     dockStore,
     placeholders,
     creator,
+    probes,
     sessionContentByRoot: new Map<string, SessionContent>(),
     allWorkspacesRequested: false,
     discoveryInFlight: false,
@@ -254,10 +258,15 @@ export function reconcileSessions(sy: SessionSync): void {
 // window, so the user doesn't have to add them by hand. Because
 // open sessions can span several repos, `git worktree list` must
 // run once *per project*: the scan set is the distinct canonical
-// repo roots of every live session, plus the editor's cwd repo.
-// Each linked worktree not already open (and not an
-// orchestrator-internal tree) becomes a discovered row that dives
-// by attaching a fresh session to it.
+// repo roots of every live session. Each linked worktree not
+// already open (and not an orchestrator-internal tree) becomes a
+// discovered row that dives by attaching a fresh session to it.
+//
+// Each session's git runs on its own window, as its probes do: on
+// its machine and under its Workspace Trust. Run on whichever
+// window is in front, git in a repository nobody trusted would run
+// on a trusted window's say-so, and a trusted repository would be
+// refused for, and asked about as, the window in front.
 // =============================================================================
 
 export async function refreshDiscoveredWorktrees(sy: SessionSync): Promise<void> {
@@ -266,17 +275,18 @@ export async function refreshDiscoveredWorktrees(sy: SessionSync): Promise<void>
   try {
     reconcileSessions(sy);
 
-    // (1) Candidate dirs: every live session's root + the editor
-    //     cwd. Resolve each to its canonical main repo root and
-    //     dedupe so a repo with N open worktrees is scanned once.
-    const candidates = new Set<string>([editor.getCwd()]);
+    // (1) Candidates: every live session (the editor's own folder is
+    //     its active window's). Resolve each root to its canonical main
+    //     repo root on the session's window and dedupe, so a repo with
+    //     N open worktrees is scanned once, on the first session's.
+    const candidates = new Map<string, AgentSession>();
     for (const s of allSessions(sy.sessions)) {
-      if (!s.discovered) candidates.add(s.root);
+      if (!s.discovered && !candidates.has(s.root)) candidates.set(s.root, s);
     }
-    const mainRoots = new Set<string>();
-    for (const dir of candidates) {
-      const canonical = await resolveCanonicalRepoRoot(dir);
-      if (canonical) mainRoots.add(canonical);
+    const mainRoots = new Map<string, AgentSession>();
+    for (const [dir, s] of candidates) {
+      const canonical = await resolveCanonicalRepoRoot(dir, runForSession(sy.probes, s));
+      if (canonical && !mainRoots.has(canonical)) mainRoots.set(canonical, s);
     }
 
     // (2) Roots already occupied by a live session — discovered rows
@@ -289,8 +299,8 @@ export async function refreshDiscoveredWorktrees(sy: SessionSync): Promise<void>
     // (3) Scan each repo and collect the linked worktrees worth
     //     surfacing.
     const foundPaths = new Set<string>();
-    for (const repoRoot of mainRoots) {
-      const listed = await listLinkedWorktrees(repoRoot);
+    for (const [repoRoot, s] of mainRoots) {
+      const listed = await listLinkedWorktrees(repoRoot, runForSession(sy.probes, s));
       if (!listed) continue;
       for (const wt of listed.worktrees) {
         if (liveRoots.has(wt.path)) continue;

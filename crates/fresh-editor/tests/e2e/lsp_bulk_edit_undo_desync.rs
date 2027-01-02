@@ -173,6 +173,9 @@ fn test_code_action_undo_sends_did_change() -> anyhow::Result<()> {
         let log = std::fs::read_to_string(&log_file).unwrap_or_default();
         log.contains("METHOD:textDocument/didOpen")
     })?;
+    // The server's log runs ahead of the editor: a request made before the
+    // editor has read the server's capabilities is never sent.
+    harness.wait_for_lsp_ready("rust")?;
 
     // Move cursor to line 2 (the "let x = 5;" line)
     harness.send_key(KeyCode::Down, KeyModifiers::NONE)?;

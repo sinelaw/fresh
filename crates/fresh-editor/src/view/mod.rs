@@ -37,6 +37,8 @@ pub mod flat_rows;
 #[cfg(any(feature = "runtime", feature = "wasm"))]
 pub mod folding;
 #[cfg(any(feature = "runtime", feature = "wasm"))]
+pub mod line_direction;
+#[cfg(any(feature = "runtime", feature = "wasm"))]
 pub mod line_wrap_cache;
 #[cfg(any(feature = "runtime", feature = "wasm"))]
 pub mod margin;
@@ -67,7 +69,6 @@ pub use fresh_editor_core::wrap_machine;
 // Settings module has internal gating (schema is WASM-compatible)
 #[cfg(any(feature = "runtime", feature = "wasm"))]
 pub mod settings;
-pub mod workspace_trust_dialog;
 
 // Runtime-only modules (depend on app, state, config_io, input, or tree-sitter)
 #[cfg(feature = "runtime")]

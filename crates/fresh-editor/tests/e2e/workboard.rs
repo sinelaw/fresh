@@ -678,8 +678,9 @@ fn a_task_card_is_made_moved_edited_and_deleted() {
         h.screen_to_string()
     );
 
-    // Shift+→: the card moves to Doing, and stays there across a reopen.
+    // Shift+→: the card slides to Doing, and stays there across a reopen.
     h.send_key(KeyCode::Right, KeyModifiers::SHIFT).unwrap();
+    settle(&mut h);
     h.wait_until(|h| pos_of(h, "Release notes").0 >= pos_of(h, "Doing").0)
         .unwrap();
     h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
@@ -1099,6 +1100,7 @@ fn a_card_is_dragged_to_another_column_and_down_its_own() {
     past_double_click(&h);
     h.mouse_click(alpha.0, alpha.1).unwrap();
     h.send_key(KeyCode::Up, KeyModifiers::SHIFT).unwrap();
+    settle(&mut h);
     h.wait_until(|h| {
         let [a, b, _] = ["Alpha", "Beta", "Gamma"].map(|t| pos_of(h, t));
         a.1 < b.1

@@ -63,7 +63,7 @@ All buffers — including unnamed scratch buffers — can keep their unsaved cha
 
 With `editor.hot_exit` off, quitting asks you to save or discard every unsaved buffer, unnamed ones included, and offers no way to keep them for later. Fresh only drops unsaved work you chose to discard: work left by a crash, by an exit that asked nothing (Force Quit, a daemon shutting down, the GUI window closing) or by a workspace window closed from the Orchestrator is kept and comes back the next time that project is opened.
 
-Unsaved changes are kept per buffer, not per workspace, and come back however Fresh is launched. A file's unsaved changes come back wherever the file is opened, from any project. An unnamed buffer's come back in the workspace whose layout places it, or else in the project it was last edited in. While the editor that holds them is still running — a detached daemon, say — they stay with it.
+Unsaved changes belong to the workspace they were last edited or opened in, and come back with it. A file's also come back wherever the file is opened, from any project and however Fresh is launched, and are that workspace's from then on; if the file changed on disk since you opened or last saved it, it opens as it is on disk and its unsaved version comes back in a tab beside it, marked "(unsaved copy)". What a launch that saves no workspace leaves (`fresh FILE`, `--no-restore`) goes to the next workspace opened on its folder. An unsaved change shown by `--no-restore` stays its own workspace's until you edit it. **Recover Unsaved Buffer** in the command palette, in the terminal and the browser, lists every unnamed buffer left anywhere, with the folder it was left in, and brings the one you pick into the current window: from any launch, `fresh FILE` included, and even if that folder is gone. While the editor that holds them is still running — a detached daemon, say — they stay with it.
 
 A file has one buffer across all of an editor's workspaces. Opening a file that another workspace already has open takes you to it there, and a workspace restored after another took the file comes back without its own tab for it. A second Fresh opening a file the first has open gets it read-only until the first closes it, so a file never has two unsaved versions.
 
@@ -127,7 +127,7 @@ with `--session-name NAME`.
 `fresh FILE…` is about those files, not a session. It:
 
 - opens only the files you named — the project's workspace (tabs, splits, layout) is neither restored nor saved, so quitting leaves it as your last full session left it;
-- brings back those files' own unsaved changes (hot exit), but no other file's — those stay stashed for the next `fresh` in the project;
+- brings back those files' own unsaved changes (hot exit), but no other file's or unnamed buffer's — those stay stashed for the next `fresh` in the project, and **Recover Unsaved Buffer** lists the unnamed ones;
 - does not open the dock, even if you left it open last time, and does not read the list of saved workspaces until you open the dock;
 - runs in this terminal and returns when you quit — no daemon.
 
@@ -254,7 +254,11 @@ done
 ### Detaching
 
 - **Detach** (File → Detach, or "Detach" in the command palette): the client exits and the daemon keeps running.
-- `Ctrl+Q` asks first: **Detach** (the default) leaves Fresh running in the background, and **Quit and Stop All** stops the daemon along with its terminals and agents.
+- `Ctrl+Q` asks first: **Detach** (the default) closes Fresh in this terminal only and leaves it running, and **Quit and Stop All** closes it everywhere, with its terminals and what runs in them.
+
+### More Than One Terminal
+
+A `fresh` run in another terminal joins the editor that is already open rather than starting its own. Both terminals then show the same files, and what is typed in either one goes to the editor. When a terminal joins, every terminal showing the editor gets a notice that says so ("Open in 2 terminals"), with **Detach** in it. The notice doesn't take the keyboard: **Alt+T** focuses it, or keep typing. When one leaves, the status bar says how many are left. After a restore, the status bar says how many files came back, and from which daemon if you named it (`fresh -a NAME`).
 
 ## Terminals That Restore Running Programs (OSC 7577)
 

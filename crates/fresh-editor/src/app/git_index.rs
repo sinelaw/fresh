@@ -70,7 +70,7 @@ impl Editor {
             self.active_window_mut().git_index_resolved = true;
             return;
         };
-        let spawner = self.authority().process_spawner.clone();
+        let spawner = self.authority().programs().process_spawner.clone();
         let fs = self.authority().filesystem.clone();
         let working_dir = self.working_dir().to_path_buf();
         let (tx, rx) = std::sync::mpsc::channel();

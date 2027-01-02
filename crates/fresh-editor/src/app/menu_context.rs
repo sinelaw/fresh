@@ -150,6 +150,13 @@ impl Editor {
         let paragraph_direction = self.paragraph_direction();
         use fresh_core::bidi::ParagraphMode;
 
+        let plugin_contexts: Vec<String> = self
+            .active_window()
+            .active_custom_contexts
+            .iter()
+            .cloned()
+            .collect();
+
         // Apply all context values
         self.menu_state
             .context
@@ -217,7 +224,10 @@ impl Editor {
             .set(context_keys::VERTICAL_SCROLLBAR, vertical_scrollbar)
             .set(context_keys::HORIZONTAL_SCROLLBAR, horizontal_scrollbar)
             .set(context_keys::SCROLL_SYNC, scroll_sync)
-            .set(context_keys::HAS_SAME_BUFFER_SPLITS, has_same_buffer_splits);
+            .set(context_keys::HAS_SAME_BUFFER_SPLITS, has_same_buffer_splits)
+            // A plugin's rows (`editor.addMenuItem`) are gated and checked
+            // by the contexts it sets, as its right-click rows are.
+            .set_plugin_contexts(plugin_contexts);
     }
 }
 

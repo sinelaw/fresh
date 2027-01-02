@@ -1,8 +1,8 @@
 //! `Ctx<'js>`: a counted reference to a `JSContext`, valid inside one
 //! `Context::with` call.
 
-use super::runtime::EvalOptions;
-use super::{ffi, Error, FromJs, Invariant, Object, Result, Value};
+use super::runtime::{EvalOptions, JobError};
+use super::{ffi, Error, FromJs, Invariant, Object, Persistent, Result, Value};
 use std::ffi::CString;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
@@ -143,13 +143,22 @@ impl<'js> Ctx<'js> {
         Error::Exception
     }
 
-    /// Run one pending job; `true` if one ran (an exception it raised stays
-    /// pending in its context).
-    pub fn execute_pending_job(&self) -> bool {
-        let mut job_ctx: *mut ffi::JSContext = std::ptr::null_mut();
-        let r = unsafe { ffi::JS_ExecutePendingJob(self.runtime_ptr(), &mut job_ctx) };
-        super::function::resume_pending_panic();
-        r != 0
+    /// Run pending jobs until the queue is empty. Stops at the first job that
+    /// throws and returns its exception; calling this again continues with the
+    /// jobs left in the queue.
+    pub fn drain_jobs(&self) -> std::result::Result<(), JobError> {
+        loop {
+            let mut job_ctx: *mut ffi::JSContext = std::ptr::null_mut();
+            let r = unsafe { ffi::JS_ExecutePendingJob(self.runtime_ptr(), &mut job_ctx) };
+            super::function::resume_pending_panic();
+            match r {
+                0 => return Ok(()),
+                r if r > 0 => {}
+                // The exception is the runtime's, so any of its contexts can
+                // take it.
+                _ => return Err(JobError(Persistent::save(self, self.catch()))),
+            }
+        }
     }
 
     /// Run the garbage collector.

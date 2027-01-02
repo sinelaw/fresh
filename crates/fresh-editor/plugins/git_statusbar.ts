@@ -109,6 +109,7 @@ editor.registerStatusBarElement(GIT_BRANCH, editor.t("status.git_branch"));
 //   HEAD mutations).
 // - The editor regains focus from another window — covers the case of
 //   running `git checkout` in an external terminal while fresh was unfocused.
+// - The folder is trusted: git doesn't run in a repository until it is.
 //
 // Notably *not* in this list (compared to the legacy version): render_start,
 // cursor_moved, after_insert, after_delete, buffer_deactivated, buffer_closed.
@@ -119,6 +120,7 @@ editor.registerStatusBarElement(GIT_BRANCH, editor.t("status.git_branch"));
   "after_file_open",
   "after_file_save",
   "focus_gained",
+  "trust_changed",
 ] as const).forEach((event) => {
   editor.on(event, async () => {
     await refreshForActiveBuffer();

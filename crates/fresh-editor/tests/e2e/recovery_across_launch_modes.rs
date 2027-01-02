@@ -11,7 +11,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
 use fresh::model::filesystem::Canonical;
-use fresh::services::recovery::{RecoveryChunk, RecoveryStorage};
+use fresh::services::recovery::{OnDisk, RecoveryChunk, RecoveryStorage};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
@@ -84,7 +84,7 @@ fn plant_legacy_entry(store: &Path, id: &str, path: Option<&Path>, text: &str) {
         .save_recovery_owned(
             id,
             vec![RecoveryChunk::new(0, 0, text.as_bytes().to_vec())],
-            path,
+            path.map(|path| (path, OnDisk::local(path))),
             None,
             Some(1),
             0,

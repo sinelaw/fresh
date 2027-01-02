@@ -948,5 +948,16 @@ editor.registerCommand(
   null,
 );
 
+// View ▸ Markdown ▸ Contents, under the views markdown_compose puts there
+// (in a submenu of its own if they aren't there). It says so when the file
+// isn't Markdown.
+editor.addMenuItem({
+  menu: "View",
+  submenu: "Markdown",
+  label: editor.t("menu.contents"),
+  action: "markdownTocToggle",
+  after: "markdownModeDual",
+});
+
 // Initialization
-editor.debug("Markdown TOC plugin loaded - use 'Markdown: Toggle Table of Contents' command");
+editor.debug("Markdown TOC plugin loaded");

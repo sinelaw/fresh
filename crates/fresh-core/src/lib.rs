@@ -200,6 +200,7 @@ pub mod menu;
 /// clients' (the web client's through its WebAssembly module).
 pub mod ot;
 pub mod overlay;
+pub mod path_encode;
 pub mod plugin_schemas;
 pub mod plugin_source;
 pub mod scroll_sync;

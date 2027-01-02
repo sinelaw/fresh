@@ -187,6 +187,9 @@ pub struct SettingsState {
     /// User layer is the default (global settings).
     /// Project layer saves to the current project's .fresh/config.json.
     pub target_layer: ConfigLayer,
+    /// Whether the project's settings are off, its folder not being trusted:
+    /// its layers can be looked at, not edited.
+    project_settings_off: bool,
     /// Snapshot of plugin-registered status-bar tokens (key → display title).
     /// Refreshed via `set_status_bar_tokens` when settings are opened.
     available_status_bar_tokens: HashMap<String, String>,
@@ -414,6 +417,7 @@ impl SettingsState {
             hovered_popup_row: String::new(),
             entry_dialog_stack: Vec::new(),
             target_layer,
+            project_settings_off: false,
             layer_sources,
             pending_deletions: std::collections::HashSet::new(),
             item_style: super::items::ItemBoxStyle::default(),
@@ -534,6 +538,32 @@ impl SettingsState {
             &self.theme_options,
             &self.skin_options,
         );
+        if self.is_read_only() {
+            fn lock(pages: &mut [SettingsPage]) {
+                for page in pages {
+                    page.items.iter_mut().for_each(|i| i.read_only = true);
+                    lock(&mut page.subpages);
+                }
+            }
+            lock(&mut self.pages);
+        }
+    }
+
+    /// Whether the layer being edited can only be looked at: the project's,
+    /// while its folder is not trusted, as nothing written there would count.
+    pub fn is_read_only(&self) -> bool {
+        self.project_settings_off
+            && matches!(
+                self.target_layer,
+                ConfigLayer::Project | ConfigLayer::Session
+            )
+    }
+
+    /// Say whether the project's settings are off (called by the Editor when
+    /// opening settings).
+    pub fn set_project_settings_off(&mut self, off: bool) {
+        self.project_settings_off = off;
+        self.rebuild_pages();
     }
 
     /// Set the web client's skins for `web.skin`'s dropdown and rebuild
@@ -1394,6 +1424,9 @@ impl SettingsState {
     /// effectively removing the entire section. All items within the category are marked
     /// as null/inherited.
     pub fn clear_current_category(&mut self) {
+        if self.is_read_only() {
+            return;
+        }
         let target_layer = self.target_layer;
         let page = match self.current_page() {
             Some(p) if p.nullable => p,
@@ -1427,7 +1460,7 @@ impl SettingsState {
     /// Check if any items in the current nullable category have non-null values.
     pub fn current_category_has_values(&self) -> bool {
         match self.current_page() {
-            Some(page) if page.nullable => {
+            Some(page) if page.nullable && !self.is_read_only() => {
                 page.items.iter().any(|item| !item.is_null && item.nullable)
                     || page.items.iter().any(|item| item.modified)
             }
@@ -2397,6 +2430,9 @@ impl SettingsState {
 
     /// Enter (or its press) on the selected card's kind-edited control.
     pub fn activate_control(&mut self) {
+        if self.is_read_only() {
+            return;
+        }
         let Some((path, spec)) = self.current_spec() else {
             return;
         };
@@ -2449,6 +2485,9 @@ impl SettingsState {
     /// Enter on the selected card from a gesture of the page's own — the
     /// web's activate: what the key does, the page's conventions included.
     pub fn activate_current(&mut self) {
+        if self.is_read_only() {
+            return;
+        }
         if self.live_control().is_none() {
             self.activate_control();
             return;
@@ -2649,6 +2688,9 @@ impl SettingsState {
     /// Step the selected card's dropdown by `delta`, list open or not — the
     /// `◂`/`▸` presses and the web's increment/decrement.
     pub fn cycle_dropdown(&mut self, delta: i32) {
+        if self.is_read_only() {
+            return;
+        }
         let Some((path, spec)) = self.current_spec() else {
             return;
         };
@@ -3151,6 +3193,8 @@ mod tests {
                 "/default_language",
                 "/lsp_enabled",
                 "/lsp",
+                "/code_action_menus",
+                "/diagnostic_classes",
                 "/universal_lsp"
             ]
         );
@@ -3632,6 +3676,32 @@ mod tests {
         assert_eq!(state.target_layer, ConfigLayer::Project);
     }
 
+    /// While the project isn't trusted its layers show but can't be edited;
+    /// the user's own can.
+    #[test]
+    fn the_projects_layers_are_read_only_while_its_settings_are_off() {
+        let config = test_config();
+        let mut state = SettingsState::new(TEST_SCHEMA_CONTROLS, &config).unwrap();
+        state.set_project_settings_off(true);
+        let edit = |state: &mut SettingsState| {
+            use crate::input::handler::{InputContext, InputHandler};
+            select_tab_size(state);
+            for key in [KeyCode::Enter, KeyCode::Char('7'), KeyCode::Enter] {
+                let key = KeyEvent::new(key, KeyModifiers::NONE);
+                state.handle_key_event(&key, &mut InputContext::new());
+            }
+            state.has_changes() || state.live_control().is_some()
+        };
+        for layer in [ConfigLayer::Project, ConfigLayer::Session] {
+            state.set_target_layer(layer);
+            assert!(state.is_read_only());
+            assert!(!edit(&mut state), "{layer:?}");
+        }
+        state.set_target_layer(ConfigLayer::User);
+        assert!(!state.is_read_only());
+        assert!(edit(&mut state));
+    }
+
     #[test]
     fn test_layer_switch_clears_pending_changes() {
         let config = test_config();
@@ -3930,6 +4000,46 @@ mod tests {
         assert_eq!(
             state.pending_changes, pending_before,
             "the parent's save records the entry, not the nested one"
+        );
+    }
+
+    /// A plugin's element the status bar lists stays in the list when no
+    /// plugin offers it (its plugin is off): adding another element in
+    /// Settings keeps it, rather than dropping it from the saved list.
+    #[test]
+    fn a_status_bar_element_no_plugin_offers_survives_an_edit() {
+        use crate::widgets::kinds::dual_list::DualOp;
+        use fresh_editor_core::config::StatusBarElement;
+
+        let schema = include_str!("../../../plugins/config-schema.json");
+        let mut config = test_config();
+        config.editor.status_bar.left = vec![
+            StatusBarElement::Cursor,
+            StatusBarElement::CustomToken("git:branch".to_string()),
+        ];
+        let mut state = SettingsState::new(schema, &config).unwrap();
+        let page = state
+            .pages
+            .iter()
+            .position(|p| p.path == "/editor")
+            .expect("editor page");
+        state.selected_category = page;
+        state.focus_panel = FocusPanel::Settings;
+        let left = state.pages[page]
+            .items
+            .iter()
+            .position(|i| i.path == "/editor/status_bar/left")
+            .expect("left item");
+        state.selected_item = left;
+        state.dual_list_op(DualOp::Carry(true));
+        let SettingControl::DualList { included, .. } = &state.pages[page].items[left].control
+        else {
+            panic!("expected a dual list");
+        };
+        assert_eq!(included.len(), 3, "{included:?}");
+        assert!(
+            included.contains(&"{git:branch}".to_string()),
+            "{included:?}"
         );
     }
 

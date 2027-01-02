@@ -640,6 +640,39 @@ fn a_stale_boundary_is_re_measured_even_when_the_root_is_too() {
     );
 }
 
+/// A viewport given a loose extent is as big as its content, so new content
+/// has to reach the box around it: a menu that swaps its rows for a longer,
+/// wider menu's is that menu's size, not the last one's.
+#[test]
+fn a_box_around_a_loose_viewport_follows_its_content() {
+    let tree = |lines: &[&str]| {
+        let rows: Vec<Node<()>> = lines.iter().map(|l| text(*l)).collect();
+        text("under").child(
+            fresh_ui::layer()
+                .anchor(fresh_ui::Anchor::Screen(Align::Start))
+                .child(
+                    col()
+                        .border()
+                        .key("box")
+                        .child(fresh_ui::viewport(col().children(rows)).scrollbar()),
+                ),
+        )
+    };
+    let mut ui = ui();
+    let mut size = |lines: &[&str]| {
+        ui.frame(tree(lines), FRAME);
+        let e = ui
+            .find_by_key(&fresh_ui::Key::from("box"))
+            .expect("the box");
+        ui.rect(e).size()
+    };
+    assert_eq!(size(&["one", "two"]), Size::new(5, 4));
+    assert_eq!(size(&["one", "two", "a longer row"]), Size::new(14, 5));
+    assert_eq!(size(&["x"]), Size::new(3, 3));
+    // Taller than the frame: the bar gets a column of its own.
+    assert_eq!(size(&["four"; 30]), Size::new(7, 24));
+}
+
 /// **Priority decides who yields, declaration order decides who is placed
 /// where.** The two were the same thing before: a row sizes its children
 /// against the space that is left, in the order they were declared, so the
@@ -681,6 +714,36 @@ fn a_higher_priority_child_is_sized_before_a_lower_one() {
     assert_eq!(right.w, 5, "the reserved side keeps its width");
     assert_eq!(left.w, 24, "the left side spends what is left");
     assert!(left.x < right.x, "placement is still declaration order");
+}
+
+/// **A priority changed on a live tree lays the row out again.** The same
+/// row described twice into one `Ui`, the second time with the other child
+/// reserved: the shares follow the new description, not the first frame's.
+/// (A status bar's word count yields to a message while it is new, then ranks
+/// with the rest again; a row that kept its old shares left the count cut to
+/// "…" after the message was old.)
+#[test]
+fn a_priority_changed_on_a_live_tree_reshares_the_row() {
+    let row_of = |left_priority: u8, right_priority: u8| {
+        row().children([
+            text("a-very-long-left-hand-label")
+                .w(Sizing::Cells(26))
+                .priority(left_priority),
+            text("RIGHT").w(Sizing::Cells(5)).priority(right_priority),
+        ])
+    };
+    let mut ui = ui();
+    ui.frame(row_of(0, 1), Size::new(29, 1));
+    assert_eq!(
+        ui.rect(ui.at(&[1]).unwrap()).w,
+        5,
+        "first, the right is reserved"
+    );
+    ui.frame(row_of(1, 0), Size::new(29, 1));
+    assert_eq!(ui.rect(ui.at(&[0]).unwrap()).w, 26, "now the left is");
+    assert_eq!(ui.rect(ui.at(&[1]).unwrap()).w, 3, "and the right yields");
+    ui.frame(row_of(0, 1), Size::new(29, 1));
+    assert_eq!(ui.rect(ui.at(&[1]).unwrap()).w, 5, "and back");
 }
 
 /// The default costs nothing: with no priority set anywhere, layout is

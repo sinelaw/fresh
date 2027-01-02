@@ -263,8 +263,9 @@ fn the_gutter_shade_comes_only_with_line_numbers() {
     h.send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     h.wait_for_prompt().unwrap();
-    h.type_text("Toggle Compose").unwrap();
-    h.wait_for_screen_contains("Toggle Compose").unwrap();
+    h.type_text("Markdown: Rendered View").unwrap();
+    h.wait_for_screen_contains("Markdown: Rendered View")
+        .unwrap();
     h.send_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
     h.wait_for_prompt_closed().unwrap();
     // Composing: the paragraph's line number (3) is gone.

@@ -277,7 +277,7 @@ impl Editor {
             };
             if block_virtual {
                 if let Some(sticky) = sticky {
-                    cursor_2d.column = cursor_2d.column.max(sticky);
+                    cursor_2d.column = cursor_2d.column.max(sticky.column());
                 }
             }
 

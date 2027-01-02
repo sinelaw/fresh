@@ -71,17 +71,8 @@ impl Member {
 const CONTRACT_TYPES: &[&str] = &["WidgetSpec", "WidgetMutation", "WidgetPanelOptions"];
 
 /// Members whose TypeScript inty cannot say, said another way (in
-/// TypeScript, translated as the rest). Rest parameters: inty has no
-/// variadic functions, so a bounded number of optional ones, as the web
-/// client's `browser.d.js` declares `Element.append`.
+/// TypeScript, translated as the rest).
 const OVERRIDES: &[(&str, &str)] = &[
-    // `t(key, ...args: unknown[])`: plugins pass one map of the
-    // `%{name}` values, or nothing.
-    ("t", "(key: string, args?: Record<string, string>): string"),
-    (
-        "pathJoin",
-        "(a?: string, b?: string, c?: string, d?: string, e?: string, f?: string): string",
-    ),
     // `on(event, handlerName: string)` and `on<K>(event: K, handler:
     // (args: HookEventMap[K]) => ...)`: inty cannot index a type by a key,
     // so the handler is a type parameter (a name or a function), as
@@ -180,7 +171,14 @@ pub fn host_subset(dts: &str, name: &str, members: &str) -> Result<String, Strin
                     let ps: Vec<String> = params
                         .iter()
                         .zip(&names)
-                        .map(|((n, _, _), t)| format!("{n}: {t}"))
+                        // (A rest parameter's type is an array of it.)
+                        .map(|((n, _, _), t)| {
+                            if n.starts_with("...") {
+                                format!("{n}: {t}[]")
+                            } else {
+                                format!("{n}: {t}")
+                            }
+                        })
                         .collect();
                     {
                         let mut gens = names.clone();
@@ -250,10 +248,17 @@ fn host_view(ty: &Ty, types: &BTreeMap<String, (Vec<String>, Ty)>) -> Ty {
             params
                 .iter()
                 .map(|(n, opt, t)| {
-                    let t = if is_structured(t, types, 0) {
-                        Ty::Named("PluginValue".into(), Vec::new())
-                    } else {
-                        t.clone()
+                    let opaque = || Ty::Named("PluginValue".into(), Vec::new());
+                    let t = match t {
+                        // A rest parameter stays an array: of opaque values
+                        // when its items are more than primitives.
+                        Ty::Array(item)
+                            if n.starts_with("...") && is_structured(item, types, 0) =>
+                        {
+                            Ty::Array(Box::new(opaque()))
+                        }
+                        t if is_structured(t, types, 0) => opaque(),
+                        t => t.clone(),
                     };
                     (n.clone(), *opt, t)
                 })
@@ -280,7 +285,7 @@ fn is_structured(ty: &Ty, types: &BTreeMap<String, (Vec<String>, Ty)>, depth: us
             // A type parameter (`unknown` widened): anything is taken.
             None => false,
         },
-        Ty::Object(_) | Ty::Dict(_) | Ty::Tuple(_) | Ty::Func(..) => true,
+        Ty::Object(_) | Ty::Dict(_) | Ty::Tuple(_) | Ty::Func(..) | Ty::Forall(..) => true,
     }
 }
 
@@ -300,9 +305,36 @@ fn prepared(dts: &str) -> Api {
         }
     }
     expand_partial(&mut api);
-    union_optionals_as_undefined(&mut api);
+    name_generic_results(&mut api);
     drop_dangling(&mut api);
     api
+}
+
+/// A member's result written as a record holding a generic function (a
+/// `Promise<T> & {…}`, as `searchBuffer` answers, whose `then` is
+/// `<R>(…) => Promise<R>`) as a named type, `<Member>Handle`: inty takes
+/// type parameters only at a declaration's top, not nested in a function's
+/// result.
+fn name_generic_results(api: &mut Api) {
+    let generic =
+        |t: &Ty| matches!(t, Ty::Object(fs) if fs.iter().any(|f| matches!(f.ty, Ty::Forall(..))));
+    for (name, m) in api.editor.iter_mut() {
+        let Ty::Func(_, r) = &mut m.ty else { continue };
+        if !generic(r) {
+            continue;
+        }
+        let mut chars = name.chars();
+        let named = match chars.next() {
+            Some(c) => format!("{}{}Handle", c.to_uppercase(), chars.as_str()),
+            None => continue,
+        };
+        assert!(
+            !api.types.contains_key(&named),
+            "`{named}` is a type already: name {name}'s result another way"
+        );
+        let record = std::mem::replace(&mut **r, Ty::Named(named.clone(), Vec::new()));
+        api.types.insert(named, (Vec::new(), record));
+    }
 }
 
 /// The declarations for `roots`: global functions by name (`getEditor`),
@@ -471,6 +503,7 @@ fn expand_partial(api: &mut Api) {
                 ps.iter_mut().for_each(|(_, _, t)| walk(t, types));
                 walk(r, types);
             }
+            Ty::Forall(_, t) => walk(t, types),
             Ty::Prim(_) | Ty::Literal(_) => {}
         }
     }
@@ -480,49 +513,6 @@ fn expand_partial(api: &mut Api) {
     }
     for m in api.editor.values_mut().chain(api.globals.values_mut()) {
         walk(&mut m.ty, &types);
-    }
-}
-
-/// inty (at the revision CI pins) does not always unify a union of
-/// records with itself when a member has an optional field: `{kind: "b",
-/// label: String | Null} | {kind: "c", label: String | Null} | {kind: "d",
-/// error?: String}` fails, as does `{kind: "a", l?: String} | {kind: "b",
-/// l?: String}`. So inside a union, an optional field is written as one that
-/// may be `Undefined` (`error: String | Undefined`), and a caller passes it,
-/// as `undefined` if need be. Optional fields of plain records (most
-/// options objects) stay optional.
-fn union_optionals_as_undefined(api: &mut Api) {
-    use crate::workspace_server::protocol::wire_types::Field;
-    fn walk(ty: &mut Ty) {
-        if let Ty::Union(members) = ty {
-            for m in members.iter_mut() {
-                if let Ty::Object(fields) = m {
-                    for f in fields.iter_mut().filter(|f| f.optional) {
-                        *f = Field {
-                            name: std::mem::take(&mut f.name),
-                            ty: Ty::union(vec![f.ty.clone(), Ty::Prim("Undefined")]),
-                            optional: false,
-                        };
-                    }
-                }
-            }
-        }
-        match ty {
-            Ty::Named(_, a) | Ty::Tuple(a) | Ty::Union(a) => a.iter_mut().for_each(walk),
-            Ty::Array(t) | Ty::Dict(t) => walk(t),
-            Ty::Object(fs) => fs.iter_mut().for_each(|f| walk(&mut f.ty)),
-            Ty::Func(ps, r) => {
-                ps.iter_mut().for_each(|(_, _, t)| walk(t));
-                walk(r);
-            }
-            Ty::Prim(_) | Ty::Literal(_) => {}
-        }
-    }
-    for (_, (_, ty)) in api.types.iter_mut() {
-        walk(ty);
-    }
-    for m in api.editor.values_mut().chain(api.globals.values_mut()) {
-        walk(&mut m.ty);
     }
 }
 
@@ -602,7 +592,7 @@ fn brief(why: &str) -> String {
     if own {
         why.to_string()
     } else if why.starts_with("an intersection") {
-        "an intersection with a non-object (a thenable)".to_string()
+        "an intersection with a non-object".to_string()
     } else if why.starts_with("an overload") || why.starts_with("said another way") {
         why.split(": ").next().unwrap_or(why).to_string()
     } else if PARSE_REFUSALS.iter().any(|r| why.starts_with(r)) {
@@ -709,6 +699,12 @@ fn names_in(ty: &Ty, out: &mut Vec<String>) {
         Ty::Func(ps, r) => {
             ps.iter().for_each(|(_, _, t)| names_in(t, out));
             names_in(r, out);
+        }
+        // Its own type parameters are no declared names.
+        Ty::Forall(ps, t) => {
+            let mut inner = Vec::new();
+            names_in(t, &mut inner);
+            out.extend(inner.into_iter().filter(|n| !ps.contains(n)));
         }
         Ty::Prim(_) | Ty::Literal(_) => {}
     }
@@ -855,13 +851,24 @@ fn type_decl(tokens: Vec<String>) -> (Vec<String>, Ty) {
     (params, ty)
 }
 
-/// `interface NAME<P> { members }` as a row (no `extends`: inty has no
-/// such form, so that is refused).
+/// `interface NAME<P> { members }` as a row. `extends PromiseLike<T>` is
+/// the one base it takes (`ProcessHandle<T>`, awaited for its result): a
+/// row with a `then` is awaitable to inty, so the base is written as that
+/// member. Any other `extends` is refused: inty has no form for it.
 fn interface_type(tokens: Vec<String>) -> (Vec<String>, Ty) {
     let mut p = Parser::from_tokens(tokens);
     p.expect("interface");
     p.word();
     let params = type_params(&mut p);
+    let thenable = if p.eat("extends") {
+        p.expect("PromiseLike");
+        p.expect("<");
+        let t = Ty::parse(&mut p);
+        p.expect(">");
+        Some(t)
+    } else {
+        None
+    };
     p.expect("{");
     let mut fields = Vec::new();
     let mut body = Vec::new();
@@ -886,6 +893,9 @@ fn interface_type(tokens: Vec<String>) -> (Vec<String>, Ty) {
             ty: m.ty,
             optional: m.optional,
         });
+    }
+    if let Some(t) = thenable {
+        fields.push(crate::workspace_server::protocol::wire_types::then_field(t));
     }
     (params, Ty::Object(fields))
 }
@@ -979,19 +989,33 @@ fn signature(mut p: Parser) -> Member {
     p.expect("(");
     let mut params = Vec::new();
     while !p.eat(")") {
-        assert!(
-            !p.peek_is("."),
-            "a rest parameter (`...args`): inty has no variadic functions"
-        );
-        let name = p.word();
+        // A rest parameter (`...args: T[]`) keeps its dots in its name, which
+        // is how it is written back.
+        let rest = p.peek_is(".");
+        if rest {
+            p.expect(".");
+            p.expect(".");
+            p.expect(".");
+        }
+        let name = if rest {
+            format!("...{}", p.word())
+        } else {
+            p.word()
+        };
         let optional = p.eat("?");
         p.expect(":");
-        let ty = if p.peek_is("unknown") || p.peek_is("Function") {
+        let mut ty = if p.peek_is("unknown") || p.peek_is("Function") {
             p.next();
             param_of(&mut generics)
         } else {
             Ty::parse(&mut p)
         };
+        // `unknown[]` (a rest parameter's): an array of the parameter.
+        while p.peek_is("[") && p.peek_at(1) == Some("]") {
+            p.expect("[");
+            p.expect("]");
+            ty = Ty::Array(Box::new(ty));
+        }
         params.push((name, optional, ty));
         p.eat(",");
     }
@@ -1028,12 +1052,15 @@ type Diff = { equal: boolean; byte_ranges: Array<[number, number]> };
 type Style = { fg?: string; bold?: boolean };
 type Unused = { x: number };
 interface Handle<T> extends PromiseLike<T> { readonly result: Promise<T>; }
+interface Base { x: number; }
+interface Sub extends Base { y: number; }
 interface EditorAPI {
 	getDiff(bufferId: number): Diff | null;
 	getViewState(bufferId: number, key: string): unknown;
 	t(key: string, ...args: unknown[]): string;
 	setStyle(style: Partial<Style>, cb?: (ok: boolean) => void): boolean;
 	spawn(cmd: string): Handle<string>;
+	sub(): Sub;
 }
 "#;
 
@@ -1057,7 +1084,7 @@ interface EditorAPI {
         // What was left out is listed in the file's head comment.
         assert!(h
             .text
-            .contains("//   editor.spawn: refers to `Handle`, left out\n"));
+            .contains("//   editor.sub: refers to `Sub`, left out\n"));
         let body = &h.text[h.text.find("\n/** type Json").unwrap()..];
         assert_eq!(
             body,
@@ -1068,7 +1095,7 @@ interface EditorAPI {
              *   getViewState: <A>(bufferId: Number, key: String) => A,\n \
              *   setStyle: (style: {fg?: String, bold?: Boolean}, \
              cb?: (ok: Boolean) => Undefined) => Boolean,\n \
-             *   t: (key: String, args?: Dict<String>) => String,\n \
+             *   t: <A>(key: String, ...args: A[]) => String,\n \
              * } */\n\
              \n/** const getEditor: () => EditorAPI */\nconst getEditor;\n\
              \n/** const registerHandler: <A>(name: String, fn: A) => Undefined */\nconst registerHandler;\n"
@@ -1079,11 +1106,27 @@ interface EditorAPI {
     fn what_inty_cannot_say_is_left_out_by_name() {
         let h = declarations(DTS, &[]);
         let out: Vec<&str> = h.untranslated.iter().map(|(n, _)| n.as_str()).collect();
-        // A thenable, and what reaches it.
-        assert!(out.contains(&"Handle"), "{out:?}");
-        assert!(out.contains(&"editor.spawn"), "{out:?}");
-        assert!(!h.text.contains(" *   spawn:"));
-        assert_eq!(h.methods, 4);
+        // An interface extending another, and what reaches it.
+        assert!(out.contains(&"Sub"), "{out:?}");
+        assert!(out.contains(&"editor.sub"), "{out:?}");
+        assert!(!h.text.contains(" *   sub:"));
+        // A thenable (`extends PromiseLike<T>`) is a row with a `then`,
+        // which inty awaits.
+        assert!(!out.contains(&"Handle"), "{out:?}");
+        assert!(
+            h.text.contains(
+                "then: <R>(ok: (value: T) => R, fail?: (error: Error) => R) => Promise<R>"
+            ),
+            "{}",
+            h.text
+        );
+        assert!(
+            h.text
+                .contains(" *   spawn: (cmd: String) => Handle<String>,"),
+            "{}",
+            h.text
+        );
+        assert_eq!(h.methods, 5);
     }
 
     /// The committed fresh.d.ts declares every type it refers to (it once
@@ -1116,6 +1159,16 @@ interface EditorAPI {
         assert!(bugs.is_empty(), "{bugs:?}");
     }
 
+    /// A rest parameter stays an array in the host's view, unchecked too.
+    #[test]
+    fn a_rest_parameter_is_an_array_in_the_hosts_view() {
+        let out = host_subset(DTS, "Host", "t unchecked  // not yet\n").unwrap();
+        assert!(
+            out.contains(" *   t: <P0, P1, R>(key: P0, ...args: P1[]) => R,"),
+            "{out}"
+        );
+    }
+
     #[test]
     fn a_host_implements_the_api_in_its_own_view() {
         let members = "// a comment\n\
@@ -1137,7 +1190,7 @@ interface EditorAPI {
              // above (a `PluginValue` in, unchecked, by hand): written here so that\n\
              // a change to them changes this file.\n\
              //   getViewState: <A>(bufferId: Number, key: String) => A\n\
-             //   t: (key: String, args?: Dict<String>) => String\n"
+             //   t: <A>(key: String, ...args: A[]) => String\n"
         );
         // In the host's view, a record a plugin passes is a `PluginValue`,
         // and the API's own signature is written after the type.

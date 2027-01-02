@@ -351,11 +351,38 @@ impl Editor {
         // `getBufferInfo()` would be reading a mirror that is refreshed
         // on the editor thread's own schedule, and would silently drop
         // its only decoration pass whenever it read too early (#2968).
-        let composing_in_any_split = self.active_window().split_view_states().values().any(|vs| {
-            vs.buffer_state(buffer_id)
-                .map(|bs| matches!(bs.view_mode, crate::state::ViewMode::PageView))
-                .unwrap_or(false)
+        // And the width of the pane doing it, which is what a reflow has to
+        // fit: the narrowest, when more than one pane composes the buffer.
+        //
+        // The pane's *text* width, not `Viewport::width`, which counts both
+        // the gutter the pane draws and, in page view, the desk margins
+        // either side of the paper. What a reflow has to fit is the paper
+        // less the gutter, and `pane_text_width` is that — the same number
+        // the wrap index is keyed by. Handing over the pane's own width
+        // overflowed the paper: a word's trailing space wrapped onto a blank
+        // row of its own, and a table's columns were laid out wider than the
+        // frame they had to fit inside.
+        let composing_state = self.active_window().buffer_state(buffer_id);
+        let composing_pane_width = composing_state.and_then(|state| {
+            self.active_window()
+                .split_view_states()
+                .values()
+                .filter_map(|vs| vs.buffer_state(buffer_id))
+                .filter(|bs| matches!(bs.view_mode, crate::state::ViewMode::PageView))
+                .map(|bs| {
+                    crate::view::ui::split_rendering::pane_text_width(
+                        state,
+                        bs.show_line_numbers,
+                        &bs.view_mode,
+                        bs.compose_width,
+                        bs.viewport.width,
+                        bs.viewport.height,
+                    )
+                    .min(u16::MAX as usize) as u16
+                })
+                .min()
         });
+        let composing_in_any_split = composing_pane_width.is_some();
 
         let __active_id = self.active_window.clone();
         let __win = self
@@ -657,6 +684,7 @@ impl Editor {
                             lines: new_lines,
                             epoch: state.buffer.version(),
                             is_composing_in_any_split: composing_in_any_split,
+                            composing_pane_width,
                         },
                     );
                     for range in fresh_ranges {
@@ -689,21 +717,16 @@ impl Editor {
         // (the workspace server) is told them too: every client draws its
         // terminals in them from then on, and it answers with them.
         {
-            let theme = self.theme.read().unwrap();
-            let changed = self.terminal_colors.set_from_theme(
-                theme.terminal_fg,
-                theme.terminal_bg,
-                theme.editor_fg,
-                theme.editor_bg,
-                self.host_colors,
-            );
-            drop(theme);
+            let host = self.outer_terminal.then_some(&self.host_colors);
+            let changed = self
+                .terminal_colors
+                .set_from_theme(&self.theme.read().unwrap(), host);
             let colors = self.terminal_colors.get();
             for window in self.windows.values() {
                 if changed {
                     window.terminal_manager.colors_changed();
                 }
-                if let Some(host) = &window.authority().terminal_wrapper.pty {
+                if let Some(host) = &window.authority().pty {
                     host.0.draw_in(colors);
                 }
             }
@@ -861,8 +884,16 @@ impl Editor {
         // how far it can scroll, how much a page-down moves, which card is at
         // the top — is read off the column that laid the cards out.
         self.refresh_settings_body_window();
-        let shell = self.shell_frame((dock_area, chrome_area));
+        let mut shell = self.shell_frame((dock_area, chrome_area));
         self.lay_out_shell(shell.clone(), fresh_ui::Size::new(size.width, size.height));
+        // A group's fixed panel pane takes the rows its panel drew at the
+        // width this layout gave it; when that moved, the frame is laid out
+        // once more at the new height (see `Editor::fit_fixed_panels`).
+        #[cfg(feature = "plugins")]
+        if self.fit_fixed_panels() {
+            shell = self.shell_frame((dock_area, chrome_area));
+            self.lay_out_shell(shell.clone(), fresh_ui::Size::new(size.width, size.height));
+        }
         let ui = self
             .shell_ui
             .as_ref()
@@ -2353,6 +2384,7 @@ impl Editor {
                             (true, true) => Some(st::Affordance::Badge(
                                 t!("settings.inherited_badge").to_string(),
                             )),
+                            (true, false) if item.read_only => None,
                             (true, false) => Some(st::Affordance::Inherit {
                                 label: format!("[{}]", t!("settings.btn_inherit")),
                                 hovered: matches!(
@@ -2648,6 +2680,10 @@ impl Editor {
             page,
             items,
             title: match s.has_changes() {
+                _ if s.is_read_only() => format!(
+                    " {} ",
+                    t!("settings.title_read_only", layer = s.target_layer_name())
+                ),
                 true => format!(
                     " {} ",
                     t!("settings.title_modified", layer = s.target_layer_name())
@@ -3255,50 +3291,40 @@ impl Editor {
         &self,
         size: ratatui::layout::Rect,
     ) -> Option<crate::view::shell::trust::Trust> {
-        use crate::view::shell::trust::{Opt, Trust, DIALOG_WIDTH};
+        use crate::view::shell::trust::{Trust, DIALOG_WIDTH};
         if !self.workspace_trust_on_top() {
             return None;
         }
         // The dialog's extent is app logic keyed on the frame — the same shape
         // as the dock's bail-out, resolved before the description is built.
         let width = DIALOG_WIDTH.min(size.width.saturating_sub(4));
-        let secondary_label = if self.workspace_trust_prompt_cancellable {
-            fresh_i18n::t!("trust.dialog.btn_cancel").into_owned()
+        let question = &self.workspace_trust_question;
+        // Why the prompt is up: what wanted to run, or, opened by hand, the
+        // project files in the folder.
+        let wanted = question.programs.join(", ");
+        let detected = if !wanted.is_empty() {
+            Some(fresh_i18n::t!("trust.dialog.wants_to_run", programs = wanted).into_owned())
         } else {
-            let quit_hint = self.keybindings.read().ok().and_then(|kb| {
-                kb.get_keybinding_for_action(
-                    &crate::input::keybindings::Action::Quit,
-                    crate::input::keybindings::KeyContext::Normal,
-                )
-            });
-            match quit_hint {
-                Some(k) => fresh_i18n::t!("trust.dialog.btn_quit_key", key = k).into_owned(),
-                None => fresh_i18n::t!("trust.dialog.btn_quit").into_owned(),
-            }
+            let triggers = question.markers.join(", ");
+            (!triggers.is_empty())
+                .then(|| fresh_i18n::t!("trust.dialog.detected", triggers = triggers).into_owned())
         };
-        let triggers = self.workspace_trust_markers.join(", ");
         Some(Trust {
             captures: self.popups_capture_keys(),
-            selected: self.current_workspace_trust_selection(),
-            title: fresh_i18n::t!("trust.dialog.security_warning").into_owned(),
-            can_execute: fresh_i18n::t!("trust.dialog.can_execute").into_owned(),
+            title: fresh_i18n::t!("trust.dialog.title").into_owned(),
+            why: fresh_i18n::t!("trust.dialog.can_execute").into_owned(),
             path_label: fresh_i18n::t!("trust.dialog.path_label").into_owned(),
             // Elided by the tree, at the width the dialog turned out to be —
             // the painter truncated it in the middle against a width it had to
             // compute first.
-            path: self.working_dir().display().to_string(),
-            detected: (!triggers.is_empty())
-                .then(|| fresh_i18n::t!("trust.dialog.detected", triggers = triggers).into_owned()),
-            how_proceed: fresh_i18n::t!("trust.dialog.how_proceed").into_owned(),
-            options: crate::view::workspace_trust_dialog::options()
-                .into_iter()
-                .map(|o| Opt {
-                    label: o.label,
-                    description: o.description,
-                })
-                .collect(),
-            ok_label: fresh_i18n::t!("trust.dialog.btn_ok").into_owned(),
-            secondary_label,
+            path: question.folder.display().to_string(),
+            detected,
+            everywhere: question.everywhere,
+            focus: question.focus,
+            everywhere_label: fresh_i18n::t!("trust.dialog.always").into_owned(),
+            trust_label: fresh_i18n::t!("trust.dialog.opt_trust_label").into_owned(),
+            restrict_label: fresh_i18n::t!("trust.dialog.opt_restrict_label").into_owned(),
+            dismiss_label: fresh_i18n::t!("trust.dialog.btn_not_now").into_owned(),
             width,
             max_height: size.height.saturating_sub(2),
         })
@@ -6377,6 +6403,11 @@ impl Editor {
         let display_name = display_name_owned.as_str();
         let status_message = self.active_window().status_message.clone();
         let plugin_status_message = self.active_window().plugin_status_message.clone();
+        let new_message = self.note_status_message(&format!(
+            "{}\n{}",
+            status_message.as_deref().unwrap_or(""),
+            plugin_status_message.as_deref().unwrap_or("")
+        ));
         // Compute a simple buffer-aware LSP indicator.
         // Compose the LSP status-bar segment for the active buffer. This
         // runs every render — the editor has no precomputed LSP-status
@@ -6404,6 +6435,7 @@ impl Editor {
             .get(&self.active_buffer())
             .map(|s| s.language.clone())
             .unwrap_or_default();
+        let startable = self.config.lsp_enabled && self.lsp_commands_installed(&current_language);
         let buffer_lsp_disabled_reason = self
             .active_window()
             .buffer_metadata
@@ -6417,7 +6449,7 @@ impl Editor {
             &self.active_window().lsp_server_statuses,
             &self.config.lsp,
             &self.active_window().user_dismissed_lsp_languages,
-            self.config.lsp_enabled,
+            startable,
         );
         let chord_state_cloned = self.active_window().chord_state.clone(); // Clone the chord state
 
@@ -6443,7 +6475,7 @@ impl Editor {
         // FailedAttach indicator for a dormant remote workspace).
         let remote_reconnect_error = self.active_window().remote_reconnect_error.clone();
         // The active window is a remote session whose window-derived
-        // connect (dive / retry; see `start_remote_reconnect`'s request-id
+        // connect (dive / retry; see `bring_dormant_remote_online`'s request-id
         // scheme) is still in flight — its shell shows `Connecting`.
         let remote_connecting = self.remote_attach_inflight.contains(
             &crate::app::window_actions::reconnect_request_id(&self.active_window_id()),
@@ -6475,9 +6507,9 @@ impl Editor {
         // Compute plugin-provided status-bar values before taking the
         // mutable window borrow below.
         let dynamic_status_bar_elements = self.get_status_bar_element_values(active_buf);
-        // Active session's trust level for the always-present `{trust}`
+        // The active file's project's trust level for the always-present `{trust}`
         // indicator — read here (Copy) before the mutable window borrow.
-        let workspace_trust_level = self.authority().workspace_trust.level();
+        let workspace_trust_level = self.active_trust_level();
         // Restart affordance for a terminal buffer whose process quit.
         // `exited_terminal` is `Some` only in exactly that state, so the
         // indicator can't offer to restart a live agent.
@@ -6654,6 +6686,7 @@ impl Editor {
                     base_theme: pair("ui.status_bar_fg", "ui.status_bar_bg"),
                     sep_theme: pair("ui.status_separator_fg", "ui.status_separator_bg"),
                     sections: section_glyphs.clone(),
+                    new_message,
                     grounds: Vec::new(),
                 };
                 bar.resolve_grounds(&self.theme.read().unwrap());

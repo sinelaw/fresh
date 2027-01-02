@@ -797,13 +797,16 @@
 // its view is) and `column` (UTF-16, 1-based), in `place` ("tab", "split"
 // or "right"), as the split's preview tab (`preview` true), in a tab of its
 // own (false) or as it is shown already (null); `focus: false` leaves the
-// keyboard where it is (a list previewing what it selects).
+// keyboard where it is (a list previewing what it selects). `followed`:
+// opened by going to a definition in it, so that the person isn't asked to
+// trust its project.
 /** type OpenOptions = {
  *   line: Number | Null,
  *   column: Number,
  *   place: String,
  *   preview: Boolean | Null,
  *   focus: Boolean,
+ *   followed: Boolean,
  * } */
 
 // A view's cursor: its position, its selection's anchor (null: no
@@ -1210,9 +1213,9 @@
 // result once it exits, and `kill`, which stops it and its process group
 // there: whether it was still running (its result then comes, without a
 // code).
-/** type ProcessHandle = {id: Number, result: Promise<ProcResult>, kill: () => Promise<Boolean>} */
+/** type HostProcess = {id: Number, result: Promise<ProcResult>, kill: () => Promise<Boolean>} */
 // A process with its standard streams piped (`startPipe`): as a
-// `ProcessHandle`, and `write`, which writes text to its standard input.
+// `HostProcess`, and `write`, which writes text to its standard input.
 /** type PipeHandle = {
  *   id: Number,
  *   result: Promise<ProcResult>,
@@ -1497,19 +1500,26 @@
  *   error: String | Null,
  * } */
 
+// The trust of a project other than the workspace's own that files were
+// opened from, and what waits for the person to decide about it.
+/** type ProjectTrust = {folder: String, level: String, chosen: Boolean, wanted: String[]} */
+
 // A workspace as a window starts from it (`workspace.hello`): its terminals,
-// whether it is trusted (its level, and whether a person chose it or Fresh
-// did, for a folder of no project files), and the languages whose servers
-// it has (none until it is trusted).
+// whether it is trusted (its level, whether a person chose it, and what was
+// refused for want of a decision, which the person is asked about), and the
+// languages whose servers it has (none until it is trusted).
 /** type WorkspaceHello = {
  *   id: WindowId,
  *   name: String,
  *   root: String,
  *   host: HostSpec,
  *   authority_label: String,
+ *   terminals_run_elsewhere: Boolean,
  *   trusted: Boolean,
  *   trust_level: String,
  *   trust_chosen: Boolean,
+ *   trust_wanted: String[],
+ *   trust_projects: ProjectTrust[],
  *   terminals: TermInfo[],
  *   lsp: String[],
  *   servers: Dict<LspState>,
@@ -1705,6 +1715,7 @@
  *   | {ev: "proc.data", proc: Number, stream: String, data: String}
  *   | {ev: "fs.changed", watch: Number, path: String}
  *   | {ev: "workspace.trusted", lsp: String[]}
+ *   | {ev: "workspace.trust_state", level: String, chosen: Boolean, wanted: String[], projects: ProjectTrust[]}
  *   | {ev: "settings.changed"}
  *   | SearchFoundEvent
  */

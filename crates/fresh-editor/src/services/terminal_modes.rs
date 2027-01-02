@@ -345,10 +345,16 @@ pub mod sequences {
     pub const ENABLE_BRACKETED_PASTE: &[u8] = b"\x1b[?2004h";
     pub const DISABLE_BRACKETED_PASTE: &[u8] = b"\x1b[?2004l";
 
-    // The terminal's own colors, asked (OSC 10 / OSC 11 with `?`): a theme's
-    // "Default" terminal colors are what it answers (`Event::Color`). A
+    // The terminal's own colors, asked (OSC 10 / OSC 11 with `?`, and OSC 4
+    // for the 16 ANSI colors, one question each: not every terminal takes
+    // several in one): a theme's "Default" terminal colors, and the ANSI
+    // colors it leaves unset, are what it answers (`Event::Color`). A
     // terminal that does not know the question ignores it.
-    pub const QUERY_COLORS: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\";
+    pub const QUERY_COLORS: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\
+        \x1b]4;0;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\
+        \x1b]4;4;?\x1b\\\x1b]4;5;?\x1b\\\x1b]4;6;?\x1b\\\x1b]4;7;?\x1b\\\
+        \x1b]4;8;?\x1b\\\x1b]4;9;?\x1b\\\x1b]4;10;?\x1b\\\x1b]4;11;?\x1b\\\
+        \x1b]4;12;?\x1b\\\x1b]4;13;?\x1b\\\x1b]4;14;?\x1b\\\x1b]4;15;?\x1b\\";
 
     // The terminal's name and version, asked (XTVERSION): which terminal it
     // is where its environment does not say, as over SSH
@@ -799,6 +805,17 @@ mod tests {
             BidiTerminal::detect(env(&[("MLTERM", "")])),
             BidiTerminal::Plain
         );
+    }
+
+    /// Each of the terminal's colors is asked for once: its foreground, its
+    /// background and the 16 ANSI colors.
+    #[test]
+    fn every_host_color_is_asked_once() {
+        let mut expected = String::from("\x1b]10;?\x1b\\\x1b]11;?\x1b\\");
+        for n in 0..16 {
+            expected += &format!("\x1b]4;{n};?\x1b\\");
+        }
+        assert_eq!(sequences::QUERY_COLORS, expected.as_bytes());
     }
 
     /// Inside a multiplexer the variables are the outer terminal's, but the

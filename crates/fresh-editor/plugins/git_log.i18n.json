@@ -33,7 +33,12 @@
     "status.move_to_diff_with_context": "انقل المؤشر إلى سطر في الفروق له سياق ملف",
     "status.move_to_diff": "انقل المؤشر إلى سطر في الفروق",
     "panel.commits_header": "الإيداعات:",
-    "panel.no_commits": "  لم يتم العثور على إيداعات"
+    "panel.no_commits": "  لم يتم العثور على إيداعات",
+    "toolbar.switch_pane": "تبديل اللوحة",
+    "toolbar.open_file": "فتح الملف",
+    "toolbar.copy_hash": "نسخ التجزئة",
+    "toolbar.refresh": "تحديث",
+    "toolbar.quit": "إنهاء"
   },
   "bg": {
     "cmd.git_log": "Git Log",
@@ -69,7 +74,12 @@
     "status.move_to_diff_with_context": "Преместване на курсора към ред с контекст разлики",
     "status.move_to_diff": "Преместване на курсора върху ред с разлики",
     "panel.commits_header": "коммити:",
-    "panel.no_commits": "Не са намерени коммити"
+    "panel.no_commits": "Не са намерени коммити",
+    "toolbar.switch_pane": "Смяна на панела",
+    "toolbar.open_file": "Отваряне на файла",
+    "toolbar.copy_hash": "Копиране на хеша",
+    "toolbar.refresh": "Опресняване",
+    "toolbar.quit": "Изход"
   },
   "cs": {
     "cmd.git_log": "Git Log",
@@ -105,7 +115,12 @@
     "status.move_to_diff_with_context": "Presunte kurzor na radek diffu s kontextem souboru",
     "status.move_to_diff": "Presunte kurzor na radek diffu",
     "panel.commits_header": "Commity:",
-    "panel.no_commits": "  Zadne commity nenalezeny"
+    "panel.no_commits": "  Zadne commity nenalezeny",
+    "toolbar.switch_pane": "Přepnout panel",
+    "toolbar.open_file": "Otevřít soubor",
+    "toolbar.copy_hash": "Kopírovat hash",
+    "toolbar.refresh": "Obnovit",
+    "toolbar.quit": "Ukončit"
   },
   "de": {
     "cmd.git_log": "Git-Protokoll",
@@ -141,7 +156,12 @@
     "status.move_to_diff_with_context": "Cursor auf eine Diff-Zeile mit Dateikontext bewegen",
     "status.move_to_diff": "Cursor auf eine Diff-Zeile bewegen",
     "panel.commits_header": "Commits:",
-    "panel.no_commits": "  Keine Commits gefunden"
+    "panel.no_commits": "  Keine Commits gefunden",
+    "toolbar.switch_pane": "Bereich wechseln",
+    "toolbar.open_file": "Datei öffnen",
+    "toolbar.copy_hash": "Hash kopieren",
+    "toolbar.refresh": "Aktualisieren",
+    "toolbar.quit": "Beenden"
   },
   "en": {
     "cmd.git_log": "Git Log",
@@ -177,7 +197,12 @@
     "status.move_to_diff_with_context": "Move cursor to a diff line with file context",
     "status.move_to_diff": "Move cursor to a diff line",
     "panel.commits_header": "Commits:",
-    "panel.no_commits": "  No commits found"
+    "panel.no_commits": "  No commits found",
+    "toolbar.switch_pane": "Switch pane",
+    "toolbar.open_file": "Open file",
+    "toolbar.copy_hash": "Copy hash",
+    "toolbar.refresh": "Refresh",
+    "toolbar.quit": "Quit"
   },
   "es": {
     "cmd.git_log": "Registro Git",
@@ -213,7 +238,12 @@
     "status.move_to_diff_with_context": "Mueve el cursor a una linea de diff con contexto de archivo",
     "status.move_to_diff": "Mueve el cursor a una linea de diff",
     "panel.commits_header": "Commits:",
-    "panel.no_commits": "  No se encontraron commits"
+    "panel.no_commits": "  No se encontraron commits",
+    "toolbar.switch_pane": "Cambiar panel",
+    "toolbar.open_file": "Abrir archivo",
+    "toolbar.copy_hash": "Copiar hash",
+    "toolbar.refresh": "Actualizar",
+    "toolbar.quit": "Salir"
   },
   "fr": {
     "cmd.git_log": "Journal Git",
@@ -249,7 +279,12 @@
     "status.move_to_diff_with_context": "Deplacez le curseur sur une ligne de diff avec contexte de fichier",
     "status.move_to_diff": "Deplacez le curseur sur une ligne de diff",
     "panel.commits_header": "Commits:",
-    "panel.no_commits": "  Aucun commit trouve"
+    "panel.no_commits": "  Aucun commit trouve",
+    "toolbar.switch_pane": "Changer de volet",
+    "toolbar.open_file": "Ouvrir le fichier",
+    "toolbar.copy_hash": "Copier le hash",
+    "toolbar.refresh": "Actualiser",
+    "toolbar.quit": "Quitter"
   },
   "he": {
     "cmd.git_log": "יומן Git",
@@ -285,7 +320,12 @@
     "status.move_to_diff_with_context": "יש להעביר את הסמן לשורת הבדלים עם הקשר של קובץ",
     "status.move_to_diff": "יש להעביר את הסמן לשורת הבדלים",
     "panel.commits_header": "קומיטים:",
-    "panel.no_commits": "  לא נמצאו קומיטים"
+    "panel.no_commits": "  לא נמצאו קומיטים",
+    "toolbar.switch_pane": "החלפת חלונית",
+    "toolbar.open_file": "פתיחת הקובץ",
+    "toolbar.copy_hash": "העתקת הגיבוב",
+    "toolbar.refresh": "רענון",
+    "toolbar.quit": "יציאה"
   },
   "it": {
     "cmd.git_log": "Git Log",
@@ -321,7 +361,12 @@
     "status.move_to_diff_with_context": "Sposta il cursore su una riga di diff con contesto file",
     "status.move_to_diff": "Sposta il cursore su una riga di diff",
     "panel.commits_header": "Commit:",
-    "panel.no_commits": "  Nessun commit trovato"
+    "panel.no_commits": "  Nessun commit trovato",
+    "toolbar.switch_pane": "Cambia riquadro",
+    "toolbar.open_file": "Apri file",
+    "toolbar.copy_hash": "Copia hash",
+    "toolbar.refresh": "Aggiorna",
+    "toolbar.quit": "Esci"
   },
   "ja": {
     "cmd.git_log": "Gitログ",
@@ -357,7 +402,12 @@
     "status.move_to_diff_with_context": "ファイルコンテキストのある差分行にカーソルを移動してください",
     "status.move_to_diff": "カーソルを差分行に移動してください",
     "panel.commits_header": "コミット:",
-    "panel.no_commits": "  コミットが見つかりません"
+    "panel.no_commits": "  コミットが見つかりません",
+    "toolbar.switch_pane": "ペイン切り替え",
+    "toolbar.open_file": "ファイルを開く",
+    "toolbar.copy_hash": "ハッシュをコピー",
+    "toolbar.refresh": "更新",
+    "toolbar.quit": "終了"
   },
   "ko": {
     "cmd.git_log": "Git 로그",
@@ -393,7 +443,12 @@
     "status.move_to_diff_with_context": "파일 컨텍스트가 있는 diff 줄로 커서를 이동하세요",
     "status.move_to_diff": "커서를 diff 줄로 이동하세요",
     "panel.commits_header": "커밋:",
-    "panel.no_commits": "  커밋을 찾을 수 없습니다"
+    "panel.no_commits": "  커밋을 찾을 수 없습니다",
+    "toolbar.switch_pane": "창 전환",
+    "toolbar.open_file": "파일 열기",
+    "toolbar.copy_hash": "해시 복사",
+    "toolbar.refresh": "새로 고침",
+    "toolbar.quit": "종료"
   },
   "pt-BR": {
     "cmd.git_log": "Git Log",
@@ -429,7 +484,12 @@
     "status.move_to_diff_with_context": "Mova o cursor para uma linha de diff com contexto de arquivo",
     "status.move_to_diff": "Mova o cursor para uma linha de diff",
     "panel.commits_header": "Commits:",
-    "panel.no_commits": "  Nenhum commit encontrado"
+    "panel.no_commits": "  Nenhum commit encontrado",
+    "toolbar.switch_pane": "Trocar painel",
+    "toolbar.open_file": "Abrir arquivo",
+    "toolbar.copy_hash": "Copiar hash",
+    "toolbar.refresh": "Atualizar",
+    "toolbar.quit": "Sair"
   },
   "ru": {
     "cmd.git_log": "Git Log",
@@ -465,7 +525,12 @@
     "status.move_to_diff_with_context": "Peremesstite kursor na stroku diff s kontekstom fayla",
     "status.move_to_diff": "Peremesstite kursor na stroku diff",
     "panel.commits_header": "Kommity:",
-    "panel.no_commits": "  Kommity ne naydeny"
+    "panel.no_commits": "  Kommity ne naydeny",
+    "toolbar.switch_pane": "Сменить панель",
+    "toolbar.open_file": "Открыть файл",
+    "toolbar.copy_hash": "Копировать хеш",
+    "toolbar.refresh": "Обновить",
+    "toolbar.quit": "Выход"
   },
   "th": {
     "cmd.git_log": "Git Log",
@@ -501,7 +566,12 @@
     "status.move_to_diff_with_context": "เลื่อนเคอร์เซอร์ไปที่บรรทัด diff ที่มีบริบทไฟล์",
     "status.move_to_diff": "เลื่อนเคอร์เซอร์ไปที่บรรทัด diff",
     "panel.commits_header": "คอมมิต:",
-    "panel.no_commits": "  ไม่พบคอมมิต"
+    "panel.no_commits": "  ไม่พบคอมมิต",
+    "toolbar.switch_pane": "สลับแผง",
+    "toolbar.open_file": "เปิดไฟล์",
+    "toolbar.copy_hash": "คัดลอกแฮช",
+    "toolbar.refresh": "รีเฟรช",
+    "toolbar.quit": "ออก"
   },
   "uk": {
     "cmd.git_log": "Git Log",
@@ -537,7 +607,12 @@
     "status.move_to_diff_with_context": "Peremistit' kursor na ryadok diff z kontekstom faylu",
     "status.move_to_diff": "Peremistit' kursor na ryadok diff",
     "panel.commits_header": "Komity:",
-    "panel.no_commits": "  Komity ne znaydeno"
+    "panel.no_commits": "  Komity ne znaydeno",
+    "toolbar.switch_pane": "Змінити панель",
+    "toolbar.open_file": "Відкрити файл",
+    "toolbar.copy_hash": "Копіювати хеш",
+    "toolbar.refresh": "Оновити",
+    "toolbar.quit": "Вихід"
   },
   "vi": {
     "cmd.git_log": "Git Log",
@@ -573,7 +648,12 @@
     "status.move_to_diff_with_context": "Di chuyển con trỏ đến dòng diff có ngữ cảnh tệp",
     "status.move_to_diff": "Di chuyển con trỏ đến dòng diff",
     "panel.commits_header": "Commit:",
-    "panel.no_commits": "  Không tìm thấy commit"
+    "panel.no_commits": "  Không tìm thấy commit",
+    "toolbar.switch_pane": "Chuyển khung",
+    "toolbar.open_file": "Mở tệp",
+    "toolbar.copy_hash": "Sao chép mã băm",
+    "toolbar.refresh": "Làm mới",
+    "toolbar.quit": "Thoát"
   },
   "zh-CN": {
     "cmd.git_log": "Git日志",
@@ -609,6 +689,11 @@
     "status.move_to_diff_with_context": "请将光标移动到带有文件上下文的差异行",
     "status.move_to_diff": "请将光标移动到差异行",
     "panel.commits_header": "提交:",
-    "panel.no_commits": "  未找到提交"
+    "panel.no_commits": "  未找到提交",
+    "toolbar.switch_pane": "切换窗格",
+    "toolbar.open_file": "打开文件",
+    "toolbar.copy_hash": "复制哈希",
+    "toolbar.refresh": "刷新",
+    "toolbar.quit": "退出"
   }
 }

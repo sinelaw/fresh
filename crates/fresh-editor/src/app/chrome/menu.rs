@@ -63,14 +63,14 @@ impl Editor {
                     self.menu_state.next_menu(&all);
                 }
             }
-            MenuNav::First => self.menu_state.highlighted_item = Some(0),
+            MenuNav::First => {
+                if let Some(m) = active.and_then(|i| all.get(i)) {
+                    self.menu_state.highlight_first(m);
+                }
+            }
             MenuNav::Last => {
                 if let Some(m) = active.and_then(|i| all.get(i)) {
-                    if let Some(items) = self.menu_state.get_current_items_cloned(m) {
-                        if !items.is_empty() {
-                            self.menu_state.highlighted_item = Some(items.len() - 1);
-                        }
-                    }
+                    self.menu_state.highlight_last(m);
                 }
             }
             MenuNav::Activate => {

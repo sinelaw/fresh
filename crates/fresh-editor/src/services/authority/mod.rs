@@ -5,13 +5,19 @@
 //! find-in-files, save, recovery — routes through the authority of its
 //! window. Each window has exactly one; `authority()` is the active window's.
 //!
-//! A transition lands in a window: `Editor::install_authority` attaches the
-//! new backend to the window showing that project, and every other window
-//! keeps the machine it was on.
+//! It has two halves:
 //!
-//! Authority is opaque to core code. The four fields below are the
-//! entire contract; nothing else inspects whether the backend is local,
-//! SSH, a container, or something a plugin invented.
+//! - its **files**: a [`Machine`] and the filesystem that reaches it. A
+//!   window is built with them and keeps them until it closes, so a file it
+//!   has open is always on the machine it was opened on. Another machine is
+//!   another window; a dropped link is repaired inside the connection.
+//! - its **programs** ([`Programs`]): how its processes, language servers
+//!   and terminals are started. A plugin may have them run in a container
+//!   that works on the same files (`Editor::run_programs_in`), and back.
+//!   Every handle onto the backend sees the change at once.
+//!
+//! Authority is opaque to core code: nothing else inspects whether the
+//! backend is local, SSH, a container, or something a plugin invented.
 //!
 //! ## Construction
 //!
@@ -371,17 +377,66 @@ impl Connection {
             keepalive: std::sync::Mutex::new(None),
         }
     }
+
+    /// This same machine, reached by this same connection, for the project
+    /// at `root` there, under a trust and environment of its own (`scope`).
+    /// The connection lasts as long as either is held.
+    pub fn for_project(
+        self: &Arc<Self>,
+        root: &Path,
+        scope: SessionScope,
+    ) -> anyhow::Result<Arc<Connection>> {
+        // Another editor's server gives each of its clients one workspace,
+        // which serves every folder there.
+        if matches!(self.authority.machine, Machine::WorkspaceServer { .. }) {
+            return Ok(self.clone());
+        }
+        let backend = crate::workspace_server::editor_client::backend_of(self);
+        Ok(Arc::new(Connection {
+            authority: self.authority.for_project(root, scope)?,
+            keepalive: std::sync::Mutex::new(Some(backend)),
+        }))
+    }
 }
 
-/// The single backend slot. Replaces the old quartet of `filesystem`,
-/// `process_spawner`, `terminal_wrapper`, and `authority_display_string`
-/// fields on `Editor`. **Not `Clone`**: an `Authority` is owned by exactly
-/// one `Window`, so a session's backend/trust/env cannot be shared into
-/// another window — that isolation is enforced by the type system, not a
-/// runtime check (issue #2280). It is *moved* between slots
-/// (`set_session_authority`, `set_boot_authority`, restore), never copied.
+/// Where a window acts: the machine its files are on, and how its programs
+/// run (the module's documentation). **Not `Clone`**: a session's trust and
+/// environment are not another project's (issue #2280); [`Self::share`] is
+/// another handle onto the same backend.
 pub struct Authority {
+    /// The machine its files are on: what tells it from another, by
+    /// comparison. The machine `filesystem` reaches.
+    pub machine: Machine,
     pub filesystem: Arc<dyn FileSystem + Send + Sync>,
+    /// One cell for every handle onto this backend ([`Self::share`]).
+    programs: Arc<std::sync::RwLock<Arc<Programs>>>,
+    /// Who opens its terminals' PTYs: this machine (none), or the workspace
+    /// server running them on its host.
+    pub pty: Option<PtyHost>,
+    /// Workspace Trust state gating execution under this authority — mandatory,
+    /// passed into every constructor and held by each spawner (no optional, no
+    /// post-hoc wrapping). It's the same `Arc` the server owns, so the command
+    /// palette / prompt mutate the level through it and every spawner sees it
+    /// live. A spawner literally cannot be built without it.
+    pub workspace_trust: Arc<WorkspaceTrust>,
+    /// Live environment provider (the activated venv/direnv/mise recipe) gating
+    /// what env every spawn carries — shared, mutated in place via the
+    /// `setEnv`/`clearEnv` plugin ops, never a stored snapshot. Same `Arc` the
+    /// server owns; born in `main.rs` alongside trust.
+    pub env_provider: Arc<crate::services::env_provider::EnvProvider>,
+    /// The workspace server whose documents this authority's file buffers
+    /// are (`fresh --workspace-server`): each buffer a replica of one,
+    /// edited together with the server's other clients. `None` for every
+    /// other backend.
+    pub shared_docs: Option<Arc<crate::workspace_server::editor_client::SharedDocs>>,
+}
+
+/// How a backend's programs run: its processes, language servers and
+/// terminals. Nothing in it reaches a file.
+pub struct Programs {
+    /// The plugin's payload they run by, in a container for one. None: they
+    /// run on the machine the files are on.
+    pub plugin: Option<AuthorityPayload>,
     pub process_spawner: Arc<dyn ProcessSpawner>,
     /// Spawner for long-lived stdio processes — LSP servers today, tool
     /// agents tomorrow. Container authorities wire this to a
@@ -404,17 +459,6 @@ pub struct Authority {
     /// URIs translate at the host/container boundary; local and SSH
     /// authorities leave it `None` and URIs flow through unchanged.
     pub path_translation: Option<PathTranslation>,
-    /// Workspace Trust state gating execution under this authority — mandatory,
-    /// passed into every constructor and held by each spawner (no optional, no
-    /// post-hoc wrapping). It's the same `Arc` the server owns, so the command
-    /// palette / prompt mutate the level through it and every spawner sees it
-    /// live. A spawner literally cannot be built without it.
-    pub workspace_trust: Arc<WorkspaceTrust>,
-    /// Live environment provider (the activated venv/direnv/mise recipe) gating
-    /// what env every spawn carries — shared, mutated in place via the
-    /// `setEnv`/`clearEnv` plugin ops, never a stored snapshot. Same `Arc` the
-    /// server owns; born in `main.rs` alongside trust.
-    pub env_provider: Arc<crate::services::env_provider::EnvProvider>,
     /// How an arbitrary *interactive* argv (an agent like `claude --resume
     /// <id>`, or a plain command) is turned into a PTY command that runs
     /// **inside** this backend, rooted at the session's workspace dir. Used by
@@ -422,11 +466,6 @@ pub struct Authority {
     /// backend and the agent-resume terminal command compose — see
     /// `docs/internal/PER_SESSION_BACKENDS_DESIGN.md`.
     pub command_wrap: CommandWrap,
-    /// The workspace server whose documents this authority's file buffers
-    /// are (`fresh --workspace-server`): each buffer a replica of one,
-    /// edited together with the server's other clients. `None` for every
-    /// other backend.
-    pub shared_docs: Option<Arc<crate::workspace_server::editor_client::SharedDocs>>,
 }
 
 /// How [`Authority::terminal_command`] composes an interactive argv with the
@@ -464,7 +503,7 @@ pub enum CommandWrap {
 /// minted and handed around together.
 ///
 /// This is the one blessed way to obtain per-session `trust` + `env`:
-/// [`SessionScope::for_root`] mints **fresh** handles owned by exactly one
+/// [`SessionScope::for_workspace`] mints **fresh** handles owned by exactly one
 /// session, so trusting/activating in one window can never leak into another
 /// (issue #2280). It is move-only (not `Clone`) and consumed by
 /// `Authority::local_scoped`, and the [`Authority`] it builds is itself
@@ -476,30 +515,6 @@ pub struct SessionScope {
 }
 
 impl SessionScope {
-    /// Mint a fresh scope for a session rooted at `root`: a per-root trust
-    /// (backed by that project's store, adopting its recorded level) and a
-    /// per-session env backed by that project's recipe store. When the session
-    /// is trusted, a previously-activated recipe is restored so the session
-    /// boots already in its env (no auto-activation restart); otherwise it
-    /// starts inactive. Each call yields handles owned by exactly one session.
-    ///
-    /// The two state dirs differ for a linked git worktree: `project_state_dir`
-    /// is the worktree's own (its env recipe, its `.venv`), while
-    /// `trust_state_dir` is the *repo's* — every checkout of one repository
-    /// shares a single trust decision. See
-    /// [`trust_owner_root`](crate::services::workspace_trust::trust_owner_root).
-    pub fn for_root(root: &Path, project_state_dir: &Path, trust_state_dir: &Path) -> Self {
-        let trust = WorkspaceTrust::for_session(root, trust_state_dir);
-        let trusted = trust.level() == crate::services::workspace_trust::TrustLevel::Trusted;
-        Self {
-            trust,
-            env: Arc::new(crate::services::env_provider::EnvProvider::for_session(
-                project_state_dir,
-                trusted,
-            )),
-        }
-    }
-
     /// The scope a workspace at `root` on this machine is born under: what
     /// every editor window and every server workspace there gets, so a
     /// trust decision for one project is that project's alone.
@@ -508,22 +523,58 @@ impl SessionScope {
     /// a linked git worktree is born under the main worktree's recorded
     /// decision, so forking a worktree per agent doesn't re-ask the trust
     /// question for code the user already vouched for. Env stays keyed on
-    /// `root` (a worktree can carry its own `.venv`).
+    /// `root` (a worktree can carry its own `.venv`). When the session is
+    /// trusted, a previously-activated env recipe is restored, so it boots
+    /// already in its env (no auto-activation restart).
+    ///
+    /// Each call mints fresh handles, owned by exactly one session.
     pub fn for_workspace(
         fs: &dyn crate::model::filesystem::FileSystem,
         dirs: &crate::config_io::DirectoryContext,
         root: &Path,
     ) -> Self {
-        let trust_owner = crate::services::workspace_trust::trust_owner_root(fs, root);
-        Self::for_root(
-            root,
-            &dirs.project_state_dir(root),
-            &dirs.project_state_dir(&trust_owner),
-        )
+        // Both on the machine `fs` is of: a folder on another host keeps
+        // its own, never this machine's folder at the same path.
+        let store = crate::services::workspace_trust::store_for_workspace(dirs, fs, root);
+        let trust = WorkspaceTrust::for_session(root, store);
+        let trusted = trust.level() == crate::services::workspace_trust::TrustLevel::Trusted;
+        Self {
+            trust,
+            env: Arc::new(crate::services::env_provider::EnvProvider::for_session(
+                &crate::config_io::DirectoryContext::project_state_dir_at(
+                    &dirs.data_dir,
+                    fs.trust_place(),
+                    root,
+                ),
+                trusted,
+            )),
+        }
     }
 }
 
-impl Authority {
+impl Programs {
+    /// Programs on this machine: host spawners and the host shell, gated by
+    /// `trust`.
+    pub fn local(
+        trust: Arc<WorkspaceTrust>,
+        env: Arc<crate::services::env_provider::EnvProvider>,
+    ) -> Self {
+        Self {
+            plugin: None,
+            process_spawner: Arc::new(LocalProcessSpawner::new(
+                Arc::clone(&env),
+                Arc::clone(&trust),
+            )),
+            long_running_spawner: Arc::new(LocalLongRunningSpawner::new(env, trust)),
+            terminal_wrapper: TerminalWrapper::host_shell(),
+            display_label: String::new(),
+            place_name: None,
+            path_translation: None,
+            // Commands run directly as the PTY child, no backend wrap.
+            command_wrap: CommandWrap::Direct,
+        }
+    }
+
     /// What a terminal's tab calls where this authority's shells run, when
     /// they run elsewhere: its `place_name` (a dev container's `name`), else
     /// its label.
@@ -534,128 +585,9 @@ impl Authority {
             .unwrap_or(&self.display_label)
     }
 
-    /// Another handle onto this same backend: the same filesystem, spawners,
-    /// trust and environment objects (not copies of them). For the editor on
-    /// a workspace server in its own process, whose authority is the
-    /// server workspace's own. Carries no shared documents.
-    pub fn share(&self) -> Authority {
-        Authority {
-            filesystem: self.filesystem.clone(),
-            process_spawner: self.process_spawner.clone(),
-            long_running_spawner: self.long_running_spawner.clone(),
-            terminal_wrapper: self.terminal_wrapper.clone(),
-            display_label: self.display_label.clone(),
-            place_name: self.place_name.clone(),
-            path_translation: self.path_translation.clone(),
-            workspace_trust: self.workspace_trust.clone(),
-            env_provider: self.env_provider.clone(),
-            command_wrap: self.command_wrap.clone(),
-            shared_docs: None,
-        }
-    }
-}
-
-impl Authority {
-    /// Build a local authority from a per-session [`SessionScope`] — the
-    /// canonical per-session local constructor. Equivalent to
-    /// [`Self::local`] but takes the scope as a unit so callers can't pass a
-    /// trust from one window and an env from another.
-    pub fn local_scoped(scope: SessionScope) -> Self {
-        Self::local(scope.trust, scope.env)
-    }
-
-    /// The persistable backend descriptor for this *live* authority, derived
-    /// from its [`CommandWrap`]. This is the single source of truth a window's
-    /// `authority_spec` should reflect: it makes a plain `fresh ssh://…` launch
-    /// carry a real `RemoteAgent` spec (so persistence, the dormancy model, and
-    /// the manual-reconnect rebuild in `start_remote_reconnect` all work)
-    /// instead of the historical `Local` default that left those paths inert.
-    ///
-    /// `Direct` (local) and `Prefix` (container — its spec is owned by the
-    /// plugin that built it) map to `Local`; the SSH and Kube wraps reconstruct
-    /// their transport spec from the connection params they already hold.
-    pub fn session_spec(&self) -> SessionAuthoritySpec {
-        match &self.command_wrap {
-            CommandWrap::Ssh { params, remote_dir } => {
-                SessionAuthoritySpec::RemoteAgent(RemoteAgentSpec {
-                    transport: RemoteTransportSpec::Ssh {
-                        user: params.user.clone(),
-                        host: params.host.clone(),
-                        port: params.port,
-                        identity_file: params
-                            .identity_file
-                            .as_ref()
-                            .map(|p| p.to_string_lossy().into_owned()),
-                        remote_path: remote_dir.clone(),
-                        extra_args: params.extra_args.clone(),
-                    },
-                    base_env: Vec::new(),
-                    window: false,
-                    label: None,
-                    command: None,
-                    // A reconnect spec describes the backend, not a one-off
-                    // attach: there is no placeholder to grow into.
-                    adopt_window: None,
-                })
-            }
-            CommandWrap::Kube { target, base_env } => {
-                SessionAuthoritySpec::RemoteAgent(RemoteAgentSpec {
-                    transport: RemoteTransportSpec::KubectlExec {
-                        context: target.context.clone(),
-                        namespace: target.namespace.clone(),
-                        pod: target.pod.clone(),
-                        container: target.container.clone(),
-                        workspace: target.workspace.clone(),
-                    },
-                    base_env: base_env.clone(),
-                    window: false,
-                    label: None,
-                    command: None,
-                    // A reconnect spec describes the backend, not a one-off
-                    // attach: there is no placeholder to grow into.
-                    adopt_window: None,
-                })
-            }
-            CommandWrap::Direct | CommandWrap::Prefix(_) => SessionAuthoritySpec::Local,
-        }
-    }
-
-    /// Whether commands run in this process's environment, so `std::env`
-    /// answers for the machine. False for a container: `session_spec` files
-    /// that under `Local` too, but its env is not ours.
-    pub fn env_is_this_process(&self) -> bool {
-        matches!(self.command_wrap, CommandWrap::Direct)
-    }
-
-    /// Build a [`TerminalWrapper`] that runs `argv` as an interactive PTY
-    /// child **inside this authority's backend**, rooted at the session's
-    /// workspace dir. Local runs it directly; container/remote authorities wrap
-    /// it per [`CommandWrap`] so it runs in the backend (a container exec, an
-    /// `ssh`/`kubectl` shell hop) rather than on the host. An empty `argv`
-    /// falls back to the authority's interactive shell wrapper.
-    ///
-    /// This is what the Orchestrator agent-resume path spawns through, so a
-    /// `claude --resume <id>` restored in a devcontainer session runs as
-    /// `docker exec -it … <id> claude --resume <id>`, and an SSH session runs
-    /// it as `ssh -t … 'cd <dir>; exec <argv>'` on the remote host — never on
-    /// the local machine.
-    pub fn terminal_command(&self, argv: &[String]) -> TerminalWrapper {
-        let Some((cmd, rest)) = argv.split_first() else {
-            return self.terminal_wrapper.clone();
-        };
-        // A terminal opened somewhere else (a workspace server) runs the
-        // argv there, wherever its PTY comes from.
-        let mut wrapper = self.terminal_command_here(cmd, rest, argv);
-        wrapper.pty = self.terminal_wrapper.pty.clone();
-        wrapper
-    }
-
-    fn terminal_command_here(
-        &self,
-        cmd: &str,
-        rest: &[String],
-        argv: &[String],
-    ) -> TerminalWrapper {
+    /// The terminal that runs `argv` (`cmd` and `rest`) as these programs
+    /// run ([`Authority::terminal_command`]).
+    fn command(&self, cmd: &str, rest: &[String], argv: &[String]) -> TerminalWrapper {
         match &self.command_wrap {
             CommandWrap::Direct => {
                 // Local: the command is the PTY child; cwd is the terminal's.
@@ -703,34 +635,306 @@ impl Authority {
             }
         }
     }
+}
 
-    /// Default boot-time authority: host filesystem, host process
-    /// spawner, host shell wrapper, gated by `trust`. The editor starts
-    /// here on every startup; SSH or plugin-installed authorities replace
-    /// it later (carrying the same `trust`).
-    pub fn local(
+impl Authority {
+    /// The backend whose files are `filesystem`'s, on `machine`, and whose
+    /// programs run as `programs`.
+    pub fn new(
+        machine: Machine,
+        filesystem: Arc<dyn FileSystem + Send + Sync>,
+        programs: Programs,
         trust: Arc<WorkspaceTrust>,
         env: Arc<crate::services::env_provider::EnvProvider>,
     ) -> Self {
         Self {
-            filesystem: Arc::new(StdFileSystem),
-            process_spawner: Arc::new(LocalProcessSpawner::new(
-                Arc::clone(&env),
-                Arc::clone(&trust),
-            )),
-            long_running_spawner: Arc::new(LocalLongRunningSpawner::new(
-                Arc::clone(&env),
-                Arc::clone(&trust),
-            )),
-            terminal_wrapper: TerminalWrapper::host_shell(),
-            display_label: String::new(),
-            place_name: None,
-            path_translation: None,
+            machine,
+            filesystem,
+            programs: Arc::new(std::sync::RwLock::new(Arc::new(programs))),
+            pty: None,
             workspace_trust: trust,
             env_provider: env,
             shared_docs: None,
-            // Local: commands run directly as the PTY child, no backend wrap.
-            command_wrap: CommandWrap::Direct,
+        }
+    }
+
+    /// This machine and its files, for the project at `root`: its programs
+    /// run as they do here, by the trust and environment of `scope`; another
+    /// machine's from the project's folder, a plugin's as its payload says.
+    fn for_project(&self, root: &Path, scope: SessionScope) -> anyhow::Result<Authority> {
+        let SessionScope { trust, env } = scope;
+        let programs = self.programs();
+        let filesystem = self.filesystem.clone();
+        let channel = || {
+            programs
+                .process_spawner
+                .agent_channel()
+                .ok_or_else(|| anyhow::anyhow!("not connected to {}", self.host_name()))
+        };
+        Ok(match &programs.command_wrap {
+            CommandWrap::Ssh { params, .. } => Self::ssh(
+                filesystem,
+                Arc::new(RemoteProcessSpawner::new(
+                    channel()?,
+                    env.clone(),
+                    trust.clone(),
+                )),
+                Arc::new(RemoteLongRunningSpawner::new(
+                    params.clone(),
+                    env.clone(),
+                    trust.clone(),
+                )),
+                params,
+                Some(&root.to_string_lossy()),
+                trust,
+                env,
+            ),
+            CommandWrap::Kube { target, base_env } => {
+                let mut target = target.clone();
+                target.workspace = Some(root.to_string_lossy().into_owned());
+                Self::kube(
+                    filesystem,
+                    Arc::new(RemoteProcessSpawner::new(
+                        channel()?,
+                        env.clone(),
+                        trust.clone(),
+                    )),
+                    Arc::new(KubectlLongRunningSpawner::with_env(
+                        target.clone(),
+                        base_env.clone(),
+                        trust.clone(),
+                    )),
+                    &target,
+                    base_env,
+                    trust,
+                    env,
+                )
+            }
+            CommandWrap::Direct | CommandWrap::Prefix(_) => {
+                let programs =
+                    self.programs_by(programs.plugin.clone(), trust.clone(), env.clone())?;
+                Self::new(self.machine.clone(), filesystem, programs, trust, env)
+            }
+        })
+    }
+
+    /// Another handle onto this same backend: the same filesystem, programs,
+    /// trust and environment objects (not copies of them). For the editor on
+    /// a workspace server in its own process, whose authority is the
+    /// server workspace's own. Carries no shared documents.
+    pub fn share(&self) -> Authority {
+        Authority {
+            machine: self.machine.clone(),
+            filesystem: self.filesystem.clone(),
+            programs: self.programs.clone(),
+            pty: None,
+            workspace_trust: self.workspace_trust.clone(),
+            env_provider: self.env_provider.clone(),
+            shared_docs: None,
+        }
+    }
+
+    /// How its programs run now.
+    pub fn programs(&self) -> Arc<Programs> {
+        self.programs.read().unwrap().clone()
+    }
+
+    /// Its programs run as `programs` from now on, for every handle onto
+    /// this backend. What runs already is the caller's to stop or move.
+    pub(crate) fn set_programs(&self, programs: Programs) {
+        *self.programs.write().unwrap() = Arc::new(programs);
+    }
+
+    /// Whether this is the same host as `other`: its files are on the same
+    /// machine, and its programs run the same way.
+    pub(crate) fn is_same_host(&self, other: &Authority) -> bool {
+        self.machine == other.machine && self.programs().plugin == other.programs().plugin
+    }
+
+    /// Whether `other` is a handle onto this same backend ([`Self::share`]).
+    pub(crate) fn shares_programs_with(&self, other: &Authority) -> bool {
+        Arc::ptr_eq(&self.programs, &other.programs)
+    }
+
+    /// Programs for this backend, run by a plugin's `payload`, or where its
+    /// files are (none). Refused where those would not be this backend's
+    /// files: a container works on this computer's, and another machine's
+    /// own programs are part of its connection.
+    pub fn programs_for(
+        &self,
+        payload: Option<AuthorityPayload>,
+    ) -> Result<Programs, AuthorityPayloadError> {
+        let (trust, env) = (self.workspace_trust.clone(), self.env_provider.clone());
+        self.programs_by(payload, trust, env)
+    }
+
+    /// [`Self::programs_for`], gated by `trust` and `env`.
+    fn programs_by(
+        &self,
+        payload: Option<AuthorityPayload>,
+        trust: Arc<WorkspaceTrust>,
+        env: Arc<crate::services::env_provider::EnvProvider>,
+    ) -> Result<Programs, AuthorityPayloadError> {
+        let on = payload
+            .as_ref()
+            .map_or(Machine::ThisComputer, AuthorityPayload::machine);
+        if self.machine != on {
+            return Err(AuthorityPayloadError::AnotherMachine);
+        }
+        Ok(match payload {
+            None => Programs::local(trust, env),
+            Some(payload) => {
+                Programs::from_plugin_payload(payload, self.filesystem.as_ref(), trust, env)
+            }
+        })
+    }
+
+    /// [`Programs::place_name`] now.
+    pub fn place_name(&self) -> String {
+        self.programs().place_name().to_string()
+    }
+
+    /// Build a local authority from a per-session [`SessionScope`] — the
+    /// canonical per-session local constructor. Equivalent to
+    /// [`Self::local`] but takes the scope as a unit so callers can't pass a
+    /// trust from one window and an env from another.
+    pub fn local_scoped(scope: SessionScope) -> Self {
+        Self::local(scope.trust, scope.env)
+    }
+
+    /// The persistable backend descriptor for this *live* authority: it makes
+    /// a plain `fresh ssh://…` launch carry a real `RemoteAgent` spec, so
+    /// persistence and the dormancy model work for it.
+    ///
+    /// A plugin's programs are their payload; the SSH and Kube wraps
+    /// reconstruct their transport spec from the connection params they
+    /// already hold.
+    pub fn session_spec(&self) -> SessionAuthoritySpec {
+        let programs = self.programs();
+        if let Some(payload) = &programs.plugin {
+            return SessionAuthoritySpec::Plugin(payload.clone());
+        }
+        match &programs.command_wrap {
+            CommandWrap::Ssh { params, remote_dir } => {
+                SessionAuthoritySpec::RemoteAgent(RemoteAgentSpec {
+                    transport: RemoteTransportSpec::Ssh {
+                        user: params.user.clone(),
+                        host: params.host.clone(),
+                        port: params.port,
+                        identity_file: params
+                            .identity_file
+                            .as_ref()
+                            .map(|p| p.to_string_lossy().into_owned()),
+                        remote_path: remote_dir.clone(),
+                        extra_args: params.extra_args.clone(),
+                    },
+                    base_env: Vec::new(),
+                    window: false,
+                    label: None,
+                    command: None,
+                    // A reconnect spec describes the backend, not a one-off
+                    // attach: there is no placeholder to grow into.
+                    adopt_window: None,
+                })
+            }
+            CommandWrap::Kube { target, base_env } => {
+                SessionAuthoritySpec::RemoteAgent(RemoteAgentSpec {
+                    transport: RemoteTransportSpec::KubectlExec {
+                        context: target.context.clone(),
+                        namespace: target.namespace.clone(),
+                        pod: target.pod.clone(),
+                        container: target.container.clone(),
+                        workspace: target.workspace.clone(),
+                    },
+                    base_env: base_env.clone(),
+                    window: false,
+                    label: None,
+                    command: None,
+                    // A reconnect spec describes the backend, not a one-off
+                    // attach: there is no placeholder to grow into.
+                    adopt_window: None,
+                })
+            }
+            CommandWrap::Direct | CommandWrap::Prefix(_) => SessionAuthoritySpec::Local,
+        }
+    }
+
+    /// Whether commands run in this process's environment, so `std::env`
+    /// answers for the machine. False for a container, whose env is not ours.
+    pub fn env_is_this_process(&self) -> bool {
+        matches!(self.programs().command_wrap, CommandWrap::Direct)
+    }
+
+    /// Whether a terminal this authority opens runs on **this computer**, in
+    /// this process's environment — so a path or a socket this process names
+    /// means the same thing to the terminal's child.
+    ///
+    /// Both ways a terminal is started have to stay here for that to hold: the
+    /// interactive shell ([`TerminalWrapper::manages_cwd`] marks a wrapper that
+    /// relays it to another host — `ssh …`, `docker exec -w …`) and an explicit
+    /// argv ([`Self::env_is_this_process`], false once
+    /// [`Authority::terminal_command`] wraps the argv for a backend). A payload
+    /// can set the two independently, so this is the conjunction rather than
+    /// either one: the editor's own handles belong only in a child that is
+    /// wholly here.
+    ///
+    /// This is what decides whether a terminal is advertised `FRESH_SESSION` /
+    /// `FRESH_BIN` / `FRESH_CMD_TOKEN`; see
+    /// [`crate::app::terminal::agent_command_env`].
+    pub fn terminals_run_here(&self) -> bool {
+        self.env_is_this_process() && !self.programs().terminal_wrapper.manages_cwd
+    }
+
+    /// Build a [`TerminalWrapper`] that runs `argv` as an interactive PTY
+    /// child **inside this authority's backend**, rooted at the session's
+    /// workspace dir. Local runs it directly; container/remote authorities wrap
+    /// it per [`CommandWrap`] so it runs in the backend (a container exec, an
+    /// `ssh`/`kubectl` shell hop) rather than on the host. An empty `argv`
+    /// falls back to the authority's interactive shell wrapper.
+    ///
+    /// This is what the Orchestrator agent-resume path spawns through, so a
+    /// `claude --resume <id>` restored in a devcontainer session runs as
+    /// `docker exec -it … <id> claude --resume <id>`, and an SSH session runs
+    /// it as `ssh -t … 'cd <dir>; exec <argv>'` on the remote host — never on
+    /// the local machine.
+    pub fn terminal_command(&self, argv: &[String]) -> TerminalWrapper {
+        let programs = self.programs();
+        let mut wrapper = match argv.split_first() {
+            Some((cmd, rest)) => programs.command(cmd, rest, argv),
+            None => programs.terminal_wrapper.clone(),
+        };
+        // A terminal opened somewhere else (a workspace server) runs the
+        // argv there, wherever its PTY comes from.
+        wrapper.pty = self.pty.clone();
+        wrapper
+    }
+
+    /// Default boot-time authority: host filesystem, host process
+    /// spawner, host shell wrapper, gated by `trust`.
+    pub fn local(
+        trust: Arc<WorkspaceTrust>,
+        env: Arc<crate::services::env_provider::EnvProvider>,
+    ) -> Self {
+        Self::new(
+            Machine::ThisComputer,
+            Arc::new(StdFileSystem),
+            Programs::local(trust.clone(), env.clone()),
+            trust,
+            env,
+        )
+    }
+
+    /// The name of the host this backend reaches, for the user: its label,
+    /// else the connection its filesystem goes through (SSH, whose label is
+    /// empty). [`Self::machine`] is what tells two apart.
+    pub fn host_name(&self) -> String {
+        let label = self.programs().display_label.clone();
+        if !label.is_empty() {
+            return label;
+        }
+        match self.filesystem.remote_connection_info() {
+            Some(target) => format!("ssh {target}"),
+            None => "local".to_string(),
         }
     }
 
@@ -758,17 +962,14 @@ impl Authority {
         trust: Arc<WorkspaceTrust>,
         env: Arc<crate::services::env_provider::EnvProvider>,
     ) -> Self {
-        Self {
-            filesystem,
+        let programs = Programs {
+            plugin: None,
             process_spawner,
             long_running_spawner,
             terminal_wrapper: TerminalWrapper::ssh(params, remote_dir),
             display_label: String::new(),
             place_name: None,
             path_translation: None,
-            workspace_trust: trust,
-            env_provider: env,
-            shared_docs: None,
             // An agent argv (`claude --resume <id>`) runs on the *remote* host
             // rooted at `remote_dir` via a `cd <dir>; exec <argv>` shell hop —
             // not on the local machine. See [`CommandWrap::Ssh`].
@@ -776,7 +977,8 @@ impl Authority {
                 params: params.clone(),
                 remote_dir: remote_dir.map(str::to_string),
             },
-        }
+        };
+        Self::new(params.into(), filesystem, programs, trust, env)
     }
 
     /// Build a K8s authority: the remote-agent stack (filesystem + spawners,
@@ -799,17 +1001,14 @@ impl Authority {
         trust: Arc<WorkspaceTrust>,
         env: Arc<crate::services::env_provider::EnvProvider>,
     ) -> Self {
-        Self {
-            filesystem,
+        let programs = Programs {
+            plugin: None,
             process_spawner,
             long_running_spawner,
             terminal_wrapper: TerminalWrapper::kube(target, base_env),
             display_label: target.display(),
             place_name: None,
             path_translation: None,
-            workspace_trust: trust,
-            env_provider: env,
-            shared_docs: None,
             // An agent argv runs *inside the pod* rooted at the target's
             // workspace via a `cd <ws>; exec <argv>` shell hop — not on the
             // local machine. See [`CommandWrap::Kube`].
@@ -817,7 +1016,8 @@ impl Authority {
                 target: target.clone(),
                 base_env: base_env.to_vec(),
             },
-        }
+        };
+        Self::new(target.into(), filesystem, programs, trust, env)
     }
 
     /// Assemble a full K8s authority from a live [`KubeConnection`].
@@ -867,18 +1067,31 @@ impl Authority {
         )
     }
 
-    /// Build an authority from a plugin payload (the data carried by the
-    /// `editor.setAuthority(...)` op), gated by `trust` (the editor passes its
-    /// live trust handle so the new authority shares it). All translation from
-    /// "kind + params" to concrete `Arc<dyn …>` lives here and nowhere else.
+    /// A local authority whose programs run by a plugin's `payload`
+    /// ([`Self::programs_for`]).
     pub fn from_plugin_payload(
         payload: AuthorityPayload,
         trust: Arc<WorkspaceTrust>,
         env: Arc<crate::services::env_provider::EnvProvider>,
     ) -> Result<Self, AuthorityPayloadError> {
-        let filesystem: Arc<dyn FileSystem + Send + Sync> = match payload.filesystem {
-            FilesystemSpec::Local => Arc::new(StdFileSystem),
-        };
+        let authority = Self::local(trust, env);
+        authority.set_programs(authority.programs_for(Some(payload))?);
+        Ok(authority)
+    }
+}
+
+impl Programs {
+    /// Programs run by a plugin's `payload` (the data carried by the
+    /// `editor.setAuthority(...)` op) on the files of `filesystem`, gated by
+    /// `trust`. All translation from "kind + params" to concrete
+    /// `Arc<dyn …>` lives here and nowhere else.
+    fn from_plugin_payload(
+        payload: AuthorityPayload,
+        filesystem: &dyn FileSystem,
+        trust: Arc<WorkspaceTrust>,
+        env: Arc<crate::services::env_provider::EnvProvider>,
+    ) -> Self {
+        let plugin = Some(payload.clone());
 
         // Both spawner traits need the docker-exec params when the
         // payload is a container, so destructure once and reuse.
@@ -955,7 +1168,7 @@ impl Authority {
         };
 
         let path_translation = payload.path_translation.map(|spec| PathTranslation {
-            host_root: host_root_named_as_files_are(filesystem.as_ref(), spec.host_root),
+            host_root: host_root_named_as_files_are(filesystem, spec.host_root),
             // The host root is on this machine, so the local rules are a fact
             // about it; the remote root is inside the container, so its
             // filesystem is asked.
@@ -964,19 +1177,16 @@ impl Authority {
             remote_style: filesystem.style(),
         });
 
-        Ok(Self {
-            filesystem,
+        Self {
+            plugin,
             process_spawner,
             long_running_spawner,
             terminal_wrapper,
             display_label: payload.display_label,
             place_name: payload.place_name,
             path_translation,
-            workspace_trust: trust,
-            env_provider: env,
-            shared_docs: None,
             command_wrap,
-        })
+        }
     }
 }
 
@@ -1059,6 +1269,14 @@ impl SessionAuthoritySpec {
         !matches!(self, Self::Local)
     }
 
+    /// The plugin's payload its programs run by, if they do.
+    pub fn plugin(&self) -> Option<&AuthorityPayload> {
+        match self {
+            Self::Plugin(payload) => Some(payload),
+            Self::Local | Self::RemoteAgent(_) => None,
+        }
+    }
+
     /// Reduce this backend spec to the [`fresh_core::api::RemoteBackendInfo`]
     /// facet the dock and the dormant-shell page render (`None` for local
     /// sessions, and for plugin-managed backends whose facet the owning
@@ -1074,7 +1292,7 @@ impl SessionAuthoritySpec {
         let (kind, detail) = match &agent.transport {
             RemoteTransportSpec::Ssh { user, host, .. } => (
                 "ssh",
-                match user.as_deref().filter(|u| !u.is_empty()) {
+                match user {
                     Some(user) => format!("{user}@{host}"),
                     None => host.clone(),
                 },
@@ -1101,9 +1319,9 @@ pub struct RemoteAgentSpec {
     /// `command_exists`. Empty when no probe ran.
     #[serde(default)]
     pub base_env: Vec<(String, String)>,
-    /// When true, attach as a **new window** (born-attached, coexisting with
-    /// existing windows) rather than re-pointing the window at the workspace
-    /// root. The Orchestrator sets this for cloud sessions.
+    /// When true, the window it opens starts with a terminal (running
+    /// `command`, if given) and is labelled `label`; otherwise it starts as
+    /// any window does. The Orchestrator sets this for cloud sessions.
     #[serde(default)]
     pub window: bool,
     /// Window label (used only when `window` is true). Empty falls back to the
@@ -1148,8 +1366,9 @@ pub enum RemoteTransportSpec {
     /// open an SSH session as a born-attached window.
     Ssh {
         /// Login user. Optional — omit for `host` / `ssh://host`, letting ssh
-        /// resolve the user from its own config or the current local user.
-        #[serde(default)]
+        /// resolve the user from its own config or the current local user. An
+        /// empty one is none.
+        #[serde(default, deserialize_with = "none_if_empty")]
         user: Option<String>,
         host: String,
         #[serde(default)]
@@ -1164,6 +1383,11 @@ pub enum RemoteTransportSpec {
         #[serde(default)]
         extra_args: Vec<String>,
     },
+}
+
+/// An optional name, an empty one read as none.
+fn none_if_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.filter(|s| !s.is_empty()))
 }
 
 impl RemoteAgentSpec {
@@ -1464,12 +1688,10 @@ pub async fn connect_ssh_authority(
 /// keeps this computer's filesystem (the workspace is bind-mounted), so
 /// its `home` and file access are the host's while its commands are Linux.
 ///
-/// Decided by where commands run (`command_wrap`), not by `session_spec`:
-/// that files a container under `Local` (only its plugin can reconnect it),
-/// so a container on a Windows host used to report "windows" and plugins
-/// ran Windows commands in a Linux container.
+/// Decided by where commands run (`command_wrap`), not by where the files
+/// are: a container on a Windows host runs Linux.
 pub fn platform_label(authority: &Authority) -> &'static str {
-    match authority.command_wrap {
+    match authority.programs().command_wrap {
         CommandWrap::Direct => match std::env::consts::OS {
             "macos" => "macos",
             "windows" => "windows",
@@ -1482,19 +1704,20 @@ pub fn platform_label(authority: &Authority) -> &'static str {
     }
 }
 
-/// Error from translating a plugin payload into a live authority.
-/// Reserved for future kinds that might fail to construct (e.g. invalid
-/// connection parameters); local-only payloads currently never fail.
+/// Why a backend's programs cannot be run as asked
+/// ([`Authority::programs_for`]).
 #[derive(Debug, thiserror::Error)]
 pub enum AuthorityPayloadError {
-    #[error("invalid authority payload: {0}")]
-    Invalid(String),
+    #[error("this window's files are on another machine")]
+    AnotherMachine,
 }
 
 mod docker_spawner;
 mod kube_spawner;
+mod machine;
 mod registry;
 
+pub use machine::Machine;
 pub use registry::{ConnectionId, ConnectionRegistry};
 
 pub(crate) use kube_spawner::KubectlLongRunningSpawner;
@@ -1509,10 +1732,10 @@ mod tests {
             Arc::new(WorkspaceTrust::permissive()),
             Arc::new(crate::services::env_provider::EnvProvider::inactive()),
         );
-        assert!(!auth.terminal_wrapper.command.is_empty());
-        assert!(auth.terminal_wrapper.args.is_empty());
-        assert!(!auth.terminal_wrapper.manages_cwd);
-        assert_eq!(auth.display_label, "");
+        assert!(!auth.programs().terminal_wrapper.command.is_empty());
+        assert!(auth.programs().terminal_wrapper.args.is_empty());
+        assert!(!auth.programs().terminal_wrapper.manages_cwd);
+        assert_eq!(auth.programs().display_label, "");
     }
 
     #[test]
@@ -1605,8 +1828,8 @@ mod tests {
             Arc::new(crate::services::env_provider::EnvProvider::inactive()),
         )
         .expect("local payload is valid");
-        assert!(!auth.terminal_wrapper.command.is_empty());
-        assert!(auth.terminal_wrapper.args.is_empty());
+        assert!(!auth.programs().terminal_wrapper.command.is_empty());
+        assert!(auth.programs().terminal_wrapper.args.is_empty());
     }
 
     #[test]
@@ -1638,9 +1861,9 @@ mod tests {
             Arc::new(crate::services::env_provider::EnvProvider::inactive()),
         )
         .expect("docker payload is valid");
-        assert_eq!(auth.terminal_wrapper.command, "docker");
-        assert!(auth.terminal_wrapper.manages_cwd);
-        assert_eq!(auth.display_label, "Container:abc123");
+        assert_eq!(auth.programs().terminal_wrapper.command, "docker");
+        assert!(auth.programs().terminal_wrapper.manages_cwd);
+        assert_eq!(auth.programs().display_label, "Container:abc123");
     }
 
     /// A container is Linux whatever the host is: plugins pick the shell
@@ -1742,8 +1965,8 @@ mod tests {
             Arc::new(crate::services::env_provider::EnvProvider::inactive()),
         )
         .expect("payload is valid");
-        assert!(auth.terminal_wrapper.manages_cwd);
-        assert_eq!(auth.display_label, "");
+        assert!(auth.programs().terminal_wrapper.manages_cwd);
+        assert_eq!(auth.programs().display_label, "");
     }
 
     #[test]
@@ -1831,9 +2054,9 @@ mod tests {
             Arc::new(crate::services::env_provider::EnvProvider::inactive()),
         )
         .expect("docker payload is valid");
-        assert_eq!(auth.terminal_wrapper.command, "docker");
-        assert!(auth.terminal_wrapper.manages_cwd);
-        assert_eq!(auth.display_label, "Container:abc123");
+        assert_eq!(auth.programs().terminal_wrapper.command, "docker");
+        assert!(auth.programs().terminal_wrapper.manages_cwd);
+        assert_eq!(auth.programs().display_label, "Container:abc123");
         // No name of its own: its terminals' tabs read the label.
         assert_eq!(auth.place_name(), "Container:abc123");
     }
@@ -1881,7 +2104,7 @@ mod tests {
         assert!(!w.manages_cwd);
         // Empty argv falls back to the interactive shell wrapper.
         let shell = auth.terminal_command(&[]);
-        assert_eq!(shell.command, auth.terminal_wrapper.command);
+        assert_eq!(shell.command, auth.programs().terminal_wrapper.command);
     }
 
     #[test]
@@ -1958,6 +2181,69 @@ mod tests {
         )
     }
 
+    /// Another project on the machine a window is connected to: the same
+    /// files by the same connection, which lasts as long as either is held,
+    /// with a folder, trust and environment of its own.
+    #[test]
+    fn another_project_on_a_machine_is_reached_by_the_same_connection() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let (reader, writer) = (tokio::io::empty(), tokio::io::sink());
+        let channel = Arc::new(crate::services::remote::AgentChannel::from_transport(
+            tokio::io::BufReader::new(reader),
+            writer,
+            1,
+        ));
+        let params = ConnectionParams::parse("dev@far").unwrap();
+        let (trust, env) = (
+            Arc::new(WorkspaceTrust::permissive()),
+            Arc::new(crate::services::env_provider::EnvProvider::inactive()),
+        );
+        let filesystem = Arc::new(RemoteFileSystem::new(channel.clone(), "dev@far".into()));
+        let carrier = Arc::new(());
+        let connection = Arc::new(Connection {
+            authority: Authority::ssh(
+                filesystem,
+                Arc::new(RemoteProcessSpawner::new(
+                    channel.clone(),
+                    env.clone(),
+                    trust.clone(),
+                )),
+                Arc::new(RemoteLongRunningSpawner::new(
+                    params.clone(),
+                    env.clone(),
+                    trust.clone(),
+                )),
+                &params,
+                Some("/srv/one"),
+                trust.clone(),
+                env,
+            ),
+            keepalive: std::sync::Mutex::new(Some(Box::new(carrier.clone()))),
+        });
+        let scope = SessionScope {
+            trust: Arc::new(WorkspaceTrust::permissive()),
+            env: Arc::new(crate::services::env_provider::EnvProvider::inactive()),
+        };
+        let other = connection
+            .for_project(Path::new("/srv/two"), scope)
+            .unwrap();
+
+        assert_eq!(other.authority.machine, connection.authority.machine);
+        assert_eq!(
+            other.authority.filesystem.remote_channel_id(),
+            Some(channel.id())
+        );
+        assert!(!other.authority.shares_programs_with(&connection.authority));
+        assert!(!Arc::ptr_eq(&other.authority.workspace_trust, &trust));
+        let shell = other.authority.terminal_command(&[]);
+        assert!(shell.args.last().unwrap().contains("/srv/two"), "{shell:?}");
+        drop(connection);
+        assert_eq!(Arc::strong_count(&carrier), 2, "the connection is kept");
+        drop(other);
+        assert_eq!(Arc::strong_count(&carrier), 1);
+    }
+
     #[test]
     fn ssh_terminal_command_runs_agent_on_remote_in_workspace() {
         // Regression: launching an agent (e.g. `claude`) in an SSH session ran
@@ -2008,8 +2294,8 @@ mod tests {
         };
         let auth = ssh_authority(&params, Some("/srv/proj"));
         let w = auth.terminal_command(&[]);
-        assert_eq!(w.command, auth.terminal_wrapper.command);
-        assert_eq!(w.args, auth.terminal_wrapper.args);
+        assert_eq!(w.command, auth.programs().terminal_wrapper.command);
+        assert_eq!(w.args, auth.programs().terminal_wrapper.args);
     }
 
     #[test]
@@ -2120,8 +2406,10 @@ mod tests {
             Arc::new(crate::services::env_provider::EnvProvider::inactive()),
         )
         .expect("payload with translation is valid");
-        let pt = auth
+        let programs = auth.programs();
+        let pt = programs
             .path_translation
+            .as_ref()
             .expect("authority carries the translation");
         assert_eq!(pt.host_root, PathBuf::from("/tmp/.tmpA1B2"));
         assert_eq!(pt.remote_root, PathBuf::from("/workspaces/proj"));
@@ -2154,7 +2442,8 @@ mod tests {
             Arc::new(crate::services::env_provider::EnvProvider::inactive()),
         )
         .unwrap();
-        let pt = auth.path_translation.unwrap();
+        let programs = auth.programs();
+        let pt = programs.path_translation.as_ref().unwrap();
         assert_eq!(pt.host_root, parent);
         let file = proj.join("main.py");
         let remote = pt

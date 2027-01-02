@@ -130,6 +130,7 @@ class Kitty:
             "enable_audio_bell": "no",
             "cursor_blink_interval": "0",
             "disable_ligatures": "always",
+            "force_ltr": "yes",  # else kitty mirrors Hebrew and Arabic words
         }
         cmd = ["kitty", "--config", "NONE", "--class", "docshot",
                "--listen-on", self.sock, "--directory", str(self.project)]
@@ -145,10 +146,10 @@ class Kitty:
     def answer_trust_prompt(self):
         """Trust the project if Fresh asks, so shots show a normal workspace."""
         self.settle()
-        if "SECURITY WARNING" in self.plain():
-            self.key("t")
+        if "Trust this project" in self.plain():
+            self.key("Left")
             self.settle()
-            if "SECURITY WARNING" in self.plain():
+            if "Trust this project" in self.plain():
                 self.key("Return")
             self.settle()
 

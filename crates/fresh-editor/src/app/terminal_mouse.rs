@@ -248,7 +248,7 @@ impl Window {
         let state = self.buffers.get(&active)?;
         let gutter_width = state.margins.left_total_width() as u16;
         let cached_mappings = self.pane_view(split_id).map(|v| v.rows.clone());
-        let (fallback, compose_width) = self
+        let (fallback, compose_width, view_mode) = self
             .buffers
             .splits()
             .and_then(|(_, vs)| vs.get(&split_id))
@@ -256,9 +256,10 @@ impl Window {
                 (
                     vs.buffer_tab_state().viewport.top_byte(),
                     vs.buffer_tab_state().compose_width,
+                    vs.buffer_tab_state().view_mode.clone(),
                 )
             })
-            .unwrap_or((0, None));
+            .unwrap_or_default();
 
         // `allow_gutter_click = false`: a click in the gutter isn't on a path.
         let byte_pos = crate::app::click_geometry::screen_to_buffer_position(
@@ -270,6 +271,7 @@ impl Window {
             fallback,
             false,
             compose_width,
+            &view_mode,
         )?;
 
         let pos = crate::model::buffer_position::byte_to_2d(&state.buffer, byte_pos);

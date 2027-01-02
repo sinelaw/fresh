@@ -11,6 +11,7 @@ use fresh_i18n::t;
 
 use crate::services::async_bridge::AsyncMessage;
 use crate::view::prompt::PromptType;
+use crate::workspace_server::host::docs::ReadAs;
 
 use super::Editor;
 
@@ -206,9 +207,11 @@ impl Editor {
         // change — invisible locally, but real lag over serial (#2100).
         // A custom LSP notification is the same: it only feeds a plugin
         // hook, and chatty servers (clangd's per-edit fileStatus) send many.
+        // So is a finished process: it settles a plugin's promise.
         // The env probe's root watch only feeds the plugin snapshot.
         let needs_render = messages.iter().any(|m| match m {
             AsyncMessage::Plugin(fresh_core::api::PluginAsyncMessage::DelayComplete { .. })
+            | AsyncMessage::PluginProcessOutput { .. }
             | AsyncMessage::LspCustomNotification { .. } => false,
             AsyncMessage::PathChanged { handle, .. } => !self.is_detected_env_watch(*handle),
             _ => true,
@@ -238,9 +241,10 @@ impl Editor {
                 AsyncMessage::LspDiagnostics {
                     uri,
                     diagnostics,
+                    language,
                     server_name,
                 } => {
-                    self.handle_lsp_diagnostics(uri, diagnostics, server_name);
+                    self.handle_lsp_diagnostics(uri, diagnostics, (language, server_name));
                 }
                 AsyncMessage::LspInitialized {
                     language,
@@ -267,10 +271,11 @@ impl Editor {
                 }
                 AsyncMessage::LspError {
                     language,
+                    server_name,
                     error,
                     stderr_log_path,
                 } => {
-                    self.handle_lsp_error(language, error, stderr_log_path);
+                    self.handle_lsp_error(language, server_name, error, stderr_log_path);
                 }
                 AsyncMessage::LspCompletion { request_id, items } => {
                     if let Err(e) = self.handle_completion_response(request_id, items) {
@@ -360,6 +365,7 @@ impl Editor {
                 AsyncMessage::LspPulledDiagnostics {
                     request_id: _,
                     uri,
+                    language,
                     server_name,
                     result_id,
                     diagnostics,
@@ -367,7 +373,7 @@ impl Editor {
                 } => {
                     self.handle_lsp_pulled_diagnostics(
                         uri,
-                        server_name,
+                        (language, server_name),
                         result_id,
                         diagnostics,
                         unchanged,
@@ -485,7 +491,17 @@ impl Editor {
                     self.handle_terminal_output(terminal);
                 }
                 AsyncMessage::TerminalClipboardStore { text } => {
-                    self.clipboard.copy(text);
+                    // A program's output, not a keystroke of the user's: what
+                    // a terminal shows (`cat` of a file, a remote session)
+                    // can set it. Never silently: the status bar says so.
+                    if self.config.terminal.clipboard_write {
+                        self.clipboard.copy(text);
+                        self.set_status_message(t!("terminal.clipboard_set").to_string());
+                    } else {
+                        tracing::debug!(
+                            "terminal clipboard write ignored (terminal.clipboard_write is off)"
+                        );
+                    }
                 }
                 AsyncMessage::PathChanged { handle, path, kind } => {
                     self.handle_path_changed(handle, path, kind);
@@ -532,6 +548,15 @@ impl Editor {
                 }
                 AsyncMessage::RemoteReconnected { connection_id } => {
                     self.handle_remote_reconnected(connection_id);
+                }
+                AsyncMessage::LspCommandProbed {
+                    window_id,
+                    command,
+                    present,
+                } => {
+                    if let Some(window) = self.windows.get_mut(&window_id) {
+                        window.lsp_command_present.insert(command, present);
+                    }
                 }
                 AsyncMessage::RemoteBufferContentLoaded {
                     window_id,
@@ -719,6 +744,13 @@ impl Editor {
             self.mark_plugin_snapshot_dirty();
         }
 
+        // Something this pass ran (or tried to) was refused for want of a
+        // trust decision: ask now, while the user can see what wanted to run.
+        let asked = self.ask_for_workspace_trust_if_needed();
+        // A decision made in another client of the folder is followed here
+        // as one made in this window is.
+        let asked = self.follow_workspace_trust() || asked;
+
         // Trigger render if any async messages, plugin commands were processed, or plugin requested render
         //
         // A non-empty backlog also counts: the frame budget deferred work, and
@@ -737,6 +769,7 @@ impl Editor {
             || backlogged
             || macro_replay_moved
             || held_keys_ran
+            || asked
     }
 
     /// Whether the plugin command frame budget left work for the next tick.
@@ -876,6 +909,7 @@ impl Editor {
     fn handle_lsp_error(
         &mut self,
         language: String,
+        server_name: String,
         error: String,
         stderr_log_path: Option<std::path::PathBuf>,
     ) {
@@ -895,12 +929,20 @@ impl Editor {
             return;
         }
 
-        // Get server command from config for the hook
+        // The command of the server that failed, for the hook: a language
+        // can have several (Check Spelling adds Harper beside a Markdown
+        // file's own), and the plugin that answers is the one for that
+        // server, not the first configured.
         let server_command = self
             .config
             .lsp
             .get(&language)
-            .and_then(|configs| configs.as_slice().first())
+            .and_then(|configs| {
+                configs
+                    .as_slice()
+                    .iter()
+                    .find(|c| c.display_name() == server_name)
+            })
             .map(|c| c.command.clone())
             .unwrap_or_else(|| "unknown".to_string());
 
@@ -916,6 +958,8 @@ impl Editor {
         }
         .to_string();
 
+        let not_installed = error_type == "not_found";
+
         // Fire the LspServerError hook for plugins
         self.plugin_manager.read().unwrap().run_hook(
             "lsp_server_error",
@@ -928,8 +972,11 @@ impl Editor {
         );
 
         // Open stderr log as read-only buffer if it exists and has content
-        // Opens in background (new tab) without stealing focus
-        if let Some(log_path) = stderr_log_path {
+        // Opens in background (new tab) without stealing focus. Not for a
+        // server that isn't installed: its log is the stub that repeats
+        // this message, and the status bar's install help is the answer
+        // (the LSP popup's View Log still opens it).
+        if let Some(log_path) = stderr_log_path.filter(|_| !not_installed) {
             let has_content = log_path.metadata().map(|m| m.len() > 0).unwrap_or(false);
             if has_content {
                 tracing::info!("Opening LSP stderr log in background: {:?}", log_path);
@@ -1259,42 +1306,21 @@ impl Editor {
         );
     }
 
-    /// Tear down (or preserve, for a pending remote reconnect) a terminal whose
-    /// process exited, then fire the `terminal_exit` hook.
-    /// Per-frame detector for *silent* agent-channel reconnects.
-    ///
-    /// The SSH / Kubernetes agent channel re-establishes itself in the
-    /// background by hot-swapping its transport (`spawn_reconnect_task`),
-    /// without ever routing through the app-level `RemoteAttachMode::Reconnect`
-    /// flow — and that flow is the only thing that respawns the embedded
-    /// terminal PTYs. Those PTYs are a *separate* `ssh -t` / `kubectl exec`
-    /// carrier from the agent channel, so they die when the link drops and,
-    /// on the automatic recovery path, would otherwise stay dead even though
-    /// the filesystem/LSP came back.
-    ///
     /// Bring `window_id`'s remote session back to life after its carrier
-    /// reconnected. The single convergence point for *every* reconnect path:
-    ///
-    ///   * the silent background transport hot-swap (`spawn_reconnect_task`),
-    ///     which keeps the existing authority and notifies via
-    ///     `AsyncMessage::RemoteReconnected`; and
-    ///   * the app-level rebuild (`RemoteAttachMode::Reconnect`), which installs
-    ///     a fresh authority first and then calls this.
-    ///
-    /// Either way the embedded terminal PTYs died with the old carrier (a
-    /// separate `ssh -t` / `kubectl exec` from the agent channel), so we respawn
-    /// them in place through the now-live authority, reusing each backing file
-    /// so scrollback continues. Still-live terminals are skipped, so this is
-    /// idempotent; an authority change uses `move_window_terminals_to_its_authority`.
+    /// reconnected (`AsyncMessage::RemoteReconnected`). The embedded terminal
+    /// PTYs are an `ssh -t` / `kubectl exec` of their own, and died when the
+    /// link dropped: they are respawned in place, reusing each backing file so
+    /// scrollback continues. Still-live terminals are skipped, so this is
+    /// idempotent; programs that run elsewhere now use
+    /// `move_window_terminals_to_its_programs`.
     pub(crate) fn reattach_window(&mut self, window_id: fresh_core::WindowId) {
         let Some(window) = self.windows.get_mut(&window_id) else {
             return;
         };
         window.remote_reconnect_error = None;
+        window.set_status_message(format!("Reconnected: {}", window.label));
         let revived = window.respawn_terminals_through_authority(false);
         if revived > 0 {
-            let label = window.label.clone();
-            self.set_status_message(format!("Reconnected: {label}"));
             // Reactivate the focused buffer. A terminal that was focused (and in
             // terminal input mode) when the carrier dropped had `terminal_mode`
             // cleared by `handle_terminal_exited`; respawning the PTY doesn't
@@ -1310,10 +1336,10 @@ impl Editor {
         }
     }
 
-    /// Move a window's terminals onto the machine its authority now names.
-    /// Unlike a reconnect, live terminals are respawned too: after an authority
-    /// change they still run on the machine the window has left.
-    pub(crate) fn move_window_terminals_to_its_authority(
+    /// Move a window's terminals to where its programs run now
+    /// ([`Self::run_programs_in`]). Unlike a reconnect, live terminals are
+    /// respawned too: they still run where the programs did.
+    pub(crate) fn move_window_terminals_to_its_programs(
         &mut self,
         window_id: fresh_core::WindowId,
     ) {
@@ -1340,10 +1366,7 @@ impl Editor {
     /// hooking each authority-install site.
     ///
     /// The forwarder loops (`notified().await` → `send`) so it survives many
-    /// reconnects. A window whose authority is later rebuilt gets a *new*
-    /// channel id and a fresh forwarder; the old forwarder parks forever on a
-    /// notify that can no longer fire (its channel is dropped) — a single idle
-    /// task per rebuild, which is rare. Cleaning those up is a future refinement.
+    /// reconnects.
     /// Start off-loop content reads for any window's freshly-restored remote
     /// placeholder buffers, delivering each via `RemoteBufferContentLoaded`.
     /// Idempotent: it drains each window's `pending_content_load`, so a buffer
@@ -1404,6 +1427,17 @@ impl Editor {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("remote buffer {buffer_id:?} content load failed: {e}");
+                if let Some(window) = self.windows.get_mut(&window_id) {
+                    let path = window
+                        .buffers
+                        .get(&buffer_id)
+                        .and_then(|s| s.buffer.file_path())
+                        .map(|p| p.display().to_string());
+                    if let Some(path) = path {
+                        window.status_message =
+                            Some(crate::app::shared_docs::read_only_because(&path, &e));
+                    }
+                }
                 return;
             }
         };
@@ -1419,7 +1453,8 @@ impl Editor {
                 state.buffer.file_path().map(|p| p.to_path_buf()),
             )
         };
-        if modified {
+        // Opened by the user in the meantime, or edited.
+        if modified || window.buffers.docs().contains_key(&buffer_id) {
             return;
         }
         let Some(path) = path else {
@@ -1434,7 +1469,7 @@ impl Editor {
         // A window that works through a workspace server builds the buffer
         // from the server's document of the file instead, so it holds what
         // the server holds, not this read of it.
-        let (state, shared) = match window.open_file_document(&path, false) {
+        let (state, shared) = match window.open_file_document(&path, ReadAs::Detected) {
             Ok(Some((buffer, sync))) => (
                 window.build_workspace_file_state_from(&path, buffer),
                 Some(sync),
@@ -1447,9 +1482,11 @@ impl Editor {
             // only once the user agreed, among others) is shown from this
             // read, not edited: nothing but the server writes it.
             Err(e) => {
-                let mut state = window.build_workspace_file_state(&path, Some(content));
-                state.editing_disabled = true;
-                window.status_message = Some(format!("{}: read-only: {e:#}", path.display()));
+                let state = window.build_workspace_file_state(&path, Some(content));
+                window.status_message = Some(crate::app::shared_docs::read_only_because(
+                    &path.display().to_string(),
+                    &format!("{e:#}"),
+                ));
                 (state, None)
             }
         };
@@ -1515,12 +1552,9 @@ impl Editor {
                     .then(|| (id.clone(), fs.is_remote_connected()))
             })
             .collect();
-        if current != self.remote_connected_cache {
-            self.remote_connected_cache = current;
-            true
-        } else {
-            false
-        }
+        let changed = current != self.remote_connected_cache;
+        self.remote_connected_cache = current;
+        self.show_failed_remote_retries() || changed
     }
 
     /// Test-only seam: drive the reconnect dispatch directly, as if a
@@ -1533,19 +1567,70 @@ impl Editor {
     }
 
     /// Map a reconnected agent channel (identified by its stable connection id)
-    /// back to the window whose live authority owns it, and reattach. Driven by
+    /// back to the windows whose live authority is on it, and reattach. Driven by
     /// the background reconnect task via `AsyncMessage::RemoteReconnected`.
     fn handle_remote_reconnected(&mut self, connection_id: u64) {
-        let Some(window_id) = self.windows.iter().find_map(|(id, w)| {
-            (w.authority().filesystem.remote_channel_id() == Some(connection_id))
-                .then_some(id.clone())
-        }) else {
-            // The window was closed, or its authority was swapped out from under
-            // this connection — nothing to reattach.
+        for window_id in self.windows_on_channel(connection_id) {
+            tracing::info!(
+                "agent channel {connection_id} reconnected; reattaching window {window_id}"
+            );
+            self.reattach_window(window_id);
+        }
+    }
+
+    /// The windows on the agent channel `connection_id`: those of one
+    /// workspace share it. None once they are closed.
+    fn windows_on_channel(&self, connection_id: u64) -> Vec<fresh_core::WindowId> {
+        self.windows
+            .iter()
+            .filter(|(_, w)| w.authority().filesystem.remote_channel_id() == Some(connection_id))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Have window `id`'s lost link to its machine tried again now, at the
+    /// user's request: a session not connected yet connects, and a window's
+    /// own connection is repaired in place, by the task that does that anyway
+    /// (`spawn_reconnect_task`). A window never gets another connection.
+    #[cfg(feature = "plugins")]
+    pub(crate) fn retry_remote_link(&mut self, id: fresh_core::WindowId) {
+        if self.dormant_remote.contains_key(&id) {
+            self.bring_dormant_remote_online(id);
+            return;
+        }
+        let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
-        tracing::info!("agent channel {connection_id} reconnected; reattaching window {window_id}");
-        self.reattach_window(window_id);
+        let fs = window.authority().filesystem.clone();
+        let Some(host) = fs.remote_connection_info() else {
+            return;
+        };
+        window.remote_reconnect_error = None;
+        window.status_message = Some(format!("Connecting to {host}…"));
+        fs.retry_remote_connection();
+    }
+
+    /// Show the windows whose link the user had tried again, and in vain,
+    /// why. Whether there was one.
+    fn show_failed_remote_retries(&mut self) -> bool {
+        let failed: Vec<(u64, String)> = self
+            .windows
+            .values()
+            .filter_map(|w| {
+                let fs = &w.authority().filesystem;
+                Some((fs.remote_channel_id()?, fs.take_remote_retry_failure()?))
+            })
+            .collect();
+        for (channel, error) in &failed {
+            let reason = error.lines().next().unwrap_or(error);
+            for id in self.windows_on_channel(*channel) {
+                if let Some(w) = self.windows.get_mut(&id) {
+                    w.remote_reconnect_error = Some(reason.to_string());
+                    w.set_status_message(format!("Connection failed: {reason}"));
+                }
+            }
+        }
+        !failed.is_empty()
     }
 
     /// Snapshot a just-exited terminal into the record `restart_terminal_buffer`
@@ -1851,10 +1936,8 @@ impl Editor {
         &mut self,
         ready: crate::services::async_bridge::RemoteAttachReady,
     ) {
-        // The background connect succeeded. Install per `mode`:
-        // Restart rebuilds the whole editor around the backend
-        // (global), Window spawns a born-attached session beside
-        // the existing ones.
+        // The background connect succeeded: a window is made on it, per
+        // `mode`. No window already open is.
         let crate::services::async_bridge::RemoteAttachReady {
             authority,
             keepalive,
@@ -1885,19 +1968,38 @@ impl Editor {
         let root = working_dir
             .or_else(|| authority.filesystem.home_dir().ok().map(Into::into))
             .unwrap_or_else(|| std::path::PathBuf::from("/"));
+        // The session's folder, found: its own decision, kept for that host
+        // (a machine handle has no folder, and stays Blocked).
+        #[cfg(feature = "plugins")]
+        let for_folder = !matches!(
+            mode,
+            crate::services::async_bridge::RemoteAttachMode::Machine
+        );
+        #[cfg(not(feature = "plugins"))]
+        let for_folder = true;
+        if for_folder {
+            crate::services::workspace_trust::anchor(
+                &authority.workspace_trust,
+                &self.dir_context,
+                authority.filesystem.as_ref(),
+                &root,
+            );
+        }
         match mode {
-            crate::services::async_bridge::RemoteAttachMode::Restart => {
+            crate::services::async_bridge::RemoteAttachMode::Open => {
                 tracing::info!(
-                    "Remote attach connected ({}); installing authority (restart), rooting at {}",
-                    authority.display_label,
+                    "Remote attach connected ({}); opening {}",
+                    authority.programs().display_label,
                     root.display()
                 );
                 self.resolve_remote_attach(request_id);
-                let landed = self.install_authority_with_keepalive(authority, keepalive, root);
-                // Stamp the window the backend landed on; the attach may have opened a new one.
-                if let Some(w) = self.windows.get_mut(&landed) {
-                    w.authority_spec = spec;
-                }
+                let connection = std::sync::Arc::new(crate::services::authority::Connection {
+                    authority,
+                    keepalive: std::sync::Mutex::new(Some(keepalive)),
+                });
+                // The window left behind is connecting to nothing any more.
+                self.active_window_mut().status_message = None;
+                self.open_remote_window(connection, root, spec);
             }
             crate::services::async_bridge::RemoteAttachMode::Window {
                 label,
@@ -1906,7 +2008,7 @@ impl Editor {
             } => {
                 tracing::info!(
                     "Remote attach connected ({}); opening born-attached window at {}",
-                    authority.display_label,
+                    authority.programs().display_label,
                     root.display()
                 );
                 // The session is only "ready" once the window
@@ -1935,7 +2037,7 @@ impl Editor {
                 // window, torn down when the last reference to it goes.
                 tracing::info!(
                     "Machine opened ({}); registered as a connection with no window",
-                    authority.display_label
+                    authority.programs().display_label
                 );
                 let id = self.next_machine_id;
                 self.next_machine_id += 1;
@@ -1956,8 +2058,8 @@ impl Editor {
                 });
             }
             crate::services::async_bridge::RemoteAttachMode::Reconnect { window_id } => {
-                // The common case: a dormant remote session the user
-                // dived into finished connecting. It has no `Window`
+                // A dormant remote session the user dived into finished
+                // connecting. It has no `Window`
                 // yet (it lived in `dormant_remote` as an
                 // authority-less descriptor) — promote it now, born
                 // with this connected authority, restoring its
@@ -1966,7 +2068,7 @@ impl Editor {
                 if self.dormant_remote.contains_key(&window_id) {
                     tracing::info!(
                         "Promoting dormant remote session {window_id} ({})",
-                        authority.display_label
+                        authority.programs().display_label
                     );
                     self.promote_dormant_remote(
                         window_id,
@@ -1975,26 +2077,6 @@ impl Editor {
                             keepalive: std::sync::Mutex::new(Some(keepalive)),
                         }),
                     );
-                } else if self.windows.contains_key(&window_id) {
-                    tracing::info!(
-                        "Reconnected dormant session {window_id} ({})",
-                        authority.display_label
-                    );
-                    // This path *rebuilt* the authority, so install it first,
-                    // then reattach: `reattach_window` clears the FailedAttach
-                    // indicator and respawns the embedded terminal(s) that died
-                    // with the old carrier, through the freshly-installed
-                    // authority. The silent hot-swap path keeps the existing
-                    // authority and reaches the same `reattach_window` via
-                    // `AsyncMessage::RemoteReconnected`.
-                    self.set_session_connection(
-                        window_id.clone(),
-                        std::sync::Arc::new(crate::services::authority::Connection {
-                            authority,
-                            keepalive: std::sync::Mutex::new(Some(keepalive)),
-                        }),
-                    );
-                    self.reattach_window(window_id);
                 } else {
                     // The window was closed while the connect was in
                     // flight — drop the backend we just built.

@@ -14,21 +14,24 @@ function reason(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** `blocks` as a PDF written to `out`: null when it is, else why not. */
-export async function typesetPdf(blocks: Block[], opts: PageOptions, out: string): Promise<string | null> {
+/** What a typesetting came to: the pages it made, else why it made none. */
+export type Typeset = { pages: number } | { error: string };
+
+/** `blocks` as a PDF written to `out`. */
+export async function typesetPdf(blocks: Block[], opts: PageOptions, out: string): Promise<Typeset> {
   try {
     const req = await typesetDocument(blocks, opts, (r) => editor.typesetMeasure(r));
     const res = await editor.typesetRender({ ...req, pdf: true });
-    if (!res.pdf) return "the typesetter wrote no PDF";
-    return (await editor.replaceFileBase64Async(out, res.pdf)) ? null : `cannot write ${out}`;
+    if (!res.pdf) return { error: "the typesetter wrote no PDF" };
+    return (await editor.replaceFileBase64Async(out, res.pdf)) ? { pages: req.pages.length } : { error: `cannot write ${out}` };
   } catch (e) {
-    return reason(e);
+    return { error: reason(e) };
   }
 }
 
 /** `blocks`' first page as a picture `width` pixels wide, written to the
- * PNG `png`: null when it is, else why not. */
-export async function typesetPreview(blocks: Block[], opts: PageOptions, png: string, width: number): Promise<string | null> {
+ * PNG `png`; the pages are counted, all of them laid out. */
+export async function typesetPreview(blocks: Block[], opts: PageOptions, png: string, width: number): Promise<Typeset> {
   try {
     const req = await typesetDocument(blocks, opts, (r) => editor.typesetMeasure(r));
     // Only the first page goes to the typesetter, with only its pictures.
@@ -37,9 +40,9 @@ export async function typesetPreview(blocks: Block[], opts: PageOptions, png: st
     for (const page of pages) for (const it of page.items) if (it.t === "image") used.add(it.image);
     const images = req.images?.map((src, k) => (used.has(k) ? src : ""));
     await editor.typesetRender({ ...req, pages, images, outline: [], pdf: false, preview: { page: 0, width, path: png } });
-    return null;
+    return { pages: req.pages.length };
   } catch (e) {
-    return reason(e);
+    return { error: reason(e) };
   }
 }
 

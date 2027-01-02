@@ -5,8 +5,11 @@ itself, following the Unicode bidirectional algorithm, in the editor, prompts,
 menus, dialogs, the integrated terminal and the web client.
 
 - A paragraph whose first strong letter is right-to-left reads right to left
-  and is aligned right. Left and Right move the way the text reads. Each
-  document can change this (see [Document direction](#document-direction)).
+  and is aligned right. A line with no letter of its own (a list's next
+  `- `, a number, a blank line) reads the way the line above it does, so a
+  Hebrew list's next bullet starts on the right. Left and Right move the way
+  the text reads. Each document can change this (see
+  [Document direction](#document-direction)).
 - Hebrew points (niqqud) and cantillation marks stay on their letter. Arabic
   letters take their joined forms.
 - `--locale he` or `--locale ar` (or `FRESH_UI_DIRECTION=rtl`) mirrors the
@@ -49,14 +52,14 @@ again, from any project or with `fresh FILE`. In a side-by-side diff (such as
 Review Diff) it sets both sides at once; Review Diff's sides are copies of the
 file, so they start out automatic and the choice is not kept. The actions are
 `bidi_paragraph_auto`, `bidi_paragraph_rtl` and `bidi_paragraph_ltr`;
-**Bidi: Cycle Paragraph Direction** steps through them.
+**Bidi: Cycle Document Direction** steps through them.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | **Bidi: Toggle Bidirectional Text** | Hand reordering to the terminal, or take it back, for this session only (not saved). |
-| **Bidi: Cycle Paragraph Direction** | Step the current document's direction: automatic → right to left → left to right. |
+| **Bidi: Cycle Document Direction** | Step the current document's direction: automatic → right to left → left to right. |
 | **Bidi: Toggle Right-to-Left UI** | Mirror the interface, or stop mirroring it. |
 | **Bidi: Toggle Control Character Markers** | Show bidi control characters (RLO, LRI, ...) as visible markers. |
 

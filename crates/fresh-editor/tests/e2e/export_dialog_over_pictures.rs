@@ -128,7 +128,7 @@ fn a_picture_does_not_show_through_the_export_dialog() {
     std::fs::write(&path, DOC).unwrap();
     h.open_file(&path).unwrap();
     h.wait_for_screen_contains("doc.md").unwrap();
-    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.run_palette_command("Markdown: Rendered View").unwrap();
     h.wait_for_prompt_closed().unwrap();
 
     // The picture is on screen, placed on the outer kitty.

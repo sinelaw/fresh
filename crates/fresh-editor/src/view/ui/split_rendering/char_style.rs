@@ -263,10 +263,7 @@ pub(super) fn compute_char_style(ctx: &CharStyleContext) -> CharStyleOutput {
     // Apply overlay styles — last overlay wins for each attribute
     for overlay in ctx.active_overlays {
         match &overlay.face {
-            OverlayFace::Underline {
-                color,
-                style: _underline_style,
-            } => {
+            OverlayFace::Underline { color } => {
                 if is_styled_inline_cell {
                     continue;
                 }

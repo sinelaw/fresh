@@ -41,14 +41,16 @@
 
 pub mod buffers;
 
+pub(crate) use buffers::Backing;
 pub use buffers::WindowBuffers;
 
 use crate::app::types::ChromeLayout;
 use crate::app::window_resources::WindowResources;
+use crate::model::cursor::GoalColumn;
 use crate::model::event::{Event, LeafId};
 use crate::model::filesystem::Canonical;
 use crate::services::lsp::diagnostics::AnchoredDiagnostic;
-use crate::services::lsp::manager::{configure_lsp_servers, LspManager};
+use crate::services::lsp::manager::{configure_lsp_servers, LspManager, ServerKey};
 use crate::types::LspFeature;
 use crate::view::file_tree::FileTreeView;
 use crate::view::split::{SplitManager, SplitViewState};
@@ -457,7 +459,7 @@ pub struct Window {
     /// may (`workspace_trust`), with what env, and what keeps the carrier alive.
     /// Shared with the registry, never with another window (issue #2280); that
     /// is why it is here and not in the `Clone` `WindowResources`.
-    pub(crate) connection: std::sync::Arc<crate::services::authority::Connection>,
+    connection: std::sync::Arc<crate::services::authority::Connection>,
 
     /// User-visible label. Defaults to the basename of `root` (or
     /// "main" when the root is the original process cwd). Not
@@ -500,6 +502,12 @@ pub struct Window {
     /// file that is gone from disk is not listed: dropping it is right. One
     /// leaves the list when the window opens it.
     pub unopened_files: Vec<UnopenedFile>,
+
+    /// A file is being opened by going to a definition: nobody is asked to
+    /// trust its project ([`WorkspaceTrust::opened`]).
+    ///
+    /// [`WorkspaceTrust::opened`]: crate::services::workspace_trust::WorkspaceTrust::opened
+    pub(crate) following_definition: bool,
 
     /// Things the user needs told about this window's restore, queued by
     /// `restore_unnamed_buffers` and shown by `log_restore_summary`.
@@ -555,10 +563,6 @@ pub struct Window {
     /// because undo history is buffer-scoped — closing a window
     /// drops the buffer and its log together.
     pub event_logs: HashMap<BufferId, crate::model::event::EventLog>,
-
-    /// File buffers that are replicas of a workspace server's documents
-    /// (`app/shared_docs.rs`): their sync with the server, by buffer.
-    pub(crate) shared_docs: HashMap<BufferId, crate::app::shared_docs::DocSync>,
 
     /// File buffers restored as **empty placeholders** because this window's
     /// authority is remote: reading their content synchronously during restore
@@ -803,7 +807,7 @@ pub struct Window {
     pub authority_spec: crate::services::authority::SessionAuthoritySpec,
 
     /// Error from the most recent failed *reconnect* of this dormant remote
-    /// workspace (the dive-triggered `reconnect_dormant_session_if_needed`
+    /// workspace (the dive-triggered `bring_dormant_remote_online`
     /// path). `Some` drives the status-bar remote indicator into `FailedAttach`
     /// for this window — a persistent, per-window signal that survives until the
     /// next successful reconnect (cleared on success / on a fresh reconnect
@@ -1066,6 +1070,13 @@ pub struct Window {
     /// per-window — different windows can prompt independently.
     pub user_dismissed_lsp_languages: std::collections::HashSet<String>,
 
+    /// Whether each configured server command resolves on this window's
+    /// authority, as last probed: once per command for the status bar, so a
+    /// container's `command -v` is not run every frame, and again by the
+    /// LSP popup, whose fresh answer replaces it (installing a server and
+    /// clicking the pill is how the bar learns of it).
+    pub lsp_command_present: std::collections::HashMap<String, bool>,
+
     /// This window's plugin editor mode (`setEditorMode`, e.g. flash's
     /// label mode). Per-window because such
     /// modes drive affordances that belong to one window's flow. A modal
@@ -1100,13 +1111,13 @@ pub struct Window {
     pub lsp_diagnostic_namespace: crate::view::overlay::OverlayNamespace,
 
     /// Last `result_id` seen per URI *and per server* for incremental
-    /// pull diagnostics. Keyed URI → server name → result_id. Per-server
+    /// pull diagnostics. Keyed URI → server → result_id. Per-server
     /// because `Diagnostics` is a merged feature: several servers (e.g.
     /// `ruff` + `ty`) can each pull-serve the same URI with their own
     /// independent result-id streams, so a single shared id would send
     /// one server's cursor to another. Per-window because each window has
     /// its own LSP manager.
-    pub diagnostic_result_ids: HashMap<String, HashMap<String, String>>,
+    pub diagnostic_result_ids: HashMap<String, HashMap<ServerKey, String>>,
 
     /// `$/progress` token → progress info for this window's LSP servers.
     /// Drives the spinner in the status bar's LSP pill. Per-window
@@ -1155,22 +1166,22 @@ pub struct Window {
     /// servers, on the same bounded-ring pattern as `lsp_window_messages`.
     pub(crate) lsp_log_messages: Vec<crate::app::LspMessageEntry>,
 
-    /// Push-model diagnostics keyed by URI, then by server name. Each
+    /// Push-model diagnostics keyed by URI, then by server. Each
     /// `publishDiagnostics` from a server replaces that server's slice
     /// for the URI; the merged view is materialised in
     /// `stored_diagnostics`. Each entry carries a byte anchor so its
     /// position tracks edits between re-publishes via `CoordMap` (#2602).
-    pub stored_push_diagnostics: HashMap<String, HashMap<String, Vec<AnchoredDiagnostic>>>,
+    pub stored_push_diagnostics: HashMap<String, HashMap<ServerKey, Vec<AnchoredDiagnostic>>>,
 
     /// Pull-model diagnostics (rust-analyzer-style native pull) keyed by
-    /// URI, then by server name — mirroring `stored_push_diagnostics`.
+    /// URI, then by server — mirroring `stored_push_diagnostics`.
     /// `Diagnostics` is a merged feature, so multiple servers (e.g.
     /// `ruff` + `ty` for Python) can each pull-serve the same URI; keying
     /// by server keeps their results from clobbering one another (#2615).
     /// Independent of `stored_push_diagnostics`; both are merged into
     /// `stored_diagnostics`. Each entry carries a byte anchor so its
     /// position tracks edits between re-pulls via `CoordMap` (#2602).
-    pub stored_pull_diagnostics: HashMap<String, HashMap<String, Vec<AnchoredDiagnostic>>>,
+    pub stored_pull_diagnostics: HashMap<String, HashMap<ServerKey, Vec<AnchoredDiagnostic>>>,
 
     /// Merged view of push + pull diagnostics with every position mapped
     /// forward to the buffer's current version, exposed to plugins and read
@@ -1468,9 +1479,8 @@ pub(crate) fn build_window_lsp(
     // Wire the LSP backend from the window's authority at construction:
     // `force_spawn` routes server processes through the long-running
     // spawner, URIs are host↔container-translated via path translation, and
-    // trust gates spawning. Doing this here (rather than via a later
-    // `set_boot_authority`) means the manager is never left pointing at a
-    // backend that doesn't match the authority the window was built with.
+    // trust gates spawning. The manager's backend is the window's from
+    // birth, as the window's connection never changes.
     configure_lsp_servers(&mut lsp, &resources.config);
     point_lsp_at(&mut lsp, authority, bridge);
     lsp
@@ -1485,8 +1495,7 @@ fn point_lsp_at(
     #[cfg_attr(not(feature = "runtime"), allow(unused_variables))]
     bridge: &crate::services::async_bridge::AsyncBridge,
 ) {
-    lsp.set_long_running_spawner(authority.long_running_spawner.clone());
-    lsp.set_path_translation(authority.path_translation.clone());
+    run_lsp_where_programs_run(lsp, authority);
     lsp.set_filesystem(authority.filesystem.clone());
     lsp.set_workspace_trust(authority.workspace_trust.clone());
     #[cfg(feature = "runtime")]
@@ -1498,14 +1507,41 @@ fn point_lsp_at(
     );
 }
 
+fn run_lsp_where_programs_run(
+    lsp: &mut LspManager,
+    authority: &crate::services::authority::Authority,
+) {
+    let programs = authority.programs();
+    lsp.set_long_running_spawner(programs.long_running_spawner.clone());
+    lsp.set_path_translation(programs.path_translation.clone());
+}
+
 impl Window {
-    /// Put this window on `connection`: its backend, its language servers.
-    pub(crate) fn set_connection(
-        &mut self,
-        connection: std::sync::Arc<crate::services::authority::Connection>,
-    ) {
-        point_lsp_at(&mut self.lsp, &connection.authority, &self.bridge);
-        self.connection = connection;
+    /// The window's connection, the one it was made with: a window never
+    /// moves to another, so a file open in it is on that machine for as long
+    /// as the window is there.
+    pub(crate) fn connection(&self) -> &std::sync::Arc<crate::services::authority::Connection> {
+        &self.connection
+    }
+
+    /// The machine the window's files are on: for a session not connected
+    /// yet, which holds a local placeholder until it is, the one it will
+    /// connect to.
+    pub(crate) fn machine(&self) -> crate::services::authority::Machine {
+        use crate::services::authority::SessionAuthoritySpec;
+        match &self.authority_spec {
+            SessionAuthoritySpec::RemoteAgent(_) => self.authority_spec.machine(),
+            SessionAuthoritySpec::Local | SessionAuthoritySpec::Plugin(_) => {
+                self.authority().machine.clone()
+            }
+        }
+    }
+
+    /// The programs of the window's connection run elsewhere now
+    /// ([`Editor::run_programs_in`]): so do its language servers.
+    pub(crate) fn programs_moved(&mut self) {
+        self.authority_spec = self.connection.authority.session_spec();
+        run_lsp_where_programs_run(&mut self.lsp, &self.connection.authority);
     }
 }
 
@@ -2573,6 +2609,7 @@ impl Window {
         // The match toggles a search starts on, before any workspace
         // restore has a say.
         let search_defaults = resources.config.editor.search.clone();
+        let authority_spec = connection.authority.session_spec();
         Self {
             id: id.clone(),
             base: false,
@@ -2586,11 +2623,12 @@ impl Window {
             workspace_restored: false,
             root,
             unopened_files: Vec::new(),
+            following_definition: false,
             recovery_notices: Vec::new(),
             connection,
             file_explorer: None,
             plugin_state: HashMap::new(),
-            authority_spec: crate::services::authority::SessionAuthoritySpec::Local,
+            authority_spec,
             remote_reconnect_error: None,
             lsp,
             panel_ids: HashMap::new(),
@@ -2708,6 +2746,7 @@ impl Window {
             lsp_resync_backoff: LspResyncBackoff::default(),
             scheduled_inlay_hints_request: None,
             user_dismissed_lsp_languages: std::collections::HashSet::new(),
+            lsp_command_present: std::collections::HashMap::new(),
             editor_mode: None,
             edit_rule_reach: Default::default(),
             prompt_histories: HashMap::new(),
@@ -2733,7 +2772,6 @@ impl Window {
             git_index_resolved: false,
             watched_git_indexes: Vec::new(),
             pending_git_index_rx: None,
-            shared_docs: Default::default(),
             ephemeral_terminals: std::collections::HashSet::new(),
             terminal_commands: std::collections::HashMap::new(),
             terminal_agent_resume: std::collections::HashMap::new(),
@@ -3531,30 +3569,34 @@ impl Window {
             .move_visual_line(current_pos, goal_visual_col, direction)
     }
 
-    /// Get the start byte position of the visual row containing the given byte position.
+    /// Get the start byte position of the visual row a cursor at the given
+    /// byte position, aiming at `goal_col`, is on.
     /// When `allow_advance` is true and the cursor is already at the row start,
     /// moves to the previous visual row's start.
     pub fn visual_line_start(
         &self,
         split_id: LeafId,
         byte_pos: usize,
+        goal_col: Option<GoalColumn>,
         allow_advance: bool,
     ) -> Option<usize> {
         self.current_pane_view(split_id)?
-            .visual_line_start(byte_pos, allow_advance)
+            .visual_line_start(byte_pos, goal_col, allow_advance)
     }
 
-    /// Get the end byte position of the visual row containing the given byte position.
+    /// Get the end byte position of the visual row a cursor at the given byte
+    /// position, aiming at `goal_col`, is on, and that end's column.
     /// When `allow_advance` is true and the cursor is already at the row end,
     /// advances to the next visual row's end.
     pub fn visual_line_end(
         &self,
         split_id: LeafId,
         byte_pos: usize,
+        goal_col: Option<GoalColumn>,
         allow_advance: bool,
-    ) -> Option<usize> {
+    ) -> Option<(usize, usize)> {
         self.current_pane_view(split_id)?
-            .visual_line_end(byte_pos, allow_advance)
+            .visual_line_end(byte_pos, goal_col, allow_advance)
     }
 
     /// The split id whose `SplitViewState` owns the currently-focused
@@ -4285,9 +4327,24 @@ impl Window {
     }
 
     /// Check if LSP has any active progress tasks (e.g., indexing) in
-    /// this window.
+    /// this window. One gone quiet ([`Self::stall_quiet_lsp_progress`])
+    /// does not count.
     pub fn has_active_lsp_progress(&self) -> bool {
-        !self.lsp_progress.is_empty()
+        self.lsp_progress.values().any(|p| !p.stalled)
+    }
+
+    /// Stop the spinner of progress a server has not reported on for a
+    /// while: it redraws at 10 Hz. Returns whether one stopped.
+    pub fn stall_quiet_lsp_progress(&mut self) -> bool {
+        const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+        let mut stopped = false;
+        for p in self.lsp_progress.values_mut() {
+            if !p.stalled && p.last_updated.elapsed() >= QUIET {
+                p.stalled = true;
+                stopped = true;
+            }
+        }
+        stopped
     }
 
     /// Snapshot of the current LSP progress entries for this window:
@@ -4314,7 +4371,7 @@ impl Window {
                     return true;
                 }
                 self.lsp
-                    .server_scope(server_name)
+                    .server_scope(lang, server_name)
                     .map(|scope| scope.accepts(language))
                     .unwrap_or(false)
             })
@@ -4362,12 +4419,14 @@ impl Window {
     ) {
         use crate::workspace::PersistedFileWorkspace;
 
-        let file_state =
-            match PersistedFileWorkspace::load(path, &self.config().editor.ephemeral_file_patterns)
-            {
-                Some(state) => state,
-                None => return,
-            };
+        let file_state = match PersistedFileWorkspace::load(
+            &self.machine(),
+            path,
+            &self.config().editor.ephemeral_file_patterns,
+        ) {
+            Some(state) => state,
+            None => return,
+        };
 
         self.restore_buffer_state_in_split(buffer_id, split_id, &file_state);
     }
@@ -4402,7 +4461,7 @@ impl Window {
             cursor: SerializedCursor {
                 position: primary_cursor.position,
                 anchor: primary_cursor.anchor,
-                sticky_column: primary_cursor.sticky_column.unwrap_or(0),
+                sticky_column: primary_cursor.sticky_column.map_or(0, GoalColumn::column),
             },
             additional_cursors: buf_state
                 .cursors
@@ -4411,7 +4470,7 @@ impl Window {
                 .map(|(_, cursor)| SerializedCursor {
                     position: cursor.position,
                     anchor: cursor.anchor,
-                    sticky_column: cursor.sticky_column.unwrap_or(0),
+                    sticky_column: cursor.sticky_column.map_or(0, GoalColumn::column),
                 })
                 .collect(),
             scroll: SerializedScroll {
@@ -4567,35 +4626,36 @@ impl Window {
         language: &str,
         uri: &crate::app::types::LspUri,
     ) {
-        // Snapshot the eligible server names first so we can read
+        // Snapshot the eligible servers first so we can read
         // `diagnostic_result_ids` and bump request ids without holding the
         // `&mut self.lsp` borrow that `handles_for_feature_mut` needs.
-        let server_names: Vec<String> = self
+        let servers: Vec<ServerKey> = self
             .lsp
             .handles_for_feature(language, crate::types::LspFeature::Diagnostics)
             .into_iter()
-            .map(|sh| sh.name.clone())
+            .map(|sh| sh.key())
             .collect();
-        if server_names.is_empty() {
+        if servers.is_empty() {
             return;
         }
 
-        let mut plan: Vec<(String, u64, Option<String>)> = Vec::with_capacity(server_names.len());
-        for name in server_names {
+        let mut plan: Vec<(ServerKey, u64, Option<String>)> = Vec::with_capacity(servers.len());
+        for server in servers {
             let previous_result_id = self
                 .diagnostic_result_ids
                 .get(uri.as_str())
-                .and_then(|m| m.get(&name))
+                .and_then(|m| m.get(&server))
                 .cloned();
             let request_id = self.next_lsp_request_id;
             self.next_lsp_request_id += 1;
-            plan.push((name, request_id, previous_result_id));
+            plan.push((server, request_id, previous_result_id));
         }
 
         let lsp = &mut self.lsp;
         for sh in lsp.handles_for_feature_mut(language, crate::types::LspFeature::Diagnostics) {
+            let key = sh.key();
             let Some((_, request_id, previous_result_id)) =
-                plan.iter().find(|(n, _, _)| n.as_str() == sh.name.as_str())
+                plan.iter().find(|(server, _, _)| *server == key)
             else {
                 continue;
             };
@@ -4679,7 +4739,8 @@ impl Window {
             );
         let state = crate::state::EditorState::from_buffer_with_language(buffer, detected);
 
-        self.buffers.insert(buffer_id, state);
+        // A log of the editor's own, which the server does not have.
+        self.buffers.insert(buffer_id, state, Backing::ReadOnlyFile);
         self.event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());
 
@@ -4689,7 +4750,7 @@ impl Window {
             path.to_path_buf(),
             &display_path,
             &self.root,
-            self.authority().path_translation.as_ref(),
+            self.authority().programs().path_translation.as_ref(),
             self.config().editor.auto_read_only,
         );
         self.buffer_metadata.insert(buffer_id, metadata);
@@ -4725,8 +4786,10 @@ impl Window {
 
     /// Mark a buffer in this window as read-only (or writable), keeping
     /// the per-buffer metadata `read_only` flag and the editor state's
-    /// `editing_disabled` flag in sync.
+    /// `editing_disabled` flag in sync. A file that is no document of the
+    /// workspace server's stays read-only: nothing could save it.
     pub fn mark_buffer_read_only(&mut self, buffer_id: BufferId, read_only: bool) {
+        let read_only = read_only || self.is_file_without_document(buffer_id);
         if let Some(metadata) = self.buffer_metadata.get_mut(&buffer_id) {
             metadata.read_only = read_only;
         }
@@ -4830,7 +4893,15 @@ impl Window {
             return;
         };
         let ns = self.search_namespace.clone();
-        let (_, visible) = self.visible_search_range();
+        let (_, mut visible) = self.visible_search_range();
+        // A search scoped to a selection acts only on the matches inside it, so
+        // only those light up, and above the selection, whose background would
+        // hide them otherwise.
+        let scoped = self.pending_search_range.is_some();
+        if let Some(scope) = self.pending_search_range.as_ref() {
+            visible = visible.start.max(scope.start)..visible.end.min(scope.end);
+            visible.end = visible.end.max(visible.start);
+        }
 
         let state = self.active_state_mut();
         state.overlays.clear_namespace(&ns, &mut state.marker_list);
@@ -4839,13 +4910,18 @@ impl Window {
             .find_regex_matches(&search_query, visible, usize::MAX)
             .unwrap_or_default();
         for (pos, len) in found {
-            let overlay = crate::view::overlay::Overlay::search_match(
+            let mut overlay = crate::view::overlay::Overlay::search_match(
                 &mut state.marker_list,
                 pos..pos + len,
                 ns.clone(),
                 search_fg,
                 search_bg,
             );
+            // Only with a background of its own: one without, drawn above,
+            // would let the selection color cover the current match too.
+            if scoped && search_bg != ratatui::style::Color::Reset {
+                overlay = overlay.with_above_selection();
+            }
             state.overlays.add(overlay);
         }
     }
@@ -5784,9 +5860,13 @@ impl Window {
                     // `center_on_position` counts real visual rows, so a
                     // recenter in a wrapped document doesn't under-scroll
                     // and leave the cursor below the viewport (each logical
-                    // line above the cursor can span many rows).
+                    // line above the cursor can span many rows). It knows
+                    // nothing of decorations (a picture's rows, compose's
+                    // joins), so it is an estimate: the frame's row pass,
+                    // which counts what is drawn, keeps the cursor's row
+                    // centred while the cursor stays there.
                     view_state.viewport.center_on_position(buffer, cursor_pos);
-                    view_state.viewport.set_skip_ensure_visible();
+                    view_state.viewport.center_while_head_at(cursor_pos);
                 });
         }
     }

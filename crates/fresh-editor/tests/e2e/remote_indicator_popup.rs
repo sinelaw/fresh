@@ -14,176 +14,13 @@
 //! plumbing the `setRemoteIndicatorState` plugin op drives.
 
 use crate::common::harness::{EditorTestHarness, HarnessOptions};
-use fresh::model::filesystem::{
-    DirEntry, FileMetadata, FilePermissions, FileReader, FileSearchOptions, FileSystem, FileWriter,
-    SearchMatch, StdFileSystem,
-};
+use crate::common::remote_fs::RemoteFs;
 use fresh::services::authority::{
-    Authority, AuthorityPayload, FilesystemSpec, RemoteAgentSpec, RemoteTransportSpec,
-    SessionAuthoritySpec, SpawnerSpec, TerminalWrapperSpec,
+    AuthorityPayload, FilesystemSpec, RemoteAgentSpec, RemoteTransportSpec, SessionAuthoritySpec,
+    SpawnerSpec, TerminalWrapperSpec,
 };
 use fresh::view::ui::status_bar::RemoteIndicatorOverride;
-use fresh_editor_core::model::host_path::{AsHostPath, HostPath, HostPathBuf};
 use std::fs;
-use std::io;
-use std::sync::Arc;
-
-/// A filesystem that reports as a *remote* backend whose link is down — it
-/// delegates real I/O to `StdFileSystem` but advertises a connection string and
-/// answers `is_remote_connected() == false`, so `connection_display_string()`
-/// renders the "(Disconnected)" suffix the Remote Indicator's Disconnected
-/// branch keys off. Lets the popup test drive that state with no network.
-struct DisconnectedRemoteFs {
-    inner: StdFileSystem,
-}
-
-impl DisconnectedRemoteFs {
-    fn new() -> Self {
-        Self {
-            inner: StdFileSystem,
-        }
-    }
-}
-
-impl FileSystem for DisconnectedRemoteFs {
-    /// This fake injects faults, not path semantics: the filesystem it
-    /// wraps decides how paths read.
-    fn style(&self) -> fresh_editor_core::model::host_path::PathStyle {
-        self.inner.style()
-    }
-    fn read_file(&self, path: &HostPath) -> io::Result<Vec<u8>> {
-        let path = path.as_path();
-        self.inner.read_file(path.as_host())
-    }
-    fn read_range(&self, path: &HostPath, offset: u64, len: usize) -> io::Result<Vec<u8>> {
-        let path = path.as_path();
-        self.inner.read_range(path.as_host(), offset, len)
-    }
-    fn write_file(&self, path: &HostPath, data: &[u8]) -> io::Result<()> {
-        let path = path.as_path();
-        self.inner.write_file(path.as_host(), data)
-    }
-    fn create_file(&self, path: &HostPath) -> io::Result<Box<dyn FileWriter>> {
-        let path = path.as_path();
-        self.inner.create_file(path.as_host())
-    }
-    fn create_new_file(&self, path: &HostPath) -> io::Result<Box<dyn FileWriter>> {
-        let path = path.as_path();
-        self.inner.create_new_file(path.as_host())
-    }
-    fn create_new_private_file(&self, path: &HostPath) -> io::Result<Box<dyn FileWriter>> {
-        let path = path.as_path();
-        self.inner.create_new_private_file(path.as_host())
-    }
-    fn open_file(&self, path: &HostPath) -> io::Result<Box<dyn FileReader>> {
-        let path = path.as_path();
-        self.inner.open_file(path.as_host())
-    }
-    fn open_file_for_write(&self, path: &HostPath) -> io::Result<Box<dyn FileWriter>> {
-        let path = path.as_path();
-        self.inner.open_file_for_write(path.as_host())
-    }
-    fn open_file_for_append(&self, path: &HostPath) -> io::Result<Box<dyn FileWriter>> {
-        let path = path.as_path();
-        self.inner.open_file_for_append(path.as_host())
-    }
-    fn set_file_length(&self, path: &HostPath, len: u64) -> io::Result<()> {
-        let path = path.as_path();
-        self.inner.set_file_length(path.as_host(), len)
-    }
-    fn rename(&self, from: &HostPath, to: &HostPath) -> io::Result<()> {
-        let from = from.as_path();
-        let to = to.as_path();
-        self.inner.rename(from.as_host(), to.as_host())
-    }
-    fn copy(&self, from: &HostPath, to: &HostPath) -> io::Result<u64> {
-        let from = from.as_path();
-        let to = to.as_path();
-        self.inner.copy(from.as_host(), to.as_host())
-    }
-    fn remove_file(&self, path: &HostPath) -> io::Result<()> {
-        let path = path.as_path();
-        self.inner.remove_file(path.as_host())
-    }
-    fn remove_dir(&self, path: &HostPath) -> io::Result<()> {
-        let path = path.as_path();
-        self.inner.remove_dir(path.as_host())
-    }
-    fn metadata(&self, path: &HostPath) -> io::Result<FileMetadata> {
-        let path = path.as_path();
-        self.inner.metadata(path.as_host())
-    }
-    fn symlink_metadata(&self, path: &HostPath) -> io::Result<FileMetadata> {
-        let path = path.as_path();
-        self.inner.symlink_metadata(path.as_host())
-    }
-    fn is_dir(&self, path: &HostPath) -> io::Result<bool> {
-        let path = path.as_path();
-        self.inner.is_dir(path.as_host())
-    }
-    fn is_file(&self, path: &HostPath) -> io::Result<bool> {
-        let path = path.as_path();
-        self.inner.is_file(path.as_host())
-    }
-    fn set_permissions(&self, path: &HostPath, permissions: &FilePermissions) -> io::Result<()> {
-        let path = path.as_path();
-        self.inner.set_permissions(path.as_host(), permissions)
-    }
-    fn read_dir(&self, path: &HostPath) -> io::Result<Vec<DirEntry>> {
-        let path = path.as_path();
-        self.inner.read_dir(path.as_host())
-    }
-    fn create_dir(&self, path: &HostPath) -> io::Result<()> {
-        let path = path.as_path();
-        self.inner.create_dir(path.as_host())
-    }
-    fn create_dir_all(&self, path: &HostPath) -> io::Result<()> {
-        let path = path.as_path();
-        self.inner.create_dir_all(path.as_host())
-    }
-    fn canonicalize(&self, path: &HostPath) -> io::Result<HostPathBuf> {
-        let path = path.as_path();
-        self.inner.canonicalize(path.as_host())
-    }
-    fn current_uid(&self) -> u32 {
-        self.inner.current_uid()
-    }
-    fn search_file(
-        &self,
-        path: &HostPath,
-        pattern: &str,
-        opts: &FileSearchOptions,
-    ) -> io::Result<Vec<SearchMatch>> {
-        let path = path.as_path();
-        self.inner.search_file(path.as_host(), pattern, opts)
-    }
-    fn sudo_write(
-        &self,
-        path: &HostPath,
-        data: &[u8],
-        mode: Option<u32>,
-        owner: Option<(u32, u32)>,
-    ) -> io::Result<()> {
-        let path = path.as_path();
-        self.inner.sudo_write(path.as_host(), data, mode, owner)
-    }
-    fn walk(
-        &self,
-        root: &HostPath,
-        opts: &fresh_editor_core::model::filesystem::WalkOptions<'_>,
-        cancel: &std::sync::atomic::AtomicBool,
-        on_entry: &mut dyn FnMut(fresh_editor_core::model::filesystem::WalkEntry<'_>) -> bool,
-    ) -> std::io::Result<()> {
-        let root = root.as_path();
-        self.inner.walk(root.as_host(), opts, cancel, on_entry)
-    }
-    fn remote_connection_info(&self) -> Option<&str> {
-        Some("root@127.0.0.1")
-    }
-    fn is_remote_connected(&self) -> bool {
-        false
-    }
-}
 
 /// A remote-agent (SSH) backend spec, the kind a live SSH window persists so a
 /// reconnect can rebuild it.
@@ -418,14 +255,15 @@ fn test_remote_indicator_popup_disconnected_remote_agent_offers_reconnect() -> a
     // A filesystem that presents as a disconnected remote: the popup's
     // `connection_display_string()` gets a "(Disconnected)" suffix, driving the
     // Disconnected branch with no real SSH.
-    let fs = Arc::new(DisconnectedRemoteFs::new());
+    let fs = RemoteFs::connected("root@127.0.0.1");
     let mut harness = EditorTestHarness::create(
         120,
         30,
         HarnessOptions::new()
-            .with_filesystem(fs)
+            .with_filesystem(fs.clone())
             .with_working_dir(temp.path().to_path_buf()),
     )?;
+    fs.disconnect();
 
     // Mark the active window as a remote-agent session — its backend can be
     // rebuilt from the stored spec, which is what gates the Reconnect row.
@@ -552,21 +390,18 @@ fn test_remote_indicator_popup_connected_container_offers_show_build_logs() -> a
     // a container authority — same path main.rs takes after a
     // `devcontainer up` succeeds. Display label is what the popup
     // branch keys off (`is_container = label.starts_with("Container:")`).
-    let authority = Authority::from_plugin_payload(
-        AuthorityPayload {
+    let window = harness.editor().active_window_id();
+    harness.editor_mut().run_programs_in(
+        &window,
+        Some(AuthorityPayload {
             filesystem: FilesystemSpec::Local,
             spawner: SpawnerSpec::Local,
             terminal_wrapper: TerminalWrapperSpec::HostShell,
             display_label: "Container:deadbeef".to_string(),
             place_name: None,
             path_translation: None,
-        },
-        std::sync::Arc::new(fresh::services::workspace_trust::WorkspaceTrust::permissive()),
-        std::sync::Arc::new(fresh::services::env_provider::EnvProvider::inactive()),
+        }),
     )?;
-    harness.editor_mut().set_boot_authority(std::sync::Arc::new(
-        fresh::services::authority::Connection::plain(authority),
-    ));
 
     harness.editor_mut().show_remote_indicator_popup();
     harness.render()?;

@@ -16,7 +16,7 @@
 
 use crate::services::authority::{
     connect_kube_authority, connect_ssh_authority, Authority as EditorAuthority, AuthorityPayload,
-    CommandWrap, Connection, FilesystemSpec, RemoteAgentSpec, RemoteTransportSpec,
+    CommandWrap, Connection, FilesystemSpec, Machine, RemoteAgentSpec, RemoteTransportSpec,
     SessionAuthoritySpec, SpawnerSpec, TerminalWrapper, TerminalWrapperSpec,
 };
 use crate::services::env_provider::EnvProvider;
@@ -25,7 +25,7 @@ use crate::services::remote::{
     StdioChild, SSH_EXEC_LOGIN_SHELL,
 };
 use crate::services::runtime::LiveRuntime;
-use crate::services::workspace_trust::WorkspaceTrust;
+use crate::services::workspace_trust::{TrustLevel, WorkspaceTrust};
 use crate::workspace_server::host::root::Fs;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -90,6 +90,11 @@ impl Authority {
         &self.conn.authority
     }
 
+    /// Whether this is the same host as `other`.
+    pub fn is(&self, other: &Authority) -> bool {
+        self.editor().is_same_host(other.editor())
+    }
+
     /// A short name for the host, shown to the user.
     pub fn name(&self) -> String {
         self.name.clone()
@@ -102,7 +107,7 @@ impl Authority {
 
     /// Run `program` with `args` in `cwd` on the host to its end.
     pub fn run(&self, program: &str, args: &[String], cwd: &Path) -> anyhow::Result<SpawnResult> {
-        let spawner = self.conn.authority.process_spawner.clone();
+        let spawner = self.conn.authority.programs().process_spawner.clone();
         Ok(runtime().block_on(spawner.spawn(
             program.to_string(),
             args.to_vec(),
@@ -119,7 +124,7 @@ impl Authority {
         env: Vec<(String, String)>,
         cwd: &Path,
     ) -> anyhow::Result<StdioChild> {
-        let spawner = self.conn.authority.long_running_spawner.clone();
+        let spawner = self.conn.authority.programs().long_running_spawner.clone();
         Ok(runtime().block_on(spawner.spawn_stdio(program, args, env, Some(cwd), None))?)
     }
 
@@ -141,7 +146,7 @@ impl Authority {
         let argv: Vec<String> = command
             .map(|c| vec!["sh".into(), "-c".into(), c.into()])
             .unwrap_or_default();
-        let w = match &a.command_wrap {
+        let w = match &a.programs().command_wrap {
             CommandWrap::Ssh { params, .. } => {
                 let dir = cwd.to_string_lossy();
                 TerminalWrapper {
@@ -159,7 +164,7 @@ impl Authority {
             _ => a.terminal_command(&argv),
         };
         let place =
-            crate::services::terminal::ShellPlace::of(w.manages_cwd, &w.command, a.place_name());
+            crate::services::terminal::ShellPlace::of(w.manages_cwd, &w.command, &a.place_name());
         let mut b = portable_pty::CommandBuilder::new(&w.command);
         b.args(&w.args);
         if !w.manages_cwd {
@@ -217,6 +222,70 @@ impl HostEnv {
         }
     }
 
+    /// This environment with a trust of its own for the folder at `root`
+    /// that nobody has decided about, kept in memory (a server without the
+    /// editor's directories records no decision): Restricted, asking when
+    /// something needs more, as every folder does. Blocked when this
+    /// environment's own trust is.
+    pub fn undecided(&self, root: &Path) -> HostEnv {
+        let trust = WorkspaceTrust::new(Some(root.to_path_buf()), TrustLevel::Restricted);
+        if self.trust.level() == TrustLevel::Blocked {
+            trust.set_level(TrustLevel::Blocked);
+        } else {
+            trust.set_level_transient(TrustLevel::Restricted);
+        }
+        HostEnv {
+            trust: Arc::new(trust),
+            ..self.clone()
+        }
+    }
+
+    /// This environment for reaching another machine: a trust of its own
+    /// that nobody has decided about and no folder yet (Restricted, git
+    /// refused, as on any remote folder), its folder found there and its
+    /// decision read after (`Orchestrator::anchor_remote_trust`); and an
+    /// environment of its own, inactive: this machine's activated recipe,
+    /// or another workspace's, is never a remote folder's. Blocked when
+    /// this environment's own trust is.
+    pub fn undecided_anywhere(&self) -> HostEnv {
+        let trust = WorkspaceTrust::new(None, TrustLevel::Restricted);
+        trust.set_remote(true);
+        if self.trust.level() == TrustLevel::Blocked {
+            trust.set_level(TrustLevel::Blocked);
+        } else {
+            trust.set_level_transient(TrustLevel::Restricted);
+        }
+        HostEnv {
+            trust: Arc::new(trust),
+            env: Arc::new(EnvProvider::inactive()),
+            ..self.clone()
+        }
+    }
+
+    /// This environment with the trust the editor records for the folder at
+    /// `root` in its data directory `data_dir` (that of the repository a
+    /// worktree is of): for a server that knows only the editor's data
+    /// directory, so a person's answer is the folder's, kept, and the
+    /// editor's windows there read it too. Blocked when this environment's
+    /// own trust is.
+    pub fn recorded(&self, root: &Path, data_dir: &Path) -> HostEnv {
+        let real: Fs = Arc::new(crate::model::filesystem::StdFileSystem);
+        let fs = self.filesystem.clone().unwrap_or(real);
+        let trust = WorkspaceTrust::for_session(
+            root,
+            crate::services::workspace_trust::TrustStore::for_project_dir(
+                &crate::services::workspace_trust::trust_state_dir(data_dir, fs.as_ref(), root),
+            ),
+        );
+        if self.trust.level() == TrustLevel::Blocked {
+            trust.set_level_transient(TrustLevel::Blocked);
+        }
+        HostEnv {
+            trust,
+            ..self.clone()
+        }
+    }
+
     /// The host environment of the workspace at `root` on this machine: its
     /// own trust and environment, as an editor window there is born under
     /// ([`SessionScope::for_workspace`]), so trusting one project trusts
@@ -227,7 +296,7 @@ impl HostEnv {
     /// of its own ([`Self::own_trust`]).
     pub fn for_root(&self, root: &Path) -> HostEnv {
         let Some(dirs) = &self.dirs else {
-            return self.own_trust(Some(root));
+            return self.undecided(root);
         };
         let real: Fs = Arc::new(crate::model::filesystem::StdFileSystem);
         let fs = self.filesystem.clone().unwrap_or(real);
@@ -418,6 +487,7 @@ pub fn connect(
             let rfs = crate::services::remote::RemoteFileSystem::new(channel, "agent".into());
             rt.block_on(rfs.prime_sys_info())?;
             let mut authority = EditorAuthority::local(with.trust.clone(), with.env.clone());
+            authority.machine = Machine::LocalAgent;
             authority.filesystem = Arc::new(rfs);
             Ok(Arc::new(Authority::new(
                 "agent".into(),
@@ -494,6 +564,29 @@ mod tests {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    /// Reaching another machine starts from nothing of this one's: its
+    /// trust is undecided there (and git, unlookable from here, refused),
+    /// and the environment this machine activated does not go with it.
+    #[test]
+    fn another_machine_gets_a_trust_and_an_environment_of_its_own() {
+        let here = HostEnv::default();
+        here.trust.set_level(TrustLevel::Trusted);
+        here.env.set("export FROM_HERE=1".into(), None);
+        let there = here.undecided_anywhere();
+        assert!(!Arc::ptr_eq(&here.env, &there.env));
+        assert!(
+            !there.env.is_active(),
+            "this machine's environment stays here"
+        );
+        assert_eq!(there.trust.level(), TrustLevel::Restricted);
+        assert!(!there.trust.is_chosen());
+        assert!(there.trust.is_remote());
+        assert!(matches!(
+            there.trust.decide("git", None),
+            crate::services::workspace_trust::SpawnDecision::Deny(_)
+        ));
     }
 
     #[test]

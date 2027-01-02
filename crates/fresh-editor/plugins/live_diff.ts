@@ -1,4 +1,6 @@
 /// <reference path="./lib/fresh.d.ts" />
+
+import { gitCommandRefused } from "./lib/git_repo.ts";
 const editor = getEditor();
 
 /**
@@ -1284,6 +1286,7 @@ function live_diff_toggle_global(): void {
 registerHandler("live_diff_toggle_global", live_diff_toggle_global);
 
 async function live_diff_vs_head(): Promise<void> {
+  if (await gitCommandRefused(editor)) return;
   await setMode(editor.getActiveBufferId(), { kind: "head" });
   editor.setStatus(editor.t("status.mode_head"));
 }
@@ -1296,6 +1299,7 @@ async function live_diff_vs_disk(): Promise<void> {
 registerHandler("live_diff_vs_disk", live_diff_vs_disk);
 
 async function live_diff_vs_branch(): Promise<void> {
+  if (await gitCommandRefused(editor)) return;
   const last = (editor.getGlobalState("live_diff.last_branch") as string | null) ?? "main";
   const ref = await editor.prompt(editor.t("prompt.branch"), last);
   if (!ref || ref.trim().length === 0) return;
@@ -1307,6 +1311,7 @@ async function live_diff_vs_branch(): Promise<void> {
 registerHandler("live_diff_vs_branch", live_diff_vs_branch);
 
 async function live_diff_vs_default_branch(): Promise<void> {
+  if (await gitCommandRefused(editor)) return;
   const bid = editor.getActiveBufferId();
   const path = editor.getBufferPath(bid);
   if (!path) {
@@ -1468,6 +1473,14 @@ editor.on("path_changed", (args) => {
 // Picks up commits made while fresh was unfocused (e.g. via an external
 // terminal), and is the fallback when the reflog watch couldn't be registered.
 editor.on("focus_gained", () => {
+  ensureHeadWatch().catch((e) => editor.error(`live-diff: ${e}`));
+  refreshGitReferences();
+  return true;
+});
+
+// git doesn't run in a repository until the folder is trusted: the "vs HEAD"
+// references it couldn't read before can be read now.
+editor.on("trust_changed", () => {
   ensureHeadWatch().catch((e) => editor.error(`live-diff: ${e}`));
   refreshGitReferences();
   return true;

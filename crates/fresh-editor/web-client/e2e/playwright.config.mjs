@@ -15,7 +15,10 @@ export default defineConfig({
   testMatch: "*.spec.mjs",
   outputDir: "test-results",
   timeout: 60_000,
-  expect: { timeout: 10_000 },
+  // An assertion waits as long as its test has (`timeout` above): a slow
+  // machine is not a failure. Tests set no timeouts and no fixed waits of
+  // their own (CONTRIBUTING.md, Testing).
+  expect: { timeout: 0 },
   forbidOnly: ci,
   retries: 0,
   workers: ci ? 2 : undefined,

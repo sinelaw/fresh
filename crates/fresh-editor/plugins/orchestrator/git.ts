@@ -16,8 +16,12 @@
 //     the user adding them by hand.
 
 import { raw } from "../lib/widgets.ts";
-import { spawnCollect } from "./shell.ts";
+import { lastNonEmptyLine, spawnCollect } from "./shell.ts";
 import { type AgentSession, type GitStat, type HeadFallback, type ParsedWorktree, type WorktreeInfo } from "./types.ts";
+
+/// Where a git command runs: by default the editor's own target (the active
+/// window's machine and trust); the dock's scans pass the session's own.
+export type GitRunner = (command: string, args: string[], cwd: string) => Promise<CommandResult>;
 
 const editor = getEditor();
 
@@ -126,8 +130,9 @@ export async function detectDefaultBranchWithFallback(
 /// so the caller can pick the no-git path explicitly.
 export async function resolveCanonicalRepoRoot(
   cwd: string,
+  run: GitRunner = spawnCollect,
 ): Promise<string | null> {
-  const top = await spawnCollect(
+  const top = await run(
     "git",
     ["rev-parse", "--show-toplevel"],
     cwd,
@@ -139,7 +144,7 @@ export async function resolveCanonicalRepoRoot(
   // we're inside a linked worktree. `dirname(...)` gives the
   // main worktree's root, which is what we want as the
   // canonical project identifier.
-  const common = await spawnCollect(
+  const common = await run(
     "git",
     ["rev-parse", "--path-format=absolute", "--git-common-dir"],
     toplevel,
@@ -165,6 +170,17 @@ export async function pathIsInsideGitWorkTree(
   );
   if (res.code !== 0) return false; // non-zero = not a repo
   return (res.stdout || "").trim() === "true";
+}
+
+/// Why trust keeps git out of the project at `path`, if it does. For what
+/// the user just asked for: the editor asks them to trust it too, or says
+/// that git needs it.
+export async function gitRefusal(path: string): Promise<string | null> {
+  const res = await spawnCollect("git", ["-C", path, "rev-parse", "--git-dir"], path);
+  // -1: not started at all.
+  if (res.code !== -1 || editor.workspaceTrustLevel(path) === "trusted") return null;
+  editor.requestWorkspaceTrust("git", path);
+  return lastNonEmptyLine(res.stderr) || editor.t("err.not_git_repo");
 }
 
 /// Classify `path` as a git worktree. Returns `null` when `path`
@@ -241,8 +257,9 @@ function parseWorktreePorcelain(stdout: string): ParsedWorktree[] {
 /// tag discovered sessions with the right `projectPath`.
 export async function listLinkedWorktrees(
   repoRoot: string,
+  run: GitRunner = spawnCollect,
 ): Promise<{ mainRoot: string; worktrees: ParsedWorktree[] } | null> {
-  const res = await spawnCollect(
+  const res = await run(
     "git",
     ["-C", repoRoot, "worktree", "list", "--porcelain"],
     repoRoot,

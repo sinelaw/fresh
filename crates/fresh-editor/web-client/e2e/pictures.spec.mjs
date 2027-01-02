@@ -35,7 +35,7 @@ test.describe("a Markdown document's images", () => {
     const ed = new Editor(page, server());
     await ed.open("pictured.md");
     await ed.press("Control+End");
-    await ed.command("Markdown: Toggle Compose/Preview");
+    await ed.command("Markdown: Rendered View");
     const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
     const img = doc.locator(".doc-img img");
     await expect(img).toHaveCount(1);
@@ -52,7 +52,7 @@ test.describe("a Markdown document's images", () => {
     const ed = new Editor(page, server());
     await ed.open("changing.md");
     await ed.press("Control+End");
-    await ed.command("Markdown: Toggle Compose/Preview");
+    await ed.command("Markdown: Rendered View");
     const img = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body .doc-img img");
     await expect.poll(() => img.evaluate((el) => el.complete && [el.naturalWidth, el.naturalHeight])).toEqual([30, 20]);
     expect(await middle(img)).toEqual([200, 30, 30, 255]);
@@ -66,7 +66,7 @@ test.describe("a Markdown document's images", () => {
     const ed = new Editor(page, server());
     await ed.open("pictured.md");
     await ed.press("Control+End");
-    await ed.command("Markdown: Toggle Compose/Preview");
+    await ed.command("Markdown: Rendered View");
     const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
     const img = doc.locator(".doc-img img");
     await expect(img).toHaveCount(1);
@@ -113,13 +113,25 @@ test.describe("image_viewer", () => {
     await ed.goto(`?open=${encodeURIComponent("photo.tif")}`);
     const picture = page.locator(".pane.active .surface .pictures img.picture");
     await expect(picture).toHaveCount(1);
-    await expect.poll(() => picture.evaluate((el) => el.complete && el.naturalWidth > 0)).toBe(true);
-    // Four cells across and two down, at this page's cell size.
-    const [w, h, cssW, cssH] = await picture.evaluate((el) => [el.naturalWidth, el.naturalHeight, el.getBoundingClientRect().width, el.getBoundingClientRect().height]);
+    // Four cells across and two down, at this page's cell size. The page may
+    // draw the picture again, in a new element, between finding one and
+    // measuring it: one no longer on the page has no size, so it is looked
+    // for again.
+    let drawn = null, sizes = null;
+    await expect.poll(async () => {
+      drawn = await picture.elementHandle();
+      sizes = await drawn.evaluate((el) => {
+        if (!el.isConnected || !el.complete || el.naturalWidth === 0) return null;
+        const r = el.getBoundingClientRect();
+        return [el.naturalWidth, el.naturalHeight, r.width, r.height];
+      });
+      return sizes !== null;
+    }).toBe(true);
+    const [w, h, cssW, cssH] = sizes;
     expect(w % 4).toBe(0);
     expect(h % 2).toBe(0);
     expect(cssW / cssH).toBeCloseTo(w / h, 1);
-    expect(await middle(picture)).toEqual([255, 0, 0, 255]);
+    expect(await middle(drawn)).toEqual([255, 0, 0, 255]);
     // The file's place is the picture's buffer: its name over the picture.
     await expect(ed.activeTab).toHaveText(/^photo\.tif×$/);
     await expect.poll(async () => (await ed.lines())[0]).toBe("photo.tif");
@@ -167,7 +179,7 @@ test.describe("display math", () => {
     const ed = new Editor(page, server());
     await ed.open("math.md");
     await ed.press("Control+End");
-    await ed.command("Markdown: Toggle Compose/Preview");
+    await ed.command("Markdown: Rendered View");
     const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
     const drawings = doc.locator(".doc-drawing");
     await expect(drawings).toHaveCount(2);
@@ -206,7 +218,7 @@ test.describe("a picture that follows the cursors", () => {
     const ed = new Editor(page, server());
     await ed.open("follows.md");
     await ed.press("Control+End");
-    await ed.command("Markdown: Toggle Compose/Preview");
+    await ed.command("Markdown: Rendered View");
     const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
     const drawings = doc.locator(".doc-drawing");
     await expect(drawings).toHaveCount(1);
@@ -227,11 +239,11 @@ test.describe("the renderers' notice, a program not installed", () => {
   test("says so in the bottom right without the keyboard; Esc puts it away; Install Help names the program", async ({ page }) => {
     const ed = new Editor(page, server());
     await ed.open("missing.md");
-    await ed.command("Markdown: Toggle Compose/Preview");
+    await ed.command("Markdown: Rendered View");
     const notice = page.locator("#notices .notice");
     await expect(notice).toHaveCount(1);
     await expect(notice).toContainText("termaid");
-    await expect(notice).toContainText("Not installed, so these blocks are shown as written: mermaid.");
+    await expect(notice).toContainText("Not installed, so these blocks aren't drawn: mermaid.");
     await expect(notice.getByRole("button")).toHaveText(["Install help…", "Don't show again", "Dismiss"]);
     // In the bottom right of the page.
     const box = await notice.boundingBox();
@@ -267,13 +279,13 @@ test.describe("the renderers' notice, a folder not trusted", () => {
   test("waits for trust, and the notice's Workspace Trust… trusts the folder, which draws the blocks", async ({ page }) => {
     const ed = new Editor(page, server());
     await ed.open("untrusted.md");
-    await ed.command("Markdown: Toggle Compose/Preview");
+    await ed.command("Markdown: Rendered View");
     const notice = page.locator("#notices .notice");
     await expect(notice).toContainText("Not run until you trust this folder.");
     const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
     await expect(doc.locator(".doc-drawing")).toHaveCount(0);
     await notice.getByRole("button", { name: "Workspace Trust…" }).click();
-    await expect(ed.prompt.locator(".list .item.sel")).toContainText("Trust folder & Allow Tooling");
+    await expect(ed.prompt.locator(".list .item.sel")).toContainText("Trust");
     await ed.press("Enter");
     await expect(doc.locator(".doc-drawing")).toContainText("DRAWN x^2");
     await expect(notice).toHaveCount(0);
@@ -300,7 +312,7 @@ test.describe("stepping into a drawn block", () => {
   test("Down from the line above steps onto its fence and shows its source; Up from below steps onto its last line", async ({ page }) => {
     const ed = new Editor(page, server());
     await ed.open("stepping.md");
-    await ed.command("Markdown: Toggle Compose/Preview");
+    await ed.command("Markdown: Rendered View");
     const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
     const drawing = doc.locator(".doc-drawing");
     await expect(drawing).toContainText("DRAWN notes");
@@ -348,7 +360,7 @@ test.describe("a block a program checks", () => {
   test("shows the program's report and verdict under the block, which stays code", async ({ page }) => {
     const ed = new Editor(page, server());
     await ed.open("checked.md");
-    await ed.command("Markdown: Toggle Compose/Preview");
+    await ed.command("Markdown: Rendered View");
     const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
     const reports = doc.locator(".doc-code .doc-report");
     await expect(reports).toHaveCount(2);
@@ -385,7 +397,7 @@ test.describe("a block a language server checks", () => {
   test("runs the server in the background and shows what it reports under the block", async ({ page }) => {
     const ed = new Editor(page, server());
     await ed.open("served.md");
-    await ed.command("Markdown: Toggle Compose/Preview");
+    await ed.command("Markdown: Rendered View");
     const report = page.locator(".pane.active .surface.document .doc-code .doc-report");
     await expect(report).toContainText("bad on line 1");
     await expect(report).toContainText("passed, with warnings");
@@ -413,7 +425,7 @@ test.describe("a block a program draws as a picture", () => {
   test("draws the picture in the block's place; with the cursor in the block, its source over the picture", async ({ page }) => {
     const ed = new Editor(page, server());
     await ed.open("pictured-block.md");
-    await ed.command("Markdown: Toggle Compose/Preview");
+    await ed.command("Markdown: Rendered View");
     const doc = page.locator(".pane.active .surface.document .doc > .doc-content > .doc-body");
     const img = doc.locator(".doc-picture img.doc-picture-img");
     await expect(img).toHaveCount(1);

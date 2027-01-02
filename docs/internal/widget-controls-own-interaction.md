@@ -140,7 +140,9 @@ The Menu's project dropdown no longer needs `mainMenuProjectOpen` /
 `mainMenuProjectPick` to hold back the filter until the list closed, and the
 form's `Manage repositories…` no longer needs to be "armed".
 
-**Text with suggestions (combo box).** ↓ enters the list; Enter or Tab on the
+**Text with suggestions (combo box).** A closed one opens on ↓ or Alt+↓, and an
+empty one on Enter too, as a dropdown does (both are drawn with `▼`; with text
+typed, Enter acts on the form, so a value the list lacks is still taken). ↓ enters the list; Enter or Tab on the
 highlighted row accepts it — the host writes the value (caret at its end),
 closes the list and fires `change` then `completion_accept`; with nothing
 highlighted, Enter and Tab close the list and go on. Esc closes the list

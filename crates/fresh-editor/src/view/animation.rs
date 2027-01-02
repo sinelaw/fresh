@@ -11,6 +11,7 @@
 //! stateful particle simulation that takes over the whole frame, rather
 //! than an area transition.
 
+use crate::services::terminal::HostColors;
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -1051,26 +1052,28 @@ pub fn fade_color_toward(fg: Color, bg: Color, level: f32) -> Option<Color> {
 /// Each cell fades toward the background it is actually sitting on,
 /// falling back to `editor_bg` where that can't be resolved to RGB — so
 /// text on a selection or the current-line highlight fades into that
-/// band rather than into the editor background it isn't on.
+/// band rather than into the editor background it isn't on. `host` says what
+/// the ANSI colors, drawn by number or name, look like.
 pub fn shade_row_toward_background(
     buf: &mut Buffer,
     area: Rect,
     row: u16,
     level: f32,
     editor_bg: Color,
+    host: &HostColors,
 ) {
     if level >= 1.0 || row >= area.height {
         return;
     }
-    let fallback = color_to_rgb(editor_bg);
+    let fallback = host.rgb(editor_bg);
     for dx in 0..area.width {
         let Some(cell) = buf.cell_mut((area.x + dx, area.y + row)) else {
             continue;
         };
-        let Some(bg) = color_to_rgb(cell.bg).or(fallback) else {
+        let Some(bg) = host.rgb(cell.bg).or(fallback) else {
             continue;
         };
-        let Some(fg) = color_to_rgb(cell.fg) else {
+        let Some(fg) = host.rgb(cell.fg) else {
             continue;
         };
         cell.set_fg(blend_rgb(fg, bg, level));
@@ -1349,6 +1352,21 @@ impl AnimationRunner {
 
 #[cfg(test)]
 mod tests {
+    /// Text in an ANSI color left to the terminal the editor runs in fades
+    /// as its neighbours do, from what that color is there.
+    #[test]
+    fn ansi_colors_by_number_fade_from_the_hosts_color() {
+        let area = Rect::new(0, 0, 1, 1);
+        let mut buf = Buffer::empty(area);
+        buf[(0, 0)]
+            .set_fg(Color::Indexed(1))
+            .set_bg(Color::Rgb(0, 0, 0));
+        let mut host = HostColors::default();
+        host.ansi[1] = Some((200, 100, 50));
+        shade_row_toward_background(&mut buf, area, 0, 0.5, Color::Reset, &host);
+        assert_eq!(buf[(0, 0)].fg, Color::Rgb(100, 50, 25));
+    }
+
     /// The frame an effect finishes on is its own composite, so the runner
     /// owes one more frame to paint the content underneath. `is_active` is
     /// already false by the time the loop asks; this is the signal that

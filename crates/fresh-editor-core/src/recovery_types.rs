@@ -13,6 +13,7 @@
 //! For small files or new buffers, there's typically a single chunk containing
 //! the full content. For large files, only modified regions are stored as chunks.
 
+use crate::machine::Machine;
 use crate::model::filesystem::FileSystem;
 use crate::model::host_path::{AsHostPath, HostPathBuf};
 use serde::{Deserialize, Serialize};
@@ -118,6 +119,46 @@ impl ChunkedRecoveryData {
     }
 }
 
+/// What a file on disk was at one look: neither, when there was no file.
+/// Two that differ are two versions of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnDisk {
+    /// Its modification time: seconds since the epoch, and nanoseconds.
+    mtime: Option<(i64, u32)>,
+    len: Option<u64>,
+}
+
+impl OnDisk {
+    pub fn new(mtime: Option<SystemTime>, len: Option<u64>) -> Self {
+        let mtime = mtime.map(|t| match t.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(after) => (after.as_secs() as i64, after.subsec_nanos()),
+            Err(e) => (
+                -(e.duration().as_secs() as i64),
+                e.duration().subsec_nanos(),
+            ),
+        });
+        Self { mtime, len }
+    }
+
+    /// The file at `path` on this computer, now.
+    pub fn local(path: &Path) -> Self {
+        let meta = std::fs::metadata(path).ok();
+        Self::new(
+            meta.as_ref().and_then(|m| m.modified().ok()),
+            meta.as_ref().map(|m| m.len()),
+        )
+    }
+
+    pub fn exists(&self) -> bool {
+        self.mtime.is_some() || self.len.is_some()
+    }
+
+    /// Its modification time as versions before 0.5.14 recorded it.
+    pub fn mtime_secs(&self) -> Option<u64> {
+        self.mtime.and_then(|(secs, _)| secs.try_into().ok())
+    }
+}
+
 /// Metadata for a recovery file
 ///
 /// This is stored as JSON alongside the chunk files to track
@@ -142,8 +183,15 @@ pub struct RecoveryMetadata {
     /// Line count (if known)
     pub line_count: Option<usize>,
 
-    /// Original file's modification time (to detect external changes)
+    /// Original file's modification time, all that versions before 0.5.14
+    /// recorded of it (when they wrote the entry), and read.
     pub original_mtime: Option<u64>,
+
+    /// The version of the original file its unsaved text was made from: as
+    /// it was when the buffer read or last saved it, however it changed
+    /// while that was open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<OnDisk>,
 
     /// Version of the recovery format (for future compatibility)
     pub format_version: u32,
@@ -156,26 +204,30 @@ pub struct RecoveryMetadata {
     #[serde(default)]
     pub original_file_size: usize,
 
-    /// Owning workspace (`Window::stable_id`), so crash recovery can restore
-    /// into the workspace the buffer came from rather than whichever one is in
-    /// front (issue #3189). Not the project root: two workspaces may share a
-    /// worktree, which makes the root ambiguous.
+    /// The workspace it is the unsaved work of: the saved one it was last
+    /// edited or opened in, which shows it when it is opened again (issue #3189).
+    /// Not the project root, which two workspaces may share.
     ///
-    /// `None` predates the field; readers fall back to path-prefix matching.
+    /// When no workspace is saved under this id (a window of `fresh FILE`,
+    /// one never saved, a deleted workspace), whichever workspace on
+    /// [`Self::root`] is opened next shows it, and it is its work from then
+    /// on. So it is in entries of versions 0.5.5 to 0.5.13, which have none.
     ///
-    /// Read from earlier versions' stores only: entries are now filed by
-    /// nothing but their content, and placed by the file they name or the
-    /// workspace layout that refers to them (see [`Self::root`]).
+    /// A file's work also comes back wherever the file is opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<fresh_core::WindowId>,
 
-    /// The project root of the window the buffer was last edited in. Not
-    /// what finds the entry — its file does, or the layout that refers to
-    /// it — but where it is offered when neither does: work whose file no
-    /// window has open, or an unnamed buffer no saved layout refers to,
-    /// comes back in a window on this root.
+    /// The project root of the window the buffer was last edited in: where
+    /// work that is no workspace's ([`Self::workspace_id`]) is offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<PathBuf>,
+
+    /// The file whose unsaved version this is, when that changed on disk
+    /// since: it is a buffer of its own from then on, with no file
+    /// ([`Self::original_path`]), shown beside the file wherever that is
+    /// opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<PathBuf>,
 
     /// A save of this buffer that was under way when the entry was last
     /// written: recorded just before the save writes its file, so a crash
@@ -183,17 +235,20 @@ pub struct RecoveryMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saving: Option<SaveIntent>,
 
-    /// Whether the buffer is a file on another host (a remote authority's
-    /// filesystem). The store is always on this one, so for these the
-    /// file's path names nothing here: its mtime is not recorded, and a
-    /// local file at the same path is never consulted. Restored only into
-    /// a window on a remote authority.
+    /// The machine the buffer's window was on: the same path on two machines
+    /// is two files, and a file's unsaved work is restored only on its own.
+    /// `None` in entries of earlier versions, which [`Self::is_on`] reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Machine>,
+
+    /// Whether that is another machine than this. The store is always on this
+    /// one, so for these the file's path names nothing here: its mtime is not
+    /// recorded, and a local file at the same path is never consulted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote: bool,
 
-    /// For a remote file, which host it is on (the authority's connection,
-    /// e.g. `user@host`): the same path on two hosts is two files, and a
-    /// file's unsaved work is restored only into a window on its own host.
+    /// The other machine as versions before 0.5.14 named it
+    /// ([`Machine::displayed`]). Read only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
 }
@@ -227,14 +282,26 @@ impl RecoveryMetadata {
             content_size,
             line_count,
             original_mtime,
+            original: None,
             format_version: Self::FORMAT_VERSION,
             chunk_count,
             original_file_size,
             workspace_id,
             root: None,
+            machine: None,
             host: None,
+            copy_of: None,
             saving: None,
             remote: false,
+        }
+    }
+
+    /// Whether it is unsaved work on `machine`.
+    pub fn is_on(&self, machine: &Machine) -> bool {
+        match &self.machine {
+            Some(own) => own == machine,
+            None if self.remote => self.host.is_some() && self.host == machine.displayed(),
+            None => *machine == Machine::ThisComputer,
         }
     }
 
@@ -321,27 +388,18 @@ pub struct RecoveryEntry {
 }
 
 impl RecoveryEntry {
-    /// Check if the original file has been modified since recovery was saved.
-    /// Returns true if the file was modified (recovery may be invalid).
-    /// Returns false if the file is unchanged or doesn't exist.
-    pub fn original_file_modified(&self) -> bool {
-        if self.metadata.remote {
-            return false;
-        }
-        if let Some(ref path) = self.metadata.original_path {
-            if let Some(saved_mtime) = self.metadata.original_mtime {
-                if let Ok(metadata) = std::fs::metadata(path) {
-                    if let Ok(mtime) = metadata.modified() {
-                        let current_mtime = mtime
-                            .duration_since(SystemTime::UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0);
-                        return current_mtime != saved_mtime;
-                    }
-                }
+    /// Whether the original file, on disk as `now`, is another version than
+    /// the one the unsaved text was made from. One that is gone holds
+    /// nothing newer.
+    pub fn original_changed(&self, now: &OnDisk) -> bool {
+        now.exists()
+            && match &self.metadata.original {
+                Some(original) => original != now,
+                None => self
+                    .metadata
+                    .original_mtime
+                    .is_some_and(|mtime| now.mtime_secs() != Some(mtime)),
             }
-        }
-        false
     }
 
     /// Whether a save of this buffer wrote its file after the entry was
@@ -485,6 +543,38 @@ impl HotExitEntry {
     pub fn set_root(&self, root: &Path) -> io::Result<bool> {
         let root = serde_json::to_value(root).map_err(io::Error::other)?;
         self.set_fields(&[("root", Some(root))])
+    }
+
+    /// Record that it is now the text of the untitled document named `name`,
+    /// of no file: an unsaved copy of `copy_of`, when it is one.
+    pub fn set_untitled(&self, name: &str, copy_of: Option<&Path>) -> io::Result<bool> {
+        let copy_of = copy_of.map(serde_json::to_value).transpose();
+        self.set_fields(&[
+            ("original_path", None),
+            ("copy_of", copy_of.map_err(io::Error::other)?),
+            ("buffer_name", Some(name.into())),
+        ])
+    }
+
+    /// Record that it is now the work of `workspace`, at `root` on `machine`
+    /// (see [`RecoveryMetadata`]), its content left as it is.
+    pub fn set_home(
+        &self,
+        workspace: &fresh_core::WindowId,
+        root: &Path,
+        machine: &Machine,
+    ) -> io::Result<bool> {
+        let workspace = serde_json::to_value(workspace).map_err(io::Error::other)?;
+        let root = serde_json::to_value(root).map_err(io::Error::other)?;
+        let remote = *machine != Machine::ThisComputer;
+        let machine = serde_json::to_value(machine).map_err(io::Error::other)?;
+        self.set_fields(&[
+            ("workspace_id", Some(workspace)),
+            ("root", Some(root)),
+            ("machine", Some(machine)),
+            ("remote", remote.then_some(true.into())),
+            ("host", None),
+        ])
     }
 
     /// Take back [`Self::begin_save`]: the save failed, and the entry is the

@@ -26,6 +26,7 @@ import { byteLen as byteLenOf } from "./utf8.js";
 import { proseEscaped as proseEscapedOf } from "./prose.js";
 import { lspOffset as lspOffsetIn, lspPosition as lspPositionIn } from "./app.js";
 import { found, listOf } from "./maybe.js";
+import { pickSpec } from "./palette.js";
 import { bufferHandle, viewHandle } from "./host.js";
 import { asCommand, asArgCommand } from "./commands.js";
 export { insOp, delOp } from "./ot.js";
@@ -200,7 +201,7 @@ export const bufferByPath = (app, path) => { const b = [...app.win.buffers.value
 // `at`: OpenOptions (types/fresh.d.js). In window `win`.
 export const open = async (app, win, path, at) => (await app.windowById(win).files.open(path, at)).map((v) => bufferHandle(app, v.buf)).at(0) ?? null;
 // The buffer for a file of window `win`, without showing it.
-export const load = async (app, win, path) => bufferHandle(app, await app.loadFile(app.windowById(win), path));
+export const load = async (app, win, path) => bufferHandle(app, await app.loadFile(app.windowById(win), path, false));
 // A VirtualOptions (types/fresh.d.js).
 export const createVirtual = (app, o) => bufferHandle(app, app.createVirtual(app.win, o));
 // (A buffer of a window not shown is shown in none.)
@@ -221,8 +222,9 @@ export const shown = (app, id) => app.ui.shown(id);
 // A context menu of MenuItems (types/fresh.d.js: `menuAction`,
 // `menuActionOf`, `MENU_SEPARATOR`) at {x, y}.
 export const menu = (app, items, at) => app.ui.menu(items, at);
-// Pick from a list: a PickOptions (types/fresh.d.js).
-export const pick = (app, o) => app.prompt.open(o);
+// Pick from a list: a PickOptions (types/fresh.d.js), of values of any type
+// (`Palette.open` takes strings: a method has one type for all its calls).
+export const pick = (app, o) => app.prompt.show(pickSpec(o, app.prompt.editor.fuzzy));
 // Pick a file with the editor's file browser, folder by folder from the
 // active file's: its absolute path (a list of at most one: none when given
 // up).
@@ -304,7 +306,10 @@ export const explorerRows = async (_app, win, theme, rows, unsaved) => (await rp
 // with no document (a plugin's) is refused.
 export const findInBuffer = async (app, buffer, query, o, max) => {
   for (const b of found(held(app, buffer))) {
-    const r = await app.editorPlugins.searchBuffer(b, query, { fixedString: !o.regex, caseSensitive: o.case, wholeWords: o.whole }, max);
+    const r = await app.editorPlugins.searchBuffer(b, query, {
+      fixedString: !o.regex, caseSensitive: o.case, wholeWords: o.whole,
+      maxResults: undefined, fileGlob: undefined, sourceBufferId: undefined, bufferId: undefined,
+    }, max);
     return { matches: r.matches.map((m) => ({ pos: m.byteOffset, len: m.length })), truncated: r.truncated, error: r.error ?? "" };
   }
   throw new Error("the buffer is closed");

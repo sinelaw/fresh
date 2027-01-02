@@ -96,7 +96,13 @@ export function leave() {
   page.leaving = true;
   const c = session.client;
   if (c === null) return;
-  fetch(`/bye?client=${c}`, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: "{}" }).then((_r) => {}, (_e) => {});
+  /** const headers: Dict<String> */
+  const headers = { "Content-Type": "application/json" };
+  const init = { method: "POST", headers, body: "{}" };
+  // (`keepalive`, so the request outlives the page, isn't in the checker's
+  // declaration of `fetch`.)
+  Reflect.set(init, "keepalive", true);
+  fetch(`/bye?client=${c}`, init).then((_r) => {}).catch((_e) => {});
 }
 
 // The answer is `{ok: result}` or `{error: {code, message}}`. A request

@@ -234,6 +234,11 @@ pub(crate) fn apply_soft_breaks(
 /// walking the buffer.
 const JOIN_ESTIMATE_PASSES: usize = 2;
 
+/// How many more it is allowed while the window ends on a line hidden whole
+/// (a long block compose draws as a picture), which fills no row at all. Each
+/// at least doubles the window.
+const HIDDEN_ESTIMATE_PASSES: usize = 8;
+
 /// Grow the visible-line estimate by the line breaks the viewport's conceals
 /// swallow.
 ///
@@ -262,15 +267,28 @@ pub(crate) fn join_adjusted_visible_count(
     }
     let start_line = buffer.get_line_number(top_byte);
     let mut total = visible_count;
-    for _ in 0..JOIN_ESTIMATE_PASSES {
+    let mut ends_hidden = false;
+    for pass in 0..JOIN_ESTIMATE_PASSES + HIDDEN_ESTIMATE_PASSES {
+        let was_hidden = ends_hidden;
         let end_byte = buffer
             .line_start_offset(start_line + total)
             .unwrap_or_else(|| buffer.len());
         if end_byte <= top_byte {
             return total;
         }
-        let swallowed: usize = conceals
-            .query_viewport(top_byte, end_byte, marker_list, cursor_positions)
+        let found = conceals.query_viewport(top_byte, end_byte, marker_list, cursor_positions);
+        let last_line = buffer.line_start_offset(start_line + total - 1);
+        ends_hidden = end_byte < buffer.len()
+            && last_line.is_some_and(|last| {
+                found.iter().any(|(range, shown)| {
+                    shown.is_none() && range.start <= last && range.end >= end_byte
+                })
+            });
+        // Once past the hidden lines, one more pass counts the rows after.
+        if pass >= JOIN_ESTIMATE_PASSES && !ends_hidden && !was_hidden {
+            return total;
+        }
+        let swallowed: usize = found
             .iter()
             .map(|(range, _)| {
                 let from = buffer.get_line_number(range.start.max(top_byte));
@@ -282,7 +300,11 @@ pub(crate) fn join_adjusted_visible_count(
         if grown <= total {
             return total;
         }
-        total = grown;
+        total = if ends_hidden && pass >= JOIN_ESTIMATE_PASSES {
+            grown.max(total.saturating_mul(2))
+        } else {
+            grown
+        };
     }
     total
 }
@@ -576,6 +598,14 @@ pub(super) struct RowWindow {
     pub rows: usize,
 }
 
+/// The bytes a build covers, hidden ones included: from its top line's start,
+/// and to the buffer's end when it reaches it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Covered {
+    pub start: usize,
+    pub buffer_end: Option<usize>,
+}
+
 /// Inject `LineAbove` / `LineBelow` virtual lines into the view line stream.
 ///
 /// `wrap_width` is the viewport's effective content width when soft-wrap is
@@ -598,6 +628,7 @@ pub(super) fn inject_virtual_lines(
     wrap_width: Option<usize>,
     is_compose: bool,
     window: Option<RowWindow>,
+    covered: Covered,
 ) -> (Vec<ViewLine>, usize) {
     // Compose-only lines (markdown_compose's table borders and list spacing)
     // belong only to a Compose-mode split: virtual lines live on the buffer,
@@ -656,13 +687,17 @@ pub(super) fn inject_virtual_lines(
                     vtext.gutter_color.unwrap_or(theme.line_number_fg),
                 )
             });
-            result.extend(create_wrapped_virtual_lines(
+            let rows = create_wrapped_virtual_lines(
                 &vtext.text,
                 vtext.resolved_style(theme),
                 wrap_width,
                 glyph,
                 &vtext.text_overlays,
-            ));
+            );
+            result.extend(rows.into_iter().map(|row| ViewLine {
+                virtual_text: Some(vtext.id()),
+                ..row
+            }));
         }
         true
     };
@@ -692,6 +727,27 @@ pub(super) fn inject_virtual_lines(
         }
         starts
     };
+
+    // Lines hidden whole at the top have no row before them to put the lines
+    // below them under: those come first.
+    let first_drawn = logical_start_of.iter().find_map(|s| *s);
+    let hidden_top_end = match first_drawn {
+        Some(b) => state
+            .buffer
+            .line_start_offset(state.buffer.get_line_number(b)),
+        None => covered.buffer_end,
+    };
+    if let Some(end) = hidden_top_end.filter(|end| *end > covered.start) {
+        if !add(
+            &mut result,
+            &mut skipped,
+            VirtualTextPosition::LineBelow,
+            covered.start,
+            end,
+        ) {
+            return (result, skipped);
+        }
+    }
 
     for (idx, source_line) in source_lines.iter().enumerate() {
         let logical_start = logical_start_of[idx];
@@ -729,9 +785,11 @@ pub(super) fn inject_virtual_lines(
             // Up to where the next row's line starts: a line hidden whole
             // (compose hides a block drawn as a picture) has no row, and the
             // lines below it go below the row before it, where it would be.
+            // With no line drawn after it, that is up to the buffer's end.
             let next_start = logical_start_of
                 .get(idx + 1..)
-                .and_then(|rest| rest.iter().find_map(|s| *s));
+                .and_then(|rest| rest.iter().find_map(|s| *s))
+                .or(covered.buffer_end);
             let line_end_byte = match (line_end_byte, next_start) {
                 (Some(end), Some(next)) => Some(end.max(next)),
                 (end, _) => end,

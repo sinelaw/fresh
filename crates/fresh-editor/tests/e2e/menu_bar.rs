@@ -55,7 +55,7 @@ fn test_alt_v_opens_view_menu() {
 
     // View menu dropdown should be visible (menu item has checkbox prefix now)
     harness.assert_screen_contains("File Explorer");
-    harness.assert_screen_contains("Split Horizontal");
+    harness.assert_screen_contains("Splits");
 }
 
 /// Test that Alt+H opens the Help menu
@@ -338,8 +338,8 @@ fn test_mouse_click_undo_menu_item() {
     // Undo should have reversed the last text insertion
     // Menu should be closed
     harness.assert_screen_not_contains("Undo");
-    // The last character should be undone (type_text inserts char by char)
-    harness.assert_buffer_content("Hello Worl");
+    // The last word should be undone (typing is undone a word at a time)
+    harness.assert_buffer_content("Hello");
 }
 
 /// Test that View menu File Explorer checkbox syncs with actual file explorer state
@@ -474,12 +474,12 @@ fn test_copy_with_formatting_submenu_shows_themes() {
 
     // Navigate down to "Copy with Formatting" submenu
     // Edit menu items: Undo(0), Redo(1), [separator], Cut, Copy, Copy with Formatting, ...
-    // Separators AND disabled items are skipped during navigation
-    // Without a selection, Cut and Copy are disabled, so:
-    // Down 1: Undo -> Redo
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    // Down 2: Redo -> Copy with Formatting (skips separator, Cut, Copy - all disabled)
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    // Separators and disabled items are skipped during navigation (without a
+    // selection Cut and Copy are disabled), so it is two Downs: Redo, Copy
+    // with Formatting.
+    for _ in 0..2 {
+        harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
     harness.render().unwrap();
 
     // Verify we can see the submenu indicator (">") for Copy with Formatting
@@ -656,21 +656,12 @@ fn test_cut_copy_disabled_without_selection() {
         .unwrap();
     harness.render().unwrap();
 
-    // Navigate to Cut (after Undo, Redo, separator)
-    // Down 1: Undo -> Redo
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    // Down 2: Redo -> Cut (skips separator)
-    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-    harness.render().unwrap();
-
-    // Verify we're at Cut (menu is open)
-    let screen = harness.screen_to_string();
-    assert!(screen.contains("Cut"), "Cut should be visible");
-
-    // Press Enter on Cut - should NOT execute because no selection
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
+    // Click Cut - should NOT execute because no selection. (The arrow keys
+    // pass over it.)
+    let (col, row) = harness
+        .find_text_on_screen("Cut")
+        .expect("Cut should be visible");
+    harness.mouse_click(col, row).unwrap();
     harness.render().unwrap();
 
     // Menu should still be open because the action didn't execute
@@ -1069,4 +1060,118 @@ fn hovering_a_menu_label_asks_for_the_frame_it_changed() {
         !harness.editor_mut().handle_mouse(moved(3)).unwrap(),
         "a move within the same label changed nothing"
     );
+}
+
+/// The arrow keys pass over a disabled item, as over a separator: there is
+/// nothing to choose there. On an unmodified file Save is disabled, so the
+/// Down past Recent Files... lands on Save As....
+#[test]
+fn the_arrow_keys_skip_a_disabled_item() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("note.txt");
+    std::fs::write(&path, "hello\n").unwrap();
+    let mut harness = EditorTestHarness::new(100, 30).unwrap();
+    harness.open_file(&path).unwrap();
+    harness.render().unwrap();
+
+    // File: New File, Open File..., Recent Files..., [separator], Save
+    // (disabled), Save As....
+    harness
+        .send_key(KeyCode::Char('f'), KeyModifiers::ALT)
+        .unwrap();
+    for _ in 0..3 {
+        harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().contains("Save as:"))
+        .unwrap();
+}
+
+/// A menu taller than the terminal scrolls: the highlight brings its item
+/// into sight, and so does the wheel, which does not move the highlight.
+/// It used to be cut off, its last items out of reach of the eye and mouse.
+#[test]
+fn a_menu_taller_than_the_terminal_scrolls() {
+    let mut harness = EditorTestHarness::new(80, 16).unwrap();
+    harness.render().unwrap();
+    let open = |harness: &mut EditorTestHarness| {
+        harness
+            .send_key(KeyCode::Char('v'), KeyModifiers::ALT)
+            .unwrap();
+        harness.render().unwrap();
+        harness.assert_screen_contains("File Explorer");
+        harness.assert_screen_not_contains("Keybinding Style");
+    };
+
+    // Up from the first item is the last one, and Down from there the first.
+    open(&mut harness);
+    harness.send_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("Keybinding Style");
+    harness.assert_screen_not_contains("File Explorer");
+    harness.send_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("File Explorer");
+    harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+
+    // The wheel over the menu, then a submenu opened from the end of it.
+    open(&mut harness);
+    let (col, row) = harness.find_text_on_screen("Line Numbers").unwrap();
+    for _ in 0..20 {
+        harness.mouse_scroll_down(col, row).unwrap();
+    }
+    harness.render().unwrap();
+    let (col, row) = harness
+        .find_text_on_screen("Keybinding Style")
+        .unwrap_or_else(|| panic!("{}", harness.screen_to_string()));
+    harness.mouse_click(col, row).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("Emacs");
+}
+
+/// Stepping to the next menu opens it at its own size and at its top, however
+/// far the one before it was scrolled.
+#[test]
+fn the_next_menu_opens_at_its_top_after_a_scrolled_one() {
+    let mut harness = EditorTestHarness::new(80, 10).unwrap();
+    harness.render().unwrap();
+    harness
+        .send_key(KeyCode::Char('e'), KeyModifiers::ALT)
+        .unwrap();
+    harness.render().unwrap();
+    let (col, row) = harness.find_text_on_screen("Undo").unwrap();
+    for _ in 0..20 {
+        harness.mouse_scroll_down(col, row).unwrap();
+    }
+    harness.render().unwrap();
+    harness.assert_screen_not_contains("Undo");
+
+    harness
+        .send_key(KeyCode::Right, KeyModifiers::NONE)
+        .unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("File Explorer");
+}
+
+/// The highlighted item stays in sight when the terminal gets shorter.
+#[test]
+fn the_highlight_stays_in_sight_when_the_terminal_shrinks() {
+    let mut harness = EditorTestHarness::new(80, 40).unwrap();
+    harness.render().unwrap();
+    harness
+        .send_key(KeyCode::Char('v'), KeyModifiers::ALT)
+        .unwrap();
+    harness.send_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("File Explorer");
+    harness.assert_screen_contains("Keybinding Style");
+
+    harness.resize(80, 16).unwrap();
+    harness.render().unwrap();
+    harness.assert_screen_contains("Keybinding Style");
+    harness.assert_screen_not_contains("File Explorer");
 }

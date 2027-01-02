@@ -1,6 +1,6 @@
 //! `Runtime` and `Context`: the owning handles.
 
-use super::{ffi, Ctx, Error, Result, Value};
+use super::{ffi, Ctx, Error, Persistent, Result, Value};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::Rc;
@@ -106,20 +106,29 @@ pub struct Runtime {
     pub(crate) inner: Rc<RuntimeInner>,
 }
 
-/// A pending job raised an exception; [`Ctx::catch`] on the context
-/// retrieves it.
+/// The exception of a job that threw, from [`Ctx::drain_jobs`]. Must be dropped
+/// before its runtime is, like any [`Persistent`].
 #[derive(Clone)]
-pub struct JobException(pub Context);
+pub struct JobError(pub(super) Persistent<Value<'static>>);
 
-impl std::fmt::Debug for JobException {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("JobException(..)")
+impl JobError {
+    /// The exception, in a context of the runtime the job ran in.
+    // By reference despite the name: rquickjs's signature.
+    #[allow(clippy::wrong_self_convention)]
+    pub fn into_value<'js>(&self, ctx: &Ctx<'js>) -> Result<Value<'js>> {
+        self.0.clone().restore(ctx)
     }
 }
 
-impl std::fmt::Display for JobException {
+impl std::fmt::Debug for JobError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Job raised an exception")
+        f.write_str("JobError(..)")
+    }
+}
+
+impl std::fmt::Display for JobError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a queued job threw an exception")
     }
 }
 
@@ -183,27 +192,6 @@ impl Runtime {
 
     pub fn is_job_pending(&self) -> bool {
         unsafe { ffi::JS_IsJobPending(self.inner.rt) != 0 }
-    }
-
-    /// Run one pending job. `Ok(true)` if one ran, `Ok(false)` if none were
-    /// queued, `Err` if it raised an exception.
-    pub fn execute_pending_job(&self) -> std::result::Result<bool, JobException> {
-        unsafe { ffi::JS_UpdateStackTop(self.inner.rt) };
-        let mut job_ctx: *mut ffi::JSContext = std::ptr::null_mut();
-        let r = unsafe { ffi::JS_ExecutePendingJob(self.inner.rt, &mut job_ctx) };
-        super::function::resume_pending_panic();
-        match r {
-            0 => Ok(false),
-            r if r > 0 => Ok(true),
-            _ => {
-                let ctx = unsafe { Ctx::from_borrowed(job_ctx) };
-                Err(JobException(Context {
-                    ctx: ctx.as_ptr(),
-                    owned: ctx,
-                    rt: self.clone(),
-                }))
-            }
-        }
     }
 }
 

@@ -81,18 +81,24 @@ impl WidgetImpl for Text {
             };
         }
         // **A closed combo box opens on ↓ or Alt+↓** (the ARIA combobox
-        // pattern). The list is the plugin's, so the field asks for it
-        // (`completion_request`); the plugin answers with `setCompletions`.
-        // ↓ also steps onto the first candidate once it arrives, Alt+↓ only
-        // opens — so the field marks the empty list as entered, and
+        // pattern), **and an empty one on Enter**, as a dropdown opens on it:
+        // the two are drawn with the same `▼`, and with nothing typed there
+        // is nothing for Enter to act on but the list. Enter again, with
+        // nothing picked, goes on. A field with text in it keeps Enter for
+        // the form, so a value the list doesn't have is still taken. The list is
+        // the plugin's, so the field asks for it (`completion_request`); the
+        // plugin answers with `setCompletions`. ↓ also steps onto the first
+        // candidate once it arrives, Alt+↓ and Enter only open — so the field
+        // marks the empty list as entered, and
         // `SetCompletions` keeps that mark for the items it brings (an empty
         // list is otherwise never entered: accepting and dismissing both
         // clear the mark). A field that is not a combo keeps ↓ for the form.
-        if is_combo(spec)
-            && key.code() == KeyCode::Down
-            && (bare || key.mods() == crossterm::event::KeyModifiers::ALT)
-            && !completions_open(widget_key, panel)
-        {
+        let opens = match key.code() {
+            KeyCode::Down => bare || key.mods() == crossterm::event::KeyModifiers::ALT,
+            KeyCode::Enter => bare && text_value(spec, widget_key, panel).is_empty(),
+            _ => false,
+        };
+        if is_combo(spec) && opens && !completions_open(widget_key, panel) {
             ensure_text_state(spec, widget_key, panel);
             if let Some(WidgetInstanceState::Text {
                 completion_selected_index,
@@ -101,7 +107,7 @@ impl WidgetImpl for Text {
             }) = panel.instance_states.get_mut(widget_key)
             {
                 *completion_selected_index = 0;
-                *completion_navigated = bare;
+                *completion_navigated = bare && key.code() == KeyCode::Down;
             }
             request_completions(fx);
             return Consumed;
@@ -392,7 +398,8 @@ pub fn effective_text_field_width(
     let label_overhead = if label.is_empty() {
         0u32
     } else {
-        label.chars().count() as u32 + 1
+        // Display columns, not chars: a CJK label takes two columns a char.
+        crate::primitives::display_width::str_width(label) as u32 + 1
     };
     let marker_reserve = if marker_gutter { 2 } else { 0 };
     panel_width
@@ -1257,6 +1264,19 @@ fn key_mutates(event: &crossterm::event::KeyEvent) -> bool {
     )
 }
 
+/// The field's text: what was typed into it, else its spec's value.
+fn text_value(
+    spec: &WidgetSpec,
+    widget_key: &str,
+    panel: &crate::widgets::WidgetPanelState,
+) -> String {
+    match (panel.instance_states.get(widget_key), spec) {
+        (Some(WidgetInstanceState::Text { editor, .. }), _) => editor.value(),
+        (_, WidgetSpec::Text { value, .. }) => value.clone(),
+        _ => String::new(),
+    }
+}
+
 pub fn completions_open(widget_key: &str, panel: &crate::widgets::WidgetPanelState) -> bool {
     matches!(
         panel.instance_states.get(widget_key),
@@ -1622,6 +1642,55 @@ mod key_contract_tests {
         assert_eq!(value_of(&panel), "alpha");
     }
 
+    /// An empty combo box opens on Enter, as a dropdown does (the two are
+    /// drawn with the same `▼`), without stepping onto a row: Enter again
+    /// goes on. A plain field's Enter acts on the form.
+    #[test]
+    fn enter_opens_an_empty_combo_box_and_a_plain_field_passes_it() {
+        let mut spec = field(1, false, false);
+        if let WidgetSpec::Text {
+            combo,
+            value,
+            cursor_byte,
+            ..
+        } = &mut spec
+        {
+            *combo = true;
+            value.clear();
+            *cursor_byte = 0;
+        }
+        let mut panel = WidgetPanelState::surface(spec.clone());
+        let (d, fx) = key_fx(&spec, &mut panel, "Enter");
+        assert_eq!(d, KeyDisposition::Consumed);
+        let kinds: Vec<&str> = fx.events.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(kinds, vec!["completion_request"]);
+        assert!(
+            !super::completion_navigated("t", &panel),
+            "Enter opens the list without picking from it"
+        );
+
+        let plain = field(1, false, false);
+        let mut panel = WidgetPanelState::surface(plain.clone());
+        let (d, fx) = key_fx(&plain, &mut panel, "Enter");
+        assert_eq!(d, KeyDisposition::Pass);
+        assert!(fx.events.is_empty());
+    }
+
+    /// A combo box with text typed in it keeps Enter for the form: the
+    /// typed value is taken even when the list has nothing like it, so
+    /// Enter never asks again for a list that comes back empty.
+    #[test]
+    fn enter_in_a_combo_box_with_text_acts_on_the_form() {
+        let mut spec = field(1, false, false);
+        if let WidgetSpec::Text { combo, .. } = &mut spec {
+            *combo = true;
+        }
+        let mut panel = WidgetPanelState::surface(spec.clone());
+        let (d, fx) = key_fx(&spec, &mut panel, "Enter");
+        assert_eq!(d, KeyDisposition::Pass);
+        assert!(fx.events.is_empty(), "{:?}", fx.events);
+    }
+
     /// With nothing highlighted the list does not swallow the key: it closes
     /// and the key goes on to the dialog (Enter) or the ring (Tab).
     #[test]
@@ -1659,5 +1728,21 @@ mod key_contract_tests {
         let md = field(4, false, true);
         let mut panel = WidgetPanelState::surface(md.clone());
         assert_eq!(key(&md, &mut panel, "Enter"), KeyDisposition::Consumed);
+    }
+}
+
+#[cfg(test)]
+mod field_width_tests {
+    use super::effective_text_field_width;
+
+    /// **A label is measured in columns.** A full-width field gives the label
+    /// the columns it draws in, so a two-character CJK label (four columns)
+    /// leaves the box as wide as a four-letter ASCII one does; counted in
+    /// chars it left the box two columns too wide, past the panel's edge.
+    #[test]
+    fn full_width_field_reserves_a_cjk_label_by_its_columns() {
+        let ascii = effective_text_field_width(true, false, "Name", 40, 0, false);
+        let cjk = effective_text_field_width(true, false, "名前", 40, 0, false);
+        assert_eq!(cjk, ascii);
     }
 }

@@ -82,6 +82,18 @@ function isTrusted(): boolean {
 }
 
 /**
+ * Whether `projectPath` belongs to the workspace, inside it or around it: the
+ * workspace's trust speaks for no other project (`fresh ../other/Main.cs`).
+ */
+function isWorkspaceProject(projectPath: string): boolean {
+  const within = (path: string, dir: string) =>
+    path === dir || path.startsWith(dir) && /[\\/]/.test(path[dir.length] + dir[dir.length - 1]);
+  const cwd = editor.getCwd();
+  const dir = /\.(csproj|sln)$/.test(projectPath) ? getDirectory(projectPath) : projectPath;
+  return within(cwd, dir) || within(dir, cwd);
+}
+
+/**
  * Check if dotnet CLI is available
  */
 async function isDotnetAvailable(): Promise<boolean> {
@@ -163,10 +175,15 @@ function findProjectRoot(startPath: string): string | null {
  * (the project path), which the path-based gate never inspects. So the plugin
  * that initiates the side effect enforces the policy — exactly as env-manager
  * gates activation. When the workspace isn't trusted we record the project in
- * `pendingRestores` and return; the `trust_changed` hook re-drives it once the
- * user trusts the folder.
+ * `pendingRestores` and return, asking nothing (the user only opened a file);
+ * the `trust_changed` hook re-drives it once the user trusts the folder.
  */
 async function restoreProject(projectPath: string): Promise<void> {
+  if (!isWorkspaceProject(projectPath)) {
+    editor.debug(`csharp_support: ${projectPath} is another project, not restored`);
+    return;
+  }
+
   if (!isTrusted()) {
     pendingRestores.add(projectPath);
     editor.debug(
@@ -352,7 +369,7 @@ editor.on("lsp_status_clicked", (data) => {
   editor.showActionPopup({
     id: "csharp-lsp-help",
     title: "C# Language Server Not Found",
-    message: `"${csharpLspError.serverCommand}" provides code completion, diagnostics, and navigation for C# files. Requires .NET SDK. Copy the command below to install it.`,
+    message: "Needs the .NET SDK.",
     actions: [
       { id: "copy_dotnet", label: `Copy: ${INSTALL_COMMAND}` },
       { id: "disable", label: "Disable C# LSP" },

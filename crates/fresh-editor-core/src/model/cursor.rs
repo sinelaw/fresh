@@ -19,6 +19,66 @@ pub struct Position2D {
     pub column: usize,
 }
 
+/// A cursor's goal column: the column it walked to and is still aiming for,
+/// measured **within a visual row** — the columns a row draws, counted from
+/// its first cell.
+///
+/// The type exists because that coordinate space is not the only one a
+/// "column" can be in. A column within the logical *line* is a different
+/// number as soon as the line is soft-wrapped, or holds a tab, or holds a
+/// character more than one cell wide. Both are a `usize`, so a bare
+/// `Option<usize>` let one pass for the other: `goto_line_col` stored a line
+/// column here, and where the two numbers happened to collide the cursor
+/// read as having walked to a row column it had never been at — which drew
+/// the caret on the row above the one the jump asked for.
+///
+/// What the type guarantees is narrow and worth stating plainly: every value
+/// is built by a call that names the coordinate space, so a column from
+/// another space cannot arrive by assignment and a reader of any signature
+/// can see which space is meant. It cannot prove the number handed to
+/// [`Self::walked`] really was measured within a row — Rust does not track
+/// provenance — so that constructor is the one place to read carefully, and
+/// `grep GoalColumn::walked` lists every place a goal is born.
+///
+/// Serialized transparently, as the bare number it wraps: the goal column
+/// travels in the event journal and the collaborative wire format, and a
+/// journal written before this type existed must still read back.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(transparent)]
+pub struct GoalColumn(usize);
+
+impl GoalColumn {
+    /// A column the cursor walked to, measured within a visual row.
+    ///
+    /// The caller is asserting the coordinate space. A column counted within
+    /// a logical line is not one of these: a placement that knows only a line
+    /// column leaves no goal at all (`None`) and lets the next vertical step
+    /// take the column the cursor actually landed on.
+    pub const fn walked(visual_column: usize) -> Self {
+        Self(visual_column)
+    }
+
+    /// The column as a number, for arithmetic and for comparing against a
+    /// row's own columns.
+    pub const fn column(self) -> usize {
+        self.0
+    }
+
+    /// Whether the goal is at or past the end of a row's content, which is
+    /// where `End` and a click past a row's text leave it.
+    ///
+    /// Column 0 is never past anything, whatever the row measures its content
+    /// end as: it is where `Home`, a `Left` step and a click on the row below
+    /// leave the cursor. Keeping that floor here rather than at each caller
+    /// is the point of the method — the rule holds wherever the question is
+    /// asked.
+    pub const fn is_past_content_end(self, content_end_col: usize) -> bool {
+        self.0 > 0 && self.0 >= content_end_col
+    }
+}
+
 /// A cursor in the buffer with optional selection
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
@@ -31,9 +91,10 @@ pub struct Cursor {
     /// Desired *visual* column for vertical navigation.
     /// When moving up/down, try to stay in this column. `None` means "no goal
     /// set — derive it from the current position"; `Some(c)` pins visual
-    /// column `c`, including `Some(0)` (a real goal of column 0, which a bare
-    /// `usize` with `0`-means-unset could not represent).
-    pub sticky_column: Option<usize>,
+    /// column `c`, including `Some(GoalColumn::walked(0))` (a real goal of
+    /// column 0, which a bare `usize` with `0`-means-unset could not
+    /// represent). See [`GoalColumn`] for which columns belong here.
+    pub sticky_column: Option<GoalColumn>,
 
     /// Selection mode (normal or block)
     pub selection_mode: SelectionMode,

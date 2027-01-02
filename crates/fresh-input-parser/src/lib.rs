@@ -136,8 +136,8 @@ pub enum Event {
     Mouse(MouseEvent),
     Paste(String),
     Resize(u16, u16),
-    /// The terminal said one of its colors, answering `OSC 10 ; ?` or
-    /// `OSC 11 ; ?`.
+    /// The terminal said one of its colors, answering `OSC 10 ; ?`,
+    /// `OSC 11 ; ?` or `OSC 4 ; n ; ?`.
     Color(ColorReport),
     /// The terminal answered a kitty graphics query (`APC G … a=q …`).
     KittyGraphics(KittyGraphicsReply),
@@ -190,15 +190,19 @@ pub enum ColorReport {
     Foreground((u8, u8, u8)),
     /// Its default background (`OSC 11`).
     Background((u8, u8, u8)),
+    /// Color `n` of its palette (`OSC 4 ; n`).
+    Palette(u8, (u8, u8, u8)),
 }
 
 impl ColorReport {
-    /// The answer in an OSC string's body (`10;rgb:RRRR/GGGG/BBBB`, each
-    /// part one to four hex digits; `rgba:` with an alpha part too), if it
-    /// is one.
+    /// The answer in an OSC string's body (`10;rgb:RRRR/GGGG/BBBB` or
+    /// `4;n;rgb:RRRR/GGGG/BBBB`, each part one to four hex digits; `rgba:`
+    /// with an alpha part too), if it is one.
     pub fn parse(body: &[u8]) -> Option<Self> {
         let body = std::str::from_utf8(body).ok()?;
-        let (number, spec) = body.split_once(';')?;
+        // The spec holds no `;`, so what is before the last one says which
+        // color it is.
+        let (which, spec) = body.rsplit_once(';')?;
         let parts = spec
             .strip_prefix("rgb:")
             .or_else(|| spec.strip_prefix("rgba:"))?;
@@ -212,10 +216,13 @@ impl ColorReport {
             u8::try_from((value * 255 + max / 2) / max).ok()
         });
         let rgb = (channels.next()??, channels.next()??, channels.next()??);
-        match number {
+        match which {
             "10" => Some(ColorReport::Foreground(rgb)),
             "11" => Some(ColorReport::Background(rgb)),
-            _ => None,
+            _ => {
+                let n = which.strip_prefix("4;")?.parse().ok()?;
+                Some(ColorReport::Palette(n, rgb))
+            }
         }
     }
 }

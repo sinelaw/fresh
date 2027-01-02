@@ -53,8 +53,10 @@ fn composed(content: &str, width: u16, height: u16) -> (EditorTestHarness, tempf
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     harness.wait_for_prompt().unwrap();
-    harness.type_text("Toggle Compose").unwrap();
-    harness.wait_for_screen_contains("Toggle Compose").unwrap();
+    harness.type_text("Markdown: Rendered View").unwrap();
+    harness
+        .wait_for_screen_contains("Markdown: Rendered View")
+        .unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -169,6 +171,132 @@ fn test_headings_are_styled_by_level() {
     );
     assert_ne!(alpha.fg, beta.fg, "h1 and h2 must be coloured differently");
     assert_ne!(beta.fg, gamma.fg, "h2 and h3 must be coloured differently");
+}
+
+// ---------------------------------------------------------------------------
+// The title block: the front matter, as an export sets it
+// ---------------------------------------------------------------------------
+
+const TITLE_BLOCK_MD: &str = "\
+---
+title: \"Reading Formats: A Pilot Study\"
+author:
+  - Priya Raman
+date: December 2026
+lang: en
+---
+
+# Alpha Heading
+
+Body with **emphasis**.
+";
+
+const NOTES_MD: &str = "# Notes\n\nBoils at sea level,[^sea] in s<sup>-1</sup>, as H<sub>2</sub>O.[^2]\n\n[^sea]: Lower at altitude.\n[^2]: Distilled twice.\n";
+
+/// Footnotes and raised text read as they will print: a mark raised, the
+/// tags of `<sup>` and `<sub>` hidden and their text raised and lowered,
+/// and each note's text on a line of its own rather than run into the one
+/// above.
+#[test]
+fn footnotes_and_scripts_read_raised() {
+    let (mut harness, _tmp) = composed(NOTES_MD, 100, 30);
+    harness
+        .send_key(KeyCode::End, KeyModifiers::CONTROL)
+        .unwrap();
+    harness
+        .wait_until_stable(|h| !h.screen_to_string().contains("<sup>"))
+        .unwrap();
+    let screen = harness.screen_to_string();
+    let shown = "level,ˢᵉᵃ in s⁻¹, as H₂O.²";
+    assert!(
+        screen.contains(shown),
+        "'{shown}' is shown.\nScreen:\n{screen}"
+    );
+    let first = line_with(&harness, "Lower at altitude.");
+    assert!(
+        first.trim_start().starts_with("ˢᵉᵃ Lower") && !first.contains("Distilled"),
+        "a note on its own line, its label raised: {first:?}"
+    );
+    let second = line_with(&harness, "Distilled twice.");
+    assert!(
+        second.trim_start().starts_with("² Distilled"),
+        "the next note on its own line: {second:?}"
+    );
+}
+
+/// The front matter reads as the title block an export puts above the
+/// text: the title in the first heading's style, the author and date under
+/// it, and the keys, quotes and fences hidden. While the cursor is in it, it
+/// is the YAML as written, to edit.
+#[test]
+fn front_matter_reads_as_the_title_block() {
+    let (mut harness, _tmp) = composed(TITLE_BLOCK_MD, 100, 30);
+    harness
+        .send_key(KeyCode::End, KeyModifiers::CONTROL)
+        .unwrap();
+    harness
+        .wait_until_stable(|h| !h.screen_to_string().contains("title:"))
+        .unwrap();
+
+    let screen = harness.screen_to_string();
+    let title = line_with(&harness, "Reading Formats: A Pilot Study");
+    assert!(
+        !title.contains('"'),
+        "the title's quotes are hidden: {title:?}"
+    );
+    let author = line_with(&harness, "Priya Raman");
+    assert!(
+        !author.contains('-'),
+        "the list's dash is hidden: {author:?}"
+    );
+    for hidden in ["author:", "date:", "---"] {
+        assert!(
+            !screen.contains(hidden),
+            "'{hidden}' is hidden.\nScreen:\n{screen}"
+        );
+    }
+    assert!(
+        screen.contains("December 2026"),
+        "the date is shown.\nScreen:\n{screen}"
+    );
+    // A field no title block shows stays, as written.
+    assert!(
+        screen.contains("lang: en"),
+        "'lang: en' is shown.\nScreen:\n{screen}"
+    );
+
+    let style_at = |text: &str| {
+        let (col, row) = harness.find_text_on_screen(text).unwrap();
+        harness.get_cell_style(col, row).unwrap()
+    };
+    let (title_style, heading) = (style_at("Reading Formats"), style_at("Alpha Heading"));
+    assert_eq!(
+        title_style.fg, heading.fg,
+        "the title is in the first heading's colour"
+    );
+    assert!(
+        title_style.add_modifier.contains(Modifier::BOLD),
+        "the title is bold"
+    );
+
+    harness
+        .send_key(KeyCode::Home, KeyModifiers::CONTROL)
+        .unwrap();
+    harness
+        .wait_until_stable(|h| h.screen_to_string().contains("author:"))
+        .unwrap();
+    let screen = harness.screen_to_string();
+    for shown in [
+        "title: \"Reading Formats",
+        "  - Priya Raman",
+        "date: December 2026",
+        "---",
+    ] {
+        assert!(
+            screen.contains(shown),
+            "'{shown}' is shown to edit.\nScreen:\n{screen}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -352,8 +480,10 @@ fn test_fold_indicators_are_hidden_while_composing() {
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     harness.wait_for_prompt().unwrap();
-    harness.type_text("Toggle Compose").unwrap();
-    harness.wait_for_screen_contains("Toggle Compose").unwrap();
+    harness.type_text("Markdown: Rendered View").unwrap();
+    harness
+        .wait_for_screen_contains("Markdown: Rendered View")
+        .unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -706,8 +836,10 @@ fn test_list_spacers_are_removed_when_compose_is_disabled() {
         .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
         .unwrap();
     harness.wait_for_prompt().unwrap();
-    harness.type_text("Toggle Compose").unwrap();
-    harness.wait_for_screen_contains("Toggle Compose").unwrap();
+    harness.type_text("Markdown: Rendered View").unwrap();
+    harness
+        .wait_for_screen_contains("Markdown: Rendered View")
+        .unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();

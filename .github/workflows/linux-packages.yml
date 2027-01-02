@@ -712,7 +712,29 @@ jobs:
           mkdir -p "$STAGE"
           # Copy everything except the obvious junk and the staging dir itself.
           # (cp -a inside the source tree to a target outside; .git is huge and unneeded.)
+          #
+          # vendor/ is copied whole, before any --exclude below can be consulted.
+          # An rsync pattern without a leading slash matches at every depth, and
+          # vendor/ is cargo's checksummed tree: dropping one file from a crate
+          # makes `cargo build --frozen` fail on it, because the path is still
+          # listed in that crate's .cargo-checksum.json. That is #4033 --
+          # --exclude='target/' took vendor/cc/src/target/ out of the 0.5.13
+          # orig tarball along with the root build directory. Anchoring that one
+          # pattern would fix that one crate; every other pattern here is the
+          # same hazard for whatever is vendored next -- a crate shipping a
+          # flamegraph.svg, or JS tooling under node_modules/, would break the
+          # build the same way -- so the vendored tree is fenced off instead.
+          # (In the current lock, cc is the only vendored crate any of these
+          # patterns reaches.)
+          #
+          # Outside vendor/ the patterns stay unanchored on purpose: no tracked
+          # path in this repo has a target/, node_modules/, .worktrees/,
+          # perf.data* or flamegraph.svg component, and build and dependency
+          # directories at depth are exactly what should not ship (the tree has
+          # a second cargo workspace in spikes/debian-quickjs, and desktop/ and
+          # crates/fresh-editor/web-client each have their own node_modules).
           rsync -a --delete \
+            --filter='+ /vendor/***' \
             --exclude='.git/' \
             --exclude='target/' \
             --exclude='node_modules/' \
@@ -720,6 +742,26 @@ jobs:
             --exclude='perf.data*' \
             --exclude='flamegraph.svg' \
             ./ "$STAGE/$DIR/"
+
+          # The staged vendor/ must be the vendor/ cargo produced, file for
+          # file, or the source package does not rebuild offline. Compare the
+          # paths rather than the contents: rsync -a copies contents faithfully,
+          # what this guards against is a filter rule dropping an entry.
+          # NUL-delimited, because vendored crates ship test fixtures with
+          # newlines and other oddities in their names.
+          test -d vendor || { echo "ERROR: cargo vendor produced no vendor/"; exit 1; }
+          ( cd vendor && find . -print0 | sort -z ) > /tmp/vendor-source.paths
+          ( cd "$STAGE/$DIR/vendor" && find . -print0 | sort -z ) > /tmp/vendor-staged.paths
+          if ! cmp -s /tmp/vendor-source.paths /tmp/vendor-staged.paths; then
+            echo "ERROR: staging dropped vendored files. cargo build --frozen"
+            echo "fails on the first path a crate's .cargo-checksum.json lists"
+            echo "and the tree does not have. First 50 differences:"
+            tr '\0' '\n' < /tmp/vendor-source.paths > /tmp/vendor-source.list
+            tr '\0' '\n' < /tmp/vendor-staged.paths > /tmp/vendor-staged.list
+            diff /tmp/vendor-source.list /tmp/vendor-staged.list | head -50
+            exit 1
+          fi
+          echo "vendor/ staged intact: $(tr -cd '\0' < /tmp/vendor-staged.paths | wc -c) entries"
 
           # Build the orig tarball from the staged tree (excluding debian/,
           # which lives in the .debian.tar.xz component).
@@ -751,6 +793,21 @@ jobs:
           mkdir -p /tmp/verify
           dpkg-source -x "$DSC" /tmp/verify/extracted
           dpkg-parsechangelog -l /tmp/verify/extracted/debian/changelog
+
+          # The staging guard proves the rsync; this proves the artifact. The
+          # orig tarball passed through `tar --exclude` and dpkg-source since
+          # then, either of which could drop vendored paths the same way (#4033).
+          ( cd /tmp/verify/extracted/vendor && find . -print0 | sort -z ) \
+            > /tmp/vendor-extracted.paths
+          if ! cmp -s /tmp/vendor-source.paths /tmp/vendor-extracted.paths; then
+            echo "ERROR: the source package does not carry cargo's vendor/ whole;"
+            echo "cargo build --frozen would fail on a missing path."
+            tr '\0' '\n' < /tmp/vendor-source.paths > /tmp/a.list
+            tr '\0' '\n' < /tmp/vendor-extracted.paths > /tmp/b.list
+            diff /tmp/a.list /tmp/b.list | head -50
+            exit 1
+          fi
+          echo "extracted source package carries vendor/ whole"
 
       - name: Collect source package artifacts
         run: |

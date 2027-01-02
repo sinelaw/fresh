@@ -93,6 +93,13 @@ async function probeSpawn(pr: Probes, s: AgentSession, command: string, args: st
   return probeSpawnFor(pr, [s], s.root, command, args);
 }
 
+// A command for session `s`, in `cwd`, run as its probes are: on its
+// window's machine and under that window's Workspace Trust, whichever window
+// is in front when it starts.
+export function runForSession(pr: Probes, s: AgentSession): (command: string, args: string[], cwd: string) => Promise<CommandResult> {
+  return (command, args, cwd) => probeSpawnFor(pr, [s], cwd, command, args);
+}
+
 // One probe on behalf of several sessions, run in `cwd` on the first one's
 // machine: it counts as each one's, so holding any of them off kills it.
 async function probeSpawnFor(

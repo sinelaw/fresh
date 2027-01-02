@@ -146,6 +146,24 @@ pub(super) fn calculate_view_anchor(view_lines: &[ViewLine], top_byte: usize) ->
     ViewAnchor { start_line_idx: 0 }
 }
 
+/// Whether a page-view pane draws its gutter in the desk margin it gives up,
+/// rather than inside the paper.
+///
+/// **The one definition.** `resolve_gutter_layout` acts on it when it lays a
+/// frame out, and the click projection (`app::click_geometry::rows_rect`)
+/// asks it to find where that frame's rows begin. Two copies of this
+/// predicate would be two answers to "which column is the text's first", and
+/// the one the mouse used would drift from the one the frame drew.
+///
+/// Note what it is *not*: a paper narrower than its pane is centred whenever
+/// a measure is set, page view or not (see [`calculate_compose_layout`]), but
+/// only page view reclaims the gutter from the margin that centring leaves.
+/// Reading a set `compose_width` as "reclaimed" put the caret's cell a
+/// gutter's width out in a source pane with a page width set.
+pub(crate) fn gutter_reclaimed(view_mode: &ViewMode, left_pad: u16, gutter_width: u16) -> bool {
+    matches!(view_mode, ViewMode::PageView) && gutter_width > 0 && left_pad >= gutter_width
+}
+
 /// Compute the compose-mode layout for a given area.
 pub(super) fn calculate_compose_layout(
     area: Rect,

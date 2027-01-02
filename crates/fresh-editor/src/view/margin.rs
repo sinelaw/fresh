@@ -321,6 +321,17 @@ pub struct MarginManager {
     /// Maps marker_id -> (namespace -> indicator)
     /// The line number is computed at render time from the marker's byte position
     line_indicators: BTreeMap<u64, BTreeMap<String, LineIndicator>>,
+
+    /// Columns the last reconciled pane drew beyond [`Self::left_config`].
+    ///
+    /// Page view puts a blank column between the bare indicator slot and the
+    /// text, and that column cannot live in `left_config`: the config is
+    /// shared between the panes on a buffer, and a pane that inherited the
+    /// gap would measure its text by another pane's gutter (see
+    /// `GutterLayout::shared`). So the pane's own answer is remembered here
+    /// instead, beside the config it belongs to, and
+    /// [`Self::left_total_width`] adds the two back together.
+    left_drawn_gap: usize,
 }
 
 impl MarginManager {
@@ -333,6 +344,7 @@ impl MarginManager {
             right_annotations: BTreeMap::new(),
             indicator_markers: MarkerList::new(),
             line_indicators: BTreeMap::new(),
+            left_drawn_gap: 0,
         }
     }
 
@@ -574,6 +586,7 @@ impl MarginManager {
     /// Only adjusts width when `show_line_numbers` is true.
     pub fn update_width_for_buffer(&mut self, buffer_total_lines: usize, show_line_numbers: bool) {
         update_left_width_for_buffer(&mut self.left_config, buffer_total_lines, show_line_numbers);
+        self.left_drawn_gap = 0;
     }
 
     /// What [`Self::configure_for_line_numbers`] followed by
@@ -606,6 +619,7 @@ impl MarginManager {
         if self.left_config.separator != separator {
             self.left_config.separator = separator.to_string();
         }
+        self.left_drawn_gap = 0;
     }
 
     /// Whether the left margin draws its separator line (the last
@@ -614,10 +628,38 @@ impl MarginManager {
         self.left_config.separator == GUTTER_SEPARATOR
     }
 
-    /// Get the total width of the left margin (including separator)
-    /// The separator includes the diagnostic indicator when present
+    /// The width of the left margin as the last reconciled pane drew it:
+    /// indicator slot, line numbers, separator, and the page-view gap that
+    /// [`Self::left_drawn_gap`] holds apart from the shared config.
+    ///
+    /// What the readers between frames measure the text's left edge by —
+    /// mouse mapping, the first-frame click fallback — so it has to be the
+    /// drawn width, not the shared one.
+    ///
+    /// It is the *last reconciled* pane's, and only until an applier moves
+    /// `left_config` on: `configure_for_line_numbers` and
+    /// `update_width_for_buffer` reshape the config for a new setting and
+    /// clear the gap with it, so between such a call and the next frame this
+    /// answers for a gutter nobody has drawn yet. Its readers are fallbacks
+    /// that re-resolve on that frame; a caller that can name a pane should
+    /// ask `Editor::pane_gutter_width` instead.
     pub fn left_total_width(&self) -> usize {
-        self.left_config.total_width()
+        let shared = self.left_config.total_width();
+        if shared == 0 {
+            // A disabled margin draws nothing, gap included.
+            0
+        } else {
+            shared + self.left_drawn_gap
+        }
+    }
+
+    /// Remember the gap the pane being reconciled draws past its shared
+    /// config. Written once per pane by the pre-frame reconcile, beside
+    /// `left_config` itself; the appliers that touch the config between
+    /// frames clear it, since the width they leave is no longer the one a
+    /// pane drew.
+    pub fn set_left_drawn_gap(&mut self, gap: usize) {
+        self.left_drawn_gap = gap;
     }
 
     /// Configure left margin layout for line number visibility.
@@ -629,6 +671,7 @@ impl MarginManager {
     /// appliers that flip the setting between frames.
     pub fn configure_for_line_numbers(&mut self, show_line_numbers: bool) {
         configure_left_for_line_numbers(&mut self.left_config, show_line_numbers);
+        self.left_drawn_gap = 0;
     }
 }
 

@@ -692,7 +692,9 @@ export class PanelView {
     const rowH = this.host.rowHeight();
     const key = r.key;
     const n = r.count;
-    const st = this.lists.get(key) ?? { sel: 0, scroll: 0, height: 0, drop: [], dragging: false, from: null };
+    /** const fresh: ListState */
+    const fresh = { sel: 0, scroll: 0, height: 0, drop: [], dragging: false, from: null };
+    const st = this.lists.get(key) ?? fresh;
     this.lists.set(key, st);
     // A selection the plugin moves (the explorer following the active file)
     // is taken, and scrolled into view, as the plugin draws the list. A

@@ -120,6 +120,24 @@ registerHandler("probe_list_archived", async function () {
     report("PROBE_ARCHIVED " + rows.length);
 });
 
+// An archive written under an older per-project directory name is still
+// listed, and unarchiving one of its entries has to clear it from the file it
+// was found in. Clearing the file the storage key now points at instead would
+// leave the old one still saying the workspace is archived, so it would keep
+// being listed after it came back.
+registerHandler("probe_unarchive_legacy", async function () {
+    const before = (await orch().listArchived()).length;
+    let ok = false;
+    let err = "";
+    try {
+        ok = await orch().unarchiveWorkspace("planted-one");
+    } catch (e: any) {
+        err = " threw=" + e.message;
+    }
+    const left = (await orch().listArchived()).map(function (r: any) { return r.name; }).join(",");
+    report("PROBE_LEGACY before=" + before + " ok=" + ok + " left=" + left + err);
+});
+
 // Unarchiving something that was never archived is a `false`, not a throw.
 registerHandler("probe_unarchive_missing", async function () {
     try {
@@ -190,6 +208,7 @@ editor.registerCommand("Probe Unknown Target", "", "probe_unknown_target", null)
 editor.registerCommand("Probe Unknown Folder", "", "probe_unknown_folder", null);
 editor.registerCommand("Probe List Archived", "", "probe_list_archived", null);
 editor.registerCommand("Probe Unarchive Missing", "", "probe_unarchive_missing", null);
+editor.registerCommand("Probe Unarchive Legacy", "", "probe_unarchive_legacy", null);
 // A bare IPv6 literal is a host, not a host with a port. The pending row's
 // name is `ssh:<destination>`, which is the only place the parsed
 // destination is observable without a host that answers.
@@ -227,6 +246,18 @@ registerHandler("probe_script_agent", async function () {
     }
 });
 
+// A script's agent in the current workspace with the Fresh CLI contract
+// asked for. `claude` injects it as an `--append-system-prompt` flag, so
+// whether it was injected is visible in the argv the agent is launched with.
+registerHandler("probe_run_agent_teach", async function () {
+    try {
+        await orch().runAgent({ agent: "claude", teach: true, wait: false });
+        editor.setStatus("PROBE_TEACH_OK");
+    } catch (e: any) {
+        editor.setStatus("PROBE_TEACH_FAILED " + e.message);
+    }
+});
+
 // A script's agent in the current workspace, without waiting for it.
 registerHandler("probe_script_run_agent", async function () {
     try {
@@ -239,6 +270,7 @@ registerHandler("probe_script_run_agent", async function () {
 
 editor.registerCommand("Probe Failed Create", "", "probe_failed_create", null);
 editor.registerCommand("Probe Script Run Agent", "", "probe_script_run_agent", null);
+editor.registerCommand("Probe Run Agent Teach", "", "probe_run_agent_teach", null);
 editor.registerCommand("Probe Script Agent", "", "probe_script_agent", null);
 editor.registerCommand("Probe Ssh No Host", "", "probe_ssh_no_host", null);
 editor.registerCommand("Probe Ssh IPv6", "", "probe_ssh_ipv6", null);
@@ -265,6 +297,65 @@ fn setup_project() -> (tempfile::TempDir, PathBuf) {
         .success();
     assert!(ok);
     (temp_dir, root)
+}
+
+/// Like [`harness`], but on a data dir this test knows the path of, so it can
+/// plant state the plugin will read back. Returns the project root too.
+#[cfg(unix)]
+fn harness_with_data_home(
+    data_home: &tempfile::TempDir,
+) -> (tempfile::TempDir, PathBuf, EditorTestHarness) {
+    let (tmp, root) = setup_project();
+    let mut h = EditorTestHarness::with_shared_dir_context(
+        120,
+        32,
+        Default::default(),
+        root.clone(),
+        fresh::config_io::DirectoryContext::for_testing(data_home.path()),
+    )
+    .unwrap();
+    h.render().unwrap();
+    (tmp, root, h)
+}
+
+/// Write an `archived.json` holding two in-place entries under the
+/// per-project directory name a release before `pathStorageKey` used: the
+/// path with its separators folded to `_` and a leading one dropped.
+///
+/// In place (`root` equal to `original_root`) so unarchiving is purely the
+/// manifest bookkeeping this is about — no `git worktree move` runs, and the
+/// directories need not exist.
+#[cfg(unix)]
+fn plant_legacy_archive(data_home: &tempfile::TempDir, root: &std::path::Path) {
+    let legacy = root
+        .to_string_lossy()
+        .trim_start_matches(['/', '\\'])
+        .replace(['/', '\\'], "_");
+    let dir = data_home
+        .path()
+        .join("data")
+        .join("orchestrator")
+        .join(legacy);
+    fs::create_dir_all(&dir).unwrap();
+    let entry = |name: &str, at: &str| {
+        let ws = root.join(name);
+        serde_json::json!({
+            "label": name,
+            "root": ws,
+            "original_root": ws,
+            "branch": name,
+            "archived_at": at,
+            "repo_root": root,
+        })
+    };
+    let manifest = serde_json::json!({
+        "version": 1,
+        "sessions": [
+            entry("planted-one", "2026-01-02T00:00:00Z"),
+            entry("planted-two", "2026-01-01T00:00:00Z"),
+        ],
+    });
+    fs::write(dir.join("archived.json"), manifest.to_string()).unwrap();
 }
 
 fn harness() -> (tempfile::TempDir, EditorTestHarness) {
@@ -629,6 +720,45 @@ fn unarchiving_something_not_archived_returns_false() {
     h.assert_screen_contains("PROBE_UNARCH_FALSE");
 }
 
+/// **An entry is cleared from the manifest it was found in.** The
+/// per-project state directory is named by `editor.pathStorageKey()` now, and
+/// a project whose archive was written under the older separator-folded name
+/// still has it there. Nothing moves it — a worktree is found through git,
+/// which records it by absolute path, and every path inside an entry is
+/// absolute — so the manifest is read, and written, where it already is.
+///
+/// Without that, `unarchiveWorkspace` dropped the entry through a path
+/// rebuilt from the repo root, i.e. the *new* name's manifest. The restore
+/// itself worked, but `scanArchiveManifests` walks every directory and cares
+/// nothing for the name, so the old file kept the entry and kept listing a
+/// workspace that was already back — and a second unarchive of it failed on a
+/// worktree that had moved. Asserted on what the archive lists afterwards,
+/// which is the surface a caller sees.
+// The directory this plants is the name a previous release gave the project,
+// which for a Windows root carried the drive colon — a name Windows cannot
+// hold, which is exactly why that release's state was never usable there. So
+// there is no legacy directory to find on Windows, and the scenario is a
+// POSIX one.
+#[cfg(unix)]
+#[test]
+fn unarchiving_clears_the_entry_from_the_manifest_it_was_found_in() {
+    let data_home = tempfile::tempdir().unwrap();
+    let (_tmp, root, mut h) = harness_with_data_home(&data_home);
+    plant_legacy_archive(&data_home, &root);
+    open_dock(&mut h);
+
+    run_command(&mut h, "Probe Unarchive Legacy");
+
+    h.wait_until(|h| h.screen_to_string().contains("PROBE_LEGACY"))
+        .unwrap();
+    let screen = h.screen_to_string();
+    assert!(
+        screen.contains("PROBE_LEGACY before=2 ok=true left=planted-two"),
+        "a legacy archive is listed, the restored entry leaves the file it was \
+         found in, and the other entry stays. Screen:\n{screen}",
+    );
+}
+
 /// An SSH create with no host is refused with the dialog's own message, and
 /// nothing is spawned. The API and the form reach the same validation because
 /// they build the spec with the same function.
@@ -779,4 +909,132 @@ fn a_scripts_run_agent_is_not_the_dialogs_next_default() {
     })
     .unwrap();
     h.assert_screen_contains("Choose an agent");
+}
+
+// =============================================================================
+// "Teach Fresh CLI" is not injected into an agent that runs on another machine
+// (fresh#4057)
+// =============================================================================
+
+/// A stand-in `claude` on `$PATH` that writes each of its arguments on its own
+/// line into a file of its own and then parks. One argument per line because
+/// the Fresh CLI contract is two thousand characters and would otherwise wrap
+/// the flag that carries it across a line boundary.
+///
+/// It reports into a file rather than onto its stdout so the assertion reads
+/// what the launched process itself wrote, with no editor accessor in the way
+/// (CONTRIBUTING, Testing §2: an e2e test observes, it does not inspect). The
+/// path is baked into the script, so nothing has to reach the child through
+/// the very environment these tests are about.
+///
+/// Returns the directory to put first on `$PATH`, and the file the shim
+/// reports into.
+#[cfg(unix)]
+fn claude_shim(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let argv_file = dir.join("argv.txt");
+    let shim = bin.join("claude");
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do echo \"ARG[$a]\" >> '{out}'; done\n\
+             echo READY >> '{out}'\nexec cat\n",
+            out = argv_file.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    (bin, argv_file)
+}
+
+/// Attach the window to a backend that relays its integrated terminal, while
+/// an explicit argv still runs here so the shim can be read back. See
+/// [`crate::common::relayed_authority`] for what this stands in for.
+#[cfg(unix)]
+fn attach_relaying_authority(h: &mut EditorTestHarness) {
+    crate::common::relayed_authority::attach_relaying_authority(
+        h.editor_mut(),
+        "Host: build-01",
+        &["-l"],
+    );
+}
+
+/// Block until the launched agent has written its whole argv, then return what
+/// it wrote. Semantic wait, no deadline: the shim appends `READY` once it has
+/// reported every argument, so that line — and not a count or a timer — is
+/// what says the file is complete.
+#[cfg(unix)]
+fn launched_argv(argv_file: &std::path::Path) -> String {
+    loop {
+        let reported = fs::read_to_string(argv_file).unwrap_or_default();
+        if reported.contains("READY") {
+            return reported;
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// `runAgent({ teach: true })` must not inject the Fresh CLI contract when the
+/// agent will run on another machine.
+///
+/// The contract tells the agent to drive this editor through
+/// `"$FRESH_BIN" --cmd …`, and the host hands those variables only to a
+/// terminal that runs where the editor does — so on a remote host the agent is
+/// briefed to use a socket and a binary that are not on its machine. The
+/// dialogue hides its toggle, but a script reaches this launch directly, which
+/// is why the gate is on the launch rather than on the control.
+#[test]
+#[cfg(unix)]
+fn run_agent_does_not_teach_the_cli_to_an_agent_that_runs_elsewhere() {
+    if !crate::common::pty::pty_available() {
+        eprintln!("Skipping: PTY not available");
+        return;
+    }
+    let shims = tempfile::TempDir::new().unwrap();
+    let (bin, argv_file) = claude_shim(shims.path());
+    let _path = crate::common::global_state::pin_path_with_dir_first(&bin);
+
+    let (_tmp, mut h) = harness();
+    attach_relaying_authority(&mut h);
+
+    run_command(&mut h, "Probe Run Agent Teach");
+    h.wait_until(|h| h.screen_to_string().contains("PROBE_TEACH_"))
+        .unwrap();
+    h.assert_screen_contains("PROBE_TEACH_OK");
+
+    let argv = launched_argv(&argv_file);
+    assert!(
+        !argv.contains("--append-system-prompt"),
+        "an agent that runs on another machine must not be taught a CLI it \
+         cannot reach from there. Launched as:\n{argv}"
+    );
+}
+
+/// The other half: an agent that does run here is still taught, so the fix is
+/// not "stop teaching".
+#[test]
+#[cfg(unix)]
+fn run_agent_still_teaches_the_cli_to_an_agent_that_runs_here() {
+    if !crate::common::pty::pty_available() {
+        eprintln!("Skipping: PTY not available");
+        return;
+    }
+    let shims = tempfile::TempDir::new().unwrap();
+    let (bin, argv_file) = claude_shim(shims.path());
+    let _path = crate::common::global_state::pin_path_with_dir_first(&bin);
+
+    let (_tmp, mut h) = harness();
+
+    run_command(&mut h, "Probe Run Agent Teach");
+    h.wait_until(|h| h.screen_to_string().contains("PROBE_TEACH_"))
+        .unwrap();
+    h.assert_screen_contains("PROBE_TEACH_OK");
+
+    let argv = launched_argv(&argv_file);
+    assert!(
+        argv.contains("ARG[--append-system-prompt]"),
+        "a local agent must still be taught the Fresh CLI. Launched as:\n{argv}"
+    );
 }

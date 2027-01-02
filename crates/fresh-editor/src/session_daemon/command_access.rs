@@ -131,6 +131,7 @@ pub fn complete(request_id: u64, ok: bool, output: Option<String>, error: Option
             expires_at: std::time::Instant::now() + OUTCOME_RETENTION,
         });
     }
+    crate::services::async_bridge::wake_main_loop();
 }
 
 /// Drain the settled outcomes this host is waiting on, leaving the rest queued.

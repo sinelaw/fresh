@@ -126,6 +126,7 @@ impl LongRunningSpawner for KubectlLongRunningSpawner {
         gate(
             &self.trust,
             command,
+            args,
             cwd.map(|p| p.to_string_lossy()).as_deref(),
         )?;
 

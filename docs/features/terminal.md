@@ -150,7 +150,7 @@ Limitations:
 *   An image goes away once every cell it covers has been overwritten or erased (writing over part of it doesn't remove it). kitty keeps an image through line and character erases until the screen is cleared.
 *   When the program runs on another machine (an SSH or container terminal), images must be sent inline: file and shared-memory transfers are refused, since they would name this machine's files.
 
-Programs that ask the terminal for its colors (`OSC 10`/`11`/`4` with `?`, how many pick a light or dark look) get the colors the pane is drawn in: the theme's terminal foreground and background.
+Programs that ask the terminal for its colors (`OSC 10`/`11`/`4` with `?`, how many pick a light or dark look) get the colors the pane is drawn in: the theme's terminal foreground, background and [16 ANSI colors](./themes.md#terminal-colors), or, for those the theme leaves unset, the ones of the terminal Fresh runs in.
 
 ## Tips and Quirks
 

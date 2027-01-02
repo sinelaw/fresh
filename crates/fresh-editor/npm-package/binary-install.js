@@ -1,7 +1,10 @@
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const crypto = require('crypto');
+// Programs are run with their arguments as a list, never a shell command
+// line: the paths come from wherever npm installs the package.
+const { execFileSync } = require('child_process');
 const { getBinaryInfo } = require('./binary');
 
 const VERSION = require('./package.json').version;
@@ -62,6 +65,37 @@ function download(url, dest) {
     });
 }
 
+// A single-quoted PowerShell string holding `s`: PowerShell also takes the
+// typographic single quotes as quotes, and a quote is escaped by doubling it.
+function psQuote(s) {
+    return `'${s.replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&')}'`;
+}
+
+function sha256File(file) {
+    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+// Check the archive against the `.sha256` file the release publishes next to
+// it ("<hex digest>  <file name>"), so a download that was cut short or
+// altered on the way is refused instead of installed.
+async function verifyChecksum(url, archivePath) {
+    const sumPath = `${archivePath}.sha256`;
+    try {
+        await download(`${url}.sha256`, sumPath);
+        const expected = fs.readFileSync(sumPath, 'utf8').trim().split(/\s+/)[0].toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(expected)) {
+            throw new Error(`Malformed checksum file for ${url}`);
+        }
+        const actual = sha256File(archivePath);
+        if (actual !== expected) {
+            throw new Error(`Checksum mismatch for ${url}: expected ${expected}, got ${actual}`);
+        }
+        console.log(`Checksum verified (sha256 ${actual})`);
+    } finally {
+        fs.rmSync(sumPath, { force: true });
+    }
+}
+
 async function install() {
     const info = getBinaryInfo();
     const archiveName = `fresh-editor-${info.target}.${info.ext}`;
@@ -80,21 +114,36 @@ async function install() {
     }
     console.log(`Downloaded ${stats.size} bytes`);
 
+    try {
+        await verifyChecksum(url, archivePath);
+    } catch (error) {
+        fs.rmSync(archivePath, { force: true });
+        throw error;
+    }
+
     fs.mkdirSync(binDir, { recursive: true });
 
     // Extract with retry logic to handle Windows file locking
     try {
         await withRetry(async () => {
             if (info.ext === 'tar.xz') {
-                execSync(`tar -xJf "${archivePath}" -C "${binDir}" --strip-components=1`, { stdio: 'inherit' });
+                execFileSync('tar', ['-xJf', archivePath, '-C', binDir, '--strip-components=1'], { stdio: 'inherit' });
             } else if (info.ext === 'zip') {
                 if (process.platform === 'win32') {
                     // Use absolute paths for PowerShell with -LiteralPath
                     const absArchive = path.resolve(archivePath);
                     const absBin = path.resolve(binDir);
 
-                    execSync(
-                        `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& {Expand-Archive -LiteralPath '${absArchive}' -DestinationPath '${absBin}' -Force}"`,
+                    execFileSync(
+                        'powershell.exe',
+                        [
+                            '-NoProfile',
+                            '-NonInteractive',
+                            '-ExecutionPolicy',
+                            'Bypass',
+                            '-Command',
+                            `Expand-Archive -LiteralPath ${psQuote(absArchive)} -DestinationPath ${psQuote(absBin)} -Force`,
+                        ],
                         { stdio: 'inherit', windowsHide: true }
                     );
 
@@ -113,7 +162,7 @@ async function install() {
                         fs.rmSync(nested, { recursive: true, force: true });
                     }
                 } else {
-                    execSync(`unzip -o "${archivePath}" -d "${binDir}"`, { stdio: 'inherit' });
+                    execFileSync('unzip', ['-o', archivePath, '-d', binDir], { stdio: 'inherit' });
                     // Handle nested directory for non-Windows
                     const nested = path.join(binDir, `fresh-editor-${info.target}`);
                     if (fs.existsSync(nested)) {
@@ -174,4 +223,4 @@ async function install() {
     console.log('fresh-editor installed successfully!');
 }
 
-module.exports = { install };
+module.exports = { install, psQuote, sha256File, verifyChecksum };

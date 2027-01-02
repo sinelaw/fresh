@@ -30,7 +30,7 @@
 //! why, to retry or dismiss.
 
 use crate::config::Config;
-use crate::services::authority::SessionAuthoritySpec;
+use crate::services::authority::{AuthorityPayload, Machine, SessionAuthoritySpec};
 use crate::workspace_server::host::authority::{self, Authority, HostSpec};
 use crate::workspace_server::host::detection::Detection;
 use crate::workspace_server::host::error::{err, Code};
@@ -352,8 +352,7 @@ pub struct Orchestrator {
     /// with it.
     held: Mutex<HashSet<WindowId>>,
     /// The last terminal id each workspace gave, kept past the workspace:
-    /// one started again under the same id (a window re-pointed to another
-    /// host, [`Self::adopt_in_place_of`]) goes on from it, so a terminal of
+    /// one started again under the same id goes on from it, so a terminal of
     /// the one before is never named by an id a new one has. A request
     /// about one of those (an editor closing the handle it held) then finds
     /// no terminal, instead of closing the new one.
@@ -513,14 +512,15 @@ impl Orchestrator {
             .or_else(|| crate::config_io::DirectoryContext::from_system().ok())
     }
 
-    /// The configuration of a workspace at `root`, read now: the editor's
-    /// layers (system, user, the project's) as the editor loads them for
-    /// that folder, else the defaults. Read each time, so a setting saved
-    /// (by any client, or in the file) is the next read's.
+    /// The configuration of a workspace at `root`, read now
+    /// ([`languages::config_at`]), else the defaults. Read each time, so a
+    /// setting saved (by any client, or in the file) is the next read's.
+    ///
+    /// [`languages::config_at`]: crate::workspace_server::host::languages::config_at
     fn config_for(&self, root: &Path) -> Arc<Config> {
         Arc::new(
             self.directories()
-                .map(|dirs| Config::load_with_layers(&dirs, root))
+                .map(|dirs| crate::workspace_server::host::languages::config_at(&dirs, root))
                 .unwrap_or_default(),
         )
     }
@@ -533,8 +533,19 @@ impl Orchestrator {
     fn starting_config(&self, window: Option<&Config>, root: &Path) -> Arc<Config> {
         match window {
             Some(c) => {
-                crate::workspace_server::host::languages::configure(c);
-                Arc::new(c.clone())
+                // The window's own configuration already carries the
+                // installed packages' languages when an editor built it,
+                // but not when it is the one a daemon read from the files
+                // before its editor existed (#4002).
+                let mut config = c.clone();
+                if let Some(dirs) = self.directories() {
+                    crate::workspace_server::host::languages::with_installed_packages(
+                        &dirs,
+                        &mut config,
+                    );
+                }
+                crate::workspace_server::host::languages::configure(&config);
+                Arc::new(config)
             }
             None => self.config_for(root),
         }
@@ -755,6 +766,13 @@ impl Orchestrator {
             }
             msg::ConfigSave::OP => {
                 let r: msg::ConfigSave = args(op, m)?;
+                if crate::app::grants_trust(&r.path) {
+                    fail!(
+                        BadRequest,
+                        "saveSetting({}): only the user can set workspace trust",
+                        r.path
+                    );
+                }
                 let pointer = crate::app::json_pointer_for_dot_path(&r.path);
                 if !crate::app::pointer_is_a_real_setting(&r.path, &pointer, &r.value) {
                     fail!(BadRequest, "saveSetting({}): not a config setting", r.path);
@@ -784,9 +802,10 @@ impl Orchestrator {
 
     /// The workspace kept for `root` that an editor launched there reopens
     /// ([`registry::pick_active_window_for_cwd`]), by its stable id.
-    pub fn reopened_at(&self, root: &Path) -> Option<WindowId> {
+    /// `root` is a folder of `machine`.
+    pub fn reopened_at(&self, root: &Path, machine: &Machine) -> Option<WindowId> {
         let found = self.registered(root, registry::WorkspaceScope::LaunchDir)?;
-        registry::pick_active_window_for_cwd(Some(&found), root)
+        registry::pick_active_window_for_cwd(Some(&found), root, machine)
             .filter(|w| w.durable)
             .map(|w| w.id.clone())
     }
@@ -997,6 +1016,60 @@ impl Orchestrator {
     /// `config`, in the editor's recovery store beside the registry, and
     /// bring back what its root left there. A server that keeps no registry
     /// (a test's) keeps none.
+    /// The trust and environment of the folder at `root`: the folder's own,
+    /// as the editor keeps it ([`authority::HostEnv::for_root`]), in the
+    /// registry's data directory for a server given no more of the
+    /// editor's, and undecided, in memory, for one with neither.
+    fn folder_env(&self, root: &Path) -> authority::HostEnv {
+        match (&self.host_env.dirs, &self.store) {
+            (None, Some(registry)) => self.host_env.recorded(root, &registry.data_dir),
+            _ => self.host_env.for_root(root),
+        }
+    }
+
+    /// Point the trust of `authority`, reached before its folder was known,
+    /// at the folder `root` there, when its files are another machine's (an
+    /// SSH host's): that folder's own decision, kept per host
+    /// ([`workspace_trust::trust_state_dir`]), so trusting a folder here
+    /// never trusts the one at the same path there, and the server's own
+    /// level is never a remote folder's. A server keeping no data directory
+    /// keeps the folder undecided, in memory. This machine's folders (a
+    /// container's are mounted from here) get theirs from [`Self::folder_env`].
+    ///
+    /// [`workspace_trust::trust_state_dir`]: crate::services::workspace_trust::trust_state_dir
+    fn anchor_remote_trust(&self, authority: &authority::Authority, root: &Path) {
+        self.anchor_remote_trust_by(
+            &authority.editor().workspace_trust,
+            authority.fs().as_ref(),
+            root,
+        );
+    }
+
+    /// [`Self::anchor_remote_trust`] for `trust`, with the folder read
+    /// through `fs` (which says which machine it is on).
+    fn anchor_remote_trust_by(
+        &self,
+        trust: &crate::services::workspace_trust::WorkspaceTrust,
+        fs: &dyn crate::model::filesystem::FileSystem,
+        root: &Path,
+    ) {
+        if fs.trust_place().is_none() {
+            return;
+        }
+        use crate::services::workspace_trust as wt;
+        match (&self.host_env.dirs, &self.store) {
+            (Some(dirs), _) => wt::anchor(trust, dirs, fs, root),
+            (None, Some(registry)) => {
+                let dir = wt::trust_state_dir(&registry.data_dir, fs, root);
+                wt::anchor_to(trust, fs, root, wt::TrustStore::for_project_dir(&dir));
+            }
+            (None, None) => trust.set_root(Some(root.to_path_buf())),
+        }
+        if self.host_env.trust.level() == crate::services::workspace_trust::TrustLevel::Blocked {
+            trust.set_level_transient(crate::services::workspace_trust::TrustLevel::Blocked);
+        }
+    }
+
     fn start_recovery(&self, s: &Arc<Workspace>, config: &Config) {
         if let Some(registry) = &self.store {
             s.start_recovery(&registry.data_dir, config);
@@ -1007,20 +1080,32 @@ impl Orchestrator {
     /// reached), find its root there and start following it.
     fn start(&self, r: Record, waker: Waker) -> Result<Arc<Workspace>> {
         let root = PathBuf::from(&r.root);
-        // A window brings its own authority, whose trust is the window's:
-        // that decides (`Workspace::trusted`), as for a workspace new to the
-        // window, not what the record kept from its last session — which
-        // could be a level that session only held for itself. Its
-        // configuration is the window's too.
-        let by_window = matches!(waker, Waker::Window(..));
-        let (host, trusted, window) = match waker {
-            Waker::Registry(host) => (host, r.trusted, None),
-            Waker::Window(host, config) => (Some(host), true, config),
+        // Its trust is the folder's record, read by its authority (a
+        // window's own, when a window brings it): that decides
+        // (`Workspace::trusted`), not what the registry kept from its last
+        // session. A window's configuration is the window's too.
+        let (host, window) = match waker {
+            Waker::Registry(host) => (host, None),
+            Waker::Window(host, config) => (Some(host), config),
         };
         let authority = match host {
             Some(h) => h,
-            None => authority::connect_spec(&r.meta.host, &self.host_env.for_root(&root))
-                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?,
+            None => {
+                // Another machine's folder starts undecided, its own decision
+                // read once it is reached (not this machine's folder at that
+                // path, nor its environment); this machine's (a container's
+                // is mounted from here) is the folder's from the start.
+                let with = match &r.meta.host {
+                    crate::services::authority::SessionAuthoritySpec::RemoteAgent(_) => {
+                        self.host_env.undecided_anywhere()
+                    }
+                    _ => self.folder_env(&root),
+                };
+                let authority = authority::connect_spec(&r.meta.host, &with)
+                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+                self.anchor_remote_trust(&authority, &root);
+                authority
+            }
         };
         if !authority
             .fs()
@@ -1034,17 +1119,20 @@ impl Orchestrator {
                 HostSpec::of(&r.meta.host).label()
             );
         }
-        if matches!(HostSpec::of(&r.meta.host), HostSpec::Container { .. }) {
+        // A window brings a container's workspace its files, and no container
+        // until its plugin has one.
+        if matches!(HostSpec::of(&r.meta.host), HostSpec::Container { .. })
+            && authority.editor().programs().plugin.is_some()
+        {
             check_mounted(&authority, &root)?;
         }
         let ws = Arc::new(Root { root, authority });
-        let resume = r.meta.resume.clone();
+        let (host, resume) = (r.meta.host.clone(), r.meta.resume.clone());
         let config = self.starting_config(window, &ws.root);
         let term_ids = self.term_ids(&r.meta.stable_id);
         let s = Workspace::new(
             r.seq,
             ws,
-            trusted,
             r.meta,
             self.hub.clone(),
             &config,
@@ -1056,18 +1144,7 @@ impl Orchestrator {
             .lock()
             .unwrap()
             .insert(s.id.clone(), s.clone());
-        // Its agents take up where they left off (a restricted workspace
-        // runs none; a window's is as trusted as the window says).
-        let runs_agents = if by_window { s.trusted() } else { r.trusted };
-        if runs_agents {
-            for cmd in &resume {
-                if let Err(e) =
-                    s.open_terminal(msg::pty_size(120, 30, 0, 0), None, Some(cmd), Some(cmd))
-                {
-                    eprintln!("workspace {}: {cmd}: {e}", s.id);
-                }
-            }
-        }
+        s.resume_agents(&host, resume);
         Ok(s)
     }
 
@@ -1109,7 +1186,14 @@ impl Orchestrator {
             );
         }
         self.check_folder(o.folder)?;
-        let mut authority = authority::connect(&o.host, None, &self.host_env.own_trust(None))
+        // Another machine's folder is undecided until it is found there and
+        // its own decision read (below); this machine's take theirs once the
+        // folder is known.
+        let reach = match o.host {
+            HostSpec::Ssh { .. } | HostSpec::Agent => self.host_env.undecided_anywhere(),
+            _ => self.host_env.own_trust(None),
+        };
+        let mut authority = authority::connect(&o.host, None, &reach)
             .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
         let fs = authority.fs();
         if o.root.trim().is_empty() {
@@ -1123,6 +1207,8 @@ impl Orchestrator {
         if !fs.is_dir(root::host(&root).as_host_path()).unwrap_or(false) {
             fail!(BadRequest, "{} is not a folder", root.display());
         }
+        // Its git (a worktree made) runs under the folder's own decision.
+        self.anchor_remote_trust(&authority, &root);
         let worktree = match &o.worktree {
             Some(plan) => {
                 let (dir, wt) = make_worktree(&authority, &fs, &root, plan)?;
@@ -1131,18 +1217,19 @@ impl Orchestrator {
             }
             None => None,
         };
+        if worktree.is_some() {
+            // The worktree's, which is its repository's.
+            self.anchor_remote_trust(&authority, &root);
+        }
         if o.host == HostSpec::Local {
             // Its own trust and environment, now that its folder is known,
             // as an editor window there gets: trusting it trusts it alone.
-            authority = Arc::new(authority::Authority::local_with(
-                &self.host_env.for_root(&root),
-            ));
+            authority = Arc::new(authority::Authority::local_with(&self.folder_env(&root)));
         }
         if matches!(o.host, HostSpec::Container { .. }) {
             // Its programs and terminals run at the folder, now known.
-            authority =
-                authority::connect(&o.host, Some(&root), &self.host_env.own_trust(Some(&root)))
-                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+            authority = authority::connect(&o.host, Some(&root), &self.folder_env(&root))
+                .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
             check_mounted(&authority, &root)?;
         }
         // How the registry keeps the host: none for the agent here.
@@ -1154,7 +1241,10 @@ impl Orchestrator {
             self.load(Some(&root));
         }
         let _joining = self.joining.lock().unwrap();
-        let same = self.open_at(&authority.name(), &authority.fs(), &root);
+        // Its agents run in it now: not one whose programs wait for their
+        // container.
+        let plugin = authority.editor().programs().plugin.clone();
+        let same = self.open_at(&authority, plugin, &root, |s| s.ws.authority.is(&authority));
         let asleep = match (&same, &kept) {
             (None, Some(host)) => self.asleep_at(host, &authority.fs(), &root),
             _ => None,
@@ -1190,7 +1280,6 @@ impl Orchestrator {
                 let s = Workspace::new(
                     seq,
                     ws,
-                    o.trusted,
                     meta,
                     self.hub.clone(),
                     &config,
@@ -1227,22 +1316,30 @@ impl Orchestrator {
         Ok((session, agent))
     }
 
-    /// The open workspace at `root` on the host named `host`, whose
-    /// filesystem is `fs`: the same folder however its path is written
-    /// (a link to it, a trailing separator).
-    fn open_at(&self, host: &str, fs: &Fs, root: &Path) -> Option<Arc<Workspace>> {
+    /// The open workspace at `root` on `host`'s machine whose programs are
+    /// run by `plugin` ([`Workspace::plugin`]): the same folder however its
+    /// path is written (a link to it, a trailing separator). Only one that is
+    /// `wanted`, asked before its filesystem is.
+    fn open_at(
+        &self,
+        host: &Authority,
+        plugin: Option<AuthorityPayload>,
+        root: &Path,
+        wanted: impl Fn(&Workspace) -> bool,
+    ) -> Option<Arc<Workspace>> {
         let canonical = |fs: &Fs, p: &Path| {
             fs.canonicalize(root::host(p).as_host_path())
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| p.to_path_buf())
         };
-        let root = canonical(fs, root);
+        let root = canonical(&host.fs(), root);
         let on_host: Vec<Arc<Workspace>> = self
             .workspaces
             .lock()
             .unwrap()
             .values()
-            .filter(|s| s.ws.authority.name() == host)
+            .filter(|s| s.ws.authority.editor().machine == host.editor().machine)
+            .filter(|s| s.plugin() == plugin && wanted(s))
             .cloned()
             .collect();
         on_host
@@ -1250,13 +1347,27 @@ impl Orchestrator {
             .find(|s| canonical(&s.ws.authority.fs(), &s.ws.root) == root)
     }
 
+    /// The workspace open at `root` on `host` for a window to join, which
+    /// reached that host itself: not one whose own connection to it is lost.
+    fn joinable(
+        &self,
+        host: &Authority,
+        plugin: Option<AuthorityPayload>,
+        root: &Path,
+    ) -> Option<Arc<Workspace>> {
+        self.open_at(host, plugin, root, |s| s.ws.fs().is_remote_connected())
+    }
+
     /// The workspace at `root` on `host`, a backend an editor window already
-    /// reached (this machine, an SSH connection, a container): the window
+    /// reached (this machine, an SSH connection, a pod): the window
     /// is a client of it from now on, and lets it go with
     /// [`Self::release`]. One already open there (a browser's, another
     /// window's) is that workspace, so they share its documents, and the
     /// window's own backend is not needed. The window's workspace in the
-    /// registry, `stable_id`, asleep, is started on the window's backend.
+    /// registry, `stable_id`, asleep, is started on the window's backend
+    /// when its folder is on that machine. One that ran in a container keeps
+    /// the agents it had until its programs run in one again
+    /// ([`Workspace::run_programs`]).
     /// Either way the window's workspace is configured as `config` (none: as
     /// the editor loads it for the folder). A new one is not kept in the
     /// registry: it goes when its last window does. It takes the window's id, unless a workspace still
@@ -1272,21 +1383,37 @@ impl Orchestrator {
     ) -> Arc<Workspace> {
         self.load(Some(&root));
         let _joining = self.joining.lock().unwrap();
-        if let Some(session) = self.open_at(&host.name(), &host.fs(), &root) {
-            *self
-                .windows
-                .lock()
-                .unwrap()
-                .entry(session.id.clone())
-                .or_default() += 1;
+        let asleep = self
+            .asleep
+            .lock()
+            .unwrap()
+            .get(stable_id)
+            .map(|(r, _)| r.meta.host.clone());
+        // One whose folder is on another machine sleeps on, and the window
+        // has one of its own.
+        let elsewhere = asleep
+            .as_ref()
+            .is_some_and(|kept| kept.machine() != host.editor().machine);
+        // A container's window has its container only once its plugin has
+        // attached it. Its own workspace, asleep or started already (for a
+        // browser, or its agents), says that it is the container's before
+        // that too: it shares none with a window whose programs run here.
+        let own = asleep
+            .clone()
+            .or_else(|| self.workspace(stable_id).map(|s| s.meta().host))
+            .filter(|kept| kept.machine() == host.editor().machine);
+        let spec = host.editor().session_spec();
+        let plugin = own.as_ref().and_then(|kept| kept.plugin());
+        let plugin = plugin.or(spec.plugin());
+        if let Some(session) = self.joinable(&host, plugin.cloned(), &root) {
+            self.join(&session);
             return session;
         }
-        let asleep = self.asleep.lock().unwrap().contains_key(stable_id);
-        if asleep {
+        if asleep.is_some() && !elsewhere {
             let id = stable_id;
             match self.wake(id, Waker::Window(host.clone(), config)) {
                 Ok(session) => {
-                    *self.windows.lock().unwrap().entry(id.clone()).or_default() += 1;
+                    self.join(&session);
                     return session;
                 }
                 Err(e) => tracing::warn!("workspace {id}: not started for its window: {e:#}"),
@@ -1298,19 +1425,18 @@ impl Orchestrator {
             authority: host,
         });
         let seq = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut meta = Meta::new(SessionAuthoritySpec::Local);
-        meta.stable_id = if self.workspaces.lock().unwrap().contains_key(stable_id) {
+        let mut meta = Meta::new(spec);
+        let taken = elsewhere || self.workspaces.lock().unwrap().contains_key(stable_id);
+        meta.stable_id = if taken {
             WindowId::generate()
         } else {
             stable_id.clone()
         };
-        // Trusted here: the host's trust, the window's, decides
-        // (`Workspace::trusted`).
+        // The host's trust, the window's, decides (`Workspace::trusted`).
         let term_ids = self.term_ids(&meta.stable_id);
         let session = Workspace::new(
             seq,
             ws,
-            true,
             meta,
             self.hub.clone(),
             &config,
@@ -1328,28 +1454,16 @@ impl Orchestrator {
         session
     }
 
-    /// A window that was a client of `from` ([`Self::adopt`]) takes up the
-    /// workspace at `root` on `host` in its place: its backend reconnected,
-    /// or it moved to another. One already open there (its own, when the
-    /// window reached the same host again) it joins before it lets `from`
-    /// go, so what runs there runs on. Otherwise it lets `from` go first,
-    /// so the window's own id is free for the new workspace when nothing
-    /// else holds `from`.
-    pub fn adopt_in_place_of(
-        &self,
-        from: &Arc<Workspace>,
-        host: Arc<Authority>,
-        root: PathBuf,
-        stable_id: &WindowId,
-        config: Option<&Config>,
-    ) -> Arc<Workspace> {
-        if self.open_at(&host.name(), &host.fs(), &root).is_some() {
-            let session = self.adopt(host, root, stable_id, config);
-            self.release(from);
-            return session;
-        }
-        self.release(from);
-        self.adopt(host, root, stable_id, config)
+    /// Another window is a client of `workspace`, which one is already
+    /// ([`Self::adopt`]), and lets it go as that one does
+    /// ([`Self::release`]).
+    pub fn join(&self, workspace: &Arc<Workspace>) {
+        *self
+            .windows
+            .lock()
+            .unwrap()
+            .entry(workspace.id.clone())
+            .or_default() += 1;
     }
 
     /// Whether workspace `id` stays started without an editor window on
@@ -1462,6 +1576,45 @@ impl Orchestrator {
         if remove_worktree && worktree.is_none() {
             fail!(BadRequest, "{} is not a worktree", session.name());
         }
+        // The person asked for it, as for making one (`open`), and as
+        // there: on this machine under the server's own trust, on another
+        // under the repository's own decision there (never the server's
+        // level, which is no remote folder's). Asked before anything is torn
+        // down, so a refusal leaves the workspace as it was.
+        let remover = match (&worktree, remove_worktree) {
+            (Some(wt), true) => {
+                // Which machine the repository is on is the workspace's own
+                // filesystem's to say (the registry keeps no host for some,
+                // the agent on this machine among them).
+                let live = session.ws.authority.fs();
+                let host = HostSpec::of(&session.meta().host);
+                let reach = if live.trust_place().is_some() {
+                    self.host_env.undecided_anywhere()
+                } else {
+                    self.host_env.own_trust(None)
+                };
+                let authority = authority::connect(&host, None, &reach)
+                    .map_err(|e| err(Code::Failed, format!("cannot reach the host: {e}")))?;
+                self.anchor_remote_trust_by(
+                    &authority.editor().workspace_trust,
+                    live.as_ref(),
+                    Path::new(&wt.repo),
+                );
+                if let crate::services::workspace_trust::SpawnDecision::Deny(_) = authority
+                    .editor()
+                    .workspace_trust
+                    .decide("git", Some(&wt.repo))
+                {
+                    fail!(
+                        Untrusted,
+                        "removing the worktree runs git in {}: trust the folder first",
+                        wt.repo
+                    );
+                }
+                Some((authority, wt.repo.clone()))
+            }
+            _ => None,
+        };
         self.workspaces.lock().unwrap().remove(id);
         self.held.lock().unwrap().remove(id);
         if discard {
@@ -1475,12 +1628,12 @@ impl Orchestrator {
         self.hub.closed(id);
         self.hub
             .broadcast(&json!({"ev": "workspace.removed", "workspace": id}));
-        if let (true, Some(wt)) = (remove_worktree, worktree) {
+        if let Some((authority, repo)) = remover {
             let root = session.ws.root.to_string_lossy().into_owned();
             git(
-                &session.ws.authority,
-                &["-C", &wt.repo, "worktree", "remove", "--force", &root],
-                Path::new(&wt.repo),
+                &authority,
+                &["-C", &repo, "worktree", "remove", "--force", &root],
+                Path::new(&repo),
             )?;
         }
         Ok(())
@@ -2176,6 +2329,18 @@ impl Orchestrator {
                     discarded: self.scratch.discard(client, &r.token),
                 })
             }
+            // A download into one of them, and one installed as a
+            // package (a font the Export dialog fetched).
+            msg::ScratchFetch::OP => {
+                let r: msg::ScratchFetch = args(op, m)?;
+                json!(self.scratch.fetch(client, &r)?)
+            }
+            msg::ScratchInstall::OP => {
+                let r: msg::ScratchInstall = args(op, m)?;
+                json!(msg::Installed {
+                    installed: self.scratch.install(client, &r),
+                })
+            }
             // A plugin's file-explorer decorations and slots, kept for the
             // client, and its explorer's rows resolved with them.
             msg::ExplorerDecorations::OP => {
@@ -2359,6 +2524,19 @@ fn make_worktree(
     project: &Path,
     plan: &WorktreePlan,
 ) -> Result<(PathBuf, Worktree)> {
+    // Git in a repository nobody trusts is refused (its configuration names
+    // programs git runs): say so, not that it is no repository.
+    if let crate::services::workspace_trust::SpawnDecision::Deny(_) = authority
+        .editor()
+        .workspace_trust
+        .decide("git", Some(&project.to_string_lossy()))
+    {
+        fail!(
+            Untrusted,
+            "making a worktree runs git in {}: trust the folder first",
+            project.display()
+        );
+    }
     let top = git(authority, &["rev-parse", "--show-toplevel"], project).map_err(|_| {
         err(
             Code::BadRequest,
@@ -2464,6 +2642,9 @@ fn check_mounted(authority: &Authority, root: &Path) -> Result<()> {
 pub(crate) mod tests {
     use super::*;
     use crate::model::filesystem::Canonical;
+    use crate::services::authority::{
+        CommandWrap, FilesystemSpec, SpawnerSpec, TerminalWrapperSpec,
+    };
     use crate::workspace_server::host::error::code_of;
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -2493,10 +2674,17 @@ pub(crate) mod tests {
         );
     }
 
-    fn open(orch: &Orchestrator, root: &Path, trusted: bool) -> Arc<Workspace> {
-        orch.open(&Open::new(HostSpec::Local, root.to_str().unwrap(), trusted))
+    /// The folder at `root` opened; `trusted`: and trusted, as by a person
+    /// answering its trust question (`workspace.trust`).
+    pub(crate) fn open(orch: &Orchestrator, root: &Path, trusted: bool) -> Arc<Workspace> {
+        let s = orch
+            .open(&Open::new(HostSpec::Local, root.to_str().unwrap(), trusted))
             .unwrap()
-            .0
+            .0;
+        if trusted {
+            s.dispatch(0, "workspace.trust", &json!({})).unwrap();
+        }
+        s
     }
 
     /// A client with its event stream open, and the workspace its
@@ -2877,6 +3065,90 @@ pub(crate) mod tests {
         );
     }
 
+    /// A window restored for a container's workspace has its files at once,
+    /// and its programs on this machine until its plugin attaches it: the
+    /// agents the workspace keeps wait until then, and are kept however long
+    /// that is, also when they cannot be started there.
+    #[test]
+    fn a_containers_agents_wait_for_the_container() {
+        let d = tempfile::tempdir().unwrap();
+        let orch = Orchestrator::new(None);
+        // A container's payload; what it runs, runs here.
+        let container = |name: &str| AuthorityPayload {
+            filesystem: FilesystemSpec::Local,
+            spawner: SpawnerSpec::Local,
+            terminal_wrapper: TerminalWrapperSpec::HostShell,
+            display_label: name.into(),
+            place_name: None,
+            path_translation: None,
+        };
+        let first = container("dev-1");
+        const AGENT: &str = "echo resumed; sleep 7305";
+        let mut meta = Meta::new(SessionAuthoritySpec::Plugin(first));
+        meta.resume = vec![AGENT.into()];
+        let id = meta.stable_id.clone();
+        let record = Record {
+            seq: 1,
+            root: d.path().to_str().unwrap().into(),
+            trusted: true,
+            meta,
+        };
+        orch.asleep
+            .lock()
+            .unwrap()
+            .insert(id.clone(), (record, None));
+        let window = |orch: &Orchestrator| {
+            orch.adopt(
+                Arc::new(Authority::local()),
+                d.path().to_path_buf(),
+                &id,
+                Some(&Config::default()),
+            )
+        };
+        let agents = |w: &Workspace| -> Vec<String> {
+            let terms = w.status()["terminals"].as_array().unwrap().clone();
+            terms
+                .iter()
+                .filter_map(|t| t["resume"].as_str().map(str::to_string))
+                .collect()
+        };
+
+        let opened = window(&orch);
+        assert_eq!(opened.id, id, "its own workspace");
+        assert_eq!(agents(&opened), Vec::<String>::new());
+        orch.release(&opened);
+        assert_eq!(orch.asleep.lock().unwrap()[&id].0.meta.resume, [AGENT]);
+
+        // Built again, it is another container.
+        let opened = window(&orch);
+        let here = orch.adopt(
+            Arc::new(Authority::local()),
+            d.path().to_path_buf(),
+            &WindowId::generate(),
+            Some(&Config::default()),
+        );
+        assert_ne!(here.id, id, "a window whose programs run here has its own");
+        let programs = |name: &str| {
+            let host = opened.ws.authority.editor();
+            host.programs_for(Some(container(name))).unwrap()
+        };
+        let mut no_client = programs("dev-2");
+        no_client.command_wrap = CommandWrap::Prefix(vec!["fresh-test-no-such-program".into()]);
+        opened.run_programs(no_client);
+        assert_eq!(agents(&opened), Vec::<String>::new());
+        assert_eq!(opened.record().meta.resume, [AGENT]);
+
+        opened.run_programs(programs("dev-3"));
+        assert_eq!(agents(&opened), [AGENT]);
+        assert_eq!(opened.record().meta.resume, [AGENT]);
+        assert_eq!(
+            opened.meta().host,
+            SessionAuthoritySpec::Plugin(container("dev-3"))
+        );
+        assert_eq!(here.meta().host, SessionAuthoritySpec::Local);
+        orch.shutdown();
+    }
+
     /// A workspace is held started while a connected client works in it,
     /// not for good: a window's workspace two clients named stays started
     /// when its window goes while one of them is still connected, and goes
@@ -2944,11 +3216,9 @@ pub(crate) mod tests {
         orch.ask(&c, "workspace.hello", &json!({})).unwrap();
 
         orch.release(&old);
-        let elsewhere = Authority::adopted(
-            "elsewhere".into(),
-            Authority::local().editor().share(),
-            None,
-        );
+        let mut elsewhere = Authority::local().editor().share();
+        elsewhere.machine = Machine::LocalAgent;
+        let elsewhere = Authority::adopted("elsewhere".into(), elsewhere, None);
         let new = orch.adopt(elsewhere, d.path().join("."), &id, Some(&Config::default()));
         assert_ne!(new.id, id, "the id is still the old workspace's");
         assert!(
@@ -3105,6 +3375,134 @@ pub(crate) mod tests {
             Arc::new(fresh_editor_core::model::filesystem::StdFileSystem),
             dir.to_path_buf(),
         ))
+    }
+
+    /// `git init` in `dir`, for real: git there runs the repository's
+    /// configuration, which is what trust is about.
+    fn git_init(dir: &Path) {
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    /// A folder on another machine (here the remote agent, whose files are
+    /// another host's to the editor, as an SSH host's are) has a decision
+    /// of its own, kept for that host: not the one of the folder at the
+    /// same path on this machine, and never the server's own level (which
+    /// a server in the editor's process has as Trusted).
+    #[test]
+    fn a_folder_on_another_machine_keeps_its_own_trust() {
+        let (state, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dir.path().canonicalize().unwrap();
+        let level = |s: &Workspace| {
+            let t = s.trust_state();
+            (t["level"].clone(), t["chosen"].clone())
+        };
+        let on_agent = |orch: &Orchestrator| {
+            orch.open(&Open::new(HostSpec::Agent, root.to_str().unwrap(), false))
+                .unwrap()
+                .0
+        };
+        let orch = Orchestrator::new(store(state.path()));
+        let here = open(&orch, &root, true);
+        assert_eq!(level(&here), (json!("trusted"), json!(true)));
+        let there = on_agent(&orch);
+        assert_eq!(
+            level(&there),
+            (json!("restricted"), json!(false)),
+            "neither this machine's folder's decision nor the server's level"
+        );
+        // Blocked there is that folder's alone, and kept for that host.
+        there
+            .dispatch(0, "workspace.trust", &json!({"level": "blocked"}))
+            .unwrap();
+        assert_eq!(level(&here), (json!("trusted"), json!(true)));
+        orch.shutdown();
+        let orch = Orchestrator::new(store(state.path()));
+        assert_eq!(level(&on_agent(&orch)), (json!("blocked"), json!(true)));
+        assert_eq!(
+            level(&open(&orch, &root, false)),
+            (json!("trusted"), json!(true))
+        );
+    }
+
+    /// A worktree is made by git in the repository: on a host where nobody
+    /// trusts it, that is refused, saying so (not that it is no repository).
+    #[test]
+    fn a_worktree_in_a_repository_nobody_trusts_there_is_refused_for_trust() {
+        let (state, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dir.path().canonicalize().unwrap();
+        git_init(&root);
+        let orch = Orchestrator::new(store(state.path()));
+        let e = orch
+            .open(&Open {
+                worktree: Some(WorktreePlan {
+                    branch: Some("fix"),
+                    base: None,
+                }),
+                ..Open::new(HostSpec::Agent, root.to_str().unwrap(), true)
+            })
+            .err()
+            .expect("refused");
+        assert_eq!(code_of(&e), Code::Untrusted, "{e}");
+        assert!(e.to_string().contains("trust the folder first"), "{e}");
+    }
+
+    /// Removing a worktree on another host runs git in its repository
+    /// there, under that repository's decision: refused while it is not
+    /// trusted, and refused before anything is torn down, so the workspace
+    /// stays as it was.
+    #[test]
+    fn a_worktree_removal_refused_for_trust_leaves_the_workspace() {
+        let (state, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dir.path().canonicalize().unwrap();
+        git_init(&root);
+        assert!(std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let orch = Orchestrator::new(store(state.path()));
+        let repo = orch
+            .open(&Open::new(HostSpec::Agent, root.to_str().unwrap(), false))
+            .unwrap()
+            .0;
+        repo.dispatch(0, "workspace.trust", &json!({})).unwrap();
+        let wt = orch
+            .open(&Open {
+                worktree: Some(WorktreePlan {
+                    branch: Some("fix"),
+                    base: None,
+                }),
+                ..Open::new(HostSpec::Agent, root.to_str().unwrap(), true)
+            })
+            .expect("trusted there: the worktree is made")
+            .0;
+        repo.dispatch(0, "workspace.trust", &json!({"level": "restricted"}))
+            .unwrap();
+
+        let e = orch.close(&wt.id, false, true).unwrap_err();
+        assert_eq!(code_of(&e), Code::Untrusted, "{e}");
+        assert!(
+            orch.workspace(&wt.id).is_some(),
+            "refused before the workspace went"
+        );
+        assert!(wt.ws.root.exists(), "the worktree is still there");
+        orch.shutdown();
     }
 
     #[test]
@@ -3420,6 +3818,8 @@ pub(crate) mod tests {
         for bad in [
             json!({"path": "editor.no_such_setting", "value": true}),
             json!({"path": "editor.nerd_font_icons", "value": "yes"}),
+            // Plugins can't grant trust.
+            json!({"path": "workspace_trust.default_level", "value": "trusted"}),
         ] {
             let refused = orch.ask(&a, "config.save", &bad).unwrap_err();
             assert_eq!(code_of(&refused), Code::BadRequest);
@@ -3876,6 +4276,7 @@ pub(crate) mod tests {
         // from the document.
         let kept = crate::workspace::PersistedFileWorkspace::load_in(
             &dirs.data_dir,
+            &Machine::ThisComputer,
             &root.join("a.rs"),
             &[],
         )

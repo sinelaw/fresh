@@ -199,8 +199,10 @@ history ends.
 
 **Flush** writes only logical lines that fully scrolled into history. Wrapped
 rows are *rejoined* into one unwrapped logical line so the editor can re-wrap them
-at any view width. SGR colors are threaded across wrapped rows as truecolor and
-reset once per logical line. Wide-character spacer cells (a CJK character's
+at any view width. SGR colors are threaded across wrapped rows and reset once per
+logical line: the 16 ANSI colors by number (`38;5;n`), looked up in the pane's
+palette when drawn so that history follows a theme change (#3210), any other
+color as truecolor. Wide-character spacer cells (a CJK character's
 second column, and the blank left at a row's end when the next wide character
 wrapped) are not written, so a wide character gains no trailing space (#3235).
 

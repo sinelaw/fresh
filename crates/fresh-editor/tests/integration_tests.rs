@@ -389,7 +389,7 @@ fn test_cursor_within_buffer_bounds() {
 /// Test overlay events - adding and removing overlays
 #[test]
 fn test_overlay_events() {
-    use fresh::model::event::{OverlayFace, UnderlineStyle};
+    use fresh::model::event::{OverlayFace};
 
     let mut state = EditorState::new(
         80,
@@ -417,7 +417,6 @@ fn test_overlay_events() {
             range: 0..5,
             face: OverlayFace::Underline {
                 color: (255, 0, 0),
-                style: UnderlineStyle::Wavy,
             },
             priority: 100,
             message: Some("Error here".to_string()),
@@ -442,7 +441,6 @@ fn test_overlay_events() {
             range: 3..8,
             face: OverlayFace::Underline {
                 color: (255, 255, 0),
-                style: UnderlineStyle::Wavy,
             },
             priority: 50,
             message: Some("Warning here".to_string()),
@@ -565,7 +563,7 @@ fn test_popup_events() {
 /// Test that overlays persist through undo/redo
 #[test]
 fn test_overlay_undo_redo() {
-    use fresh::model::event::{OverlayFace, UnderlineStyle};
+    use fresh::model::event::{OverlayFace};
 
     let mut log = EventLog::new();
     let mut state = EditorState::new(
@@ -590,7 +588,6 @@ fn test_overlay_undo_redo() {
         range: 0..5,
         face: OverlayFace::Underline {
             color: (255, 0, 0),
-            style: UnderlineStyle::Wavy,
         },
         priority: 100,
         message: None,
@@ -638,7 +635,7 @@ fn test_overlay_undo_redo() {
 fn test_lsp_diagnostic_to_overlay() {
     use fresh::{
         config::LARGE_FILE_THRESHOLD_BYTES, model::buffer::Buffer,
-        services::lsp::diagnostics::diagnostic_to_overlay,
+        services::lsp::diagnostics::{diagnostic_to_overlay, DiagnosticClasses},
     };
     use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 
@@ -671,7 +668,7 @@ fn test_lsp_diagnostic_to_overlay() {
     };
 
     let theme = fresh::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap();
-    let result = diagnostic_to_overlay(&diagnostic, &buffer, &theme);
+    let result = diagnostic_to_overlay(&diagnostic, &buffer, &theme, &DiagnosticClasses::default());
     assert!(result.is_some());
 
     let (range, face, priority, theme_key) = result.unwrap();
@@ -696,7 +693,7 @@ fn test_lsp_diagnostic_to_overlay() {
 /// Test overlay rendering with multiple priorities
 #[test]
 fn test_overlay_priority_layering() {
-    use fresh::model::event::{OverlayFace, UnderlineStyle};
+    use fresh::model::event::{OverlayFace};
 
     let mut state = EditorState::new(
         80,
@@ -724,7 +721,6 @@ fn test_overlay_priority_layering() {
             range: 0..5,
             face: OverlayFace::Underline {
                 color: (128, 128, 128),
-                style: UnderlineStyle::Dotted,
             },
             priority: 10,
             message: Some("Hint message".to_string()),
@@ -741,7 +737,6 @@ fn test_overlay_priority_layering() {
             range: 2..7,
             face: OverlayFace::Underline {
                 color: (255, 0, 0),
-                style: UnderlineStyle::Wavy,
             },
             priority: 100,
             message: Some("Error message".to_string()),
@@ -771,7 +766,7 @@ fn test_overlay_priority_layering() {
 #[test]
 fn test_diagnostic_overlay_visual_rendering() {
     use crate::common::harness::EditorTestHarness;
-    use fresh::model::event::{OverlayFace, UnderlineStyle};
+    use fresh::model::event::{OverlayFace};
     use ratatui::style::{Color, Modifier};
 
     let mut harness = EditorTestHarness::new(80, 24).unwrap();
@@ -793,7 +788,6 @@ fn test_diagnostic_overlay_visual_rendering() {
             range: 4..5, // "x"
             face: OverlayFace::Underline {
                 color: (255, 0, 0), // Red as RGB
-                style: UnderlineStyle::Wavy,
             },
             priority: 100,
             message: Some("unused variable: `x`".to_string()),
@@ -847,7 +841,8 @@ fn test_diagnostic_overlay_visual_rendering() {
 
 /// Comprehensive tests for Event::inverse()
 mod event_inverse_tests {
-    use fresh::model::event::{CursorId, Event, OverlayFace, UnderlineStyle};
+    use fresh::model::cursor::GoalColumn;
+    use fresh::model::event::{CursorId, Event, OverlayFace};
     use fresh::view::overlay::{OverlayHandle, OverlayNamespace};
 
     #[test]
@@ -958,8 +953,8 @@ mod event_inverse_tests {
             new_position: 20,
             old_anchor: None,
             new_anchor: Some(15),
-            old_sticky_column: Some(5),
-            new_sticky_column: Some(10),
+            old_sticky_column: Some(GoalColumn::walked(5)),
+            new_sticky_column: Some(GoalColumn::walked(10)),
         };
 
         let inverse = event.inverse().expect("MoveCursor should have inverse");
@@ -979,8 +974,8 @@ mod event_inverse_tests {
                 assert_eq!(new_position, 10); // Swapped
                 assert_eq!(old_anchor, Some(15)); // Swapped
                 assert_eq!(new_anchor, None); // Swapped
-                assert_eq!(old_sticky_column, Some(10)); // Swapped
-                assert_eq!(new_sticky_column, Some(5)); // Swapped
+                assert_eq!(old_sticky_column, Some(GoalColumn::walked(10))); // Swapped
+                assert_eq!(new_sticky_column, Some(GoalColumn::walked(5))); // Swapped
             }
             _ => panic!("MoveCursor inverse should be MoveCursor"),
         }
@@ -994,7 +989,6 @@ mod event_inverse_tests {
             range: 0..10,
             face: OverlayFace::Underline {
                 color: (255, 0, 0),
-                style: UnderlineStyle::Wavy,
             },
             priority: 100,
             message: Some("error".to_string()),
@@ -1224,8 +1218,8 @@ mod event_inverse_tests {
             new_position: 20,
             old_anchor: None,
             new_anchor: Some(15),
-            old_sticky_column: Some(5),
-            new_sticky_column: Some(10),
+            old_sticky_column: Some(GoalColumn::walked(5)),
+            new_sticky_column: Some(GoalColumn::walked(10)),
         };
 
         let inverse = original.inverse().expect("Should have inverse");
@@ -1247,8 +1241,8 @@ mod event_inverse_tests {
                 assert_eq!(new_position, 20);
                 assert_eq!(old_anchor, None);
                 assert_eq!(new_anchor, Some(15));
-                assert_eq!(old_sticky_column, Some(5));
-                assert_eq!(new_sticky_column, Some(10));
+                assert_eq!(old_sticky_column, Some(GoalColumn::walked(5)));
+                assert_eq!(new_sticky_column, Some(GoalColumn::walked(10)));
             }
             _ => panic!("Double inverse should be MoveCursor"),
         }

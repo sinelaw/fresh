@@ -9,3 +9,4 @@ cc 2dc8dd6aee0d491cbc26b34dd86d7196b0535ddcf9d67eca33382a8d354d51a1 # shrinks to
 cc 61614711b281eb4b549c4c69e7b65e49c3ee08fee45e7e3b7f7b25abf886efb8 # shrinks to ops = [Enter, MoveLineUp]
 cc 8c7f1dc4667245565ba16d773a4978935740993bede81aea66c3269dca88dafa # shrinks to ops = [TypeChar(' '), TypeChar('0'), TypeChar(' '), Left, Undo, Redo, TypeChar('A')]
 cc 32cede30a6d180ff9f4cedf37bb928599b7e39e53ee46b5683590d0c51974913 # shrinks to ops = [Enter, Delete, Enter, Enter, TypeChar('A'), Right, TypeChar(' '), TypeChar('0'), TypeChar('a'), TypeChar(' '), TypeChar(' '), TypeChar(' '), Left, TypeChar(' '), Home, Left, Enter, MoveLineUp, Undo]
+cc 7b3bd80377e6fc26aa0b7abcb4505d259219cc7028bdd438809ff635389ef064 # shrinks to ops = [TypeChar('0'), TypeChar('A'), TypeChar(' '), Undo, Redo, TypeChar('A'), Undo]

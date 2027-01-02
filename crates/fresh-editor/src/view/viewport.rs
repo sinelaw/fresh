@@ -48,6 +48,14 @@ enum EnsureVisible {
     /// view would jump as the button came up (#3329); applying it to a click
     /// scrolled the text the user had just pointed at (#3407).
     HoldRows { head: usize },
+    /// While the cursor is at `head`, its row is placed in the middle of the
+    /// pane, at every placement. Set by a recenter (Go to Line, Ctrl+L).
+    /// Kept rather than done once because the rows it counts can still
+    /// change after it: in compose mode the lines a jump lands among are
+    /// decorated a frame later, and a picture drawn above the target then
+    /// pushes it down, off a view a one-time centre had left held. Ends,
+    /// like a row hold, when anything moves the cursor; a scroll replaces it.
+    Center { head: usize },
 }
 
 impl EnsureVisible {
@@ -465,11 +473,45 @@ impl Viewport {
         self.ensure_visible = EnsureVisible::HoldRows { head };
     }
 
-    /// End a row hold the cursor has left: the drag that set it is over, and
-    /// something else moved the cursor. Run by a placement before it asks
-    /// whether the rows are held.
+    /// Keep the cursor's row in the middle of the pane while the cursor
+    /// stays at `head` (see [`EnsureVisible::Center`]). Replaces a hold.
+    pub fn center_while_head_at(&mut self, head: usize) {
+        self.ensure_visible = EnsureVisible::Center { head };
+    }
+
+    /// The row the view should start at for the cursor's row, counted in the
+    /// same rows as `top_row`, or `None` when the view is fine where it is:
+    /// the cursor's row in the middle while a recenter holds
+    /// ([`EnsureVisible::Center`]), else just enough scroll to keep `margin`
+    /// rows between it and either edge. The rule both placements, wrapped
+    /// and flat, apply.
+    fn row_target_top(
+        &self,
+        cursor_byte: usize,
+        cursor_row: usize,
+        top_row: usize,
+        margin: usize,
+        viewport_height: usize,
+    ) -> Option<usize> {
+        if self.ensure_visible == (EnsureVisible::Center { head: cursor_byte }) {
+            return Some(cursor_row.saturating_sub(viewport_height / 2));
+        }
+        if cursor_row < top_row + margin {
+            Some(cursor_row.saturating_sub(margin))
+        } else if cursor_row + margin + 1 > top_row + viewport_height {
+            Some((cursor_row + margin + 1).saturating_sub(viewport_height))
+        } else {
+            None
+        }
+    }
+
+    /// End a row hold or a centring the cursor has left: what set it is
+    /// over, and something else moved the cursor. Run by a placement before
+    /// it asks whether the rows are held.
     fn spend_row_hold(&mut self, cursor_byte: usize) {
-        if let EnsureVisible::HoldRows { head } = self.ensure_visible {
+        if let EnsureVisible::HoldRows { head } | EnsureVisible::Center { head } =
+            self.ensure_visible
+        {
             if head != cursor_byte {
                 self.ensure_visible = EnsureVisible::Follow;
             }
@@ -884,8 +926,9 @@ impl Viewport {
 
     /// The byte a page motion lands the caret on: on the row `rows` rows
     /// below the row that starts at `from` (the new top row), at visual
-    /// column `goal_col` of that row, or at the row's last position when the
-    /// row is shorter.
+    /// column `goal_col` of that row, or at the row's end when the row is
+    /// shorter — past its last character on a row a wrap broke inside a run,
+    /// where `End` and a click past the row's content leave the cursor too.
     ///
     /// Walks the rows the frame draws (`row_walk`, over the same collapsed
     /// folds), so the caret lands on the screen row asked for. Plugin soft
@@ -933,14 +976,19 @@ impl Viewport {
             // next row draws the byte it starts with.
             None => (text, next_row.is_some()),
         };
-        let last = if row_continues {
-            text.char_indices().last().map_or(0, |(i, _)| i)
+        // Where the row ends: past its last character, except where the wrap
+        // consumed a separator there (`row_walk::continued_row_end`). Clamping
+        // to the last character's own byte instead left a page motion ON that
+        // character while `End`, a click past the row and a vertical step all
+        // go past it (issue #4073).
+        let row_end = if row_continues {
+            row_walk::continued_row_end(text)
         } else {
             text.len()
         };
         let indent = row_walk::carry_at(buffer, row_start, rule).line_indent;
         let offset = byte_offset_at_visual_column(text, goal_col.saturating_sub(indent));
-        row_start + offset.min(last)
+        row_start + offset.min(row_end)
     }
 
     /// Scroll by `delta` visual rows using the wrap index — the whole of wheel
@@ -1656,16 +1704,10 @@ impl Viewport {
         };
         let max_top = total_rows.saturating_sub(viewport_height);
 
-        let in_top_margin = cursor_row < top_row + margin;
-        let in_bottom_margin = cursor_row + margin + 1 > top_row + viewport_height;
-        if !in_top_margin && !in_bottom_margin {
+        let Some(target_top) =
+            self.row_target_top(cursor_byte, cursor_row, top_row, margin, viewport_height)
+        else {
             return true;
-        }
-
-        let target_top = if in_top_margin {
-            cursor_row.saturating_sub(margin)
-        } else {
-            (cursor_row + margin + 1).saturating_sub(viewport_height)
         };
 
         let new_top = target_top.min(max_top);
@@ -1719,15 +1761,10 @@ impl Viewport {
         } else {
             self.scroll_offset.min(viewport_height / 2)
         };
-        let in_top_margin = cursor_row < top_row + margin;
-        let in_bottom_margin = cursor_row + margin + 1 > top_row + viewport_height;
-        if !in_top_margin && !in_bottom_margin {
+        let Some(target_top) =
+            self.row_target_top(cursor_byte, cursor_row, top_row, margin, viewport_height)
+        else {
             return;
-        }
-        let target_top = if in_top_margin {
-            cursor_row.saturating_sub(margin)
-        } else {
-            (cursor_row + margin + 1).saturating_sub(viewport_height)
         };
         let (line, offset) = rows.locate(target_top.min(rows.max_top(viewport_height)));
         self.set_top_byte(buffer.line_start_offset(line).unwrap_or(0));
@@ -1789,6 +1826,13 @@ impl Viewport {
         render_width: usize,
         gutter_width: usize,
     ) -> usize {
+        // A view that wraps has no horizontal scroll, whatever holds its rows.
+        // A column left from before it wrapped (a pane drawn once as unwrapped
+        // source, then composed) would draw every row off its left edge.
+        if self.line_wrap_enabled || !self.horizontal_scroll_enabled {
+            return 0;
+        }
+
         // A restored session keeps its scroll position for one frame, and a
         // scroll action keeps its own (Ctrl+Up/Down); neither is undone here.
         if self.skip_resize_sync || self.ensure_visible.holds_all() {
@@ -3626,6 +3670,20 @@ mod tests {
             left_column, 7,
             "the layout path must use its passed render width, not viewport width"
         );
+    }
+
+    /// A pane that scrolled sideways, then began to wrap while its view was
+    /// held (scroll sync holds a partner's), is drawn from column 0.
+    #[test]
+    fn a_wrapped_view_has_no_column_scroll_while_held() {
+        let mut vp = Viewport::new(80, 24);
+        vp.left_column = 170;
+        vp.set_skip_ensure_visible();
+
+        vp.line_wrap_enabled = false;
+        assert_eq!(vp.layout_column_scroll(&[], &Cursor::new(0), 80, 0), 170);
+        vp.line_wrap_enabled = true;
+        assert_eq!(vp.layout_column_scroll(&[], &Cursor::new(0), 80, 0), 0);
     }
 
     #[test]

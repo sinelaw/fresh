@@ -9,9 +9,7 @@
 
 use crate::common::harness::EditorTestHarness;
 use crate::common::tracing::init_tracing_from_env;
-use crossterm::event::{KeyCode, KeyModifiers};
 use portable_pty::{native_pty_system, PtySize};
-use std::time::Duration;
 
 fn harness_or_skip(width: u16, height: u16) -> Option<EditorTestHarness> {
     if native_pty_system()
@@ -29,52 +27,6 @@ fn harness_or_skip(width: u16, height: u16) -> Option<EditorTestHarness> {
     EditorTestHarness::with_temp_project(width, height).ok()
 }
 
-/// Load a plugin file via the "Load Plugin from Buffer" palette action.
-/// Mirrors `load_from_buffer.rs`.
-fn load_plugin(harness: &mut EditorTestHarness, source: &str, file_name: &str) {
-    let project_dir = harness.project_dir().unwrap();
-    let plugin_file = project_dir.join(file_name);
-    std::fs::write(&plugin_file, source).unwrap();
-    harness.open_file(&plugin_file).unwrap();
-    harness.render().unwrap();
-
-    harness
-        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
-        .unwrap();
-    harness.render().unwrap();
-    harness.type_text("Load Plugin from Buffer").unwrap();
-    for _ in 0..3 {
-        harness.process_async_and_render().unwrap();
-        harness.sleep(Duration::from_millis(50));
-    }
-    harness
-        .send_key(KeyCode::Enter, KeyModifiers::NONE)
-        .unwrap();
-    for _ in 0..10 {
-        harness.process_async_and_render().unwrap();
-        harness.sleep(Duration::from_millis(50));
-    }
-    harness.assert_no_plugin_errors();
-}
-
-/// Pump async + render until `cond` is true or `max_iters` elapse.
-/// Returns `true` when the condition fired, `false` on timeout — caller
-/// asserts so the failure message can include the rendered screen.
-fn pump_until(
-    harness: &mut EditorTestHarness,
-    max_iters: usize,
-    mut cond: impl FnMut(&EditorTestHarness) -> bool,
-) -> bool {
-    for _ in 0..max_iters {
-        harness.process_async_and_render().unwrap();
-        if cond(harness) {
-            return true;
-        }
-        harness.sleep(Duration::from_millis(50));
-    }
-    cond(harness)
-}
-
 /// `terminal_output` fires with a `last_line` payload when a PTY
 /// produces data. The plugin sets a status message of the form
 /// `term-out:<last_line>` so we can observe the hook end-to-end via
@@ -88,26 +40,17 @@ fn test_terminal_output_hook_fires_with_last_line() {
 
     let plugin = r#"
 const editor = getEditor();
-editor.setStatus("plugin:ready");
 editor.on("terminal_output", function(payload) {
     // Status bars are repainted every render — write a tagged
     // string the test asserts on. Truncate so it fits on screen.
     const last = String((payload && payload.last_line) || "");
     editor.setStatus("term-out:" + last.slice(-40));
 });
+editor.setStatus("plugin:ready");
 "#;
-    load_plugin(&mut harness, plugin, "terminal_output_observer.ts");
-
-    // The plugin's load message ("plugin:ready") should be visible
-    // before any terminal output, so we know setStatus is reaching
-    // the rendered status bar.
-    assert!(
-        pump_until(&mut harness, 20, |h| h
-            .screen_to_string()
-            .contains("plugin:ready")),
-        "plugin:ready never reached the status bar; screen:\n{}",
-        harness.screen_to_string()
-    );
+    harness
+        .load_plugin_from_buffer("terminal_output_observer.ts", plugin, "plugin:ready")
+        .unwrap();
 
     // Spawn a terminal — the spawned shell will at minimum emit a
     // prompt, which fires at least one `terminal_output` event.
@@ -116,13 +59,7 @@ editor.on("terminal_output", function(payload) {
     // Wait for the hook to fire (overwriting the status with
     // `term-out:`). Don't assert on the last_line content because
     // the user's shell prompt is environment-dependent.
-    assert!(
-        pump_until(&mut harness, 80, |h| h
-            .screen_to_string()
-            .contains("term-out:")),
-        "terminal_output hook did not update status; screen:\n{}",
-        harness.screen_to_string()
-    );
+    harness.wait_for_status_bar("term-out:").unwrap();
 
     harness.assert_no_plugin_errors();
 }
@@ -147,39 +84,30 @@ fn test_terminal_exit_hook_fires_on_close() {
 
     let plugin = r#"
 const editor = getEditor();
-editor.setStatus("plugin:ready");
+let started = false;
+editor.on("terminal_output", function() {
+    if (!started) editor.setStatus("term-started");
+    started = true;
+});
 editor.on("terminal_exit", function(payload) {
     const code = payload && payload.exit_code;
     const codeStr = (code === null || code === undefined) ? "none" : String(code);
     editor.setStatus("term-exit:" + codeStr);
 });
+editor.setStatus("plugin:ready");
 "#;
-    load_plugin(&mut harness, plugin, "terminal_exit_observer.ts");
-
-    assert!(
-        pump_until(&mut harness, 20, |h| h
-            .screen_to_string()
-            .contains("plugin:ready")),
-        "plugin:ready never reached the status bar; screen:\n{}",
-        harness.screen_to_string()
-    );
+    harness
+        .load_plugin_from_buffer("terminal_exit_observer.ts", plugin, "plugin:ready")
+        .unwrap();
 
     harness.editor_mut().open_terminal();
-    // Let the terminal actually start (so close has something to close).
-    for _ in 0..10 {
-        harness.process_async_and_render().unwrap();
-        harness.sleep(Duration::from_millis(50));
-    }
+    // The shell has started (it printed something), so close has something
+    // to close.
+    harness.wait_for_status_bar("term-started").unwrap();
 
     harness.editor_mut().close_terminal();
 
-    assert!(
-        pump_until(&mut harness, 80, |h| h
-            .screen_to_string()
-            .contains("term-exit:")),
-        "terminal_exit hook did not fire after close; screen:\n{}",
-        harness.screen_to_string()
-    );
+    harness.wait_for_status_bar("term-exit:").unwrap();
 
     // Now the wait-thread carries the real exit code through, so
     // "term-exit:none" indicates a regression in `child.wait()`

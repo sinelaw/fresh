@@ -57,7 +57,7 @@ fn ctrl_down_and_up_scroll_a_composed_document_one_row_at_a_time() {
     .unwrap();
     h.open_file(&md).unwrap();
     h.wait_for_screen_contains("doc.md").unwrap();
-    h.run_palette_command("Markdown: Toggle Compose").unwrap();
+    h.run_palette_command("Markdown: Rendered View").unwrap();
     h.wait_for_prompt_closed().unwrap();
     h.wait_until(|h| h.screen_to_string().contains("Paragraph 0 is long enough"))
         .unwrap();

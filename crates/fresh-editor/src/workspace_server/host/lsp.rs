@@ -97,15 +97,11 @@ fn wait_for_room_until(
     }
 }
 
-/// How often the client's messages are looked for: soon after the last
-/// ones (a server answering tends to say more), less often while quiet.
-const PUMP_SOON: Duration = Duration::from_millis(1);
-const PUMP_QUIET: Duration = Duration::from_millis(20);
-
 /// How often the servers are looked over for a document whose copy has
 /// diverged (see [`ServerEvent::Desynced`]). Rare: on the healthy path it is
 /// one lock and an `is_empty` per server, and a repair that cannot be queued
-/// is simply tried again at the next one.
+/// is simply tried again at the next one. Only runs while at least one server
+/// is running.
 const RESYNC_EVERY: Duration = Duration::from_millis(500);
 
 /// The versions a document was sent with, as the editor's client numbers
@@ -184,7 +180,7 @@ struct Shared {
     /// How the host's paths read on the servers' side (a container's
     /// folder is mounted elsewhere in it): the workspace names files by
     /// the host's paths, its servers by theirs.
-    translation: Option<PathTranslation>,
+    translation: Mutex<Option<PathTranslation>>,
     /// Each file's diagnostics, by its URI (the host's), the server that
     /// reported them and whether they were pulled: every file a server
     /// reported on, as the editor keeps them (`stored_push_diagnostics`
@@ -222,7 +218,6 @@ fn map_uris(v: &mut Value, map: &dyn Fn(&Path) -> Option<PathBuf>) {
 fn send_to(editor: &AsyncBridge, m: AsyncMessage) {
     #[allow(clippy::let_underscore_must_use)]
     let _ = editor.sender().send(m);
-    editor.wake();
 }
 
 /// A copy of `m` for an attached editor, for the messages both it and the
@@ -254,10 +249,12 @@ fn copy_for_editor(m: &AsyncMessage) -> Option<AsyncMessage> {
         AsyncMessage::LspDiagnostics {
             uri,
             diagnostics,
+            language,
             server_name,
         } => AsyncMessage::LspDiagnostics {
             uri: uri.clone(),
             diagnostics: diagnostics.clone(),
+            language: language.clone(),
             server_name: server_name.clone(),
         },
         AsyncMessage::LspCustomNotification {
@@ -306,10 +303,12 @@ fn copy_for_editor(m: &AsyncMessage) -> Option<AsyncMessage> {
         },
         AsyncMessage::LspError {
             language,
+            server_name,
             error,
             stderr_log_path,
         } => AsyncMessage::LspError {
             language: language.clone(),
+            server_name: server_name.clone(),
             error: error.clone(),
             stderr_log_path: stderr_log_path.clone(),
         },
@@ -321,14 +320,14 @@ impl Shared {
     /// `v`, which names files by the host's paths, as the servers name
     /// them.
     fn to_server_paths(&self, v: &mut Value) {
-        if let Some(t) = &self.translation {
+        if let Some(t) = &*self.translation.lock().unwrap() {
             map_uris(v, &|p| t.host_to_remote(p));
         }
     }
 
     /// `v`, from a server, naming files by the host's paths.
     fn to_host_paths(&self, v: &mut Value) {
-        if let Some(t) = &self.translation {
+        if let Some(t) = &*self.translation.lock().unwrap() {
             map_uris(v, &|p| t.remote_to_host(p));
         }
     }
@@ -491,19 +490,17 @@ impl Shared {
         }
     }
 
-    /// The language the editor client's server `name` serves, and the
-    /// version (its own numbering) it last sent the document at `uri`.
-    fn served(&self, name: &str, uri: &str) -> Option<(String, Option<i64>)> {
+    /// The version (its own numbering) the editor client last sent
+    /// `language`'s server `name` of the document at `uri`, if it sent one;
+    /// `None` when no such server runs.
+    fn served(&self, language: &str, name: &str, uri: &str) -> Option<Option<i64>> {
         let manager = self.manager.lock().unwrap();
-        let sh = manager.all_handles().iter().find(|sh| sh.name == name)?;
+        let sh = manager.server(language, name)?;
         let path = uri
             .parse::<lsp_types::Uri>()
             .ok()
             .map(|u| PathBuf::from(u.path().as_str()));
-        Some((
-            sh.handle.scope().label().to_string(),
-            path.and_then(|p| sh.handle.document_version(&p)),
-        ))
+        Some(path.and_then(|p| sh.handle.document_version(&p)))
     }
 
     /// Keep `server`'s report of the file at `uri`, published or pulled
@@ -582,14 +579,15 @@ impl Shared {
                 }
             }
             AsyncMessage::LspDynamicCapabilities {
+                language,
                 server_name,
                 register,
                 registrations,
-                ..
             } => {
                 // Kept here already (`server_request`); the client's own
                 // summary follows too.
                 self.manager.lock().unwrap().apply_dynamic_capabilities(
+                    &language,
                     &server_name,
                     register,
                     &registrations,
@@ -598,9 +596,10 @@ impl Shared {
             AsyncMessage::LspDiagnostics {
                 uri,
                 diagnostics,
+                language,
                 server_name,
             } => {
-                let Some((language, sent)) = self.served(&server_name, &uri) else {
+                let Some(sent) = self.served(&language, &server_name, &uri) else {
                     return;
                 };
                 let mut params = json!({"uri": uri, "diagnostics": diagnostics});
@@ -703,29 +702,51 @@ impl Shared {
             _ => None,
         }
     }
+    /// Whether at least one language server is currently running (not ended).
+    fn has_running_server(&self) -> bool {
+        self.slots
+            .lock()
+            .unwrap()
+            .values()
+            .any(|slot| slot.running().is_some())
+    }
 }
 
 /// Hand what the editor's client reports to the session, until the
 /// workspace's servers go.
-fn pump(shared: Weak<Shared>, bridge: AsyncBridge) {
-    let mut wait = PUMP_SOON;
+///
+/// Blocks on the bridge receiver instead of polling with `thread::sleep`:
+/// when no server is running this thread stays completely parked (0 wakeups),
+/// and while a server is running it wakes only on incoming messages or every
+/// [`RESYNC_EVERY`] to check for diverged documents.
+fn pump(shared: Weak<Shared>, rx: crate::services::async_bridge::AsyncBridgeReceiver) {
     let mut resync_due = Instant::now() + RESYNC_EVERY;
     loop {
-        let messages = bridge.try_recv_all();
+        let has_running = {
+            let Some(s) = shared.upgrade() else {
+                return;
+            };
+            s.has_running_server()
+        };
+        let messages = if has_running {
+            let wait = resync_due.saturating_duration_since(Instant::now());
+            match rx.recv_timeout_all(wait) {
+                Some(m) => m,
+                None => return,
+            }
+        } else {
+            match rx.recv_all() {
+                Some(m) => m,
+                None => return,
+            }
+        };
         let Some(s) = shared.upgrade() else {
             return;
         };
-        if Instant::now() >= resync_due {
+        if has_running && Instant::now() >= resync_due {
             s.resync_diverged_documents();
             resync_due = Instant::now() + RESYNC_EVERY;
         }
-        if messages.is_empty() {
-            drop(s);
-            std::thread::sleep(wait);
-            wait = (wait * 2).min(PUMP_QUIET);
-            continue;
-        }
-        wait = PUMP_SOON;
         for m in messages {
             s.route(m);
         }
@@ -1442,6 +1463,9 @@ impl Slot {
     }
 }
 
+/// Which programs a look at the host found there, once it was looked at.
+type Looked = Option<HashMap<String, bool>>;
+
 /// The servers, one per language, started on first use, on the
 /// workspace's host, by the editor's client the workspace hosts.
 pub struct Lsp {
@@ -1450,7 +1474,10 @@ pub struct Lsp {
     /// Which of the configured servers' programs are on the host: the
     /// configured ones probed at once, the first time it is asked (with
     /// one command each), one configured later when it is asked about.
-    installed: Mutex<Option<HashMap<String, bool>>>,
+    /// Looking takes as long as the host does, so it is only a look's own
+    /// cell that is held for it: forgetting what is known (another cell)
+    /// never waits for one, whose answers go with the old cell.
+    installed: Mutex<Arc<Mutex<Looked>>>,
 }
 
 impl Lsp {
@@ -1471,13 +1498,8 @@ impl Lsp {
         // Its servers run on the workspace's host, as the editor's do on
         // its authority's.
         let editor = ws.authority.editor();
-        manager.set_long_running_spawner(editor.long_running_spawner.clone());
         manager.set_filesystem(editor.filesystem.clone());
         manager.set_workspace_trust(editor.workspace_trust.clone());
-        // Documents are named here by their canonical paths, as the
-        // translation's root is (`host_root_named_as_files_are`).
-        let translation = editor.path_translation.clone();
-        manager.set_path_translation(translation.clone());
         configure_lsp_servers(&mut manager, config);
         // A document goes to its language's server: no server serves all
         // of them here.
@@ -1491,7 +1513,7 @@ impl Lsp {
             on_notify,
             on_request,
             editors: Mutex::default(),
-            translation,
+            translation: Mutex::default(),
             published: Mutex::default(),
         });
         let hook: ServerRequestHook = {
@@ -1503,20 +1525,56 @@ impl Lsp {
         shared.manager.lock().unwrap().set_server_request_hook(hook);
         {
             let shared = Arc::downgrade(&shared);
-            std::thread::spawn(move || pump(shared, bridge));
+            let rx = bridge.into_receiver();
+            std::thread::spawn(move || pump(shared, rx));
         }
-        Lsp {
+        let lsp = Lsp {
             ws,
             shared,
-            installed: Mutex::new(None),
+            installed: Mutex::default(),
+        };
+        lsp.run_where_programs_run();
+        lsp
+    }
+
+    /// The workspace's programs run elsewhere from now on
+    /// ([`crate::services::authority::Authority::set_programs`]): the servers
+    /// running stop, and those started from now on run there.
+    pub fn programs_moved(&self) {
+        // No server starts in between: `slots` is held.
+        let mut slots = self.shared.slots.lock().unwrap();
+        self.shared.manager.lock().unwrap().shutdown_all();
+        self.run_where_programs_run();
+        let old: Vec<Slot> = slots.drain().map(|(_, s)| s).collect();
+        drop(slots);
+        for slot in old {
+            slot.stop();
         }
+        *self.installed.lock().unwrap() = Arc::default();
+    }
+
+    fn run_where_programs_run(&self) {
+        let programs = self.ws.authority.editor().programs();
+        // Documents are named here by their canonical paths, as the
+        // translation's root is (`host_root_named_as_files_are`).
+        let translation = programs.path_translation.clone();
+        let mut manager = self.shared.manager.lock().unwrap();
+        manager.set_long_running_spawner(programs.long_running_spawner.clone());
+        manager.set_path_translation(translation.clone());
+        *self.shared.translation.lock().unwrap() = translation;
     }
 
     /// Whether each of `programs` is on the host, asked of the spawner
     /// that starts the servers (so a program is found on the `PATH` it will
     /// be started with).
     fn probe(&self, programs: Vec<String>) -> Vec<(String, bool)> {
-        let spawner = self.ws.authority.editor().long_running_spawner.clone();
+        let spawner = self
+            .ws
+            .authority
+            .editor()
+            .programs()
+            .long_running_spawner
+            .clone();
         runtime().block_on(async {
             let found =
                 futures_util::future::join_all(programs.iter().map(|p| spawner.command_exists(p)))
@@ -1557,8 +1615,9 @@ impl Lsp {
 
     /// Whether `program` is on the host (see `installed`).
     fn installed(&self, program: &str) -> bool {
-        let mut installed = self.installed.lock().unwrap();
-        let known = installed.get_or_insert_with(|| {
+        let looked = self.installed.lock().unwrap().clone();
+        let mut looked = looked.lock().unwrap();
+        let known = looked.get_or_insert_with(|| {
             let mut programs: Vec<String> = self
                 .configured()
                 .iter()
@@ -1600,7 +1659,7 @@ impl Lsp {
     /// Whether the host was probed for servers yet.
     #[cfg(test)]
     pub fn probed(&self) -> bool {
-        self.installed.lock().unwrap().is_some()
+        self.installed.lock().unwrap().lock().unwrap().is_some()
     }
 
     /// The languages whose server is installed on the host.
@@ -1640,6 +1699,16 @@ impl Lsp {
         probe: bool,
     ) -> Option<Arc<Server>> {
         let known = self.shared.slots.lock().unwrap().get(language).cloned();
+        // By the trust of the file's own project, not the workspace's.
+        let trusted =
+            self.shared
+                .manager
+                .lock()
+                .unwrap()
+                .trusts(language, file_path, known.is_some());
+        if !trusted {
+            return None;
+        }
         match known {
             Some(slot) => slot.running(),
             None if !probe || self.available(language) => {
@@ -1665,6 +1734,19 @@ impl Lsp {
             }
             None => None,
         }
+    }
+
+    /// `language`'s running server, unless the file at `file_path` is kept
+    /// from it (see `LspManager::refuses`).
+    pub fn running_for(&self, language: &str, file_path: Option<&Path>) -> Option<Arc<Server>> {
+        let server = self.running(language)?;
+        let refused = self
+            .shared
+            .manager
+            .lock()
+            .unwrap()
+            .refuses(language, file_path);
+        (!refused).then_some(server)
     }
 
     /// `language`'s servers started as the user asked (the editor's Start
@@ -1695,7 +1777,7 @@ impl Lsp {
             .unwrap()
             .set_language_configs(language.to_string(), configs);
         // Its probe of the programs on the host is taken again.
-        *self.installed.lock().unwrap() = None;
+        *self.installed.lock().unwrap() = Arc::default();
     }
 
     /// `language`'s server `server_name` crashed: the client's own crash

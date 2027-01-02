@@ -13,6 +13,8 @@
 // plugin set on `globalThis` (its own scope here, as its own context is in
 // the editor).
 
+/** import type { LineSyntax, SyntaxRuns } from "./hl.js" */
+/** import type { Group, MouseAt, Pane, View } from "./view.js" */
 import { interpolate } from "./words.js";
 import { rpc, rpcIn, failure } from "./rpc.js";
 import { found, listOf, orNull, some, none } from "./maybe.js";
@@ -32,6 +34,8 @@ import { PluginPanel, WidgetRuntime } from "./widget_runtime.js";
 import { CompositeView, CompositeIn, Composites } from "./composite.js";
 import { plainStyle } from "./paint.js";
 import { bytesOf } from "./pictures.js";
+import { handOver } from "./hand_over.js";
+import { themeDataOf, syntaxStyle } from "./theme_data.js";
 import { newScope, setEditor, runIn, handlerOf, callHook, callBare, newHandlerNames, nameHandler, handlerNamed, viewOf, parsed, hostApi } from "#plugin-scope";
 
 // Pictures programs drew kept for their handles (the editor's
@@ -88,6 +92,12 @@ function windowsOf(ed, preparing) {
  *   message: String,
  *   failed: Boolean,
  * } */
+// How long a theme the server could not give is not asked for again (ms).
+const THEME_RETRY_MS = 30000;
+// How long `getHighlights` waits for the page's colours to be exact before
+// it answers without them (ms): a buffer closed meanwhile never gets them.
+const HIGHLIGHTS_WAIT_MS = 10000;
+
 // How often the plugins hear the user did something in the workspace
 // (`window_interaction`), in ms, as the editor tells them
 // (src/app/chrome/base.rs `INTERACTION_HOOK_EVERY`).
@@ -177,20 +187,9 @@ function pathJoin(parts) {
   }
   return out;
 }
-// `pathJoin` as plugins call it, with the parts as arguments. The editor
-// takes any number; the checker takes no variadic function, so this takes
-// up to eight (the editor's plugins pass at most five).
-/** function joinArgs(
- *   a: String,
- *   b?: String,
- *   c?: String,
- *   d?: String,
- *   e?: String,
- *   f?: String,
- *   g?: String,
- *   h?: String,
- * ) => String */
-function joinArgs(a, b, c, d, e, f, g, h) { return pathJoin([a, ...[b, c, d, e, f, g, h].flatMap((p) => found(p))]); }
+// `pathJoin` as plugins call it, with any number of parts as arguments.
+/** function joinArgs(...parts: String[]) => String */
+function joinArgs(...parts) { return pathJoin(parts); }
 /** function pathDirname(p: String) => String */
 function pathDirname(p) {
   const trimmed = p.length > 1 ? p.replace(/\/+$/, "") : p;
@@ -538,8 +537,10 @@ function inOrderIn(plugins, plugin, what, f) {
 
 // A plugin's value that is an object's fields (none given: no fields;
 // another value: `what` is refused).
-/** function fieldsOf(v: PluginValue, what: String) => Dict<PluginValue> */
+/** function fieldsOf(v: PluginValue | Undefined, what: String) => Dict<PluginValue> */
 function fieldsOf(v, what) {
+  // (Left out: an optional argument the plugin did not pass.)
+  if (v === undefined) return {};
   const w = viewOf(v);
   if (w.kind === "none") return {};
   if (w.kind !== "object") throw new Error(`${what} are not an object`);
@@ -552,8 +553,8 @@ function fieldOf(o, k) {
   return v === undefined ? { kind: "none" } : viewOf(v);
 }
 // `addMenuItem`'s options read as the editor reads them
-// (`AddMenuItemOptions::into_parts`): a row of menu `menu` labelled
-// `label`, running `action` (the plugin's handler of that name, else the
+// (`AddMenuItemOptions::into_command`): a row of menu `menu` (in its
+// submenu `submenu`, when it names one) labelled `label`, running `action` (the plugin's handler of that name, else the
 // editor's action: none when this client has no command for it). Placed
 // after the row `after` names (by its action or its label), or, with no
 // `after`, before the one `before` names; at the end when that names
@@ -564,7 +565,7 @@ function fieldOf(o, k) {
  *   opts: PluginValue,
  *   pluginActions: Map<String, String>,
  *   context: (String) => Boolean[],
- * ) => {menu: String, row: MenuRow, next: MenuPlace[]}[] */
+ * ) => {menu: String, submenu: String[], row: MenuRow, next: MenuPlace[]}[] */
 export function menuItemOf(opts, pluginActions, context) {
   const o = fieldsOf(opts, "addMenuItem: its options");
   const menu = fieldOf(o, "menu"), label = fieldOf(o, "label"), act = fieldOf(o, "action");
@@ -579,7 +580,7 @@ export function menuItemOf(opts, pluginActions, context) {
   /** const contextKey: (String) => String | Null */
   const contextKey = (k) => {
     for (const name of optional(k)) {
-      if (context(name).length === 0) throw new Error(`addMenuItem: \`${k}\` names the editor's menu context key "${name}", which this client has no value for`);
+      if (context(name).length === 0) throw new Error(`addMenuItem: \`${k}\` names the editor's menu context key "${name}", which this client has no value for (a plugin's own key is known once it sets it: setContext)`);
       return name;
     }
     return null;
@@ -589,31 +590,37 @@ export function menuItemOf(opts, pluginActions, context) {
   /** const place: (String, Boolean) => MenuPlace[] */
   const place = (k, after) => optional(k).map((name) => ({ after, name, commands: commandsOf(name) }));
   const next = [...place("after", true), ...place("before", false)].slice(0, 1);
-  return commandsOf(act.value).slice(0, 1).map((id) => ({ menu: menu.value, row: pluginRow(id, label.value, checkbox, when), next }));
+  const inside = optional("submenu");
+  return commandsOf(act.value).slice(0, 1).map((id) => ({ menu: menu.value, submenu: inside, row: pluginRow(id, label.value, checkbox, when), next }));
 }
 
 function logged(plugin, what, e) { console.error(`plugin ${plugin}: ${what}: ${failure(e)}`); }
 
 // A plugin's handle on a command started (`started`), as the editor gives
-// it (`runOnTarget`, `spawnHostProcess`): its result, in the shape `as`
-// makes of it, is never rejected — a command that could not be started
-// (refused: a restricted workspace, say) has code -1 and the reason in
-// `stderr`, as one killed before it exited has -1.
-function commandHandle(started, as) {
+// it (`runOnTarget`, `spawnHostProcess`), process `id` to the plugin: its
+// result, in the shape `as` makes of it, is never rejected — a command
+// that could not be started (refused: a restricted workspace, say) has
+// code -1 and the reason in `stderr`, as one killed before it exited has
+// -1. Its `id` is the plugin's for it (`isProcessRunning`, `killProcess`),
+// and `done` is called when it has ended. (Its output is not heard as it
+// comes, so no event names the id.)
+function commandHandle(started, as, id, done) {
   const result = (async () => {
     try {
       const r = await (await started).result;
       return as({ code: r.code ?? -1, stdout: r.stdout, stderr: r.stderr });
     } catch (e) {
       return as({ code: -1, stdout: "", stderr: failure(e) });
+    } finally {
+      done();
     }
   })();
   return {
     result,
-    // No id here: the handle is how a process is reached.
-    get processId() { throw new Error("processId: this client gives no process id (use the handle's kill)"); },
+    processId: id,
     kill: async () => (await started).kill(),
-    then: (ok) => result.then(ok),
+    // (`result` never rejects, so a rejection handler is never called.)
+    then: (ok, _failed) => result.then(ok),
   };
 }
 
@@ -641,8 +648,10 @@ function commandHandle(started, as) {
  *   chooseWindow: () => Promise<WindowId>,
  *   announceActive: () => Undefined,
  *   authorityLabel: () => String,
- *   trustLevel: () => String,
- *   trustChosen: () => Boolean,
+ *   terminalsRunElsewhere: () => Boolean,
+ *   trustLevel: (String | Null) => String,
+ *   trustChosen: (String | Null) => Boolean,
+ *   askToRun: (WindowId, String, String | Null) => Promise<Undefined>,
  *   workspaces: () => WorkspaceEntry[],
  *   workspaceOpened: (WorkspaceEntry) => Undefined,
  *   runInTerminal: (String | Null, String | Null, String | Null) => Promise<Number>,
@@ -668,7 +677,7 @@ function commandHandle(started, as) {
  *   setPanelShown: (Group, Pane, Boolean) => Boolean,
  *   sections: Sections,
  *   floats: Floats,
- *   addMenuRow: (String, MenuRow, MenuPlace[]) => Boolean,
+ *   addMenuRow: (String, String[], MenuRow, MenuPlace[]) => Boolean,
  *   menuContext: (String) => Boolean[],
  *   unsavedRanges: (Number) => Range[],
  *   buffer: (Number) => Buffer?,
@@ -695,6 +704,9 @@ function commandHandle(started, as) {
  *   applyEdit: (Buffer, Op[]) => Undefined,
  *   saveBuffer: (Buffer, Boolean) => Promise<Undefined>,
  *   syntaxOf: (Buffer) => LineSyntax,
+ *   highlightsOf: (Buffer, Number, Number) => Promise<SyntaxRuns>,
+ *   themeKey: () => String,
+ *   terminalText: (Number) => {lines: String[], styled: String[], palette: [Number, Number, Number][]}[],
  *   wantColours: (Buffer, Number, Number) => Undefined,
  *   setSyntaxRegions: (Buffer, SyntaxRegion[]) => Promise<RegionStatus[]>,
  *   loadFile: (WindowId, String) => Promise<Buffer>,
@@ -717,8 +729,8 @@ function commandHandle(started, as) {
  *   distributeSplitsEvenly: () => Undefined,
  *   setModeKeys: (String, ModeKey[]) => Undefined,
  *   setReadOnly: (String, Boolean) => Undefined,
- *   startProcess: (WindowId, String, String[], {cwd: String}, String[]) => Promise<ProcessHandle>,
- *   startHostProcess: (WindowId, String, String[], String[]) => Promise<ProcessHandle>,
+ *   startProcess: (WindowId, String, String[], {cwd: String}, String[]) => Promise<HostProcess>,
+ *   startHostProcess: (WindowId, String, String[], String[]) => Promise<HostProcess>,
  *   startPipe: (WindowId, String, String[], String[], Boolean, (String, String) => Undefined) => Promise<PipeHandle>,
  *   watch: (WindowId, String, (String) => Undefined) => Promise<() => Undefined>,
  * } */
@@ -779,9 +791,27 @@ export class EditorPlugins {
     // is of its name, as the editor lists it.
     /** this.contexts: Set<String> */
     this.contexts = new Set();
+    // Every context a plugin has set, on or off: a key of the plugin's own,
+    // which its menu rows may read (`addMenuItem`'s `checkbox` and `when`),
+    // as the editor reads a plugin's contexts beside its own keys.
+    /** this.ownContexts: Set<String> */
+    this.ownContexts = new Set();
     // The editor's data folder (`getDataDir`) and the user's home folder
     // (`getHomeDir`), from the server.
     this.dataDir = "";
+    // The locale the plugins' strings are in, as the server gave them.
+    this.locale = "en";
+    // The themes the plugins read (`getThemeData`), by name, as the server
+    // gave them (as JSON: each read is a copy of its own, which the plugin
+    // may change), and each one being asked for.
+    /** this.themes: Map<String, String> */
+    this.themes = new Map();
+    /** this.themeAsks: Map<String, Promise<String | Null>> */
+    this.themeAsks = new Map();
+    // When each theme the server had no answer for was last asked for (ms),
+    // so one that can't be read is not asked for again at every read.
+    /** this.themeMisses: Map<String, Number> */
+    this.themeMisses = new Map();
     this.homeDir = "";
     // The plugins' namespaced state (`stateGet`): namespace -> key ->
     // value, read from the server as the plugins load and written back as
@@ -841,7 +871,10 @@ export class EditorPlugins {
     // server answers): the window it was started in (it is stopped with
     // that window), its pipe once started, and the writes to its input, in
     // order.
-    /** this.processes: Map<Number, {window: WindowId, started: Promise<PipeHandle>, writes: Promise<Undefined>}> */
+    // A plugin's processes still running, by the id it has for them: their
+    // window, how each is killed, how text is written to its standard input
+    // (none: a command, whose input is not piped), and the writes queued.
+    /** this.processes: Map<Number, {window: WindowId, kill: () => Promise<Boolean>, write: ((String) => Promise<Undefined>)[], writes: Promise<Undefined>}> */
     this.processes = new Map();
     this.nextProcess = 1;
     // The buffers whose cursor's line carries a plugin's overlay
@@ -979,6 +1012,19 @@ export class EditorPlugins {
     this.fire({ hook: "window_interaction", args: { window_id: windowOf(this.editor) } });
   }
 
+  // A command a plugin started in window `win` (`started`) kept among its
+  // processes until it ends (`done`): `isProcessRunning` and `killProcess`
+  // know it by its id, as the editor's do (its handle: `commandHandle`).
+  /** method command(
+   *   win: WindowId,
+   *   started: Promise<HostProcess>,
+   * ) => {id: Number, done: () => Undefined} */
+  command(win, started) {
+    const id = this.nextProcess++;
+    this.processes.set(id, { window: win, kill: async () => (await started).kill(), write: [], writes: Promise.resolve(undefined) });
+    return { id, done: () => { this.processes.delete(id); } };
+  }
+
   // Background process `pid` (`spawnBackgroundProcess`) stopped: whether
   // it was still running.
   /** method killProcess(pid: Number) => Promise<Boolean> */
@@ -986,7 +1032,7 @@ export class EditorPlugins {
     const p = this.processes.get(pid);
     if (p === undefined) return false;
     this.processes.delete(pid);
-    try { return await (await p.started).kill(); } catch { return false; }
+    try { return await p.kill(); } catch { return false; }
   }
 
   // The shown window's trust changed: the plugins hear its level
@@ -1142,8 +1188,13 @@ export class EditorPlugins {
     // them, as the editor's are its active window's; that window's state
     // read for them.)
     const first = windowOf(ed);
-    const { plugins, errors, data_dir, home_dir, dock_open } = await rpcIn(first, "plugins.list", { file_launch: ed.fileLaunch() });
+    const { plugins, errors, data_dir, home_dir, dock_open, locale } = await rpcIn(first, "plugins.list", { file_launch: ed.fileLaunch() });
     this.dataDir = data_dir;
+    this.locale = locale;
+    // The theme shown, read now and whenever another is shown: a plugin
+    // reads it at once.
+    await this.themeData(ed.themeKey());
+    ed.host.on("theme.changed", () => { void this.themeData(ed.themeKey()); });
     this.homeDir = home_dir;
     this.dockReserved = dock_open;
     for (const e of errors) ed.report(`plugins: ${e}`);
@@ -1167,6 +1218,34 @@ export class EditorPlugins {
     // The editor's `editor_initialized`, which it fires once its plugins
     // are loaded and it is made.
     this.fire({ hook: "editor_initialized", args: {} });
+  }
+
+  // A plugin's own context `name` (one it has set, on or off): whether it
+  // is on; none for a name no plugin has set.
+  /** method pluginContext(name: String) => Boolean[] */
+  pluginContext(name) {
+    return this.ownContexts.has(name) ? [this.contexts.has(name)] : [];
+  }
+
+  // Theme `name` as the server gives it, as JSON, asked of it once (null:
+  // it has none of that name, or did not answer; asked again a while
+  // later). Asked as the window's (`theme.get` in its workspace), so a
+  // user skin's theme, which is read from the workspace's host, is found.
+  /** method themeData(name: String) => Promise<String | Null> */
+  themeData(name) {
+    const had = this.themes.get(name);
+    if (had !== undefined) return Promise.resolve(some(had));
+    const asked = this.themeAsks.get(name);
+    if (asked !== undefined) return asked;
+    const missed = this.themeMisses.get(name);
+    if (missed !== undefined && Date.now() - missed < THEME_RETRY_MS) return Promise.resolve(none());
+    /** const ask: Promise<String | Null> */
+    const ask = rpcIn(windowOf(this.editor), "theme.get", { key: name })
+      .then((v) => { const text = JSON.stringify(v); this.themes.set(name, text); return some(text); })
+      .catch((_e) => { this.themeMisses.set(name, Date.now()); return none(); })
+      .finally(() => { this.themeAsks.delete(name); });
+    this.themeAsks.set(name, ask);
+    return ask;
   }
 
   // Window `id`'s plugin state, read the first time (as the editor's
@@ -1612,6 +1691,10 @@ export class EditorPlugins {
     const views = ed.viewsOf(b);
     // The active split's view of it, else the first.
     const own = [...listOf(ed.view()).filter((v) => v.buf === b), ...views].slice(0, 1);
+    // This client has no Document Direction setting: each paragraph's own
+    // letters decide.
+    /** const direction: "auto" | "ltr" | "rtl" */
+    const direction = "auto";
     const info = {
       id: b.id, window_id: windowOf(this.editor), path: filePath(b.origin).at(0) ?? "", name: b.name, modified: b.modified,
       length: b.len, line_count: b.totalLines, is_virtual: b.isVirtual, is_terminal: terminalOf(b.source).length > 0,
@@ -1619,6 +1702,7 @@ export class EditorPlugins {
       is_composing_in_any_split: views.some((v) => v.mode === "compose"),
       compose_width: own.map((v) => v.opts.composeWidth).at(0) ?? null,
       language: b.language ?? "text", is_preview: views.some((v) => v.preview),
+      paragraph_direction: direction,
       splits: [...new Set(views.map((v) => v.pane.id))],
       ...indentationOf(ed, b),
     };
@@ -1950,7 +2034,7 @@ export class EditorPlugins {
    *   id: Number,
    *   bufferId: Number,
    *   spec: PluginValue,
-   *   options: PluginValue,
+   *   options: PluginValue | Undefined,
    * ) => Boolean */
   mountPanel(plugin, id, bufferId, spec, options) {
     const ed = this.editor;
@@ -1980,7 +2064,7 @@ export class EditorPlugins {
    *   spec: PluginValue,
    *   title: String,
    *   rows: Number,
-   *   opts: PluginValue,
+   *   opts: PluginValue | Undefined,
    * ) => Boolean */
   mountSection(plugin, id, spec, title, rows, opts) {
     const ed = this.editor;
@@ -2012,13 +2096,13 @@ export class EditorPlugins {
    *   spec: PluginValue,
    *   widthPct: Number,
    *   heightPct: Number,
-   *   rest: PluginValue[],
+   *   rest: (PluginValue | Undefined)[],
    * ) => Boolean */
   mountFloat(plugin, id, spec, widthPct, heightPct, rest) {
     /** const flag: (Number) => Boolean */
-    const flag = (i) => { const v = viewOf(rest[i]); return v.kind === "boolean" && v.value; };
+    const flag = (i) => { const x = rest[i]; if (x === undefined) return false; const v = viewOf(x); return v.kind === "boolean" && v.value; };
     /** const text: (Number) => String | Null */
-    const text = (i) => { const v = viewOf(rest[i]); return v.kind === "string" && v.value !== "" ? v.value : null; };
+    const text = (i) => { const x = rest[i]; if (x === undefined) return null; const v = viewOf(x); return v.kind === "string" && v.value !== "" ? v.value : null; };
     const pct = (n) => Math.round(Math.min(100, Math.max(1, n)));
     if (flag(0)) this.dockReserved = false;
     this.editor.floats.mount(plugin, id, spec, {
@@ -2072,7 +2156,7 @@ export class EditorPlugins {
     for (const pane of ed.paneById(splitId)) {
       const previewing = this.previewing;
       if (previewing === null || previewing.pane !== pane) this.previewing = { pane, before: pane.shown.slice(0, 1) };
-      ed.openFileIn([pane], path, { line, column, place: "tab", preview: true, focus: false }).then(() => undefined).catch((e) => { console.error(`preview ${path}: ${failure(e)}`); });
+      ed.openFileIn([pane], path, { line, column, place: "tab", preview: true, focus: false, followed: false }).then(() => undefined).catch((e) => { console.error(`preview ${path}: ${failure(e)}`); });
       return true;
     }
     return false;
@@ -2244,10 +2328,14 @@ export class EditorPlugins {
     const named = (s) => (s.startsWith("%") ? t(s.slice(1), noArgs()) : s);
     const bufferPath = (id) => found(ed.buffer(id)).flatMap((b) => filePath(b.origin)).at(0) ?? "";
     // An editor action run as this client's command (none: it has none).
+    // Not the one that trusts the folder: a plugin may ask the user
+    // (`requestWorkspaceTrust`), never answer for them.
+    /** const actionCommands: (String) => String[] */
+    const actionCommands = (name) =>
+      commandOf({ keys: "", action: name, args: {} }, ed.pluginActions()).filter((id) => id !== "workspace.trust");
     /** const action: (String) => Promise<Boolean> | Null */
     const action = (name) => {
-      const ids = commandOf({ keys: "", action: name, args: {} }, ed.pluginActions());
-      for (const id of ids) return ed.run(id, undefined).then(() => true);
+      for (const id of actionCommands(name)) return ed.run(id, undefined).then(() => true);
       return null;
     };
     // A command's key, as the editor labels it: in a plugin's mode, that
@@ -2403,7 +2491,12 @@ export class EditorPlugins {
     /** const api: WebEditorAPI */
     const api = {
       // ---------------------------------------------------------- strings and logs
-      t,
+      // (`t(key, ...args)`: a plugin passes one map of the `%{name}`
+      // values, or nothing.)
+      t: (key, ...args) => {
+        const values = args.at(0);
+        return t(key, values === undefined ? noArgs() : values);
+      },
       debug: (msg) => { console.debug(`[${plugin}] ${msg}`); },
       info: (msg) => { console.info(`[${plugin}] ${msg}`); },
       warn: (msg) => { console.warn(`[${plugin}] ${msg}`); },
@@ -2438,6 +2531,7 @@ export class EditorPlugins {
         return false;
       },
       setContext: (name, active) => {
+        this.ownContexts.add(name);
         if (active) this.contexts.add(name); else this.contexts.delete(name);
         return true;
       },
@@ -2452,7 +2546,7 @@ export class EditorPlugins {
         let chain = Promise.resolve(true);
         for (const a of actions) {
           for (let i = 0; i < (a.count ?? 1); i++) {
-            if (commandOf({ keys: "", action: a.action, args: {} }, ed.pluginActions()).length === 0) { all = false; continue; }
+            if (actionCommands(a.action).length === 0) { all = false; continue; }
             chain = chain.then(() => action(a.action) ?? Promise.resolve(false));
           }
         }
@@ -2581,6 +2675,28 @@ export class EditorPlugins {
       // Paths are the server's, whichever filesystem a plugin names.
       authorityPath: (p) => p,
       localPath: (p) => p,
+      // A path of a window: its workspace's, as every path here is.
+      windowPath: (_win, p) => p,
+      // "This computer" is the browser's: the file is read from the
+      // workspace and handed to the browser (hand_over.js), which shows a
+      // PDF or a picture in a tab of its own and downloads anything else.
+      openInSystemApp: (given) => inOrderIn(this, plugin, "openInSystemApp", async (win) => {
+        // (A path is a string here, whatever kind of path it names.)
+        const w = viewOf(given);
+        const path = w.kind === "string" ? w.value : "";
+        /** let done: OpenInSystemAppResult */
+        let done = { kind: "opened" };
+        try {
+          if (path === "") throw new Error("openInSystemApp: the path is not a string");
+          const { data64 } = await rpcIn(win, "fs.read_bytes", { path });
+          handOver(path, bytesOf(data64));
+        } catch (e) {
+          /** const failed: OpenInSystemAppResult */
+          const failed = { kind: "failed", error: failure(e) };
+          done = failed;
+        }
+        return done;
+      }),
       // The files are the server's: these answer with a promise of what
       // the editor answers at once (a plugin awaits them), each made in
       // the order the plugin made its calls, as the editor makes them, in
@@ -2640,6 +2756,7 @@ export class EditorPlugins {
         }
       }),
       getDataDir: () => this.dataDir,
+      getCurrentLocale: () => this.locale,
       getHomeDir: () => this.homeDir,
       // The server's environment, where this client's programs run.
       // (Unset: `null`, as the editor's `getEnvAsync` answers it.)
@@ -2650,9 +2767,16 @@ export class EditorPlugins {
       }),
       // The host the workspace is on, as the editor's window names it.
       getAuthorityLabel: () => ed.authorityLabel(),
+      terminalsRunElsewhere: () => ed.terminalsRunElsewhere(),
       // The window's Workspace Trust, as the editor's snapshot gives it.
-      workspaceTrustLevel: () => ed.trustLevel(),
-      workspaceTrustChosen: () => ed.trustChosen(),
+      workspaceTrustLevel: (path) => ed.trustLevel(path ?? null),
+      workspaceTrustChosen: (path) => ed.trustChosen(path ?? null),
+      // The user asked for something that runs `program`, which needs the
+      // project trusted: the page asks them, or says so.
+      requestWorkspaceTrust: (program, path) => {
+        ed.askToRun(windowOf(ed), program, path ?? null).catch((e) => { logged(plugin, "requestWorkspaceTrust", e); });
+        return true;
+      },
       // The plugins' namespaced state, in the editor's data folder: read
       // as the plugins load, answered at once, written through (a value
       // the server refuses is dropped once it says so).
@@ -2669,7 +2793,7 @@ export class EditorPlugins {
       // A row in a menu of the menu bar (`menuItemOf`); a menu the bar
       // does not have takes none, as in the editor.
       addMenuItem: (opts) => {
-        for (const item of menuItemOf(opts, ed.pluginActions(), (name) => ed.menuContext(name))) return ed.addMenuRow(item.menu, item.row, item.next);
+        for (const item of menuItemOf(opts, ed.pluginActions(), (name) => ed.menuContext(name))) return ed.addMenuRow(item.menu, item.submenu, item.row, item.next);
         return false;
       },
       // The editor's confirmation dialog, as this client asks a question
@@ -2805,16 +2929,19 @@ export class EditorPlugins {
       },
       createWindowWithTerminal: (o) => tracked(this, (async () => {
         const cwd = o.cwd ?? o.root;
+        const adoptWindow = o.adoptWindow;
         if (cwd !== o.root) throw new Error(`createWindowWithTerminal: a terminal starts in its workspace's folder here, not ${cwd}`);
         if (o.env !== undefined && o.env !== null && Object.keys(o.env).length > 0) throw new Error("createWindowWithTerminal: this client starts no terminal with an environment of its own");
         const { workspace, terminal } = await this.openWindow({
           root: o.root, label: o.label ?? "", host: { kind: "local" }, command: o.command ?? [], resume: o.resume ?? [],
-          adopt: o.adoptWindow === undefined || o.adoptWindow === null ? [] : [o.adoptWindow],
+          adopt: adoptWindow === undefined || adoptWindow === null ? [] : [adoptWindow],
         });
         return { windowId: workspace.id, terminalId: terminal, bufferId: 0 };
       })()),
       createTerminal: (o) => tracked(this, (async () => {
-        const opts = o;
+        // (The options may be left out: none of their fields is needed.)
+        /** const opts: CreateTerminalOptions */
+        const opts = o ?? {};
         const target = opts.windowId ?? this.activeWindow();
         const w = windowsOf(ed, this.preparing).find((x) => x.id === target);
         if (w === undefined || this.preparing.has(target)) throw new Error(`createTerminal: no window ${target}`);
@@ -2869,10 +2996,12 @@ export class EditorPlugins {
       // workspace is on, as the editor runs it (`proc.run` with `host`),
       // started after the plugin's commands still being applied (a file it
       // wrote for it). Its result as the editor gives it: -1 when not run.
-      spawnHostProcess: (command, args, cwd) => {
+      spawnHostProcess: (command, args, cwd, stderrTo) => {
+        if (stderrTo !== undefined && stderrTo !== null) throw new Error(`spawnHostProcess("${command}"): this client sends no process's errors to a file`);
         const win = windowOf(ed);
         const started = this.tail.then(() => ed.startHostProcess(win, command, args ?? [], cwd === undefined || cwd === null ? [] : [cwd]));
-        return commandHandle(started, (r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code }));
+        const { id, done } = this.command(win, started);
+        return commandHandle(started, (r) => ({ stdout: r.stdout, stderr: r.stderr, exit_code: r.code }), id, done);
       },
       // A program kept running beside the editor (a language server, a
       // LilyPond session), on the workspace's host, its standard streams
@@ -2887,7 +3016,10 @@ export class EditorPlugins {
           else this.fire({ hook: "onProcessStdout", args: { process_id: pid, data: text } });
         };
         const started = this.tail.then(() => ed.startPipe(windowOf(ed), command, args ?? [], cwd ? [cwd] : [], stdin === true, hear));
-        this.processes.set(pid, { window: windowOf(ed), started, writes: Promise.resolve(undefined) });
+        this.processes.set(pid, {
+          window: windowOf(ed), kill: async () => (await started).kill(),
+          write: [async (text) => { await (await started).write(text); }], writes: Promise.resolve(undefined),
+        });
         const result = (async () => {
           let code = -1;
           try { code = (await (await started).result).code ?? -1; } catch (e) { logged(plugin, `spawnBackgroundProcess("${command}")`, e); }
@@ -2901,14 +3033,17 @@ export class EditorPlugins {
           // (`result` never rejects: a process that could not start ends
           // with -1. So a rejection handler is taken and never called.)
           then: (ok, _failed) => result.then(ok),
-          catch: (failed) => result.catch(failed),
         };
       },
       writeProcessStdin: (pid, text) => {
         const p = this.processes.get(pid);
         if (p === undefined) return false;
-        p.writes = p.writes.then(async () => { await (await p.started).write(text); }).catch((e) => { logged(plugin, "writeProcessStdin", e); });
-        return true;
+        // (A command's input is not piped: nothing to write it to.)
+        for (const write of p.write) {
+          p.writes = p.writes.then(() => write(text)).catch((e) => { logged(plugin, "writeProcessStdin", e); });
+          return true;
+        }
+        return false;
       },
       isProcessRunning: (pid) => this.processes.has(pid),
       // (Whether the kill was sent: the process is not running from then on,
@@ -3414,6 +3549,7 @@ export class EditorPlugins {
       createBufferGroup: async (name, mode, layout, options) => {
         const win = windowOf(ed);
         const inTabOf = options === undefined || options === null ? [] : listOf(options.inTabOf).flatMap((id) => {
+          if (id === undefined) return [];
           const b = found(ed.buffer(id));
           if (b.length === 0) throw new Error(`createBufferGroup: inTabOf names no buffer ${id}`);
           return b;
@@ -3706,7 +3842,48 @@ export class EditorPlugins {
       // The themes are the server's, read here only as the page's colours
       // (`theme.get`, answered later): none to give at once, and a caller
       // takes its own default for a theme it can't read.
-      getThemeData: () => null,
+      // The window's terminals' text, as the editor gives it: each one's
+      // scrollback and screen (its emulator here holds both; there is no
+      // backing file to read), plain and in its colours.
+      // (Unlike the editor's, `lines` hold the scrollback too, as `file`
+      // would.) Another window's: none, as its terminals are not here.
+      getTerminalScreens: async (windowId) => (windowId !== undefined && windowId !== windowOf(ed) ? [] : ed.buffers().flatMap((b) => terminalOf(b.source).flatMap((term) =>
+        ed.terminalText(term).map((t) => ({ bufferId: b.id, lines: t.lines, styled: t.styled, palette: t.palette, file: "", name: b.name }))))),
+      getThemeData: (name) => {
+        // (One not read yet is asked for, and is there the next time.)
+        const had = this.themes.get(name);
+        if (had !== undefined) return some(themeDataOf(had));
+        void this.themeData(name);
+        return none();
+      },
+      // The syntax colours of bytes [start, end) of a buffer, as the editor
+      // gives them: the page's own highlighting, once exact, each run's
+      // theme key resolved in the theme shown (its colour, bold, italic).
+      // None for a buffer with no colours, or bytes not held here.
+      getHighlights: async (bufferId, start, end) => {
+        for (const b of found(ed.buffer(bufferId))) {
+          /** let runs: {start: Number, end: Number, key: String}[] */
+          let runs = [];
+          try {
+            /** const exact: Promise<SyntaxRuns> */
+            const exact = new Promise((ok, fail) => {
+              setTimeout(() => { fail(new Error("timed out")); }, HIGHLIGHTS_WAIT_MS);
+              // (A rejection may be anything: made an `Error` to reject with.)
+              ed.highlightsOf(b, start, end).then(ok).catch((e) => { fail(new Error(failure(e))); });
+            });
+            runs = (await exact).runs;
+          } catch (_e) { return []; }
+          const theme = listOf(await this.themeData(ed.themeKey())).map(themeDataOf).at(0) ?? null;
+          const plain = syntaxStyle(theme, "editor.fg", [212, 212, 212]).color;
+          return runs.map((r) => {
+            const st = syntaxStyle(theme, r.key, plain), c = st.color;
+            /** const color: [Number, Number, Number] */
+            const color = [c[0] ?? 0, c[1] ?? 0, c[2] ?? 0];
+            return { start: r.start, end: r.end, color, bold: st.bold, italic: st.italic };
+          });
+        }
+        return [];
+      },
 
       // ---------------------------------------------------------- virtual lines
       addVirtualLine: (bufferId, position, text, options, above, namespace, priority) => {
@@ -3774,7 +3951,8 @@ export class EditorPlugins {
             // marker ends where that line starts).
             const start = m.position ?? this.lineStart(bufferId, m.line ?? -1).at(0);
             if (start === undefined) continue;
-            const end = m.end ?? (m.endLine === undefined ? start : this.lineStart(bufferId, m.endLine).at(0) ?? start);
+            const endLine = m.endLine;
+            const end = m.end ?? (endLine === undefined ? start : this.lineStart(bufferId, endLine).at(0) ?? start);
             buf.decor.addScroll({ ns, start, end: Math.max(start, end), color: m.color, priority: m.priority ?? 0 });
           }
           ed.renderBuffer(bufferId);
@@ -3790,7 +3968,8 @@ export class EditorPlugins {
           for (const m of markers) {
             const from = m.position ?? this.lineStart(bufferId, m.line ?? -1).at(0);
             if (from === undefined) continue;
-            const to = m.end ?? (m.endLine === undefined ? from : this.lineStart(bufferId, m.endLine).at(0) ?? from);
+            const endLine = m.endLine;
+            const to = m.end ?? (endLine === undefined ? from : this.lineStart(bufferId, endLine).at(0) ?? from);
             buf.decor.addScroll({ ns, start: from, end: Math.max(from, to), color: m.color, priority: m.priority ?? 0 });
           }
           ed.renderBuffer(bufferId);
@@ -3962,6 +4141,42 @@ export class EditorPlugins {
         return made;
       },
       scratchPath: (token) => this.scratch.get(token) ?? null,
+      // Installed as a package of the editor's, as the editor installs one
+      // (`scratch.install`: a font for the typesetter, say).
+      installScratch: async (token, kind, name, subpath) => {
+        const { installed } = await rpc("scratch.install", { token, kind, name, subpath: subpath ?? "" });
+        if (installed && (subpath ?? "") === "") this.scratch.delete(token);
+        return installed;
+      },
+      // A URL fetched by the server into a staging directory of this
+      // client's (`scratch.fetch`), answered as the editor answers it: exit
+      // code 0 for a 2xx answer, the status for another, -1 with why in
+      // `stderr` for none. A file anywhere else is refused: the server
+      // writes only inside its own directories.
+      httpFetch: async (url, targetPath, headers) => {
+        const fail = (why) => ({ stdout: "", stderr: why, exit_code: -1 });
+        /** let where: {token: String, path: String}[] */
+        let where = [];
+        for (const [token, dir] of this.scratch) {
+          const head = dir.endsWith("/") ? dir : `${dir}/`;
+          if (targetPath.startsWith(head)) where = [{ token, path: targetPath.slice(head.length) }];
+        }
+        if (where.length === 0) return fail(`httpFetch: ${targetPath} is not in a staging directory (scratchCreate): this client fetches only into one`);
+        /** const sent: [String, String][] */
+        const sent = [];
+        for (const h of found(headers)) {
+          const w = viewOf(h);
+          if (w.kind !== "object") continue;
+          for (const [k, v] of Object.entries(w.fields)) { const x = viewOf(v); if (x.kind === "string") sent.push([k, x.value]); }
+        }
+        try {
+          const { status, error } = await rpc("scratch.fetch", { token: where[0].token, path: where[0].path, url, headers: sent });
+          for (const code of listOf(status)) return { stdout: "", stderr: code >= 200 && code < 300 ? "" : `HTTP ${code}`, exit_code: code >= 200 && code < 300 ? 0 : code };
+          return fail(error ?? "no answer");
+        } catch (e) {
+          return fail(failure(e));
+        }
+      },
       scratchDiscard: async (token) => {
         this.scratch.delete(token);
         const { discarded } = await rpc("scratch.discard", { token });
@@ -4002,7 +4217,7 @@ export class EditorPlugins {
         this.previewing = null;
         const win = windowOf(ed);
         this.apply(plugin, "openFile", async () => {
-          if (windowOf(ed) === win) await ed.openFile(path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true });
+          if (windowOf(ed) === win) await ed.openFile(path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true, followed: false });
         });
         return true;
       },
@@ -4011,7 +4226,7 @@ export class EditorPlugins {
           this.previewing = null;
           const win = windowOf(ed);
           this.apply(plugin, "openFileInSplit", async () => {
-            if (windowOf(ed) === win) await ed.openFileIn([p], path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true });
+            if (windowOf(ed) === win) await ed.openFileIn([p], path, { line: line ?? null, column: column ?? 1, place: "tab", preview: null, focus: true, followed: false });
           });
           return true;
         }
@@ -4055,8 +4270,10 @@ export class EditorPlugins {
       // ---------------------------------------------------------- processes and watches
       // (`stdoutTo`: its output goes to that file, as it comes.)
       runOnTarget: (program, args, cwd, stdoutTo) => {
-        const started = ed.startProcess(windowOf(ed), program, args ?? [], { cwd: cwd ?? ed.root() }, stdoutTo === undefined || stdoutTo === null ? [] : [stdoutTo]);
-        return commandHandle(started, (r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr }));
+        const win = windowOf(ed);
+        const started = ed.startProcess(win, program, args ?? [], { cwd: cwd ?? ed.root() }, stdoutTo === undefined || stdoutTo === null ? [] : [stdoutTo]);
+        const { id, done } = this.command(win, started);
+        return commandHandle(started, (r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr }), id, done);
       },
       watchPath: async (path, _recursive) => {
         const handle = this.nextWatch++;

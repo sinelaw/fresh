@@ -13,6 +13,14 @@ Updates on new features and changes in Fresh.
 
 <div class="blog-grid">
 
+<a class="blog-card" href="./fresh-0.5.13/">
+  <img src="./fresh-0.5.13/pictures.png" alt="What's New (0.5.13)" />
+  <div class="blog-card-body">
+    <h3>What's New (0.5.13)</h3>
+    <p>Right-to-left text, pictures in Markdown and Typst documents, experimental HTML/PDF export, the Workboard, and some personal thoughts on writing.</p>
+  </div>
+</a>
+
 <a class="blog-card" href="./packaging-for-linux/">
   <div class="blog-card-body">
     <h3>I hate packaging my software for Linux</h3>

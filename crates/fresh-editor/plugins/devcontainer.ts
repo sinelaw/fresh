@@ -1098,6 +1098,15 @@ function surfaceLifecycleRuns(window: WindowRef, hook: LifecycleHook, runs: Life
   });
 }
 
+/// Whether the user trusts `window`'s project, whose configuration decides
+/// what is built, mounted and run (`initializeCommand` on this computer). If
+/// not, the editor asks them, naming `program`, which they just asked for.
+function trusted(window: WindowRef, program: string): boolean {
+  if (editor.workspaceTrustLevel(window.root) === "trusted") return true;
+  editor.requestWorkspaceTrust(program, window.root);
+  return false;
+}
+
 /// Run `hook` from the palette, on the machine the spec puts it on.
 async function runLifecycleHook(
   window: WindowRef,
@@ -1105,6 +1114,7 @@ async function runLifecycleHook(
   hook: LifecycleHook,
   cmd: LifecycleCommand,
 ): Promise<void> {
+  if (hookMachine(hook) === "host" && !trusted(window, hook)) return;
   setWindowStatus(window, editor.t("status.running", { name: hook }));
   if (hookMachine(hook) === "host") {
     const host = await openHost(window);
@@ -2086,6 +2096,7 @@ async function runDevcontainerUp(
     setWindowStatus(window, editor.t("status.attach_in_progress"));
     return;
   }
+  if (!trusted(window, "devcontainer")) return;
   const session: AttachSession = {
     window,
     cfg,
@@ -3135,15 +3146,9 @@ let detectedCwd = editor.getCwd();
 /// session, so switching back and forth between workspaces doesn't re-ask.
 const attachOfferedIn = new Set<string>();
 
-// Decide whether to surface the attach prompt AFTER main.rs installs
-// the boot authority. When the plugin's top-level body runs, the
-// editor is still being constructed and `authority.display_label` is
-// whatever the default Authority carried during Editor construction —
-// which is empty even on the post-attach restart, because the real
-// container authority is only installed via `set_boot_authority`
-// (called right before `plugins_loaded` fires). Deferring to this
-// hook means `getAuthorityLabel()` reads the freshly-refreshed
-// snapshot and we don't re-prompt a user who already attached.
+// Decide whether to surface the attach prompt once the editor is there
+// (`plugins_loaded`): the plugin's top-level body runs while it is still
+// being constructed.
 function devcontainer_maybe_show_attach_prompt(): void {
   if (!config) return;
   const window = activeWindowRef();

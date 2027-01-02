@@ -276,6 +276,7 @@ fn build_virtual_view_line(
         ends_with_newline: true,
         virtual_gutter_glyph: gutter_glyph,
         virtual_line_style: Some(token_style.clone()),
+        virtual_text: None,
     }
 }
 
@@ -396,6 +397,7 @@ mod tests {
                 ends_with_newline: false,
                 virtual_gutter_glyph: None,
                 virtual_line_style: None,
+                virtual_text: None,
             };
             append_fold_placeholder(&mut line, &placeholder, &ViewTokenStyle::default());
 

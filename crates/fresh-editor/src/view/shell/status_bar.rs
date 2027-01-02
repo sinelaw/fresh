@@ -86,6 +86,10 @@ pub struct StatusBar {
     /// The theme's section glyphs (`chrome.status_bar_section_*`,
     /// `chrome.status_bar_cap_*`). Empty, the default, draws nothing.
     pub sections: SectionGlyphs,
+    /// The message on the bar was put there a moment ago
+    /// (`Editor::status_message_age`): a plugin's element on the left gives
+    /// it room ([`yields_last::PLUGIN`]).
+    pub new_message: bool,
     /// What the bar's grounds resolve to ([`StatusBar::resolve_grounds`]):
     /// two grounds meet as one when their colours do, whatever their names.
     pub grounds: Vec<(Paint, Color)>,
@@ -169,7 +173,7 @@ pub fn key_of(side: Side, index: usize, it: &Item) -> Key {
     }
 }
 
-fn element(it: &Item, key: Key, side: Side) -> Node<UiMsg> {
+fn element(it: &Item, key: Key, side: Side, new_message: bool) -> Node<UiMsg> {
     let runs = text_runs(
         it.runs
             .iter()
@@ -189,10 +193,7 @@ fn element(it: &Item, key: Key, side: Side) -> Node<UiMsg> {
     // off its direct children, and a clickable element's is the gesture
     // wrapper — priority set on the runs inside it would be read by nobody and
     // the right side would quietly stop being reserved.
-    let prio = match side {
-        Side::Left => yields_last::LEFT,
-        Side::Right => yields_last::RIGHT,
-    };
+    let prio = rank(it, side, new_message);
     // What a press on this element means: a built-in indicator names its id, a
     // plugin token names its registry key, and anything else is inert — still
     // keyed, because the theme inspector reads every
@@ -241,26 +242,39 @@ pub const BOTH_SIDES_MIN: usize = 15;
 mod yields_last {
     /// The right side. Sized first, so the right half of the bar survives a
     /// long message on the left.
-    pub const RIGHT: u8 = 1;
-    /// The left side: it absorbs the squeeze and elides. Default, stated for
-    /// symmetry with the above.
-    pub const LEFT: u8 = 0;
+    pub const RIGHT: u8 = 2;
+    /// The left side's own elements, the message among them: they absorb the
+    /// squeeze and elide.
+    pub const LEFT: u8 = 1;
+    /// A plugin's element on the left (a word count) while a message is new
+    /// ([`StatusBar::new_message`]): sized last, so it is what gives way.
+    /// What the editor says it just did is read in full when it is said; once
+    /// the message has stood a while, the element ranks with the rest and is
+    /// back, and an old message is what yields again.
+    pub const PLUGIN: u8 = 0;
+}
+
+/// Where `it` stands in [`yields_last`] on `side`.
+fn rank(it: &Item, side: Side, new_message: bool) -> u8 {
+    match side {
+        Side::Right => yields_last::RIGHT,
+        Side::Left if new_message && it.token_key.is_some() => yields_last::PLUGIN,
+        Side::Left => yields_last::LEFT,
+    }
 }
 
 /// The glyph between two elements on the same side. It yields with the side
 /// it belongs to, or a right-hand separator would be sized after the left and
 /// come out narrower than the gap it fills.
-fn separator(bar: &StatusBar, side: Side) -> Node<UiMsg> {
-    glyph(bar.separator.clone(), bar.sep_theme.clone(), side)
+fn separator(bar: &StatusBar, prio: u8) -> Node<UiMsg> {
+    glyph(bar.separator.clone(), bar.sep_theme.clone(), prio)
 }
 
-fn glyph(text: String, theme: String, side: Side) -> Node<UiMsg> {
+/// A glyph that yields as `prio` does: with the element it belongs to.
+fn glyph(text: String, theme: String, prio: u8) -> Node<UiMsg> {
     text_runs([Run::themed(text, theme)])
         .h(Sizing::Cells(1))
-        .priority(match side {
-            Side::Left => yields_last::LEFT,
-            Side::Right => yields_last::RIGHT,
-        })
+        .priority(prio)
 }
 
 /// The ground an element's edge sits on: its first run's background
@@ -276,15 +290,18 @@ fn edge_ground(it: &Item, first: bool) -> Option<Paint> {
 }
 
 /// A glyph in `fg`'s ground color, over `bg`'s ground.
-fn transition(text: &str, fg: Paint, bg: Paint, side: Side) -> Node<UiMsg> {
-    glyph(text.to_string(), Ink::new(fg, bg).to_string(), side)
+fn transition(text: &str, fg: Paint, bg: Paint, prio: u8) -> Node<UiMsg> {
+    glyph(text.to_string(), Ink::new(fg, bg).to_string(), prio)
 }
 
 /// What goes between two neighbours on one side: a section glyph where their
 /// grounds differ and the theme has one, else the plain separator — on the
-/// neighbours' ground when they share one that is not the bar's.
+/// neighbours' ground when they share one that is not the bar's. It yields
+/// with `b`, the element it leads into, so one that gives way takes its
+/// separator with it.
 fn between(bar: &StatusBar, a: &Item, b: &Item, side: Side) -> Node<UiMsg> {
     let (ga, gb) = (edge_ground(a, false), edge_ground(b, true));
+    let prio = rank(b, side, bar.new_message);
     let section = match side {
         Side::Left => &bar.sections.left,
         Side::Right => &bar.sections.right,
@@ -293,16 +310,16 @@ fn between(bar: &StatusBar, a: &Item, b: &Item, side: Side) -> Node<UiMsg> {
         (Some(ga), Some(gb)) if !same_ground(bar, &ga, &gb) && !section.is_empty() => match side {
             // The glyph points into the next segment: the left side's from
             // `a`, the right side's from `b`.
-            Side::Left => transition(section, ga, gb, side),
-            Side::Right => transition(section, gb, ga, side),
+            Side::Left => transition(section, ga, gb, prio),
+            Side::Right => transition(section, gb, ga, prio),
         },
         (Some(ga), _) if !base_ground(bar).is_some_and(|base| same_ground(bar, &ga, &base)) => {
             let sep = Ink::parse(&bar.sep_theme)
                 .map(|ink| ink.with_bg(ga).to_string())
                 .unwrap_or_else(|| bar.sep_theme.clone());
-            glyph(bar.separator.clone(), sep, side)
+            glyph(bar.separator.clone(), sep, prio)
         }
-        _ => separator(bar, side),
+        _ => separator(bar, prio),
     }
 }
 
@@ -383,7 +400,7 @@ fn edge_to_bar(
     let ground = edge_ground(it, first)?;
     let base = base_ground(bar)?;
     (!text.is_empty() && !same_ground(bar, &ground, &base))
-        .then(|| transition(text, ground, base, side))
+        .then(|| transition(text, ground, base, rank(it, side, bar.new_message)))
 }
 
 /// The bar's row.
@@ -417,7 +434,12 @@ fn build(bar: &StatusBar) -> Node<UiMsg> {
         if i > 0 && !it.joined {
             kids.push(between(bar, &bar.left[i - 1], it, Side::Left));
         }
-        kids.push(element(it, key_of(Side::Left, i, it), Side::Left));
+        kids.push(element(
+            it,
+            key_of(Side::Left, i, it),
+            Side::Left,
+            bar.new_message,
+        ));
     }
     if let Some(end) = bar
         .left
@@ -439,7 +461,12 @@ fn build(bar: &StatusBar) -> Node<UiMsg> {
         if i > 0 && !it.joined {
             kids.push(between(bar, &bar.right[i - 1], it, Side::Right));
         }
-        kids.push(element(it, key_of(Side::Right, i, it), Side::Right));
+        kids.push(element(
+            it,
+            key_of(Side::Right, i, it),
+            Side::Right,
+            bar.new_message,
+        ));
     }
     if let Some(cap) = bar
         .right
@@ -517,6 +544,41 @@ mod tests {
         assert_eq!(right, vec![30], "the right side keeps its width");
         assert_eq!(left[0], 8, "the short element keeps its width");
         assert!(left[1] < 60, "the message is the one that yields: {left:?}");
+    }
+
+    /// **A plugin's element gives way to a new message.** A word count beside
+    /// the cursor position must not cut "Found 4 matches" short when it is
+    /// said: the message is what the editor just did, the count is there all
+    /// the time. With room for both, the count keeps its width; once the
+    /// message is old, the count is back.
+    #[test]
+    fn a_plugin_element_yields_to_the_message() {
+        let token = |n: usize| Item {
+            token_key: Some("word_count:words".into()),
+            ..wide(n, "plugin")
+        };
+        let mut bar = bar_of(
+            vec![wide(10, "position"), token(12), wide(20, "message")],
+            vec![wide(30, "right")],
+        );
+        bar.new_message = true;
+        let (left, right) = fitted(&bar, 70);
+        assert_eq!(right, vec![30], "the right side keeps its width");
+        assert_eq!(left[0], 10, "the editor's own element keeps its width");
+        assert_eq!(left[2], 20, "the message reads in full: {left:?}");
+        assert!(
+            left[1] < 12,
+            "the plugin's element is what gives way: {left:?}"
+        );
+
+        let (left, _) = fitted(&bar, 120);
+        assert_eq!(left, vec![10, 12, 20], "with room, nothing is cut");
+
+        // An old message yields again, and the plugin's element is back.
+        bar.new_message = false;
+        let (left, _) = fitted(&bar, 70);
+        assert_eq!(left[1], 12, "the element is back: {left:?}");
+        assert!(left[2] < 20, "the old message is what gives way: {left:?}");
     }
 
     /// The partner: when both sides fit, nobody is cut.
@@ -623,6 +685,7 @@ mod tests {
             base_theme: base(),
             sep_theme: base(),
             sections: SectionGlyphs::default(),
+            new_message: false,
             grounds: Vec::new(),
         }
     }

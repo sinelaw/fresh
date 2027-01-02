@@ -162,6 +162,14 @@ test("a split that drew no rows is its ground; a split showing a buffer group is
   assert.equal(mini.flexA, "500 1 0");
 });
 
+test("a group's fixed side is as big in its miniature as it was drawn, not its terminal lines", () => {
+  const bar = pane(1, [], null, box(0, 0, 1200, 31)), rest = pane(2, ['<div class="row">b</div>'], null, box(0, 31, 1200, 800));
+  const tree = { kind: "split", fork: { dir: "v", size: { ratio: 0.5, fixed: [{ side: "a", cells: 1 }] }, a: leaf(bar), b: leaf(rest) } };
+  const host = { id: 3, picture: noPicture(), groupShown: [{ tree, hidden: [] }] };
+  const mini = miniLayout({ id: "ws-1", layoutTree: leaf(host), activePane: rest, maximized: [], screen: (_t) => [] }, leaf(host));
+  assert.deepEqual([mini.flexA, mini.flexB], ["0 0 31px", "1 1 0"]);
+});
+
 test("a workspace's state is its agent's, as the server says it", () => {
   assert.equal(agentState(entry("w", "a", "waiting")), "waiting");
   assert.equal(agentState(entry("w", "a", "")), "");

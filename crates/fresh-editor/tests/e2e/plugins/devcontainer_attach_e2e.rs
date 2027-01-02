@@ -111,12 +111,7 @@ where
     );
 }
 
-/// Wait until the plugin stages a new authority via `setAuthority`,
-/// then promote it to the active authority — the production
-/// equivalent is `main.rs` `take_pending_authority` →
-/// `set_boot_authority` after the editor restart drops the old
-/// process. The harness has no main loop, so the test does that
-/// step itself.
+/// Wait until the plugin attached the window (`setAuthority`).
 fn wait_for_container_authority(harness: &mut EditorTestHarness) -> String {
     let max_iters = 200; // ~10s at 50ms per tick
     for _ in 0..max_iters {
@@ -124,10 +119,16 @@ fn wait_for_container_authority(harness: &mut EditorTestHarness) -> String {
         if harness
             .editor()
             .authority()
+            .programs()
             .display_label
             .starts_with("Container:")
         {
-            return harness.editor().authority().display_label.clone();
+            return harness
+                .editor()
+                .authority()
+                .programs()
+                .display_label
+                .clone();
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
         harness.advance_time(std::time::Duration::from_millis(50));
@@ -144,7 +145,7 @@ fn wait_for_container_authority(harness: &mut EditorTestHarness) -> String {
          current display_label: {:?}\n\
          plugins loaded: {plugin_names:?}\n\
          Screen:\n{}",
-        harness.editor().authority().display_label,
+        harness.editor().authority().programs().display_label,
         harness.screen_to_string()
     );
 }
@@ -326,7 +327,12 @@ fn user_env_probe_capture_propagates_path_into_subsequent_execs() {
     // `LongRunningSpawner::command_exists` (the LSP path probe).
     // Construct a fresh tokio runtime for the awaiter — the harness
     // doesn't expose its own and creating one here is cheap.
-    let spawner = harness.editor().authority().long_running_spawner.clone();
+    let spawner = harness
+        .editor()
+        .authority()
+        .programs()
+        .long_running_spawner
+        .clone();
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime starts");
     rt.block_on(async move { spawner.command_exists("ls").await });
     drop(rt);
@@ -410,10 +416,11 @@ fn attach_failure_surfaces_failed_attach_popup() {
         !harness
             .editor()
             .authority()
+            .programs()
             .display_label
             .starts_with("Container:"),
         "failed attach must not install a container authority; label = {:?}",
-        harness.editor().authority().display_label,
+        harness.editor().authority().programs().display_label,
     );
 
     drop(harness);
@@ -485,6 +492,7 @@ fn attach_bad_json_surfaces_failed_attach_popup() {
         !harness
             .editor()
             .authority()
+            .programs()
             .display_label
             .starts_with("Container:"),
         "bad-JSON failure must not install a container authority"
@@ -777,6 +785,7 @@ fn attach_missing_container_id_surfaces_failed_attach_popup() {
         !harness
             .editor()
             .authority()
+            .programs()
             .display_label
             .starts_with("Container:"),
         "missing-containerId failure must not install a container authority"

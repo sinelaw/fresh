@@ -202,8 +202,8 @@ fn test_compose_mode_keeps_diagnostic_gutter() -> anyhow::Result<()> {
     // -- Toggle compose mode via the command palette ─────────────────────
     harness.send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)?;
     harness.wait_for_prompt()?;
-    harness.type_text("Toggle Compose")?;
-    harness.wait_for_screen_contains("Toggle Compose")?;
+    harness.type_text("Markdown: Rendered View")?;
+    harness.wait_for_screen_contains("Markdown: Rendered View")?;
     harness.send_key(KeyCode::Enter, KeyModifiers::NONE)?;
     harness.wait_for_prompt_closed()?;
 
@@ -245,6 +245,55 @@ fn test_compose_mode_keeps_diagnostic_gutter() -> anyhow::Result<()> {
         compose_screen
     );
 
+    // A blank column between the indicator and the paragraph: the marker is
+    // drawn in the desk margin the paper gives up, so it must not land hard
+    // against the first character. The desk pays for the gap, so the text
+    // still starts where it would with no marker at all — the rows around
+    // this one begin in the same column.
+    let marked = compose_screen
+        .lines()
+        .find(|l| l.contains('●'))
+        .unwrap_or_else(|| panic!("no row carries the indicator.\nScreen:\n{compose_screen}"));
+    let after: String = marked.chars().skip_while(|c| *c != '●').skip(1).collect();
+    assert!(
+        after.starts_with(' ') && after.trim_start().starts_with(|c: char| !c.is_whitespace()),
+        "the indicator must be followed by a blank column, then the text; \
+         row was {marked:?}.\nScreen:\n{compose_screen}"
+    );
+    let marker_col = marked
+        .chars()
+        .position(|c| c == '●')
+        .expect("indicator column");
+    let text_col = marked
+        .chars()
+        .enumerate()
+        .skip(marker_col + 1)
+        .find(|(_, c)| !c.is_whitespace())
+        .map(|(i, _)| i)
+        .expect("text after the indicator");
+    assert_eq!(
+        text_col,
+        marker_col + 2,
+        "exactly one blank column between the indicator and the text; \
+         row was {marked:?}.\nScreen:\n{compose_screen}"
+    );
+    // Against the heading, which is the document's other content row. Not
+    // "every row left of this one": the post-EOF filler draws its `~` in the
+    // gutter column itself, so it shares the indicator's column by design.
+    let heading = compose_screen
+        .lines()
+        .find(|l| l.contains("# Notes"))
+        .unwrap_or_else(|| panic!("heading not on screen.\nScreen:\n{compose_screen}"));
+    let heading_col = heading
+        .chars()
+        .position(|c| !c.is_whitespace())
+        .expect("heading has text");
+    assert_eq!(
+        heading_col, text_col,
+        "the desk pays for the indicator and its gap, so a marked row's text \
+         starts in the same column as an unmarked row's.\nScreen:\n{compose_screen}"
+    );
+
     // Issue #2146: the word-level highlight must also survive compose mode.
     assert!(
         word_is_highlighted(&harness, "sentance"),
@@ -254,4 +303,82 @@ fn test_compose_mode_keeps_diagnostic_gutter() -> anyhow::Result<()> {
     );
 
     Ok(())
+}
+
+/// Whether the first cell of `word` on screen is underlined.
+fn underlined(h: &EditorTestHarness, word: &str) -> bool {
+    h.find_text_on_screen(word)
+        .and_then(|(col, row)| h.get_cell_style(col, row))
+        .is_some_and(|s| {
+            s.add_modifier
+                .contains(ratatui::style::Modifier::UNDERLINED)
+        })
+}
+
+/// Diagnostics on screen are redrawn when the settings say anew what their
+/// server's findings mean: the server need not publish them again.
+#[test]
+#[cfg_attr(target_os = "windows", ignore)] // Uses Bash-based fake LSP server
+fn diagnostics_on_screen_are_redrawn_when_their_classes_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let doc = root.join("notes.md");
+    std::fs::write(&doc, "# Notes\n\nThis sentance is wrong.\n").unwrap();
+    let script = create_markdown_diag_server_script(temp.path());
+    let log = temp.path().join("log.txt");
+    let mut config = fresh::config::Config::default();
+    config.lsp.insert(
+        "markdown".to_string(),
+        fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
+            command: script.to_string_lossy().to_string(),
+            args: Some(vec![log.to_string_lossy().to_string()]),
+            enabled: true,
+            auto_start: true,
+            ..Default::default()
+        }]),
+    );
+    let mut h = EditorTestHarness::with_config_and_working_dir(120, 30, config, root).unwrap();
+    h.open_file(&doc).unwrap();
+    h.wait_for_screen_contains("E:1").unwrap();
+    assert!(!underlined(&h, "sentance"));
+
+    h.editor_mut().handle_set_setting(
+        "diagnostic_classes.harper".into(),
+        serde_json::json!([{ "level": "error", "face": "underline" }]),
+    );
+    h.wait_until(|h| underlined(h, "sentance")).unwrap();
+}
+
+/// Settings that turned spelling on before there were diagnostic classes and
+/// code action menus get them for the session, so findings are drawn, and
+/// corrections offered, as for a user who turns it on now.
+#[test]
+fn spelling_already_on_gets_the_newer_settings() {
+    use crate::common::harness::{copy_plugin, copy_plugin_lib};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let plugins = root.join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    copy_plugin(&plugins, "spell_check");
+    // Its install help is Markdown's renderers'.
+    copy_plugin(&plugins, "markdown_compose");
+    copy_plugin_lib(&plugins);
+    let mut config = fresh::config::Config::default();
+    config.lsp.insert(
+        "markdown".to_string(),
+        fresh::types::LspLanguageConfig::Multi(vec![fresh::services::lsp::LspServerConfig {
+            command: "harper-ls".to_string(),
+            enabled: true,
+            name: Some("Harper".to_string()),
+            ..Default::default()
+        }]),
+    );
+    let mut h = EditorTestHarness::with_config_and_working_dir(120, 30, config, root).unwrap();
+    h.wait_until(|h| {
+        let config = h.editor().config();
+        config.diagnostic_classes.contains_key("Harper")
+            && config.code_action_menus.contains_key("Harper")
+    })
+    .unwrap();
 }

@@ -302,7 +302,8 @@ nix = { version = ">=0.30, <0.32", features = ["signal", "pthread", "resource", 
 # anyhow is always needed for model error handling
 anyhow = { workspace = true }
 # base64 for remote protocol encoding
-base64 = { version = "0.22" }
+# (0.22 or 0.23: Debian testing and unstable differ.)
+base64 = { version = ">=0.22, <0.24" }
 # thiserror for custom error types
 thiserror = { version = "2.0" }
 # dirs is always needed for path_utils home directory expansion
@@ -322,7 +323,6 @@ unicode-segmentation = { version = "1.12" }
 
 # Encoding support - detection and conversion for various text encodings
 encoding_rs = "0.8"
-chardetng = "0.1"
 
 # Terminal emulation (optional)
 alacritty_terminal = { version = "0.26", optional = true }

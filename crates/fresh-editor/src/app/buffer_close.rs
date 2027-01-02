@@ -233,9 +233,12 @@ impl Editor {
         // (canonicalize + create_dir_all + temp file + rename) is disk I/O
         // that has no business inside a close that may run mid-frame.
         if let Some((path, file_state)) = self.active_window().file_state_on_close_snapshot(id) {
+            let machine = self.active_window().machine();
             let ephemeral = self.config().editor.ephemeral_file_patterns.clone();
             self.spawn_off_loop_effect("file_state_on_close", move || {
-                crate::workspace::PersistedFileWorkspace::save(&path, file_state, &ephemeral);
+                crate::workspace::PersistedFileWorkspace::save(
+                    &machine, &path, file_state, &ephemeral,
+                );
                 tracing::debug!("Saved file state on close for {:?}", path);
             });
         }

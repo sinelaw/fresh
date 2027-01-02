@@ -458,8 +458,16 @@ impl<M: 'static> Ui<M> {
 
         match render {
             Some(r) => {
-                {
+                let resized = {
                     let n = self.render.get_mut(r).expect("live render node");
+                    // What its parent sizes it by: a change to any of them is
+                    // a change to the parent's layout, not only this node's.
+                    // A row shares its width out by its children's sizing and
+                    // priority, so a child that now yields first (a status
+                    // bar's element giving a new message room) must lay the
+                    // row out again, or the row keeps the old shares.
+                    let resized =
+                        (n.w, n.h, n.min_w, n.min_h, n.priority) != (w, h, min_w, min_h, priority);
                     n.parent = carry.parent;
                     n.w = w;
                     n.h = h;
@@ -470,6 +478,13 @@ impl<M: 'static> Ui<M> {
                     n.theme = theme;
                     n.classes = classes;
                     n.key = key;
+                    resized
+                };
+                if resized {
+                    self.mark_render_dirty(r);
+                    if let Some(p) = carry.parent {
+                        self.mark_render_dirty(p);
+                    }
                 }
                 if self.render[r].direction != direction {
                     self.render.get_mut(r).expect("live").direction = direction;

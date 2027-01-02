@@ -93,6 +93,8 @@ pub struct PartialConfig {
     pub default_language: Option<String>,
     pub lsp_enabled: Option<bool>,
     pub lsp: Option<HashMap<String, LspLanguageConfig>>,
+    pub diagnostic_classes: Option<HashMap<String, Vec<crate::types::DiagnosticClass>>>,
+    pub code_action_menus: Option<HashMap<String, crate::types::CodeActionMenu>>,
     pub universal_lsp: Option<HashMap<String, LspLanguageConfig>>,
     pub warnings: Option<PartialWarningsConfig>,
     pub plugins: Option<HashMap<String, PartialPluginConfig>>,
@@ -101,6 +103,7 @@ pub struct PartialConfig {
     /// is replaced if provided), not merged per-detector.
     pub env: Option<crate::config::EnvConfig>,
     pub web: Option<PartialWebConfig>,
+    pub workspace_trust: Option<PartialWorkspaceTrustConfig>,
     /// `lsp` keys whose lone server entry leaves out `auto_start` (filled by
     /// [`PartialConfig::from_layer_value`]; not part of the file format).
     /// Such an entry inherits `auto_start` from a lower layer's entry when
@@ -133,6 +136,7 @@ impl Merge for PartialConfig {
         merge_partial(&mut self.warnings, &other.warnings);
         merge_partial(&mut self.packages, &other.packages);
         merge_partial(&mut self.web, &other.web);
+        merge_partial(&mut self.workspace_trust, &other.workspace_trust);
         // Env detectors: higher precedence replaces the whole list.
         self.env.merge_from(&other.env);
 
@@ -144,6 +148,8 @@ impl Merge for PartialConfig {
         merge_hashmap_recursive(&mut self.languages, &other.languages);
         self.default_language.merge_from(&other.default_language);
         self.lsp_enabled.merge_from(&other.lsp_enabled);
+        merge_hashmap(&mut self.diagnostic_classes, &other.diagnostic_classes);
+        merge_hashmap(&mut self.code_action_menus, &other.code_action_menus);
         merge_lsp_map(
             &mut self.lsp,
             &mut self.lsp_auto_start_unset,
@@ -326,6 +332,14 @@ pub struct PartialEditorConfig {
 
 impl Merge for PartialEditorConfig {
     fn merge_from(&mut self, other: &Self) {
+        self.highlight_current_line
+            .merge_from(&other.highlight_current_line);
+        self.highlight_occurrences
+            .merge_from(&other.highlight_occurrences);
+        self.hide_current_line_on_selection
+            .merge_from(&other.hide_current_line_on_selection);
+        self.highlight_current_column
+            .merge_from(&other.highlight_current_column);
         self.use_tabs.merge_from(&other.use_tabs);
         self.tab_size.merge_from(&other.tab_size);
         self.auto_indent.merge_from(&other.auto_indent);
@@ -604,6 +618,37 @@ impl PartialWebConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PartialWorkspaceTrustConfig {
+    pub default_level: Option<crate::config::DefaultTrustLevel>,
+}
+
+impl Merge for PartialWorkspaceTrustConfig {
+    fn merge_from(&mut self, other: &Self) {
+        self.default_level.merge_from(&other.default_level);
+    }
+}
+
+impl From<&crate::config::WorkspaceTrustConfig> for PartialWorkspaceTrustConfig {
+    fn from(cfg: &crate::config::WorkspaceTrustConfig) -> Self {
+        Self {
+            default_level: Some(cfg.default_level),
+        }
+    }
+}
+
+impl PartialWorkspaceTrustConfig {
+    pub fn resolve(
+        self,
+        defaults: &crate::config::WorkspaceTrustConfig,
+    ) -> crate::config::WorkspaceTrustConfig {
+        crate::config::WorkspaceTrustConfig {
+            default_level: self.default_level.unwrap_or(defaults.default_level),
+        }
+    }
+}
+
 /// Partial terminal configuration.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -621,6 +666,7 @@ pub struct PartialTerminalConfig {
     pub graphics: Option<crate::config::TerminalGraphics>,
     pub close_on_exit: Option<bool>,
     pub pass_ctrl_v_without_text: Option<bool>,
+    pub clipboard_write: Option<bool>,
 }
 
 impl Merge for PartialTerminalConfig {
@@ -644,6 +690,7 @@ impl Merge for PartialTerminalConfig {
         self.close_on_exit.merge_from(&other.close_on_exit);
         self.pass_ctrl_v_without_text
             .merge_from(&other.pass_ctrl_v_without_text);
+        self.clipboard_write.merge_from(&other.clipboard_write);
     }
 }
 
@@ -742,6 +789,8 @@ pub struct PartialLanguageConfig {
     pub filenames: Option<Vec<String>>,
     pub grammar: Option<String>,
     pub comment_prefix: Option<String>,
+    pub block_comment_start: Option<String>,
+    pub block_comment_end: Option<String>,
     pub auto_indent: Option<bool>,
     pub auto_close: Option<bool>,
     pub auto_surround: Option<bool>,
@@ -768,6 +817,9 @@ impl Merge for PartialLanguageConfig {
         self.filenames.merge_from(&other.filenames);
         self.grammar.merge_from(&other.grammar);
         self.comment_prefix.merge_from(&other.comment_prefix);
+        self.block_comment_start
+            .merge_from(&other.block_comment_start);
+        self.block_comment_end.merge_from(&other.block_comment_end);
         self.auto_indent.merge_from(&other.auto_indent);
         self.auto_close.merge_from(&other.auto_close);
         self.auto_surround.merge_from(&other.auto_surround);
@@ -1224,6 +1276,7 @@ impl From<&TerminalConfig> for PartialTerminalConfig {
             graphics: Some(cfg.graphics),
             close_on_exit: Some(cfg.close_on_exit),
             pass_ctrl_v_without_text: Some(cfg.pass_ctrl_v_without_text),
+            clipboard_write: Some(cfg.clipboard_write),
         }
     }
 }
@@ -1256,6 +1309,7 @@ impl PartialTerminalConfig {
             pass_ctrl_v_without_text: self
                 .pass_ctrl_v_without_text
                 .unwrap_or(defaults.pass_ctrl_v_without_text),
+            clipboard_write: self.clipboard_write.unwrap_or(defaults.clipboard_write),
         }
     }
 }
@@ -1350,6 +1404,8 @@ impl From<&LanguageConfig> for PartialLanguageConfig {
             filenames: Some(cfg.filenames.clone()),
             grammar: Some(cfg.grammar.clone()),
             comment_prefix: cfg.comment_prefix.clone(),
+            block_comment_start: cfg.block_comment_start.clone(),
+            block_comment_end: cfg.block_comment_end.clone(),
             auto_indent: cfg.auto_indent,
             auto_close: cfg.auto_close,
             auto_surround: cfg.auto_surround,
@@ -1383,6 +1439,12 @@ impl PartialLanguageConfig {
             comment_prefix: self
                 .comment_prefix
                 .or_else(|| defaults.comment_prefix.clone()),
+            block_comment_start: self
+                .block_comment_start
+                .or_else(|| defaults.block_comment_start.clone()),
+            block_comment_end: self
+                .block_comment_end
+                .or_else(|| defaults.block_comment_end.clone()),
             auto_indent: self.auto_indent.or(defaults.auto_indent),
             auto_close: self.auto_close.or(defaults.auto_close),
             auto_surround: self.auto_surround.or(defaults.auto_surround),
@@ -1440,6 +1502,8 @@ impl From<&crate::config::Config> for PartialConfig {
             ),
             default_language: cfg.default_language.clone(),
             lsp_enabled: Some(cfg.lsp_enabled),
+            diagnostic_classes: Some(cfg.diagnostic_classes.clone()),
+            code_action_menus: Some(cfg.code_action_menus.clone()),
             lsp: Some(
                 cfg.lsp
                     .iter()
@@ -1507,6 +1571,7 @@ impl From<&crate::config::Config> for PartialConfig {
             packages: Some(PartialPackagesConfig::from(&cfg.packages)),
             env: Some(cfg.env.clone()),
             web: Some(PartialWebConfig::from(&cfg.web)),
+            workspace_trust: Some(PartialWorkspaceTrustConfig::from(&cfg.workspace_trust)),
             lsp_auto_start_unset: HashSet::new(),
             universal_lsp_auto_start_unset: HashSet::new(),
         }
@@ -1662,6 +1727,12 @@ impl PartialConfig {
 
         let mut config = crate::config::Config {
             version: self.version.unwrap_or(defaults.version),
+            diagnostic_classes: self
+                .diagnostic_classes
+                .unwrap_or_else(|| defaults.diagnostic_classes.clone()),
+            code_action_menus: self
+                .code_action_menus
+                .unwrap_or_else(|| defaults.code_action_menus.clone()),
             theme: self.theme.unwrap_or_else(|| defaults.theme.clone()),
             locale: crate::config::LocaleName::from(
                 self.locale.or_else(|| defaults.locale.0.clone()),
@@ -1724,6 +1795,10 @@ impl PartialConfig {
                 .web
                 .map(|e| e.resolve(&defaults.web))
                 .unwrap_or_else(|| defaults.web.clone()),
+            workspace_trust: self
+                .workspace_trust
+                .map(|e| e.resolve(&defaults.workspace_trust))
+                .unwrap_or_else(|| defaults.workspace_trust.clone()),
         };
         // Treat `0` as "not set" for numeric settings where a literal zero is
         // meaningless (wrap_column, page_width, tab_size).
@@ -1740,6 +1815,8 @@ impl Default for LanguageConfig {
             filenames: Vec::new(),
             grammar: String::new(),
             comment_prefix: None,
+            block_comment_start: None,
+            block_comment_end: None,
             auto_indent: None,
             auto_close: None,
             auto_surround: None,
@@ -1798,6 +1875,42 @@ mod tests {
 
         assert_eq!(higher.tab_size, Some(2)); // Higher wins
         assert_eq!(higher.line_numbers, Some(true)); // Filled from lower
+    }
+
+    /// Every layer reaches the config through `merge_from`, so a field it
+    /// leaves out is dropped from the user's file on every load, silently.
+    /// The higher layer is empty, then has every section, itself empty: only
+    /// the first misses a map that is empty by default, and only the second
+    /// runs a section's own `merge_from` (an absent one is cloned whole). A
+    /// field whose default is unset, and not set here, goes unchecked.
+    #[test]
+    fn merge_into_an_empty_layer_keeps_every_field() {
+        let mut config = crate::config::Config::default();
+        config.locale = crate::config::LocaleName(Some("en".to_string()));
+        config.default_language = Some("markdown".to_string());
+        config.diagnostic_classes.insert(
+            "Harper".to_string(),
+            vec![crate::types::DiagnosticClass {
+                codes: vec!["SpellCheck".to_string()],
+                ..Default::default()
+            }],
+        );
+        let lower = PartialConfig::from(&config);
+        let lower_json = serde_json::to_value(&lower).unwrap();
+
+        let sections: serde_json::Map<_, _> = lower_json
+            .as_object()
+            .unwrap()
+            .iter()
+            // `env` is replaced whole by a higher layer that has one.
+            .filter(|(key, value)| value.is_object() && *key != "env")
+            .map(|(key, _)| (key.clone(), serde_json::json!({})))
+            .collect();
+        for higher in [serde_json::json!({}), sections.into()] {
+            let mut merged: PartialConfig = serde_json::from_value(higher).unwrap();
+            merged.merge_from(&lower);
+            assert_eq!(serde_json::to_value(&merged).unwrap(), lower_json);
+        }
     }
 
     #[test]

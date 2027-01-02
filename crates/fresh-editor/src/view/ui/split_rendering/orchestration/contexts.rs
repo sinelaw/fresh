@@ -6,6 +6,7 @@
 //! `render_composite`). Nothing outside `orchestration/` imports them.
 
 use super::super::folding::FoldIndicator;
+use crate::model::cursor::GoalColumn;
 use crate::primitives::highlighter::HighlightSpan;
 use crate::view::margin::LineIndicator;
 use crate::view::overlay::Overlay;
@@ -19,6 +20,10 @@ pub(crate) struct SelectionContext {
     pub block_rects: Vec<(usize, usize, usize, usize)>,
     pub cursor_positions: Vec<usize>,
     pub primary_cursor_position: usize,
+    /// The primary cursor's goal column (`Cursor::sticky_column`): the column
+    /// it walked to and is still aiming for. Decides which of two rows that
+    /// each claim one byte draws the caret (`render_line::RowEnd`).
+    pub primary_goal_column: Option<GoalColumn>,
     /// The primary cursor's selection range, when it has a non-empty one.
     /// Drives occurrence highlighting: a selection suppresses the cursor-word
     /// highlight and highlights its own matches instead (issue #3011).

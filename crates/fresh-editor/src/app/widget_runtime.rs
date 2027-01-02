@@ -1246,6 +1246,15 @@ impl super::panel_drag::DragHost for Editor {
 /// mounted in, events delivered through the plugin manager, and the page
 /// reader following a page's focus. The behaviour is `PanelHost`'s.
 impl super::panel_host::PanelHost for Editor {
+    fn board_moved_by_key(
+        &mut self,
+        panel_key: &crate::widgets::PanelKey,
+        widget_key: &str,
+        payload: &serde_json::Value,
+    ) {
+        use super::board_motion::BoardMotions as _;
+        self.board_key_move(panel_key, widget_key, payload);
+    }
     fn widget_registry(&self) -> &crate::widgets::WidgetRegistry {
         &self.widget_registry
     }

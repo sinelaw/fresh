@@ -27,6 +27,7 @@ use fresh_ui::{
 };
 
 use crate::app::shell_host::shell_theme::{attrs, pair};
+use crate::primitives::display_width::prefix_within_cols;
 
 use super::msg::UiFact;
 
@@ -749,12 +750,18 @@ pub fn table_window(spec: &fresh_ui::LayoutSpec) -> Option<(usize, usize)> {
         .or(Some((0, 0)))
 }
 
+/// `s` cut or padded to exactly `w` screen columns. A character two columns
+/// wide that would cross the edge is left out, and its column padded.
 fn pad(s: &str, w: usize) -> String {
-    let n = s.chars().count();
-    match n >= w {
-        true => s.chars().take(w).collect(),
-        false => format!("{s}{}", " ".repeat(w - n)),
-    }
+    let (head, cols) = prefix_within_cols(s, w);
+    format!("{head}{}", " ".repeat(w - cols))
+}
+
+/// One cell of the table: exactly as wide as its column. The width is said
+/// rather than left to the text, which can shape narrower or wider than its
+/// characters add up to (an Arabic ligature, a tab) and move the cells after it.
+fn cell(s: &str, w: u16) -> Node<UiMsg> {
+    text(pad(s, w as usize)).w(Sizing::Cells(w))
 }
 
 /// The table as a node, at whatever width it is given.
@@ -774,7 +781,7 @@ pub fn table(t: &Table) -> Node<UiMsg> {
                         .zip(cols)
                         .enumerate()
                         .flat_map(|(i, (c, cw))| {
-                            let mut out = vec![text(pad(c, cw as usize)).theme(head.clone())];
+                            let mut out = vec![cell(c, cw).theme(head.clone())];
                             if i + 1 < 5 {
                                 out.push(text(" ").theme(ink()));
                             }
@@ -870,17 +877,15 @@ fn table_row(r: &Row, cols: &[u16; 5], selected: bool) -> Node<UiMsg> {
             };
             row().h(Sizing::Cells(1)).children([
                 text(indicator).theme(pair("ui.help_key_fg", "ui.popup_bg")),
-                text(pad(key, cols[0] as usize)).theme(pair("ui.help_key_fg", "ui.popup_bg")),
+                cell(key, cols[0]).theme(pair("ui.help_key_fg", "ui.popup_bg")),
                 text(" ").theme(ink()),
-                text(pad(action, cols[1] as usize))
-                    .theme(pair("diagnostic.info_fg", "ui.popup_bg")),
+                cell(action, cols[1]).theme(pair("diagnostic.info_fg", "ui.popup_bg")),
                 text(" ").theme(ink()),
-                text(pad(description, cols[2] as usize)).theme(ink()),
+                cell(description, cols[2]).theme(ink()),
                 text(" ").theme(ink()),
-                text(pad(context, cols[3] as usize)).theme(ink()),
+                cell(context, cols[3]).theme(ink()),
                 text(" ").theme(ink()),
-                text(pad(source, cols[4] as usize))
-                    .theme(accent(*source_accent, "diagnostic.info_fg")),
+                cell(source, cols[4]).theme(accent(*source_accent, "diagnostic.info_fg")),
             ])
         }
     }
@@ -891,6 +896,61 @@ mod tests {
     use super::*;
     use crate::view::shell::frame::{frame_tree, Frame};
     use fresh_ui::{Size, Ui};
+
+    /// A cell is as many columns as its column is, whatever its text measures.
+    #[test]
+    fn a_table_cell_is_padded_and_cut_by_columns() {
+        assert_eq!(pad("Key", 6), "Key   ");
+        assert_eq!(pad("Description", 6), "Descri");
+        assert_eq!(pad("説明", 6), "説明  ");
+        assert_eq!(pad("コンテキスト", 6), "コンテ");
+        assert_eq!(
+            pad("コンテキスト", 5),
+            "コン ",
+            "half a character is no character"
+        );
+    }
+
+    /// The cells after a text that shapes narrower than its characters add up
+    /// to (the Arabic ligature) or holds a control character stay where they
+    /// are for plain text.
+    #[test]
+    fn a_cells_text_does_not_move_the_cells_after_it() {
+        let context_x = |description: &str| {
+            let mut ui: Ui<UiMsg> = Ui::new();
+            ui.frame(
+                table(&Table {
+                    columns: ["k", "a", "d", "c", "s"].map(String::from),
+                    rows: vec![Row::Binding {
+                        id: "one".into(),
+                        key: "Ctrl+S".into(),
+                        action: "save".into(),
+                        description: description.into(),
+                        context: "somewhere".into(),
+                        source: "keymap".into(),
+                        source_accent: false,
+                    }],
+                    selected: 0,
+                    pager: Default::default(),
+                }),
+                Size::new(100, 10),
+            );
+            ui.spec()
+                .items
+                .iter()
+                .find_map(|i| match &i.draw {
+                    fresh_ui::Draw::Lines(l) if l.iter().any(|s| s.contains("somewhere")) => {
+                        Some(i.rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("the context cell")
+        };
+        let plain = context_x("Save the file");
+        for text in ["لا", "a\tb", "ファイルを保存"] {
+            assert_eq!(context_x(text), plain, "{text:?}");
+        }
+    }
 
     fn chrome() -> Chrome {
         let ink = pair("ui.popup_text_fg", "ui.popup_bg");

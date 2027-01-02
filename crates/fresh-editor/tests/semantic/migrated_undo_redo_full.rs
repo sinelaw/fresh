@@ -19,7 +19,8 @@ use fresh::test_api::Action;
 #[test]
 fn migrated_undo_skips_readonly_movement_actions_full() {
     // Original: `test_undo_skips_readonly_movement_actions`.
-    // Type "hello" (cursor 5), MoveLeft ×2 (cursor 3), Undo.
+    // Type "hell o" (cursor 6), MoveLeft ×2 (cursor 4), Undo: the last
+    // word, " o", goes (typing is undone a word at a time).
     // Expect "hell", cursor 4.
     assert_buffer_scenario(BufferScenario {
         description: "Undo after type+movement undoes the typing AND restores cursor pre-movement"
@@ -30,6 +31,7 @@ fn migrated_undo_skips_readonly_movement_actions_full() {
             Action::InsertChar('e'),
             Action::InsertChar('l'),
             Action::InsertChar('l'),
+            Action::InsertChar(' '),
             Action::InsertChar('o'),
             Action::MoveLeft,
             Action::MoveLeft,

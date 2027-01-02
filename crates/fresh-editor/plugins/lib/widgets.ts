@@ -989,8 +989,9 @@ export function text(
     /** A single-line field that offers a list (its `completions`) as
      * well as free text — a combo box. Drawn with a `▼` inside its `]`
      * (`▲` while the list is open), so the field says it has a list
-     * before it is focused. With the list closed, ↓ / Alt+↓ or a click
-     * on the arrow fires `completion_request`: answer it with
+     * before it is focused. With the list closed, ↓ / Alt+↓, Enter in an
+     * empty field or a click on the arrow fires `completion_request`:
+     * answer it with
      * `setCompletions`. Don't open the list on focus. */
     combo?: boolean;
     /** Which end of a value too long for its field an unfocused field

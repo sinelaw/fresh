@@ -2,6 +2,8 @@
 // comments, as the grammar engine coloured them: hl.js), and each one's
 // partner.
 
+/** import type { Lines } from "./buffer.js" */
+
 // Each bracket's partner.
 /** const OPEN: Map<String, String> */
 export const OPEN = new Map([["(", ")"], ["[", "]"], ["{", "}"]]);

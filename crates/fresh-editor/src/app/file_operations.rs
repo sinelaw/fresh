@@ -1280,7 +1280,7 @@ impl crate::app::window::Window {
                         *__next_id += 1;
                         id
                     };
-                    let previous_result_id = previous_result_ids.get(&sh.name).cloned();
+                    let previous_result_id = previous_result_ids.get(&sh.key()).cloned();
                     if let Err(e) = sh.handle.document_diagnostic(
                         request_id,
                         uri.as_uri().clone(),

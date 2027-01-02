@@ -404,7 +404,7 @@ impl Editor {
             .get_mut(&self.active_window)
             .map(|w| &mut w.buffers)
             .expect("active window present")
-            .insert(buffer_id, state);
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
         // Create an event log entry (required for many editor operations)
         self.active_window_mut()
             .event_logs

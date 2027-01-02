@@ -744,18 +744,16 @@ pub enum UiFact {
     /// An entry row was double-clicked: open it — or, in the folder picker,
     /// descend into a directory.
     BrowserActivate(usize),
-    /// A radio row in the workspace-trust prompt was clicked. **Selection is
-    /// not consent**: this moves the selection and leaves the prompt up, the
-    /// same two-step the keyboard has.
-    TrustSelect(usize),
-    /// `[ OK ]`: commit the current selection.
-    TrustConfirm,
-    /// The secondary button — Cancel when the prompt was opened voluntarily,
-    /// Quit for the mandatory gate at startup.
-    TrustSecondary,
+    /// An answer on the workspace-trust prompt was clicked: whether to trust
+    /// the project it names.
+    TrustAnswer(bool),
+    /// The checkbox: the choice is for every folder.
+    TrustEverywhere,
+    /// "Not now": close the prompt and decide nothing.
+    TrustDismiss,
     /// A button on the confirmation modal was clicked.
     ///
-    /// **A button IS the consent**, unlike the trust prompt's radios: these
+    /// **A button IS the consent**: these
     /// are already the outcome spelled out in full ("Discard and Quit"), not
     /// a selection to be committed afterwards, and requiring a second click
     /// on an `[ OK ]` would put two presses between the user and "Cancel".
@@ -833,6 +831,14 @@ pub enum UiFact {
     /// without swallowing what it declines, and the applier completes the
     /// claim.
     PanelKey(super::widgets::Slot),
+    /// A plugin panel's dialog-wide shortcut (or the end of a chord its mode
+    /// began), taken on the interior's capture leg ahead of the focused
+    /// control. The control settles first (`WidgetImpl::settle`: a number's
+    /// draft committed), then the action runs, on the value it showed.
+    PanelShortcut {
+        slot: super::widgets::Slot,
+        action: Action,
+    },
     /// A press on one of the keybinding editor's dialogs.
     ///
     /// **The dialogs answer for themselves.** Five of the ten rectangles

@@ -140,6 +140,10 @@ pub struct AgentChannel {
     /// background reconnect reaches the app event-driven rather than by
     /// polling `is_connected()`.
     reconnect_notify: Arc<tokio::sync::Notify>,
+    /// The user asks the reconnect task to try now ([`Self::ask_retry`]).
+    retry_asked: tokio::sync::Notify,
+    /// Why the attempt asked for failed, until it is taken.
+    retry_failure: Mutex<Option<String>>,
     /// Sender to the write task
     write_tx: mpsc::Sender<String>,
     /// Pending requests awaiting responses
@@ -227,6 +231,8 @@ impl AgentChannel {
         Self {
             id: NEXT_CHANNEL_ID.fetch_add(1, Ordering::Relaxed),
             reconnect_notify: Arc::new(tokio::sync::Notify::new()),
+            retry_asked: tokio::sync::Notify::new(),
+            retry_failure: Mutex::new(None),
             write_tx,
             pending,
             next_id: AtomicU64::new(1),
@@ -319,9 +325,23 @@ impl AgentChannel {
                             connected.store(false, Ordering::SeqCst);
                             Self::drain_pending(&pending);
 
-                            // Wait for replacement reader
+                            // Wait for replacement reader, then take it the
+                            // way the branch below does — connected again
+                            // included. A transport ending in EOF is the
+                            // common case, not the odd one: a dropped SSH
+                            // connection, or the old agent quitting as soon
+                            // as the write task lets go of its stdin during
+                            // a swap. Without the flag set here the channel
+                            // stayed disconnected on a live transport, and
+                            // `replace_transport_blocking` waited for it for
+                            // ever.
                             match new_reader_rx.recv().await {
-                                Some(new_reader) => { reader = new_reader; continue; }
+                                Some(new_reader) => {
+                                    Self::drain_pending(&pending);
+                                    reader = new_reader;
+                                    connected.store(true, Ordering::SeqCst);
+                                    continue;
+                                }
                                 None => break,
                             }
                         }
@@ -482,6 +502,39 @@ impl AgentChannel {
     /// editor awaits it to drive event-driven reconnect handling.
     pub fn reconnect_notify(&self) -> Arc<tokio::sync::Notify> {
         self.reconnect_notify.clone()
+    }
+
+    /// Have the reconnect task try now rather than when its wait is over.
+    /// Nothing while the channel is connected.
+    pub fn ask_retry(&self) {
+        if !self.is_connected() {
+            self.retry_asked.notify_one();
+        }
+    }
+
+    /// [`Self::ask_retry`] was called since the last attempt.
+    pub(crate) async fn retry_asked(&self) {
+        self.retry_asked.notified().await;
+    }
+
+    /// The channel is connected again: nothing is asked for any more.
+    pub(crate) async fn forget_retry(&self) {
+        tokio::select! {
+            biased;
+            _ = self.retry_asked.notified() => {}
+            _ = std::future::ready(()) => {}
+        }
+        *self.retry_failure.lock().unwrap() = None;
+    }
+
+    /// The attempt asked for failed, for `why`.
+    pub(crate) fn retry_failed(&self, why: String) {
+        *self.retry_failure.lock().unwrap() = Some(why);
+    }
+
+    /// Why the attempt [`Self::ask_retry`] asked for failed, once.
+    pub fn take_retry_failure(&self) -> Option<String> {
+        self.retry_failure.lock().unwrap().take()
     }
 
     /// Replace the underlying transport (blocking version for non-async contexts).

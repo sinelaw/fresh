@@ -1,6 +1,5 @@
-//! E2E tests for markdown_compose's view modes: Source, Rendered, and the
-//! Source/Compose dual mode (the source beside its composed view, scrolling
-//! together).
+//! E2E tests for markdown_compose's views: Source, Rendered, and the two
+//! side by side (the source beside its composed view, scrolling together).
 //!
 //! Every assertion reads the screen (CONTRIBUTING.md Testing §2). The fixture
 //! has markers that tell the two views apart:
@@ -69,11 +68,10 @@ fn run(h: &mut EditorTestHarness, command: &str) {
     h.wait_for_prompt_closed().unwrap();
 }
 
-const SOURCE: &str = "Markdown: Source Mode";
-const RENDERED: &str = "Markdown: Rendered Mode";
-const DUAL: &str = "Markdown: Source/Compose Dual Mode";
-const CYCLE: &str = "Markdown: Cycle View Mode";
-const TOGGLE_DUAL: &str = "Markdown: Toggle Source/Compose Dual Mode";
+const SOURCE: &str = "Markdown: Source View";
+const RENDERED: &str = "Markdown: Rendered View";
+const DUAL: &str = "Markdown: Source and Rendered Side by Side";
+const CYCLE: &str = "Markdown: Next View";
 
 fn count(h: &EditorTestHarness, text: &str) -> usize {
     h.screen_to_string().matches(text).count()
@@ -153,17 +151,81 @@ fn cycle_goes_through_rendered_and_dual_back_to_source() {
     h.wait_until(|h| source_panes(h, 1)).unwrap();
 }
 
-/// Toggle Dual Mode opens the preview beside the source, in the file's own
+/// Open View ▸ Markdown and wait for its rows to read `rows` (each with its
+/// checkbox, `☑` or `☐`).
+fn markdown_menu_shows(h: &mut EditorTestHarness, rows: &[&str]) {
+    h.send_key(KeyCode::Char('v'), KeyModifiers::ALT).unwrap();
+    // The submenu's row: its name, and an arrow at the end of the row.
+    h.wait_until(|h| {
+        h.screen_to_string()
+            .lines()
+            .any(|l| l.contains("Markdown  ") && l.contains(">  │"))
+    })
+    .unwrap();
+    choose(h, "Markdown  ");
+    h.wait_until(|h| rows.iter().all(|row| h.screen_to_string().contains(row)))
+        .unwrap();
+}
+
+/// Choose a row of the open menu by its label.
+fn choose(h: &mut EditorTestHarness, label: &str) {
+    let (col, row) = h
+        .find_text_on_screen(label)
+        .unwrap_or_else(|| panic!("{label:?} not on screen:\n{}", h.screen_to_string()));
+    h.mouse_click(col, row).unwrap();
+}
+
+/// View ▸ Markdown has the three views of a Markdown document, the one it is
+/// in checked, and Contents. Choosing a view switches to it; choosing the
+/// checked one goes back to the source. In a file that isn't Markdown none
+/// is checked.
+#[test]
+fn the_view_menu_shows_and_switches_the_markdown_views() {
+    let (mut h, tmp) = setup_with(&["markdown_toc"]);
+    h.wait_until(|h| source_panes(h, 1)).unwrap();
+
+    markdown_menu_shows(
+        &mut h,
+        &[
+            "☑ Source View",
+            "☐ Rendered View",
+            "☐ Side by Side",
+            "Contents",
+        ],
+    );
+    choose(&mut h, "Rendered View");
+    h.wait_until(rendered).unwrap();
+
+    markdown_menu_shows(&mut h, &["☐ Source View", "☑ Rendered View"]);
+    choose(&mut h, "Rendered View");
+    h.wait_until(|h| source_panes(h, 1)).unwrap();
+
+    markdown_menu_shows(&mut h, &["☐ Side by Side"]);
+    choose(&mut h, "Side by Side");
+    h.wait_until(dual).unwrap();
+    markdown_menu_shows(&mut h, &["☑ Side by Side"]);
+    h.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+
+    run(&mut h, SOURCE);
+    h.wait_until(|h| source_panes(h, 1)).unwrap();
+    open_other(&mut h, &tmp);
+    markdown_menu_shows(
+        &mut h,
+        &["☐ Source View", "☐ Rendered View", "☐ Side by Side"],
+    );
+}
+
+/// Side by Side opens the preview beside the source, in the file's own
 /// tab (one tab for the file, not two), and closes it again.
 #[test]
 fn toggle_dual_opens_and_closes_the_preview() {
     let (mut h, _tmp) = setup();
 
-    run(&mut h, TOGGLE_DUAL);
+    run(&mut h, DUAL);
     h.wait_until(|h| dual(h) && tab_names(h) == ["doc.md"])
         .unwrap();
 
-    run(&mut h, TOGGLE_DUAL);
+    run(&mut h, DUAL);
     h.wait_until(|h| source_panes(h, 1)).unwrap();
 }
 
@@ -199,6 +261,69 @@ fn dual_keeps_the_source_panes_line_wrap() {
     run(&mut h, SOURCE);
     h.wait_until(|h| source_panes(h, 1) && h.screen_to_string().contains("LONGEND"))
         .unwrap();
+}
+
+/// The source pane in dual mode follows the Line Wrap setting switched while
+/// it is open, and the rendered one wraps whatever the setting. The setting
+/// off to begin with, as it was for the user whose source never wrapped.
+#[test]
+fn dual_source_pane_follows_the_line_wrap_toggle() {
+    const TOGGLE: &str = "Toggle Line Wrap";
+    let (mut h, _tmp) = setup();
+    h.editor_mut()
+        .handle_set_setting("editor.line_wrap".into(), false.into());
+    h.wait_until(|h| source_panes(h, 1) && !h.screen_to_string().contains("LONGEND"))
+        .unwrap();
+    run(&mut h, DUAL);
+    let wraps = |h: &EditorTestHarness, source: bool| {
+        let (left, right) = halves(h);
+        dual(h) && left.contains("LONGEND") == source && right.contains("LONGEND")
+    };
+    h.wait_until(|h| wraps(h, false)).unwrap();
+
+    run(&mut h, TOGGLE);
+    h.wait_until(|h| wraps(h, true)).unwrap();
+    run(&mut h, TOGGLE);
+    h.wait_until(|h| wraps(h, false)).unwrap();
+}
+
+/// Rendered wraps its own rows whatever the Line Wrap setting is; going back
+/// to the source goes back to the setting.
+#[test]
+fn leaving_the_rendered_view_goes_back_to_the_line_wrap_setting() {
+    let (mut h, _tmp) = setup();
+    h.editor_mut()
+        .handle_set_setting("editor.line_wrap".into(), false.into());
+    let unwrapped =
+        |h: &EditorTestHarness| source_panes(h, 1) && !h.screen_to_string().contains("LONGEND");
+    h.wait_until(unwrapped).unwrap();
+
+    run(&mut h, RENDERED);
+    h.wait_until(rendered).unwrap();
+    run(&mut h, SOURCE);
+    h.wait_until(unwrapped).unwrap();
+}
+
+/// The preview panel turned back into plain source by the editor's own Toggle
+/// Page View is a pane like the one beside it: both follow the setting.
+#[test]
+fn a_dual_panel_left_in_page_view_follows_the_line_wrap_toggle() {
+    const TOGGLE: &str = "Toggle Line Wrap";
+    let (mut h, _tmp) = setup();
+    h.editor_mut()
+        .handle_set_setting("editor.line_wrap".into(), false.into());
+    run(&mut h, DUAL);
+    h.wait_until(dual).unwrap();
+    h.mouse_click(WIDTH * 3 / 4, HEIGHT / 2).unwrap();
+    run(&mut h, "Toggle Page View");
+    let wraps = |h: &EditorTestHarness, on: bool| {
+        let (left, right) = halves(h);
+        source_panes(h, 2) && left.contains("LONGEND") == on && right.contains("LONGEND") == on
+    };
+    h.wait_until(|h| wraps(h, false)).unwrap();
+
+    run(&mut h, TOGGLE);
+    h.wait_until(|h| wraps(h, true)).unwrap();
 }
 
 /// The source pane in dual mode, and the pane left after it, draw text from the
@@ -249,7 +374,7 @@ fn dual_preview_scrolls_with_the_source() {
 
 /// Closing the dual view's tab closes the file, as closing its tab does: the
 /// dual view is the file's tab. Opened again, the file is in source view, and
-/// the next Toggle Dual Mode opens dual mode rather than trying to leave it.
+/// the next Side by Side opens dual mode rather than trying to leave it.
 #[test]
 fn closing_the_dual_tab_closes_the_file() {
     let (mut h, tmp) = setup();
@@ -266,7 +391,7 @@ fn closing_the_dual_tab_closes_the_file() {
     h.open_file(&tmp.path().join("project/doc.md")).unwrap();
     h.wait_until(|h| source_panes(h, 1) && tab_names(h) == ["other.txt", "doc.md"])
         .unwrap();
-    run(&mut h, TOGGLE_DUAL);
+    run(&mut h, DUAL);
     h.wait_until(dual).unwrap();
 }
 
@@ -326,7 +451,7 @@ fn dual_mode_is_shown_in_the_files_tab() {
 }
 
 /// Closing the pane dual mode is in closes dual mode with it: its tabs join
-/// the next pane, the file's as a plain tab, and Toggle Dual Mode there opens
+/// the next pane, the file's as a plain tab, and Side by Side there opens
 /// dual mode rather than closing one that is gone.
 #[test]
 fn closing_the_dual_pane_ends_dual_mode() {
@@ -340,7 +465,7 @@ fn closing_the_dual_pane_ends_dual_mode() {
     h.run_palette_command("Close Split").unwrap();
     h.wait_until(|h| source_panes(h, 1)).unwrap();
 
-    run(&mut h, TOGGLE_DUAL);
+    run(&mut h, DUAL);
     h.wait_until(dual).unwrap();
 }
 
@@ -375,11 +500,11 @@ fn closing_the_dual_tab_among_others_ends_dual_mode() {
     .unwrap();
 
     // The file's own tab in that pane, opened again, is plain source, and
-    // Toggle Dual Mode there opens dual mode rather than closing one that is
+    // Side by Side there opens dual mode rather than closing one that is
     // gone.
     h.open_file(&tmp.path().join("project/doc.md")).unwrap();
     h.wait_until(|h| source_panes(h, 2)).unwrap();
-    run(&mut h, TOGGLE_DUAL);
+    run(&mut h, DUAL);
     h.wait_until(|h| count(h, "PARA") == 3 && h.screen_to_string().contains('┌'))
         .unwrap();
 }
@@ -435,7 +560,7 @@ fn compose_in_a_dual_panel_lays_out_that_panel() {
 
     run(&mut h, DUAL);
     h.wait_until(dual).unwrap();
-    run(&mut h, "Markdown: Toggle Compose");
+    run(&mut h, "Markdown: Rendered View");
     // The left panel is about 100 columns and the page 80: centred, the text
     // starts well in from the panel's edge.
     h.wait_until(|h| {

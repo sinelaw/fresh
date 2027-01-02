@@ -17,6 +17,7 @@ import { rpcIn } from "./rpc.js";
 import { found } from "./maybe.js";
 import { cellHtml } from "./clusters.js";
 import { tabTitle } from "./term_title.js";
+import { ANSI_NAMES, ansiVar } from "./highlight.js";
 
 /** function cssRgb(c: [Number, Number, Number]) => String */
 const cssRgb = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
@@ -168,6 +169,54 @@ export function screenRow(cells) {
   while (runs.length > 0 && runs[runs.length - 1].css === "" && runs[runs.length - 1].html.trim() === "") runs.pop();
   const spans = runs.map((r) => (r.css === "" ? r.html : `<span style="${r.css}">${r.html}</span>`)).join("");
   return `<div class="row">${spans === "" ? "\u200b" : spans}</div>`;
+}
+
+// The SGR codes a cell's text is written in, as a terminal's backing file
+// holds its lines (and the editor's `getTerminalScreens` gives them): its
+// colour (a palette entry, or true colour; none: the terminal's own),
+// bold, dim, italic, underline. "0" for a plain cell.
+/** function cellSgr(cell: XtermCell) => String */
+export function cellSgr(cell) {
+  const v = cell.getFgColor();
+  /** const codes: String[] */
+  const codes = ["0"];
+  if (cell.isBold() !== 0) codes.push("1");
+  if (cell.isDim() !== 0) codes.push("2");
+  if (cell.isItalic() !== 0) codes.push("3");
+  if (cell.isUnderline() !== 0) codes.push("4");
+  if (cell.isFgRGB()) codes.push(`38;2;${(v >> 16) & 255};${(v >> 8) & 255};${v & 255}`);
+  else if (cell.isFgPalette()) codes.push(v < 8 ? String(30 + v) : v < 16 ? String(82 + v) : `38;5;${v}`);
+  return codes.join(";");
+}
+
+// Rows of cells as lines of text, plain and in their colours: a row a wrap
+// continues joined to the one before, the blank end of each line left off.
+/** function screenText(
+ *   rows: {wrapped: Boolean, cells: {text: String, sgr: String}[]}[],
+ * ) => {lines: String[], styled: String[]} */
+export function screenText(rows) {
+  /** const lines: {text: String, sgr: String}[][] */
+  const lines = [];
+  for (const r of rows) {
+    const last = lines.at(-1);
+    if (r.wrapped && last !== undefined) last.push(...r.cells);
+    else lines.push([...r.cells]);
+  }
+  /** const plain: String[] */
+  const plain = [];
+  /** const styled: String[] */
+  const styled = [];
+  for (const cells of lines) {
+    while (cells.length > 0 && cells[cells.length - 1].text.trim() === "" && cells[cells.length - 1].sgr === "0") cells.pop();
+    plain.push(cells.map((c) => c.text).join(""));
+    let out = "", sgr = "0";
+    for (const c of cells) {
+      if (c.sgr !== sgr) { out += `\x1b[${c.sgr}m`; sgr = c.sgr; }
+      out += c.text;
+    }
+    styled.push(sgr === "0" ? out : `${out}\x1b[0m`);
+  }
+  return { lines: plain, styled };
 }
 
 class Term {
@@ -334,6 +383,33 @@ class Term {
     return rows;
   }
 
+  // Its text: the scrollback's lines, then the screen's, plain and in
+  // their colours (`screenText`); and what the 16 ANSI colours are in it.
+  /** method text() => {lines: String[], styled: String[], palette: [Number, Number, Number][]} */
+  text() {
+    const buf = this.xt.buffer.active;
+    /** const rows: {wrapped: Boolean, cells: {text: String, sgr: String}[]}[] */
+    const rows = [];
+    /** let cell: XtermCell | Undefined */
+    let cell = undefined;
+    for (let y = 0; y < buf.length; y++) {
+      const line = buf.getLine(y);
+      if (line === undefined) break;
+      /** const cells: {text: String, sgr: String}[] */
+      const cells = [];
+      for (let x = 0; x < line.length; x++) {
+        const at = line.getCell(x, cell);
+        if (at === undefined) break;
+        cell = at;
+        if (at.getWidth() === 0) continue;
+        cells.push({ text: at.getChars() || " ", sgr: cellSgr(at) });
+      }
+      rows.push({ wrapped: line.isWrapped, cells });
+    }
+    const { lines, styled } = screenText(rows);
+    return { lines, styled, palette: this.colors.palette.slice(0, 16) };
+  }
+
   // What its tab says: the agent's state or that it exited, then the
   // title its program set, after the place its shell runs when that is
   // elsewhere (`tabTitle`; else its name).
@@ -404,12 +480,12 @@ export class Terminals {
   // workspace's while this client is the one in use.
   say() {
     const css = getComputedStyle(document.documentElement);
-    const foreground = rgbOf(css.getPropertyValue("--terminal-fg").trim());
-    const background = rgbOf(css.getPropertyValue("--terminal-bg").trim());
-    const key = JSON.stringify([foreground, background]);
+    const colour = (name) => rgbOf(css.getPropertyValue(name).trim());
+    const said = { foreground: colour("--terminal-fg"), background: colour("--terminal-bg"), ansi: ANSI_NAMES.map((n) => colour(ansiVar(n))) };
+    const key = JSON.stringify(said);
     if (key === this.said) return;
     this.said = key;
-    rpcIn(this.workspace, "term.colors", { foreground, background })
+    rpcIn(this.workspace, "term.colors", said)
       .catch((e) => { console.warn(`terminals: their colours were not said: ${String(e)}`); });
   }
 
@@ -446,6 +522,14 @@ export class Terminals {
   /** method screen(id: Number) => TermScreen[] */
   screen(id) { return found(this.terms.get(id)).map((t) => ({ rows: t.screenRows(), background: cssRgb(t.colors.background), foreground: cssRgb(t.colors.foreground) })); }
   label(id) { return found(this.terms.get(id)).map((t) => t.label).at(0) ?? `Terminal ${id}`; }
+  // Terminal `id`'s text, plain and in its colours (none: it is not one
+  // of these).
+  /** method text(id: Number) => {
+   *   lines: String[],
+   *   styled: String[],
+   *   palette: [Number, Number, Number][],
+   * }[] */
+  text(id) { return found(this.terms.get(id)).map((t) => t.text()); }
 
   // The terminals' states from the workspace's status: an agent session's
   // tab shows its own.

@@ -23,6 +23,7 @@
 //! pane's own view now, read by the leaf's `text_byte_at` and by the
 //! editor's keyboard motion alike.
 
+use crate::model::cursor::GoalColumn;
 use std::cell::{Ref, RefCell};
 use std::rc::Rc;
 
@@ -55,6 +56,11 @@ pub struct PaneView {
     pub gutter_width: u16,
     /// The compose-mode paper width, when the buffer is centered in its pane.
     pub compose_width: Option<u16>,
+    /// The mode the rows were drawn in. A paper narrower than its pane is
+    /// centered whenever a measure is set, but only page view draws the
+    /// gutter in the margin that centering leaves — so projecting a cell
+    /// back to a byte needs the mode, not just the measure.
+    pub view_mode: crate::state::ViewMode,
     /// The viewport's top byte: where a cell resolves when there are no rows.
     pub top_byte: usize,
     /// The visual rows, top to bottom.
@@ -117,6 +123,9 @@ impl PaneView {
             if let Some(end) = row.end_exclusive.as_mut() {
                 *end = map(*end)?;
             }
+            if let Some(end) = row.contested_end.as_mut() {
+                *end = map(*end)?;
+            }
         }
         Some(view)
     }
@@ -153,6 +162,7 @@ impl PaneView {
             fallback,
             allow_gutter,
             self.compose_width,
+            &self.view_mode,
         )
     }
 
@@ -183,6 +193,22 @@ impl PaneView {
         self.rows
             .iter()
             .position(|m| m.end_exclusive == Some(byte_pos))
+    }
+
+    /// Which visual row a cursor aiming at `goal_col` is on at `byte_pos`.
+    ///
+    /// Two rows have a claim on the byte past the last character of a row a
+    /// wrap broke inside a run: that row, whose end it is, and the row below,
+    /// which draws it as its first character. The cursor's goal column settles
+    /// it — at or past the upper row's content end the cursor walked to that
+    /// row's end (`End`, a click past its content, a `Down` from a longer row),
+    /// below it the cursor is on the row that draws the byte. Every other byte
+    /// has one row, which [`Self::find_visual_row`] names.
+    pub fn row_for_goal(&self, byte_pos: usize, goal_col: Option<GoalColumn>) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|m| m.claims_contested_end(byte_pos, goal_col))
+            .or_else(|| self.find_visual_row(byte_pos))
     }
 
     /// The visual column of `byte_pos` within its row.
@@ -237,7 +263,12 @@ impl PaneView {
         direction: i8,
     ) -> Option<(usize, usize)> {
         let rows = &self.rows;
-        let current_row = self.find_visual_row(current_pos)?;
+        // The goal column is the cursor's own: a cursor sitting on a byte two
+        // rows claim is on the row its column aims at, so a step from the end
+        // of a row a wrap broke inside a run starts from that row and not from
+        // the row below, which draws the byte.
+        let current_row =
+            self.row_for_goal(current_pos, Some(GoalColumn::walked(goal_visual_col)))?;
 
         // Walk past purely-virtual rows (markdown_compose table borders and
         // separators, live-diff deletion lines). They are plugin-injected and
@@ -280,21 +311,34 @@ impl PaneView {
         // The byte at the goal column; past the end of the row's content,
         // the row's end; a column with no source byte (padding on a wrapped
         // continuation), the nearest column that has one.
-        let new_pos = if goal_visual_col >= target.visual_to_char.len() {
-            target.line_end_byte
+        //
+        // Past the row's *content*, not past its last cell: a row carries
+        // cells no character of the buffer owns (the padding of a hanging
+        // indent, the indentation guides of a blank line), and a goal column
+        // beyond the row's text asks for the row's end — the position past
+        // its last character on a row a wrap broke inside a run, where `End`
+        // goes, and `line_end_byte` on every other row.
+        let new_pos = if goal_visual_col >= target.content_end_col() {
+            target.row_end()
         } else {
             target
                 .source_byte_at_visual_col(goal_visual_col)
                 .or_else(|| target.nearest_source_byte(goal_visual_col))
-                .unwrap_or(target.line_end_byte)
+                .unwrap_or(target.row_end())
         };
         Some((new_pos, goal_visual_col))
     }
 
-    /// The start of the visual row showing `byte_pos`; with `allow_advance`,
-    /// a cursor already at that start moves to the previous row's start.
-    pub fn visual_line_start(&self, byte_pos: usize, allow_advance: bool) -> Option<usize> {
-        let row_idx = self.find_visual_row(byte_pos)?;
+    /// The start of the visual row a cursor at `byte_pos` aiming at `goal_col`
+    /// is on (see [`Self::row_for_goal`]); with `allow_advance`, a cursor
+    /// already at that start moves to the previous row's start.
+    pub fn visual_line_start(
+        &self,
+        byte_pos: usize,
+        goal_col: Option<GoalColumn>,
+        allow_advance: bool,
+    ) -> Option<usize> {
+        let row_idx = self.row_for_goal(byte_pos, goal_col)?;
         let row = self.rows.get(row_idx)?;
         let row_start = row.first_source_byte()?;
         if allow_advance && byte_pos == row_start && row_idx > 0 {
@@ -304,16 +348,28 @@ impl PaneView {
         }
     }
 
-    /// The end of the visual row showing `byte_pos`; with `allow_advance`, a
-    /// cursor already at that end moves to the next row's end.
-    pub fn visual_line_end(&self, byte_pos: usize, allow_advance: bool) -> Option<usize> {
-        let row_idx = self.find_visual_row(byte_pos)?;
+    /// The end of the visual row a cursor at `byte_pos` aiming at `goal_col`
+    /// is on, and the column that end is at — where `End` takes the cursor and
+    /// the column it leaves it aiming for. With `allow_advance`, a cursor
+    /// already at that end moves on to the next row's end.
+    ///
+    /// The end is the row's own ([`ViewLineMapping::row_end`]): past the last
+    /// character of a row that ends on a content character, which is where the
+    /// next character typed belongs, and `line_end_byte` on every other row.
+    pub fn visual_line_end(
+        &self,
+        byte_pos: usize,
+        goal_col: Option<GoalColumn>,
+        allow_advance: bool,
+    ) -> Option<(usize, usize)> {
+        let row_idx = self.row_for_goal(byte_pos, goal_col)?;
         let row = self.rows.get(row_idx)?;
-        if allow_advance && byte_pos == row.line_end_byte && row_idx + 1 < self.rows.len() {
-            Some(self.rows.get(row_idx + 1)?.line_end_byte)
+        let row = if allow_advance && byte_pos == row.row_end() && row_idx + 1 < self.rows.len() {
+            self.rows.get(row_idx + 1)?
         } else {
-            Some(row.line_end_byte)
-        }
+            row
+        };
+        Some((row.row_end(), row.content_end_col()))
     }
 }
 
@@ -557,6 +613,7 @@ impl PaneHandle {
         rows: Vec<ViewLineMapping>,
         gutter_width: u16,
         compose_width: Option<u16>,
+        view_mode: crate::state::ViewMode,
         top_byte: usize,
         caret: Option<(u16, u16)>,
         caret_shown: bool,
@@ -567,6 +624,7 @@ impl PaneHandle {
             rect,
             gutter_width,
             compose_width,
+            view_mode,
             top_byte,
             rows,
             caret,
@@ -882,6 +940,11 @@ mod tests {
     use crate::model::event::SplitId;
     use fresh_ui::{col, Ui};
 
+    /// A goal column, as the cases below spell it: a plain column.
+    fn goal(col: usize) -> Option<GoalColumn> {
+        Some(GoalColumn::walked(col))
+    }
+
     fn leaf() -> LeafId {
         LeafId(SplitId(3))
     }
@@ -894,7 +957,9 @@ mod tests {
             visual_to_char: (0..n).collect(),
             line_end_byte: start + n,
             is_plugin_virtual: false,
+            virtual_text: None,
             end_exclusive: None,
+            contested_end: None,
         }
     }
 
@@ -904,6 +969,7 @@ mod tests {
             vec![row(0, "alpha"), row(6, "bravo"), row(12, "charlie")],
             3,
             None,
+            crate::state::ViewMode::Source,
             0,
             None,
             false,
@@ -1020,6 +1086,7 @@ mod tests {
             vec![row(0, "alpha")],
             0,
             None,
+            crate::state::ViewMode::Source,
             0,
             Some((3, 2)),
             true,
@@ -1037,6 +1104,7 @@ mod tests {
             vec![row(0, "alpha")],
             0,
             None,
+            crate::state::ViewMode::Source,
             0,
             Some((3, 2)),
             false,
@@ -1057,6 +1125,7 @@ mod tests {
             vec![row(0, "alpha")],
             0,
             None,
+            crate::state::ViewMode::Source,
             0,
             Some((3, 2)),
             true,
@@ -1087,6 +1156,7 @@ mod tests {
             vec![row(0, "alpha")],
             0,
             None,
+            crate::state::ViewMode::Source,
             0,
             Some((3, 2)),
             true,
@@ -1109,6 +1179,7 @@ mod tests {
             Vec::new(),
             0,
             None,
+            crate::state::ViewMode::Source,
             42,
             None,
             false,
@@ -1262,12 +1333,56 @@ mod tests {
         assert_eq!(v.move_visual_line(7, 1, 1), Some((13, 1)));
         assert_eq!(v.move_visual_line(7, 1, -1), Some((1, 1)));
         assert_eq!(v.move_visual_line(13, 1, 1), None, "off the rows on screen");
-        assert_eq!(v.visual_line_end(7, false), Some(11));
-        assert_eq!(v.visual_line_start(7, false), Some(6));
+        assert_eq!(v.visual_line_end(7, None, false), Some((11, 5)));
+        assert_eq!(v.visual_line_start(7, None, false), Some(6));
         assert_eq!(
-            v.visual_line_start(6, true),
+            v.visual_line_start(6, None, true),
             Some(0),
             "already at the start: the row above"
         );
+    }
+
+    /// A row a wrap broke inside a run ends past its last character, which is
+    /// the row below's first: the cursor's goal column says which of the two
+    /// rows it is on, and so where `End`, `Home` and a vertical step go from
+    /// there. Rows of "alpha|bravo" with no separator between them.
+    #[test]
+    fn a_contested_row_end_goes_by_the_goal_column() {
+        let h = PaneHandle::new(leaf());
+        let wrapped = |start: usize, text: &str| ViewLineMapping {
+            line_end_byte: start + text.len() - 1,
+            contested_end: Some(start + text.len()),
+            ..row(start, text)
+        };
+        h.settle(
+            Rect::new(10, 2, 40, 5),
+            vec![wrapped(0, "alpha"), row(5, "bravo")],
+            3,
+            None,
+            crate::state::ViewMode::Source,
+            0,
+            None,
+            false,
+            true,
+            None,
+        );
+        let v = h.view();
+        // The byte past "alpha" is "bravo"'s first, and "bravo"'s row draws
+        // it: the goal column alone tells the two rows apart.
+        assert_eq!(v.find_visual_row(5), Some(1));
+        assert_eq!(v.row_for_goal(5, None), Some(1));
+        assert_eq!(v.row_for_goal(5, goal(0)), Some(1));
+        assert_eq!(v.row_for_goal(5, goal(5)), Some(0), "at the row's end");
+        assert_eq!(v.row_for_goal(5, goal(9)), Some(0), "past it");
+        // `End` on the first row lands past its last character and leaves the
+        // cursor aiming at that column; a second `End` goes on to the next
+        // row's end.
+        assert_eq!(v.visual_line_end(0, None, true), Some((5, 5)));
+        assert_eq!(v.visual_line_end(5, goal(5), true), Some((10, 5)));
+        // From there `Home` is the first row's start, not the row below's.
+        assert_eq!(v.visual_line_start(5, goal(5), true), Some(0));
+        // And a step down starts from the first row, not from the row that
+        // draws the byte.
+        assert_eq!(v.move_visual_line(5, 5, 1), Some((10, 5)));
     }
 }

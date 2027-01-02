@@ -59,7 +59,7 @@ mod backend {
 
         /// `rquickjs_serde::from_value`, minus the exception it leaves behind.
         ///
-        /// rquickjs-serde (0.5) looks up `toJSON` on every field's value with
+        /// rquickjs-serde (0.9) looks up `toJSON` on every field's value with
         /// a raw `JS_GetProperty`, which throws on `null` and `undefined`
         /// ("cannot read property 'toJSON' of null"). It takes the failed
         /// lookup as "no toJSON" and carries on, but the exception stays

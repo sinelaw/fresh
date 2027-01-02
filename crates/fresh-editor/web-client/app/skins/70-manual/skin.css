@@ -368,7 +368,7 @@
 .skin-manual .ctxmenu .menu-item { padding: 4px 16px; line-height: 16px; }
 .skin-manual .ctxmenu.checks .menu-item { grid-template-columns: 16px 1fr auto; padding-left: 8px; }
 .skin-manual .ctxmenu .menu-item .keys { color: var(--mn-ink); font-size: 16px; }
-.skin-manual .ctxmenu .menu-item.disabled { opacity: 1; color: var(--mn-ink); background: none; font-weight: 300; }
+.skin-manual .ctxmenu .menu-item.disabled:not(.hi) { opacity: 1; color: var(--mn-ink); background: none; font-weight: 300; }
 .skin-manual .ctxmenu hr { border-top: 1px dotted var(--mn-ink); margin: 4px 0; }
 .skin-manual body .ctxmenu.attached { box-shadow: var(--mn-shadow); }
 .skin-manual body .ctxmenu.attached.of-field { font: 16px var(--mono); }
@@ -377,7 +377,6 @@
 
 /* ---- plugins' panels (.w*) -------------------------------------------------- */
 .skin-manual .wpanel { --w-font-size: 16px; --w-mono-size: 16px; --w-small: 16px; --w-lh: 24px; --w-ctl-h: 24px; --wgap: 8px; padding: 4px 8px; }
-.skin-manual .surface.panel .wpanel { --w-lh: var(--lh); --w-ctl-h: var(--lh); }
 .skin-manual :is(.wlabel.note, .wlabel.count) { color: var(--mn-navy); }
 .skin-manual .wlabel.warning { color: var(--mn-orange); }
 .skin-manual .wlabel.error { color: var(--mn-red); }

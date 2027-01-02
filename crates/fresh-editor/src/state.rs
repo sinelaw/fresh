@@ -1,5 +1,5 @@
 use crate::model::buffer::Buffer;
-use crate::model::cursor::{Cursor, Cursors};
+use crate::model::cursor::{Cursor, Cursors, GoalColumn};
 use crate::model::event::{
     EditText, Event, MarginContentData, MarginPositionData, OverlayFace as EventOverlayFace,
     PopupData, PopupPositionData,
@@ -17,7 +17,7 @@ use crate::view::cursor_line_overlay::CursorLineOverlay;
 use crate::view::diff_gutter::DiffGutter;
 use crate::view::folding::LspFoldRanges;
 use crate::view::margin::{MarginAnnotation, MarginContent, MarginManager, MarginPosition};
-use crate::view::overlay::{Overlay, OverlayFace, OverlayManager, UnderlineStyle};
+use crate::view::overlay::{Overlay, OverlayFace, OverlayManager};
 use crate::view::popup::{
     Popup, PopupContent, PopupKind, PopupListItem, PopupManager, PopupPosition,
 };
@@ -93,9 +93,10 @@ impl DisplacedMarker {
 }
 
 /// Display mode for a buffer
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ViewMode {
     /// Plain source rendering
+    #[default]
     Source,
     /// Document-style page view with centered content, concealed markers,
     /// and plugin-driven word wrapping (previously called "compose mode")
@@ -445,11 +446,10 @@ pub struct EditorState {
     /// take focus. Default false.
     pub interactive_widget_panel: bool,
 
-    /// The colours text with none of its own is drawn in, when this buffer
-    /// has its own rather than the theme's editor colours: a terminal's
-    /// scrollback is drawn in its pane's (foreground, background), as its
-    /// live screen is. Kept current by the window each frame.
-    pub base_colors: Option<(ratatui::style::Color, ratatui::style::Color)>,
+    /// The colours this buffer is drawn in, when it has its own rather than
+    /// the theme's editor colours: a terminal's scrollback is drawn in its
+    /// pane's, as its live screen is. Kept current by the window each frame.
+    pub base_colors: Option<crate::services::terminal::PaneColors>,
 
     /// Per-buffer user settings (tab size, indentation style, etc.)
     /// These settings are preserved across file reloads (auto-revert)
@@ -1334,7 +1334,7 @@ impl EditorState {
         cursor_id: crate::model::event::CursorId,
         new_position: usize,
         new_anchor: Option<usize>,
-        new_sticky_column: Option<usize>,
+        new_sticky_column: Option<GoalColumn>,
     ) {
         if let Some(cursor) = cursors.get_mut(cursor_id) {
             // Vertical virtual space is only meaningful while the cursor
@@ -1382,7 +1382,7 @@ impl EditorState {
         cursor_id: crate::model::event::CursorId,
         position: usize,
         anchor: Option<usize>,
-        sticky_column: Option<usize>,
+        sticky_column: Option<GoalColumn>,
     ) {
         let mut cursor = match anchor {
             Some(anchor) => Cursor::with_selection(anchor, position),
@@ -1733,18 +1733,9 @@ impl EditorState {
 /// Convert event overlay face to the actual overlay face
 fn convert_event_face_to_overlay_face(event_face: &EventOverlayFace) -> OverlayFace {
     match event_face {
-        EventOverlayFace::Underline { color, style } => {
-            let underline_style = match style {
-                crate::model::event::UnderlineStyle::Straight => UnderlineStyle::Straight,
-                crate::model::event::UnderlineStyle::Wavy => UnderlineStyle::Wavy,
-                crate::model::event::UnderlineStyle::Dotted => UnderlineStyle::Dotted,
-                crate::model::event::UnderlineStyle::Dashed => UnderlineStyle::Dashed,
-            };
-            OverlayFace::Underline {
-                color: Color::Rgb(color.0, color.1, color.2),
-                style: underline_style,
-            }
-        }
+        EventOverlayFace::Underline { color } => OverlayFace::Underline {
+            color: Color::Rgb(color.0, color.1, color.2),
+        },
         EventOverlayFace::Background { color } => OverlayFace::Background {
             color: Color::Rgb(color.0, color.1, color.2),
         },
@@ -2306,7 +2297,7 @@ mod tests {
         );
 
         // Simulate a vertical move that pinned a goal column.
-        cursors.primary_mut().sticky_column = Some(42);
+        cursors.primary_mut().sticky_column = Some(GoalColumn::walked(42));
         state.apply(
             &mut cursors,
             &Event::Insert {
@@ -2317,7 +2308,7 @@ mod tests {
         );
         assert_eq!(cursors.primary().sticky_column, None, "insert resets goal");
 
-        cursors.primary_mut().sticky_column = Some(42);
+        cursors.primary_mut().sticky_column = Some(GoalColumn::walked(42));
         state.apply(
             &mut cursors,
             &Event::Delete {

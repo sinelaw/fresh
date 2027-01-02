@@ -110,16 +110,49 @@ pub struct PluginTerminalSpec {
 /// plugin would", which belongs only in terminals a caller explicitly grants it
 /// to, not in every spawned subprocess.
 ///
+/// **`runs_here` false adds nothing at all.** All three names describe *this*
+/// computer: `FRESH_BIN` is a path in this process's filesystem, `FRESH_SESSION`
+/// names a unix socket under this user's runtime dir, and `FRESH_CMD_TOKEN` is
+/// resolved by the server listening on it. A terminal whose shell runs on an
+/// SSH host or inside a container ([`Window::terminals_run_elsewhere`]) can
+/// reach none of them, so every `fresh --cmd …` an agent there runs is aimed at
+/// a socket and a binary that do not exist on its machine (fresh#4057). The
+/// token is also a bearer capability — "may drive this editor as a plugin
+/// would" — and the one thing bounding it is that it never leaves the pane's
+/// own machine, so handing it to another host would widen the grant while
+/// buying nothing.
+///
+/// This is the rule the terminal manager already applies to the two it injects
+/// itself (`build_shell_command` skips `FRESH_SESSION` / `FRESH_BIN` for a
+/// `manages_cwd` wrapper, with the same reasoning in its doc comment), carried
+/// over to the ones a caller hands it — which is exactly where a plain
+/// terminal's env and an agent's diverged (fresh#4057). The two gates are not
+/// identical, though: the manager reads the *resolved per-spawn* wrapper, so a
+/// workspace-server backend — whose explicit-argv wrapper is `manages_cwd:
+/// false` with the server's own `pty` — still has those two stamped into a
+/// child that runs on the server's host. That leaks nothing usable (a path and
+/// a socket name, no token) and this gate withholds all three there, but it is
+/// a separate per-spawn gap, not something to read this comment as covering.
+///
+/// Relaying the control channel to the remote, so the handles could be made to
+/// mean something there, is a separate and unbuilt design — see
+/// `docs/internal/agent-fresh-cli-exposure-plan.md`.
+///
 /// Shared by `create_window_with_terminal` (agents born in a new window) and
 /// `handle_create_terminal` (agents spawned into an existing window) so both
 /// paths mint and inject identically. `base_env` seeds the map (plugin-supplied
-/// env, empty when omitted).
+/// env, empty when omitted) and is returned untouched when `runs_here` is
+/// false: what a plugin asked for is its own business, these three are ours.
 pub(crate) fn agent_command_env(
     window: fresh_core::WindowId,
     base_env: Option<HashMap<String, String>>,
     allow_script: bool,
+    runs_here: bool,
 ) -> HashMap<String, String> {
     let mut env = base_env.unwrap_or_default();
+    if !runs_here {
+        return env;
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe) = exe.to_str() {
             env.insert("FRESH_BIN".to_string(), exe.to_string());
@@ -191,14 +224,22 @@ impl Window {
     /// `key` is the terminal id the token is filed under — the predicted id at
     /// restore, the dying terminal's id at respawn. Callers re-key it onto the
     /// real id afterwards, exactly as they do for the backing/log paths.
+    ///
+    /// `runs_here` is the respawned terminal's own answer to "does this child
+    /// run on this computer" — the window's authority, unless the terminal was
+    /// opened `local` — and false re-mints nothing, for the reasons
+    /// [`agent_command_env`] gives. A grant saved by an older build, or by a
+    /// window that has since been re-attached to a remote backend, therefore
+    /// does not come back as a token shipped to another host.
     pub(crate) fn remint_terminal_script_env(
         &mut self,
         key: TerminalId,
+        runs_here: bool,
     ) -> HashMap<String, String> {
         if let Some(stale) = self.terminal_script_tokens.remove(&key) {
             crate::session_daemon::command_access::revoke(&stale);
         }
-        let env = agent_command_env(self.id.clone(), None, true);
+        let env = agent_command_env(self.id.clone(), None, true, runs_here);
         self.record_terminal_script_token(key, &env);
         env
     }
@@ -254,15 +295,17 @@ impl Window {
     /// active config.
     /// Whether this window's terminals run on another machine: its wrapper
     /// relays the shell (`ssh …`, `docker exec …`) and pins the remote cwd
-    /// itself, where a local shell leaves cwd to the PTY.
+    /// itself, where a local shell leaves cwd to the PTY — or its backend wraps
+    /// an explicit argv so that runs there too. See
+    /// [`Authority::terminals_run_here`](crate::services::authority::Authority::terminals_run_here)
+    /// for why both halves count.
     pub(crate) fn terminals_run_elsewhere(&self) -> bool {
-        self.authority().terminal_wrapper.manages_cwd
+        !self.authority().terminals_run_here()
     }
 
     pub(crate) fn resolved_terminal_wrapper(&self) -> TerminalWrapper {
         self.authority()
-            .terminal_wrapper
-            .clone()
+            .terminal_command(&[])
             .with_user_shell_override(self.resources.config.terminal.shell.as_ref())
     }
 
@@ -632,7 +675,8 @@ impl Window {
             backing_file.clone(),
         );
         state.margins.configure_for_line_numbers(false);
-        self.buffers.insert(buffer_id, state);
+        self.buffers
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
 
         // Virtual metadata so the tab shows "*Terminal N*" and LSP
         // stays off.
@@ -960,19 +1004,24 @@ impl Window {
 
     /// Give each terminal buffer its pane's colours, so its scrollback is
     /// drawn in the colours its live screen is (see
-    /// [`crate::state::EditorState::base_colors`]).
+    /// [`crate::state::EditorState::base_colors`]). One with no terminal
+    /// behind it any more (its process exited, or its host is away) is drawn
+    /// as a new terminal would be.
     pub fn sync_terminal_colors(&mut self) {
-        for (buffer_id, tb) in self.terminal_buffers.iter() {
-            let Some(colors) = self
-                .terminal_manager
-                .get(tb.terminal_id)
-                .and_then(|h| h.state.lock().ok().map(|s| s.pane_colors()))
-            else {
-                continue;
-            };
+        let own = self.resources.terminal_colors.get();
+        let live = self.terminal_buffers.iter().map(|(buffer_id, tb)| {
+            let colors = self.terminal_manager.get(tb.terminal_id).and_then(|h| {
+                h.state
+                    .lock()
+                    .ok()
+                    .map(|s| s.pane_colors().matched_to(&own))
+            });
+            (buffer_id, colors.unwrap_or(own))
+        });
+        let exited = self.exited_terminals.keys().map(|id| (id, own));
+        for (buffer_id, colors) in live.chain(exited) {
             if let Some(state) = self.buffers.get_mut(buffer_id) {
-                let rgb = |(r, g, b): (u8, u8, u8)| ratatui::style::Color::Rgb(r, g, b);
-                state.base_colors = Some((rgb(colors.foreground), rgb(colors.background)));
+                state.base_colors = Some(colors);
             }
         }
     }
@@ -1191,7 +1240,8 @@ impl Window {
             backing_file.clone(),
         );
         state.margins.configure_for_line_numbers(false);
-        self.buffers.insert(buffer_id, state);
+        self.buffers
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
 
         let metadata = BufferMetadata::virtual_buffer(
             format!("*Terminal {}*", terminal_id.0),
@@ -1238,8 +1288,7 @@ impl Window {
     /// authority, reusing each terminal's backing/log files so scrollback
     /// continues across the gap.
     ///
-    /// Called after a live remote reconnect re-points the window's authority
-    /// (`Editor::set_session_authority`): the embedded `ssh -t` PTYs died with
+    /// Called after a remote link came back: the embedded `ssh -t` PTYs died with
     /// the carrier (a separate channel from the agent connection, which has its
     /// own auto-reconnect), so without this they'd sit dead until manually
     /// reopened. Each respawn re-runs the terminal's stored launch/resume argv
@@ -1247,8 +1296,8 @@ impl Window {
     /// backend by construction — never the local host.
     ///
     /// `include_live` is `false` on a reconnect, where the PTYs died with the
-    /// carrier, and `true` on an authority change, where they are alive on the
-    /// machine the window just left. Terminal ids change on respawn,
+    /// carrier, and `true` when the window's programs run elsewhere now, where
+    /// they are alive where those did. Terminal ids change on respawn,
     /// so every terminal-id-keyed entry (buffer→terminal binding, backing/log
     /// files, launch/resume commands, ephemeral marker) is remapped to the new
     /// id and the dead handle is torn down.
@@ -1372,8 +1421,11 @@ impl Window {
         // An agent that was granted editor control keeps it across the
         // respawn: the reborn child gets a freshly-minted token bound to this
         // window, since the one its predecessor carried died with that PTY.
+        // Only when the reborn child runs here — the same question the spawn
+        // paths ask, with the same two answers: a terminal opened `local` is
+        // restarted here, any other follows the window's authority.
         let extra_env = if spec.script_access {
-            self.remint_terminal_script_env(spec.old_id)
+            self.remint_terminal_script_env(spec.old_id, local || !self.terminals_run_elsewhere())
         } else {
             HashMap::new()
         };
@@ -2309,6 +2361,7 @@ impl Window {
                     buffer_id: buffer_id.0 as u64,
                     lines: state.screen_lines(),
                     styled: state.screen_styled_lines(),
+                    palette: state.pane_colors().ansi.map(|c| c.rgb()),
                     file: self
                         .terminal_backing_files
                         .get(&info.terminal_id)
@@ -2990,21 +3043,19 @@ impl Window {
             .as_ref()
             .and_then(|h| (h.buffer_id == buffer_id).then(|| (h.row, h.cols.clone())));
         ratatui::widgets::Widget::render(ratatui::widgets::Clear, content_rect, buf);
-        use ratatui::style::{Color, Style};
         // The pane's own colors (its host's, for a terminal the workspace
         // server runs; the theme's otherwise): what its program is told
         // when it asks, so the answer is what shows.
-        let pane = state.pane_colors();
-        let rgb = |(r, g, b): (u8, u8, u8)| Color::Rgb(r, g, b);
-        let terminal_bg = Style::default().bg(rgb(pane.background));
+        let pane = state
+            .pane_colors()
+            .matched_to(&self.resources.terminal_colors.get());
         render::render_terminal_content(
             &content,
             cursor_pos,
             cursor_visible,
             content_rect,
             buf,
-            Style::default().fg(rgb(pane.foreground)),
-            terminal_bg,
+            &pane,
             link_highlight,
         );
         // Images last, and with the terminal unlocked: decoding one can take
@@ -3021,7 +3072,7 @@ impl Window {
             draws,
             &host,
             images_to_screen,
-            terminal_bg.bg,
+            Some(pane.background.into()),
         );
         // The cursor names a logical cell; on a row drawn reordered it is
         // shown where that cell went.
@@ -3177,12 +3228,12 @@ impl Editor {
 
 /// Terminal rendering utilities
 pub mod render {
-    use crate::services::terminal::TerminalCell;
+    use crate::services::terminal::{PaneColors, TerminalCell};
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
-    use ratatui::style::{Color, Modifier, Style};
+    use ratatui::style::{Modifier, Style};
 
-    /// Render terminal content to a ratatui buffer
+    /// Render terminal content to a ratatui buffer, in `pane`'s colors.
     #[allow(clippy::too_many_arguments)]
     pub fn render_terminal_content(
         content: &[Vec<TerminalCell>],
@@ -3190,24 +3241,16 @@ pub mod render {
         cursor_visible: bool,
         area: Rect,
         buf: &mut Buffer,
-        default_fg: Style,
-        default_bg: Style,
+        pane: &PaneColors,
         link_highlight: Option<(u16, std::ops::Range<usize>)>,
     ) {
-        // Fill the rendered area with the theme's terminal bg first so any
+        // Fill the rendered area with the pane's background first so any
         // cells past the PTY grid (e.g. transiently smaller than the rect
-        // mid-resize) show the theme background rather than leaking the
-        // host terminal's default bg. Issue #1890.
-        //
-        // Colors only: a cell takes the area's style as its base and
-        // `set_string` can add text attributes but not clear them, so the
-        // default keys' attributes here would reach cells that carry colors
-        // of their own. Those go on default-colored cells, below.
-        let ground = Style {
-            fg: default_fg.fg,
-            bg: default_bg.bg,
-            ..Style::default()
-        };
+        // mid-resize) show it rather than leaking the host terminal's
+        // default bg. Issue #1890.
+        let ground = Style::default()
+            .fg(pane.foreground.into())
+            .bg(pane.background.into());
         buf.set_style(area, ground);
 
         for (row_idx, row) in content.iter().enumerate() {
@@ -3251,16 +3294,14 @@ pub mod render {
                 let x = area.x + vis_idx as u16;
 
                 // Build style from cell attributes. A cell without a color of
-                // its own takes the theme's default — with that key's text
-                // attributes, which belong to the default, not to the cell.
-                let mut style = match cell.fg {
-                    Some((r, g, b)) => Style::default().fg(Color::Rgb(r, g, b)),
-                    None => default_fg,
-                };
-                style = match cell.bg {
-                    Some((r, g, b)) => style.bg(Color::Rgb(r, g, b)),
-                    None => style.patch(default_bg),
-                };
+                // its own takes the pane's.
+                let mut style = ground;
+                if let Some(fg) = cell.fg {
+                    style = style.fg(pane.drawn(fg));
+                }
+                if let Some(bg) = cell.bg {
+                    style = style.bg(pane.drawn(bg));
+                }
 
                 // Apply modifiers
                 if cell.bold {
@@ -3321,7 +3362,7 @@ pub mod render {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::services::terminal::TerminalCell;
+        use ratatui::style::Color;
 
         #[test]
         fn cells_past_pty_grid_get_theme_bg() {
@@ -3334,25 +3375,19 @@ pub mod render {
             let row = vec![TerminalCell::default(), TerminalCell::default()];
             let content = vec![row.clone(), row];
 
-            let default_bg = Color::Rgb(0, 0, 170);
-            let default_fg = Color::Rgb(255, 255, 85);
+            let pane = PaneColors {
+                foreground: (255, 255, 85),
+                background: (0, 0, 170),
+                ..PaneColors::default()
+            };
 
-            render_terminal_content(
-                &content,
-                (0, 0),
-                false,
-                area,
-                &mut buf,
-                Style::default().fg(default_fg),
-                Style::default().bg(default_bg),
-                None,
-            );
+            render_terminal_content(&content, (0, 0), false, area, &mut buf, &pane, None);
 
             for y in area.top()..area.bottom() {
                 for x in area.left()..area.right() {
                     assert_eq!(
                         buf[(x, y)].bg,
-                        default_bg,
+                        Color::Rgb(0, 0, 170),
                         "cell ({x}, {y}) bg should be the theme terminal_bg",
                     );
                 }
@@ -3381,8 +3416,7 @@ pub mod render {
                 false,
                 area,
                 &mut buf,
-                Style::default().fg(Color::White),
-                Style::default().bg(Color::Black),
+                &PaneColors::default(),
                 Some((0, 2..5)), // underline columns 2,3,4
             );
 

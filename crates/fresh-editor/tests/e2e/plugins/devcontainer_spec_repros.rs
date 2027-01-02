@@ -170,15 +170,14 @@ fn run_attach_and_postcreate(
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // setAuthority stages a pending authority + signals quit;
-    // production's main.rs swaps it in via set_boot_authority. We
-    // do the swap inline.
+    // Until setAuthority has the window's programs run in the container.
     let max_iters = 200;
     for _ in 0..max_iters {
         harness.tick_and_render().unwrap();
         if harness
             .editor()
             .authority()
+            .programs()
             .display_label
             .starts_with("Container:")
         {
@@ -191,6 +190,7 @@ fn run_attach_and_postcreate(
         harness
             .editor()
             .authority()
+            .programs()
             .display_label
             .starts_with("Container:"),
         "expected container authority after attach"

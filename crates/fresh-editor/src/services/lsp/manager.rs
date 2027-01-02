@@ -77,6 +77,10 @@ impl LanguageScope {
     }
 }
 
+/// Which server: the language it runs for ([`LanguageScope::label`]) and its
+/// display name. The name alone may be several servers'.
+pub type ServerKey = (String, String);
+
 /// Result of attempting to spawn an LSP server
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LspSpawnResult {
@@ -432,6 +436,11 @@ pub struct ServerHandle {
 }
 
 impl ServerHandle {
+    /// Which server this is, as what it reports is kept under.
+    pub fn key(&self) -> ServerKey {
+        (self.handle.scope().label().to_string(), self.name.clone())
+    }
+
     /// Whether this handle is one of `language`'s own servers.
     ///
     /// A universal server serves every language and is nobody's per-language
@@ -440,7 +449,7 @@ impl ServerHandle {
     /// for a universal server, which is the right answer for routing a
     /// document to it and the wrong one for taking a language's servers
     /// away (#3970).
-    fn is_server_for(&self, language: &str) -> bool {
+    pub(crate) fn is_server_for(&self, language: &str) -> bool {
         self.handle.scope().language() == Some(language)
     }
 
@@ -575,7 +584,7 @@ pub struct LspManager {
     /// Long-running stdio spawner from the active authority. Used by
     /// `force_spawn` and friends to route LSP child processes through
     /// the right backend (local Command, `docker exec -i`, SSH). Set
-    /// by `set_long_running_spawner` from `Editor::set_boot_authority`
+    /// by `set_long_running_spawner` as the window is made
     /// before any LSP spawn can happen.
     long_running_spawner: Option<std::sync::Arc<dyn crate::services::remote::LongRunningSpawner>>,
     /// The active authority's filesystem; see [`Self::set_filesystem`].
@@ -675,12 +684,9 @@ impl LspManager {
 
     /// Wire the long-running spawner from the active `Authority`.
     ///
-    /// Called from `Editor::set_boot_authority` so every LSP server
-    /// spawned after this point runs under the right backend — local
-    /// host, `docker exec -i` for containers, or SSH-tunneled.
-    /// Authority transitions destroy and rebuild the editor (and
-    /// therefore `LspManager`), so this is a one-shot wiring call per
-    /// editor instance.
+    /// Called as the window is made, and when its programs run elsewhere, so
+    /// every LSP server spawned after this point runs under the right backend
+    /// — local host, `docker exec -i` for containers, or SSH-tunneled.
     pub fn set_long_running_spawner(
         &mut self,
         spawner: std::sync::Arc<dyn crate::services::remote::LongRunningSpawner>,
@@ -689,7 +695,7 @@ impl LspManager {
     }
 
     /// Install the active authority's Workspace Trust handle. Called from
-    /// `set_boot_authority` alongside the spawner setter so trust gating is in
+    /// `build_window_lsp` alongside the spawner setter so trust gating is in
     /// place before any LSP auto-start.
     pub fn set_workspace_trust(
         &mut self,
@@ -698,19 +704,82 @@ impl LspManager {
         self.workspace_trust = Some(trust);
     }
 
-    /// Whether LSP servers may auto-start: only in a Trusted workspace (or
-    /// when trust isn't wired, e.g. tests). Untrusted workspaces don't
-    /// auto-start servers because starting one runs project-controlled code.
-    fn lsp_autostart_allowed(&self) -> bool {
+    /// The trust that decides whether `language`'s server may start by itself
+    /// for `file_path`: that of the project it would load, which is the file's
+    /// and not always the workspace's. A server loads and runs project code as
+    /// it starts, so only a Trusted project's does. `None`: not gated (tests).
+    fn trust_for(
+        &mut self,
+        language: &str,
+        file_path: Option<&Path>,
+    ) -> Option<crate::services::workspace_trust::FilesTrust> {
         use crate::services::workspace_trust::TrustLevel;
-        self.workspace_trust
-            .as_ref()
-            .map(|t| t.level() == TrustLevel::Trusted)
-            .unwrap_or(true)
+        let trust = self.workspace_trust.clone()?;
+        let fs = self.filesystem();
+        // A root a plugin set is loaded whichever file is opened.
+        let plugin_root = self.per_language_root_uris.get(language).and_then(|uri| {
+            crate::app::types::LspUri::from_wire(uri.clone())
+                .to_host_path(self.path_translation.as_ref())
+        });
+        let file_dir = file_path.and_then(|p| {
+            let dir = fs.at(p.as_host()).parent()?;
+            Some(dir.as_path().to_path_buf())
+        });
+        let mut found = trust.own_trust();
+        for dir in [file_dir, plugin_root].into_iter().flatten() {
+            found = trust.of(&*fs, &dir);
+            if found.level != TrustLevel::Trusted {
+                break;
+            }
+        }
+        Some(found)
+    }
+
+    /// Whether `file_path` is kept from `language`'s servers, one running for
+    /// another project included: the user said not to trust its project. In a
+    /// project they weren't asked about it is not: following a definition into
+    /// a dependency must go on working.
+    pub fn refuses(&mut self, language: &str, file_path: Option<&Path>) -> bool {
+        use crate::services::workspace_trust::TrustLevel;
+        !self.allowed_languages.contains(language)
+            && self.trust_for(language, file_path).is_some_and(|t| {
+                t.other.is_some() && !t.undecided && t.level != TrustLevel::Trusted
+            })
+    }
+
+    /// Whether trust lets `language`'s server have the file at `file_path`:
+    /// one already `running`, or one to start for it.
+    pub fn trusts(&mut self, language: &str, file_path: Option<&Path>, running: bool) -> bool {
+        use crate::services::workspace_trust::TrustLevel;
+        self.allowed_languages.contains(language)
+            || self.trust_for(language, file_path).is_none_or(|t| {
+                t.level == TrustLevel::Trusted || (running && t.undecided && t.other.is_some())
+            })
+    }
+
+    /// Whether trust lets `language`'s servers start by themselves for
+    /// `file_path`. One held back stays off quietly: nobody asked for it, so
+    /// nobody is asked about it.
+    fn may_start(&mut self, language: &str, file_path: Option<&Path>) -> bool {
+        use crate::services::workspace_trust::TrustLevel;
+        if self.allowed_languages.contains(language) {
+            return true;
+        }
+        let Some(trust) = self.trust_for(language, file_path) else {
+            return true;
+        };
+        if trust.level == TrustLevel::Trusted {
+            return true;
+        }
+        tracing::info!(
+            "LSP for '{language}' not auto-started: its project is not trusted \
+             (trust it to enable language servers)"
+        );
+        false
     }
 
     /// Install the active authority's host↔remote path mapping. The
-    /// editor calls this from `set_boot_authority` alongside the
+    /// editor calls this as it makes the window, alongside the
     /// spawner setter so URI translation is in place before any LSP
     /// spawns under the new authority.
     pub fn set_path_translation(
@@ -722,7 +791,7 @@ impl LspManager {
 
     /// Install the active authority's filesystem, so root detection looks for
     /// marker files where the workspace actually is. Set from
-    /// `Editor::set_boot_authority` alongside the spawner and the translation.
+    /// `build_window_lsp` alongside the spawner and the translation.
     pub fn set_filesystem(&mut self, fs: std::sync::Arc<dyn crate::model::filesystem::FileSystem>) {
         self.filesystem = Some(fs);
     }
@@ -743,7 +812,7 @@ impl LspManager {
     ///
     /// Falls back to the module-level host probe when the spawner or
     /// runtime hasn't been wired yet (e.g. during early editor boot
-    /// before `set_boot_authority` runs). The fallback is only
+    /// before the window is made). The fallback is only
     /// reachable in test harnesses and a vanishingly small window
     /// around startup, so routing through the authority is the
     /// effective behavior in production.
@@ -757,6 +826,24 @@ impl LspManager {
             return crate::services::lsp::command_exists(command);
         };
         runtime.block_on(spawner.command_exists(command))
+    }
+
+    /// [`command_exists_via_authority`](Self::command_exists_via_authority)
+    /// off the editor loop: `done` gets the answer from the runtime, where
+    /// a container's or a remote host's `command -v` takes as long as it
+    /// takes. Without a runtime the local `PATH` is read, and `done` runs
+    /// at once.
+    pub fn probe_command_in_background(
+        &self,
+        command: String,
+        done: impl FnOnce(bool) + Send + 'static,
+    ) {
+        match (self.runtime.as_ref(), self.long_running_spawner.clone()) {
+            (Some(runtime), Some(spawner)) => {
+                runtime.spawn(async move { done(spawner.command_exists(&command).await) });
+            }
+            _ => done(crate::services::lsp::command_exists(&command)),
+        }
     }
 
     /// Allow a language to spawn LSP server (used by manual start command)
@@ -821,6 +908,26 @@ impl LspManager {
         }
     }
 
+    /// The handle of `language`'s server called `server_name`.
+    ///
+    /// A server is known by the pair, never by its name alone: one program
+    /// may serve several languages under one name (Check Spelling's Harper
+    /// is a server of Markdown, of plain text and of Typst), and each is a
+    /// process of its own. A universal server answers for every language,
+    /// and for the label it is reported under; a language's own server of
+    /// the same name comes before it.
+    fn position_of(&self, language: &str, server_name: &str) -> Option<usize> {
+        let named = |sh: &ServerHandle| sh.name == server_name;
+        self.handles
+            .iter()
+            .position(|sh| named(sh) && sh.is_server_for(language))
+            .or_else(|| {
+                self.handles
+                    .iter()
+                    .position(|sh| named(sh) && sh.handle.scope().is_universal())
+            })
+    }
+
     /// Apply dynamic capability (un)registrations to the named server's stored
     /// capabilities. Each entry is `(method, register_options)`. Returns `true`
     /// if any recognized feature flag changed, so the caller can re-issue
@@ -832,13 +939,15 @@ impl LspManager {
     /// these merge on top of the static summary rather than racing it.
     pub fn apply_dynamic_capabilities(
         &mut self,
+        language: &str,
         server_name: &str,
         register: bool,
         registrations: &[(String, Option<serde_json::Value>)],
     ) -> bool {
-        let Some(sh) = self.handles.iter_mut().find(|sh| sh.name == server_name) else {
+        let Some(idx) = self.position_of(language, server_name) else {
             return false;
         };
+        let sh = &mut self.handles[idx];
         let mut changed = false;
         for (method, options) in registrations {
             if sh
@@ -920,7 +1029,12 @@ impl LspManager {
             .iter()
             .any(|sh| sh.handle.scope().accepts(language))
         {
-            self.ensure_universal_servers_running(file_path);
+            if self.refuses(language, file_path) {
+                return LspSpawnResult::NotAutoStart;
+            }
+            if self.trusts(language, file_path, false) {
+                self.ensure_universal_servers_running(file_path);
+            }
             return LspSpawnResult::Spawned;
         }
 
@@ -943,16 +1057,10 @@ impl LspManager {
 
         // Workspace Trust gate: starting an LSP server loads/executes
         // project-controlled code (C# analyzers, Rust build scripts/proc-macros,
-        // clangd's compile_commands, …). In an untrusted workspace, don't
+        // clangd's compile_commands, …). In an untrusted project, don't
         // auto-start — unless the user has explicitly enabled this language
-        // (manual start is an explicit, informed action). The trust prompt on
-        // open lets the user enable everything by trusting the folder.
-        if !self.lsp_autostart_allowed() && !self.allowed_languages.contains(language) {
-            tracing::info!(
-                "LSP for '{}' not auto-started: workspace is not trusted \
-                 (trust the folder to enable language servers)",
-                language
-            );
+        // (manual start is an explicit, informed action).
+        if !self.may_start(language, file_path) {
             return LspSpawnResult::NotAutoStart;
         }
 
@@ -1045,10 +1153,25 @@ impl LspManager {
     }
 
     /// Set configurations for a language (one or more servers).
+    ///
+    /// A language whose last server was stopped starts none by itself until
+    /// one is started by hand. A server the settings now start, and didn't
+    /// before, was asked for since, so it lifts that: Check Spelling turned
+    /// off and on again starts its checker for the files opened later too.
     pub fn set_language_configs(&mut self, language: String, configs: Vec<LspServerConfig>) {
         // Attached: the servers are started there, by its configuration.
         if let Some(shared) = &self.shared {
             shared.configure(&language, configs.clone());
+        }
+        let starts = |c: &LspServerConfig| c.enabled && c.auto_start;
+        let before = self.config.get(&language).map_or(&[][..], Vec::as_slice);
+        let asked_for = configs.iter().filter(|c| starts(c)).any(|new| {
+            !before
+                .iter()
+                .any(|old| starts(old) && old.display_name() == new.display_name())
+        });
+        if asked_for {
+            self.disabled_languages.remove(&language);
         }
         self.config.insert(language, configs);
     }
@@ -1171,13 +1294,19 @@ impl LspManager {
             .collect()
     }
 
-    /// Get the language scope for a server by name.
+    /// `language`'s running server called `server_name`, its own or a
+    /// universal one.
+    pub fn server(&self, language: &str, server_name: &str) -> Option<&ServerHandle> {
+        self.position_of(language, server_name)
+            .map(|idx| &self.handles[idx])
+    }
+
+    /// Get the scope of the server called `server_name` that `language` (or
+    /// the universal label) is reported under.
     ///
     /// Returns `None` if the server is not found.
-    pub fn server_scope(&self, server_name: &str) -> Option<&LanguageScope> {
-        self.handles
-            .iter()
-            .find(|sh| sh.name == server_name)
+    pub fn server_scope(&self, language: &str, server_name: &str) -> Option<&LanguageScope> {
+        self.server(language, server_name)
             .map(|sh| sh.handle.scope())
     }
 
@@ -1203,11 +1332,6 @@ impl LspManager {
             .iter()
             .filter(|sh| sh.handle.scope().accepts(language))
             .count()
-    }
-
-    /// Check if a server with the given name exists.
-    pub fn has_server_named(&self, server_name: &str) -> bool {
-        self.handles.iter().any(|sh| sh.name == server_name)
     }
 
     /// Get the first handle for a language that allows a given feature (for exclusive features).
@@ -1451,8 +1575,8 @@ impl LspManager {
                 return None;
             }
         };
-        // Default to the local spawner when nothing's been wired. The
-        // editor's `set_boot_authority` wires this as part of normal
+        // Default to the local spawner when nothing's been wired.
+        // `build_window_lsp` wires this as part of normal
         // construction; tests and other call sites that construct an
         // LspManager directly without going through Editor get the
         // pre-Phase-L behavior (host-only spawn) automatically. Passing
@@ -1464,7 +1588,7 @@ impl LspManager {
                 tracing::warn!(
                     "force_spawn: long-running spawner not wired for {} — \
                      falling back to host-local spawn (normal for tests \
-                     that skip set_boot_authority)",
+                     that make no window)",
                     language
                 );
                 std::sync::Arc::new(crate::services::remote::LocalLongRunningSpawner::new(
@@ -1694,9 +1818,8 @@ impl LspManager {
         // servers, so a crashed one is this manager's to deal with however
         // its per-language servers are run (#3970).
         if self
-            .handles
-            .iter()
-            .any(|sh| sh.name == server_name && sh.handle.scope().is_universal())
+            .server_scope(language, server_name)
+            .is_some_and(LanguageScope::is_universal)
         {
             // Drain all universal handles and shut them down
             let universals: Vec<ServerHandle> = {
@@ -1909,28 +2032,27 @@ impl LspManager {
         self.disabled_languages.remove(language);
         self.allowed_languages.insert(language.to_string());
 
-        // Find and shut down just the named server
-        if let Some(idx) = self.handles.iter().position(|sh| sh.name == server_name) {
+        // Find the matching config (check per-language first, then universal)
+        let named = |c: &&LspServerConfig| c.display_name() == server_name;
+        let own = self
+            .config
+            .get(language)
+            .and_then(|configs| configs.iter().find(named))
+            .cloned();
+        let is_universal = own.is_none();
+        let config = own.or_else(|| self.universal_configs.iter().find(named).cloned());
+
+        // Shut down just the server this one takes the place of: the
+        // language's own of that name (left over, if its config is gone), and
+        // the universal one only when that is the one to start.
+        while let Some(idx) = self.handles.iter().position(|sh| {
+            sh.name == server_name
+                && (sh.is_server_for(language)
+                    || (is_universal && sh.handle.scope().is_universal()))
+        }) {
             let sh = self.handles.remove(idx);
             fire_and_forget(sh.handle.shutdown());
         }
-
-        // Find the matching config (check per-language first, then universal)
-        let is_universal = self
-            .universal_configs
-            .iter()
-            .any(|c| c.display_name() == server_name);
-        let config = if is_universal {
-            self.universal_configs
-                .iter()
-                .find(|c| c.display_name() == server_name)
-                .cloned()
-        } else {
-            self.config
-                .get(language)
-                .and_then(|configs| configs.iter().find(|c| c.display_name() == server_name))
-                .cloned()
-        };
 
         let Some(config) = config else {
             let message = format!(
@@ -2072,7 +2194,7 @@ impl LspManager {
     /// Returns true if the server was found and shut down.
     /// If this was the last server for the language, marks the language as disabled.
     pub fn shutdown_server_by_name(&mut self, language: &str, server_name: &str) -> bool {
-        let Some(idx) = self.handles.iter().position(|sh| sh.name == server_name) else {
+        let Some(idx) = self.position_of(language, server_name) else {
             tracing::warn!(
                 "No running LSP server named '{}' found for {}",
                 server_name,
@@ -2140,6 +2262,32 @@ impl LspManager {
         }
 
         found
+    }
+
+    /// Stop every server this manager runs, or uses on a workspace server,
+    /// because the workspace is no longer trusted: a language server is the
+    /// project's tooling (build scripts, proc macros, plugins it loads), and
+    /// what started under Trusted does not go on running under less. Unlike
+    /// [`Self::shutdown_server`] nothing is marked disabled, so trusting the
+    /// workspace again starts them as before. Returns each stopped server's
+    /// `(language, name)`, for the editor to clear what they showed.
+    pub fn stop_for_trust(&mut self) -> Vec<(String, String)> {
+        let stopped: Vec<(String, String)> = self
+            .handles
+            .iter()
+            .map(|sh| (sh.handle.scope().label().to_string(), sh.name.clone()))
+            .collect();
+        self.pending_restarts.clear();
+        if self.shared.is_some() {
+            // The workspace server's servers: it shares this trust and stops
+            // them itself on the same change. Only the handles go here;
+            // `SharedServers::shutdown` is a person's stop, which would keep
+            // them stopped once the workspace is trusted again.
+            self.handles.clear();
+        } else {
+            self.shutdown_all();
+        }
+        stopped
     }
 
     /// Shutdown all language servers (including universal servers)
@@ -2268,6 +2416,65 @@ mod tests {
         assert!(result.is_none());
     }
 
+    /// Starts nothing and never answers, so a server stays starting: one
+    /// that fails to start may do so before or after it is initialized.
+    struct NeverStarts;
+
+    #[async_trait::async_trait]
+    impl crate::services::remote::LongRunningSpawner for NeverStarts {
+        async fn spawn_stdio(
+            &self,
+            _command: &str,
+            _args: &[String],
+            _env: Vec<(String, String)>,
+            _cwd: Option<&Path>,
+            _limits: Option<&crate::services::process_limits::ProcessLimits>,
+        ) -> Result<crate::services::remote::StdioChild, crate::services::remote::SpawnError>
+        {
+            std::future::pending().await
+        }
+
+        async fn command_exists(&self, _command: &str) -> bool {
+            true
+        }
+    }
+
+    /// A name says which server only with its language: servers of two
+    /// languages, and one for every language, may share it.
+    #[test]
+    fn servers_of_one_name_are_told_apart_by_language() {
+        let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
+        manager.set_runtime(rt.clone(), AsyncBridge::new());
+        manager.set_long_running_spawner(std::sync::Arc::new(NeverStarts));
+        let same = LspServerConfig {
+            command: "never-run".to_string(),
+            name: Some("Same".to_string()),
+            enabled: true,
+            ..Default::default()
+        };
+        manager.set_universal_configs(vec![same.clone()]);
+        for language in ["markdown", "text"] {
+            manager.set_language_configs(language.to_string(), vec![same.clone()]);
+        }
+        // The universal one first: a lookup by name alone finds it.
+        for language in [UNIVERSAL_LABEL, "markdown", "text"] {
+            let (started, message) = manager.manual_restart_server(language, "Same", None);
+            assert!(started, "{message}");
+            let server = manager.server(language, "Same").expect("it is kept");
+            assert_eq!(server.key(), (language.to_string(), "Same".to_string()));
+        }
+        // Any other language has only the universal one.
+        let other = manager.server("rust", "Same").expect("the universal one");
+        assert_eq!(other.key().0, UNIVERSAL_LABEL);
+
+        // One crashes: the others' stay.
+        manager.handle_server_crash("markdown", "Same");
+        let mut left: Vec<String> = manager.handles.iter().map(|sh| sh.key().0).collect();
+        left.sort();
+        assert_eq!(left, ["text", UNIVERSAL_LABEL]);
+    }
+
     #[test]
     fn test_lsp_manager_force_spawn_no_config() {
         let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
@@ -2385,6 +2592,43 @@ mod tests {
         assert_ne!(manager.try_spawn("rust", None), LspSpawnResult::Disabled);
     }
 
+    /// In a folder nobody has decided about, a server set to start by itself
+    /// is held back, and nobody is asked: they only opened a file.
+    #[test]
+    fn a_held_back_autostart_server_asks_nothing() {
+        use crate::services::workspace_trust::{TrustLevel, TrustStore, WorkspaceTrust};
+        let rt = crate::services::runtime::LiveRuntime::multi_thread("lsp-test", 1).unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let trust = std::sync::Arc::new(WorkspaceTrust::new(None, TrustLevel::Restricted));
+        trust.set_store(Some(TrustStore::for_project_dir(state.path())));
+        let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
+        manager.set_runtime(rt.clone(), AsyncBridge::new());
+        manager.set_workspace_trust(trust.clone());
+        // Some program there is.
+        let program = std::env::current_exe().unwrap();
+        let server = LspServerConfig {
+            enabled: true,
+            command: program.to_string_lossy().into_owned(),
+            args: Some(vec![]),
+            process_limits: crate::services::process_limits::ProcessLimits::unlimited(),
+            auto_start: true,
+            initialization_options: None,
+            env: Default::default(),
+            language_id_overrides: Default::default(),
+            name: None,
+            only_features: None,
+            except_features: None,
+            root_markers: Default::default(),
+        };
+
+        manager.set_language_config("rust".to_string(), server);
+        assert_eq!(
+            manager.try_spawn("rust", None),
+            LspSpawnResult::NotAutoStart
+        );
+        assert!(trust.wanted().is_empty());
+    }
+
     #[test]
     fn test_lsp_manager_shutdown_all() {
         let mut manager = LspManager::new(fresh_core::WindowId::from_string("ws-1"), None);
@@ -2403,6 +2647,8 @@ mod tests {
                 filenames: vec![],
                 grammar: "rust".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: Some(true),
                 auto_close: None,
                 auto_surround: None,
@@ -2430,6 +2676,8 @@ mod tests {
                 filenames: vec![],
                 grammar: "javascript".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: Some(true),
                 auto_close: None,
                 auto_surround: None,
@@ -2457,6 +2705,8 @@ mod tests {
                 filenames: vec![],
                 grammar: "c_sharp".to_string(),
                 comment_prefix: Some("//".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: Some(true),
                 auto_close: None,
                 auto_surround: None,
@@ -2540,6 +2790,8 @@ mod tests {
                 filenames: vec!["/etc/**/rc.*".to_string(), "*rc".to_string()],
                 grammar: "bash".to_string(),
                 comment_prefix: Some("#".to_string()),
+                block_comment_start: None,
+                block_comment_end: None,
                 auto_indent: Some(true),
                 auto_close: None,
                 auto_surround: None,
@@ -2832,6 +3084,8 @@ mod tests {
             filenames: vec![],
             grammar: String::new(),
             comment_prefix: Some("//".to_string()),
+            block_comment_start: None,
+            block_comment_end: None,
             auto_indent: Some(true),
             auto_close: None,
             auto_surround: None,

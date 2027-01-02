@@ -15,6 +15,7 @@
 //! handle_recenter_event) live on
 //! `impl Window` since they're entirely per-window concerns.
 
+use crate::model::cursor::GoalColumn;
 use lsp_types::TextDocumentContentChangeEvent;
 
 use crate::model::event::Event;
@@ -548,7 +549,7 @@ impl Editor {
         // end after the edit materialized them, pads them again on every
         // keystroke. Applied in order, so the last word on a cursor wins.
         enum GoalUpdate {
-            Set(Option<usize>),
+            Set(Option<GoalColumn>),
             Forget,
         }
         let mut goal_updates: Vec<(CursorId, GoalUpdate)> = Vec::new();

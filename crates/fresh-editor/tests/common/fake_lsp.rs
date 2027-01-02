@@ -2950,6 +2950,22 @@ done
         dir.join("fake_lsp_server_hover_beta.sh")
     }
 
+    /// Spawn a fake LSP server whose hover is a markdown link to `url`,
+    /// shown as "OpenMeLink". `url` must hold no `"`, `'` or `\\` (it is
+    /// placed in the script's JSON as is).
+    pub fn spawn_hover_link(dir: &std::path::Path, url: &str) -> anyhow::Result<Self> {
+        Self::spawn_hover_with_body(
+            dir,
+            &Self::hover_link_script_path(dir),
+            &format!("See [OpenMeLink]({url}) here"),
+        )
+    }
+
+    /// Get the path to the hover-link fake LSP server script.
+    pub fn hover_link_script_path(dir: &std::path::Path) -> std::path::PathBuf {
+        dir.join("fake_lsp_server_hover_link.sh")
+    }
+
     /// Shared helper: write and spawn a fake LSP server whose
     /// `textDocument/hover` returns `body` (markdown) with a range spanning
     /// 10 characters from the requested position.

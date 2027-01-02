@@ -115,7 +115,9 @@ export function specFor(opts: PageOptions): Spec {
   if (style === "terminal") return terminalSpec(opts, ink, px);
   const design = designFor(style);
   const text = chosen(opts.fonts?.text ?? "", design.text);
-  const heading = (opts.fonts?.text ?? "").trim() !== "" || design.heading === "" ? text : families(design.heading);
+  // A style's own heading face stays when a text face is chosen, that face
+  // behind it for what it lacks (the HTML page's rule).
+  const heading = design.heading === "" ? text : [...new Set([...families(design.heading), ...text])];
   const code = chosen(opts.fonts?.code ?? "", design.code);
   // A page is printed smaller than a screen shows it: 16px reads as a
   // book's 11 points.

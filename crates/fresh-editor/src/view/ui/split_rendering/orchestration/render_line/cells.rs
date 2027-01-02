@@ -1043,7 +1043,13 @@ impl CellPass<'_, '_, '_> {
     /// part of an escape sequence. Lines without ESC use the fast path.
     fn parse_ansi(&mut self, ch: char) -> Option<Style> {
         match self.ansi_parser.as_mut() {
-            Some(parser) => parser.parse_char(ch),
+            Some(parser) => {
+                let style = parser.parse_char(ch)?;
+                Some(match &self.input.state.base_colors {
+                    Some(pane) => pane.drawn_style(style),
+                    None => style,
+                })
+            }
             None => Some(Style::default()),
         }
     }

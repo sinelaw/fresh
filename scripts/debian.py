@@ -341,6 +341,17 @@ def minimum_version(req):
     return None
 
 
+def spanned_range(req):
+    """The (lowest, upper bound) a requirement such as ">=0.30, <0.32" gives, if
+    it accepts versions that are not semver-compatible with each other."""
+    bounds = dict(re.findall(r"(>=|<)\s*([\d.]+)", req))
+    if set(bounds) != {">=", "<"}:
+        return None
+    major, minor, patch = parse_version(bounds[">="])
+    breaking = (major + 1, 0, 0) if major else (0, minor + 1, 0) if minor else (0, 0, patch + 1)
+    return (bounds[">="], bounds["<"]) if parse_version(bounds["<"]) > breaking else None
+
+
 def build_depends(archive, crate_name, req, features, version, packages):
     """debcargo-style Build-Depends entries for one dependency.
 
@@ -349,8 +360,18 @@ def build_depends(archive, crate_name, req, features, version, packages):
     needs rather than naming whichever binary package provides them today.
     A minimum the package name already implies (`-0.26` and 0.26) is left out:
     every version of that package satisfies it.
+
+    A requirement accepting several semver series (">=0.30, <0.32") names no
+    series, but gives both bounds: the entries stay right as each suite moves
+    from one to the next.
     """
     crate = debian_name(crate_name)
+    span = spanned_range(req)
+    if span:
+        names = [f"librust-{crate}+{debian_name(f)}-dev" for f in features]
+        names = names or [f"librust-{crate}-dev"]
+        if all(n in archive.providers for n in names):
+            return [(n, span) for n in names]
     prefix = semver_prefix(version)
     names = [f"librust-{crate}-{prefix}+{debian_name(f)}-dev" for f in features]
     names = names or [f"librust-{crate}-{prefix}-dev"]
@@ -363,10 +384,17 @@ def build_depends(archive, crate_name, req, features, version, packages):
 
 
 def merge(table, name, low, dev):
-    """Record `name`, keeping the highest minimum version; dev-only if only dev deps need it."""
+    """Record `name`, keeping the highest minimum version; dev-only if only dev deps need it.
+
+    `low` is a (minimum, upper bound) pair for a requirement spanning several
+    semver series, whose package names no other requirement gives.
+    """
     if name in table:
         old_low, old_dev = table[name]
-        if old_low and (not low or parse_version(old_low) > parse_version(low)):
+        if isinstance(low, tuple) and isinstance(old_low, tuple):
+            low = (max(low[0], old_low[0], key=parse_version),
+                   min(low[1], old_low[1], key=parse_version))
+        elif old_low and (not low or parse_version(old_low) > parse_version(low)):
             low = old_low
         dev = dev and old_dev
     table[name] = (low, dev)
@@ -414,6 +442,11 @@ def cmd_packages(args):
     baselines = [archive] + [Archive(p) for p in args.baseline] if args.baseline else []
     for name in sorted(wanted):
         low, dev = wanted[name]
+        profile = " <!nocheck>" if dev else ""
+        if isinstance(low, tuple):
+            print(f" {name} (>= {low[0]}-~~){profile},")
+            print(f" {name} (<< {low[1]}-~~){profile},")
+            continue
         if low and baselines and all(
             parse_version(v) >= parse_version(low)
             for index in baselines for v in index.provider_versions(name)
@@ -421,7 +454,7 @@ def cmd_packages(args):
             low = None  # nothing any of these suites ships is too old
         if args.control:
             constraint = f" (>= {low}-~~)" if low else ""
-            print(f" {name}{constraint}{' <!nocheck>' if dev else ''},")
+            print(f" {name}{constraint}{profile},")
         else:
             print(name)
     return 0

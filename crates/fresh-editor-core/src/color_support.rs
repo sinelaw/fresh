@@ -433,14 +433,15 @@ const ANSI_COLORS: [(u8, u8, u8); 16] = [
 
 /// The RGB a terminal actually paints for `color` at a given capability.
 ///
-/// `None` for named and default colors: those resolve against the terminal's
-/// own palette, so no fixed RGB describes them. This is the palette inverse of
+/// `None` for the default color and the 16 ANSI colors, by name or by number:
+/// those resolve against the terminal's own palette, so no fixed RGB describes
+/// them. This is the palette inverse of
 /// `convert_color`, and the only supported way to ask "what will actually be
 /// on screen" — don't re-derive the cube/gray-ramp constants elsewhere.
 pub fn painted_rgb(color: Color, capability: ColorCapability) -> Option<(u8, u8, u8)> {
     match convert_color(color, capability) {
         Color::Rgb(r, g, b) => Some((r, g, b)),
-        Color::Indexed(idx) => Some(idx_to_rgb(idx)),
+        Color::Indexed(idx @ 16..) => Some(idx_to_rgb(idx)),
         _ => None,
     }
 }
@@ -499,27 +500,78 @@ fn idx_to_rgb(idx: u8) -> (u8, u8, u8) {
 /// This is what reduces the contrast fixup to a two-`u8` lookup — see
 /// `readable_fg_row`.
 fn color_to_palette_index(color: Color) -> Option<u8> {
-    Some(match color {
-        Color::Indexed(idx) => idx,
-        Color::Rgb(r, g, b) => rgb_to_256(r, g, b),
-        Color::Black => 0,
-        Color::Red => 1,
-        Color::Green => 2,
-        Color::Yellow => 3,
-        Color::Blue => 4,
-        Color::Magenta => 5,
-        Color::Cyan => 6,
-        Color::Gray => 7,
-        Color::DarkGray => 8,
-        Color::LightRed => 9,
-        Color::LightGreen => 10,
-        Color::LightYellow => 11,
-        Color::LightBlue => 12,
-        Color::LightMagenta => 13,
-        Color::LightCyan => 14,
-        Color::White => 15,
-        _ => return None, // Reset or other variants we can't resolve
-    })
+    match color {
+        Color::Indexed(idx) => Some(idx),
+        Color::Rgb(r, g, b) => Some(rgb_to_256(r, g, b)),
+        _ => AnsiColor::named_by(color).map(u8::from),
+    }
+}
+
+/// One of the 16 ANSI colors: black, red, green, yellow, blue, magenta, cyan,
+/// white (0-7), then their bright forms (8-15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnsiColor(u8);
+
+impl AnsiColor {
+    /// All of them, by number.
+    pub const ALL: [Self; 16] = {
+        let mut all = [Self(0); 16];
+        let mut n = 0;
+        while n < all.len() {
+            all[n] = Self(n as u8);
+            n += 1;
+        }
+        all
+    };
+
+    /// The names ratatui has for them, by number.
+    const NAMES: [Color; 16] = [
+        Color::Black,
+        Color::Red,
+        Color::Green,
+        Color::Yellow,
+        Color::Blue,
+        Color::Magenta,
+        Color::Cyan,
+        Color::Gray,
+        Color::DarkGray,
+        Color::LightRed,
+        Color::LightGreen,
+        Color::LightYellow,
+        Color::LightBlue,
+        Color::LightMagenta,
+        Color::LightCyan,
+        Color::White,
+    ];
+
+    /// Palette color `n`, if it is one of the 16.
+    pub fn new(n: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(n)).copied()
+    }
+
+    /// The one `color` is, by name or by number.
+    pub fn named_by(color: Color) -> Option<Self> {
+        match color {
+            Color::Indexed(n) => Self::new(n),
+            _ => Self::ALL.into_iter().find(|c| c.name() == color),
+        }
+    }
+
+    /// The color, by name.
+    pub fn name(self) -> Color {
+        Self::NAMES[usize::from(self.0)]
+    }
+
+    /// Its entry in `palette`, which has one for each.
+    pub fn of<T: Copy>(self, palette: &[T; 16]) -> T {
+        palette[usize::from(self.0)]
+    }
+}
+
+impl From<AnsiColor> for u8 {
+    fn from(color: AnsiColor) -> u8 {
+        color.0
+    }
 }
 
 /// Resolve any Color to an RGB tuple for contrast computation.
@@ -650,7 +702,15 @@ fn readable_fg_row(bg_idx: u8) -> &'static ReadableRow {
 /// when either color is the terminal default. Leaving readable colors alone
 /// matters beyond tidiness: rewriting a named color to `Indexed` would emit a
 /// longer escape sequence for no visual difference.
+///
+/// Likewise when either is an ANSI color given by number (`Indexed(0..=15)`):
+/// the embedded terminal draws a program's color so where it is the outer
+/// terminal's own. `idx_to_rgb` is only a guess at what that looks like, and
+/// "repairing" the guess would replace the user's color.
 fn readable_fg(fg: Color, bg: Color) -> Color {
+    if [fg, bg].iter().any(|c| matches!(c, Color::Indexed(0..=15))) {
+        return fg;
+    }
     let (Some(fg_idx), Some(bg_idx)) = (color_to_palette_index(fg), color_to_palette_index(bg))
     else {
         return fg; // Can't enforce contrast against the terminal default
@@ -969,14 +1029,22 @@ mod tests {
             for fg_idx in 0..=255u8 {
                 let expected = find_readable_256_color(fg_idx, bg_rgb);
                 assert_eq!(
-                    readable_fg(Color::Indexed(fg_idx), Color::Indexed(bg_idx)),
-                    Color::Indexed(expected),
-                    "fg {} on bg {}",
-                    fg_idx,
-                    bg_idx
+                    readable_fg_row(bg_idx)[usize::from(fg_idx)],
+                    expected,
+                    "fg {fg_idx} on bg {bg_idx}"
                 );
             }
         }
+    }
+
+    /// An ANSI color is the terminal's own by number as by name: what it looks
+    /// like is not known, so it is not "repaired" against an overlay either.
+    #[test]
+    fn an_ansi_color_by_number_has_no_known_rgb() {
+        let blue = Color::Indexed(4);
+        assert_eq!(painted_rgb(blue, ColorCapability::TrueColor), None);
+        assert_eq!(repaired_fg(blue, Color::Rgb(0, 0, 60)), None);
+        assert_eq!(repaired_fg(Color::Rgb(0, 0, 60), blue), None);
     }
 
     /// The named ANSI colors are palette entries 0-15, so routing them through
@@ -1018,6 +1086,30 @@ mod tests {
     #[test]
     fn readable_fg_leaves_readable_named_colors_alone() {
         assert_eq!(readable_fg(Color::White, Color::Black), Color::White);
+    }
+
+    /// An ANSI color given by number is the outer terminal's own (the embedded
+    /// terminal's programs print them): at 256 colors it goes out as it is,
+    /// however the guess at its RGB reads on the background.
+    #[test]
+    fn ansi_colors_by_number_are_left_to_the_terminal() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
+        for (cell, (fg, bg)) in buffer.content.iter_mut().zip([
+            (Color::Indexed(4), Color::Rgb(30, 30, 30)),
+            (Color::Rgb(229, 229, 229), Color::Indexed(11)),
+        ]) {
+            cell.set_symbol("x").set_fg(fg).set_bg(bg);
+        }
+        convert_buffer_colors(&mut buffer, ColorCapability::Color256);
+        assert_eq!(buffer.content[0].fg, Color::Indexed(4));
+        assert_eq!(
+            buffer.content[1].fg,
+            Color::Indexed(rgb_to_256(229, 229, 229))
+        );
+        assert_eq!(buffer.content[1].bg, Color::Indexed(11));
     }
 
     /// Terminal-default colors are the `terminal` theme's whole basis, and the

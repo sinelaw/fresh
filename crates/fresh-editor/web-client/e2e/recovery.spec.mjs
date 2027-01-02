@@ -1,7 +1,7 @@
 // Unsaved text kept by the server across a restart: the documents it
 // brings back, which no tab of this browser remembers, open as modified
 // tabs when the page starts, as the editor opens them at startup.
-import { utimesSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, expect, useServer, Editor } from "./fixtures.mjs";
 
@@ -37,12 +37,9 @@ test("a file's unsaved text and an unsaved copy come back as modified tabs after
   await editUnsaved(ed, "copy.txt", "MINE ");
   await page.close();
   // copy.txt changes on disk while the server is down: its unsaved text
-  // comes back beside it, as a copy. (Dated a while on: the store tells a
-  // change by the modification time, in whole seconds.)
+  // comes back beside it, as a copy.
   await s.restart(() => {
     s.write("copy.txt", "theirs, longer\n");
-    const later = new Date(Date.now() + 5000);
-    utimesSync(join(s.project, "copy.txt"), later, later);
   });
 
   // A browser that remembers no tabs.
@@ -63,4 +60,52 @@ test("a file's unsaved text and an unsaved copy come back as modified tabs after
   expect(s.read("draft.txt")).toBe("draft\n");
   expect(s.read("copy.txt")).toBe("theirs, longer\n");
   expect(ed2.consoleErrors).toEqual([]);
+});
+
+// Keep `text` in the recovery store as an editor in folder /gone/folder left
+// it: the unsaved text of file `path` read as it was in 2001, or (null) of an
+// unnamed buffer.
+function leaveUnsaved(server, id, text, path) {
+  const dir = join(server.home, ".local/share/fresh/recovery/entries", id);
+  mkdirSync(dir, { recursive: true });
+  const size = text.length;
+  writeFileSync(join(dir, `${id}.chunk.0`), text);
+  writeFileSync(join(dir, `${id}.meta.json`), JSON.stringify({
+    chunked_index: { original_size: 0, final_size: size, chunks: [{ offset: 0, original_len: 0, size }], packed: true },
+    original_path: path, buffer_name: null, created_at: 1, updated_at: 1, content_size: size, line_count: 1,
+    original_mtime: path === null ? null : 1_000_000_000, format_version: 2, chunk_count: 1, original_file_size: 0,
+    workspace_id: "ws-elsewhere", root: "/gone/folder", machine: "ThisComputer",
+  }));
+}
+
+test("a file that changed on disk opens with its unsaved copy beside it", async ({ page }) => {
+  const s = server();
+  s.write("other.txt", "newer\n");
+  leaveUnsaved(s, "left_of_a_file", "MINE older", join(realpathSync(s.project), "other.txt"));
+  const ed = new Editor(page, s);
+  await ed.open("other.txt");
+  await ed.expectLines(["newer"]);
+  const copy = page.locator(".pane .tab").filter({ hasText: /^● other\.txt \(unsaved copy\)×$/ });
+  await expect(copy).toHaveCount(1);
+  await copy.click();
+  await ed.expectLines(["MINE older"]);
+  expect(ed.consoleErrors).toEqual([]);
+});
+
+test("Recover Unsaved Buffer brings back a note left in another folder", async ({ page }) => {
+  const s = server();
+  leaveUnsaved(s, "left_note", "A NOTE FROM ELSEWHERE", null);
+  const ed = new Editor(page, s);
+  await ed.open("draft.txt");
+  await ed.commandThatAsks("Recover Unsaved Buffer…");
+  const row = ed.prompt.locator(".list .item").first();
+  await expect(row.locator(".t")).toHaveText("A NOTE FROM ELSEWHERE");
+  await expect(row.locator(".d")).toHaveText("/gone/folder");
+  await page.keyboard.press("Enter");
+  await ed.expectLines(["A NOTE FROM ELSEWHERE"]);
+  await expect(ed.activeTab).toHaveText(/^● Untitled-\d+×$/);
+  // It is this workspace's now: there is nothing left to pick.
+  await ed.command("Recover Unsaved Buffer…");
+  await expect(ed.status).toContainText("No unsaved buffers to recover");
+  expect(ed.consoleErrors).toEqual([]);
 });

@@ -5,7 +5,7 @@
  * row); drawn in box-drawing lines in the terminal style.
  */
 
-import { type Align, type Inline, plainText } from "../export.ts";
+import { type Align, type Inline } from "../export.ts";
 import { type Ctx, type Doc, paraDir } from "./context.ts";
 import { rowLines } from "./code.ts";
 import { textLines, type FlowLine } from "./draw.ts";
@@ -45,7 +45,7 @@ export function prepareTable(b: { align: Align[]; head: Inline[][]; rows: Inline
   const headLook: Look = { ...ctx.look, face: t.head.face, weight: t.head.weight, smcp: t.head.smcp, upper: t.head.upper,
     track: t.head.track, size: ctx.look.size * t.head.size * t.size, color: t.head.color, italic: false };
   const n = b.head.length;
-  const cell = (c: Inline[], look: Look) => doc.c.para(inlineSpans(c, look, doc), { lang: doc.lang, dir: paraDir(plainText(c), doc) });
+  const cell = (c: Inline[], look: Look) => doc.c.para(inlineSpans(c, look, doc), { lang: doc.lang, dir: paraDir(c, doc) });
   const head = b.head.map((c) => cell(c, headLook));
   const rows = b.rows.map((r) => Array.from({ length: n }, (_, k) => cell(r[k] ?? [], body)));
   return (env, box): Laid => {

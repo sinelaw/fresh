@@ -91,7 +91,7 @@ test("File Explorer shows the explorer when its check is off", async ({ page }) 
 
   const menu = await ed.openMenu("View");
   await ed.menuItem(menu, "File Explorer").click();
-  await expect(panel("Explorer")).toBeVisible({ timeout: 3_000 });
+  await expect(panel("Explorer")).toBeVisible();
   const again = await ed.openMenu("View");
-  await expect(ed.menuItem(again, "File Explorer")).toHaveAttribute("aria-checked", "true", { timeout: 3_000 });
+  await expect(ed.menuItem(again, "File Explorer")).toHaveAttribute("aria-checked", "true");
 });

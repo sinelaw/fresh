@@ -37,7 +37,7 @@ serde_json = { workspace = true }
 toml = "0.8"
 sha2 = "0.10"
 # DSSE payloads are base64; the workspace already builds this crate.
-base64 = { version = "0.22", optional = true }
+base64 = { version = ">=0.22, <0.24", optional = true }
 tracing = { workspace = true }
 
 ureq = { version = "3.1.4", default-features = false, features = [

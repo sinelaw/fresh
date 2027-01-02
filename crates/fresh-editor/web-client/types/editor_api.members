@@ -69,7 +69,7 @@ createDir: (path: String | LocalPath | WindowPath | AuthorityPath) => Promise<Bo
 createMarker
 createPreparingWindow exact
 createScrollSyncGroup
-createTerminal unchecked  // not checked yet: the API's options may be left out, which this client does not allow for (it reads `opts.windowId`); and inty does not take `{}` as a record whose fields are all optional, so the default can't be written yet
+createTerminal exact
 createVirtualBuffer unchecked  // not checked yet: Property 'hiddenFromTabs' not found in type Empty
 createVirtualBufferInExistingSplit unchecked  // not checked yet: Property 'splitId' not found in type Empty
 createVirtualBufferInSplit unchecked  // not checked yet: Type mismatch: expected 'VirtualBufferOptions', found 'PluginValue'
@@ -123,6 +123,7 @@ getBufferPath
 getBufferSavedDiff
 getBufferText
 getCompositeCursorInfo
+getCurrentLocale
 getCursorLine
 getCursorPosition
 getCwd
@@ -130,6 +131,7 @@ getDataDir
 getEnv: (name: String) => Promise<String | Null>  // deprecated in the editor (sync there); here a promise, as the files are the server's: `…Async` is the form to call
 getGlobalState
 getGlobalStateKeys
+getHighlights
 getHomeDir
 getKeybindingLabel: (command: String, mode: String | Undefined | Null) => String | Null  // takes a mode left out too; the editor's takes `String | Null`
 getLineStartPosition
@@ -139,13 +141,16 @@ getPluginApi
 getPluginConfig
 getPrimaryCursor
 getScreenSize
+getTerminalScreens
 getTextPropertiesAtCursor
 getThemeData
 getViewState
 getViewport
 getWindowState
+httpFetch: (url: String, targetPath: String, headers?: PluginValue) => Promise<SpawnResult>  // answers a promise of the result, not the editor's ProcessHandle: the fetch is the server's, into a staging directory of this client's, and has no process to kill
 info
 insertText
+installScratch: (token: String, kind: String, name: String, subpath: String) => Promise<Boolean>  // async, as scratchCreate: the server installs it
 isProcessRunning
 isSidebarSectionShown
 killBackgroundProcess
@@ -164,11 +169,12 @@ on
 openFile
 openFileInSplit
 openFileStreaming
+openInSystemApp
 pathBasename
 pathDirname
 pathExtname
 pathIsAbsolute
-pathJoin: (String, String, String, String, String, String, String, String) => String  // up to eight parts, each a parameter inty holds required; the editor's takes any number (`...parts`), which inty cannot say (the header's override: six optional)
+pathJoin
 pathToFileUri
 pickFile
 placeProgramImage
@@ -206,6 +212,7 @@ setBufferDiffGutter
 setBufferGroupPanelBuffer
 setBufferGroupPanelVisible
 setBufferGroupTitle exact
+requestWorkspaceTrust
 setBufferLanguage
 setBufferMode
 setBufferShowCursors
@@ -260,6 +267,7 @@ stdinLaunch
 stringWidth
 t exact
 terminalDrawsPixels
+terminalsRunElsewhere
 toggleOverlayToolbarWidget
 typesetFonts
 typesetMeasure
@@ -276,6 +284,7 @@ warn
 watchPath
 widgetCommand
 widgetMutate
+windowPath: (windowId: WindowId, path: String) => String  // answers the path itself, not the editor's tagged {kind, value}: this client's paths are all the server's
 workspaceServer: <A, B>(op: String, args: A) => Promise<B>  // passes the request to the server as given; its answer is the server's (rpc is untyped)
 workspaceTrustChosen
 workspaceTrustLevel
@@ -283,10 +292,10 @@ writeFile: (path: String | LocalPath | WindowPath | AuthorityPath, content: Stri
 writeProcessStdin
 defineConfigEnum: (name: String, options: PluginValue) => PluginValue  // answers the setting's value as the server has it, untyped: the client does not check it against the option's type
 getConfig: () => PluginValue  // the editor's configuration as the plugin's own value: FreshConfig is left out of the header (a namespace)
-openMachine: <A, B>(spec: A) => Promise<B>  // refuses: this client opens no machine of its own; left out of the header (ProcessHandle)
-runOnTarget: <R>(program: String, args?: String[], cwd?: String, stdoutTo?: String) => R  // answers a thenable handle; ProcessHandle is left out of the header (inty has no thenable), so its result is unchecked
-spawnBackgroundProcess: <R>(command: String, args: String[], cwd?: String, stdin?: Boolean) => R  // answers a thenable handle; ProcessHandle is left out of the header (inty has no thenable), so its result is unchecked
-spawnHostProcess: <R>(command: String, args: String[], cwd?: String) => R  // answers a thenable handle; ProcessHandle is left out of the header (inty has no thenable), so its result is unchecked; takes no `stderrTo`
+openMachine
+runOnTarget
+spawnBackgroundProcess
+spawnHostProcess
 readFileAsync exact
 readFileBase64Async exact
 fileExistsAsync exact

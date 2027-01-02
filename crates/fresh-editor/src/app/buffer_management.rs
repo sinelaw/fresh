@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::model::cursor::GoalColumn;
 use crate::model::event::{BufferId, Event, LeafId};
 use crate::state::EditorState;
 
@@ -128,10 +129,13 @@ impl crate::app::window::Window {
     /// The skipped views set these flags directly and record no override, so
     /// resolving would hand them display they are built never to have: virtual
     /// buffers (terminals, plugin pages, dock panels, grep lists), grid-wrapped
-    /// viewports, grouped panels, and anything outside `ViewMode::Source`. A
-    /// scratch buffer is `BufferKind::File`, so it still follows the setting.
+    /// viewports, grouped panels a plugin lays out, and anything outside
+    /// `ViewMode::Source`. A scratch buffer is `BufferKind::File`, so it still follows the setting.
     /// `grid_wrap` is tested rather than `is_terminal_buffer`, which goes false
     /// when a terminal's process exits while its scroll-back tab stays open.
+    /// A panel showing a file the group borrowed (the source beside its
+    /// rendered view) was set up from the settings like any pane, so it
+    /// follows them, unless the plugin set its wrap.
     ///
     /// Call this once the new config has reached `Window::config()` — that is
     /// the copy the resolution reads.
@@ -142,11 +146,15 @@ impl crate::app::window::Window {
             return;
         };
         for (leaf_id, view_state) in view_states {
-            if view_state.suppress_chrome {
-                continue;
-            }
             for (buffer_id, buf_state) in view_state.buffer_states() {
-                if buf_state.view_mode != crate::state::ViewMode::Source
+                let laid_out_by_plugin = view_state.suppress_chrome
+                    && (buf_state.line_wrap_set_by_plugin
+                        || !self.buffer_groups.values().any(|g| {
+                            g.borrowed_buffers.contains(buffer_id)
+                                && g.panel_splits.values().any(|leaf| leaf == leaf_id)
+                        }));
+                if laid_out_by_plugin
+                    || buf_state.view_mode != crate::state::ViewMode::Source
                     || buf_state.viewport.grid_wrap
                     || self
                         .buffer_metadata
@@ -487,7 +495,7 @@ impl Editor {
             }
             let file_uri = super::types::LspUri::from_host_path(
                 &new_path,
-                self.authority().path_translation.as_ref(),
+                self.authority().programs().path_translation.as_ref(),
             );
             let display_name = super::BufferMetadata::display_name_for_path(
                 &*self.authority().filesystem,
@@ -598,7 +606,15 @@ impl Editor {
                 old_anchor,
                 new_anchor,
                 old_sticky_column,
-                new_sticky_column: Some(target_col),
+                // `target_col` is a column *within the logical line*, and the
+                // goal column is a column within a visual row — on a wrapped
+                // line, a tab or a wide glyph the two are different numbers.
+                // A jump is a placement, not a walk, so it leaves no goal and
+                // the next vertical step takes the column the cursor actually
+                // landed on. Storing the logical column let it pass for a goal
+                // the cursor had walked to, which on a wrapped line drew the
+                // caret at the end of the row above the one asked for.
+                new_sticky_column: None,
             };
 
             // Through the editor-level applier, not the window's: the
@@ -697,7 +713,7 @@ impl Editor {
                 old_anchor,
                 new_anchor: Some(start_pos),
                 old_sticky_column,
-                new_sticky_column: Some(end_col_0),
+                new_sticky_column: Some(GoalColumn::walked(end_col_0)),
             };
 
             let split_id = self.effective_active_split();
@@ -777,7 +793,7 @@ impl Editor {
             .get_mut(&self.active_window)
             .map(|w| &mut w.buffers)
             .expect("active window present")
-            .insert(buffer_id, state);
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
         self.active_window_mut()
             .event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());

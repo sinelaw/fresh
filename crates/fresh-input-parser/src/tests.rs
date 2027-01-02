@@ -1411,6 +1411,14 @@ fn colour_replies_are_read() {
         p.parse(b"\x1b]11;rgba:0000/0000/0000/ffff\x1b\\"),
         vec![Event::Color(ColorReport::Background((0, 0, 0)))]
     );
+    // Its palette's.
+    assert_eq!(
+        p.parse(b"\x1b]4;1;rgb:cdcd/3131/3232\x1b\\\x1b]4;15;rgb:ff/fe/fd\x07"),
+        vec![
+            Event::Color(ColorReport::Palette(1, (0xcd, 0x31, 0x32))),
+            Event::Color(ColorReport::Palette(15, (0xff, 0xfe, 0xfd))),
+        ]
+    );
     // Split at every byte.
     let reply = b"\x1b]11;rgb:fefe/fdfd/fcfc\x1b\\";
     let mut events = Vec::new();
@@ -1435,6 +1443,8 @@ fn other_strings_are_no_colours() {
     for seq in [
         &b"\x1b]12;rgb:ffff/ffff/ffff\x07"[..], // the cursor's: not asked
         &b"\x1b]11;?\x07"[..],                  // a question, not an answer
+        &b"\x1b]4;1;?\x07"[..],                 // likewise
+        &b"\x1b]4;256;rgb:ff/ff/ff\x07"[..],    // no such palette color
         &b"\x1b]11;rgb:ff/ff\x07"[..],          // two channels
         &b"\x1b]11;rgb:fffff/0/0\x07"[..],      // five digits
         &b"\x1bP11;rgb:ff/ff/ff\x1b\\"[..],     // a DCS, not an OSC

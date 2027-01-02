@@ -11,13 +11,13 @@
 //!     └── held/<editor>/<id>/         an entry backing that editor's buffer
 //! ```
 //!
-//! An entry is a buffer's unsaved content and nothing about the layout it
-//! was shown in: a file's names its file, and a file has one buffer in an
-//! editor, so whoever opens the file finds its unsaved work, from any
-//! project and any launch. An unnamed buffer's is placed by the workspace
-//! layout that refers to its id. Each also records the project root it was
-//! last edited in, which decides where work nobody's layout or open file
-//! claims is offered.
+//! An entry is a buffer's unsaved content, and names whose it is: the
+//! workspace it was last edited in, which shows it when it is opened again,
+//! whatever its saved layout says. A file's also names its file, on its
+//! machine, and a file has one buffer in an editor, so whoever opens the
+//! file finds its unsaved work, from any project and any launch: it is that
+//! workspace's from then on. Work of no saved workspace is offered on the
+//! project root it was last edited in.
 //!
 //! Who holds an entry is where it is, not a field to check. An editor
 //! writes only under its own `held/<editor>/`, and takes an entry over by
@@ -278,8 +278,38 @@ impl Store {
     /// edited there. Saves they record as interrupted are settled first, and
     /// an entry a save wrote is not listed. Newest first.
     pub fn recoverable(&self, legacy: Option<(&Path, &HashSet<WindowId>)>) -> Vec<RecoveryEntry> {
+        let legacy = legacy.map(|(root, known_ids)| self.legacy_entries(root, known_ids));
+        self.recoverable_with(legacy.unwrap_or_default())
+    }
+
+    /// [`Self::recoverable`], with everything in earlier versions' stores,
+    /// whichever root it belongs to.
+    pub fn recoverable_anywhere(&self) -> Vec<RecoveryEntry> {
+        let subdirs = |of: &str| {
+            let dir = fs::read_dir(self.base.join(of)).into_iter().flatten();
+            dir.flatten().map(|item| item.path()).collect::<Vec<_>>()
+        };
+        let mut legacy = Vec::new();
+        for dir in subdirs(LEGACY_DEFAULT) {
+            let name = dir.file_name().and_then(|name| name.to_str());
+            let root = name.and_then(crate::workspace::decode_filename_to_path);
+            let mut entries = stopped_legacy_store(&dir);
+            for entry in &mut entries {
+                entry.metadata.root = root.clone();
+            }
+            legacy.extend(entries);
+        }
+        for dir in subdirs(LEGACY_SESSIONS) {
+            legacy.extend(stopped_legacy_store(&dir));
+        }
+        legacy.extend(stopped_legacy_store(&self.base));
+        self.recoverable_with(legacy)
+    }
+
+    /// Every entry of the store no running editor holds, and `legacy`.
+    fn recoverable_with(&self, legacy: Vec<RecoveryEntry>) -> Vec<RecoveryEntry> {
         let entries_dir = entries_dir(&self.base);
-        let mut entries = Vec::new();
+        let mut entries = legacy;
         if let Ok(dir) = fs::read_dir(&entries_dir) {
             for item in dir.flatten() {
                 let path = item.path();
@@ -290,10 +320,6 @@ impl Store {
                 }
             }
         }
-        if let Some((root, known_ids)) = legacy {
-            entries.extend(self.legacy_entries(root, known_ids));
-        }
-
         entries.retain(|entry| !self.given_back.contains(&entry.id));
         entries.retain_mut(settle_interrupted_save);
         entries.sort_by_key(|e| std::cmp::Reverse(e.metadata.updated_at));
@@ -367,19 +393,7 @@ impl Store {
             .map(|d| (d, true))
             .chain(shared.into_iter().map(|d| (d, false)))
         {
-            let store = RecoveryStorage::with_dir(dir);
-            if store
-                .read_session_lock()
-                .ok()
-                .flatten()
-                .is_some_and(|session| session.is_running())
-            {
-                continue;
-            }
-            let Ok(listed) = store.list_entries() else {
-                continue;
-            };
-            entries.extend(listed.into_iter().filter(|entry| {
+            entries.extend(stopped_legacy_store(&dir).into_iter().filter(|entry| {
                 match (&entry.metadata.workspace_id, launch_store) {
                     (Some(workspace), _) if known_ids.contains(workspace) => true,
                     (Some(workspace), true) => !saved_anywhere
@@ -502,6 +516,17 @@ impl Store {
         tracing::info!("Recovery session ended: kept {kept} unsaved buffer(s), removed {removed}");
         self.lease.end();
     }
+}
+
+/// The entries in `dir`, an earlier version's store; none while its editor
+/// is running: they are its live buffers'.
+fn stopped_legacy_store(dir: &Path) -> Vec<RecoveryEntry> {
+    let store = RecoveryStorage::with_dir(dir.to_path_buf());
+    let session = store.read_session_lock().ok().flatten();
+    if session.is_some_and(|session| session.is_running()) {
+        return Vec::new();
+    }
+    store.list_entries().unwrap_or_default()
 }
 
 /// Every entry in the store, held or not: for looking at what is there, not
@@ -665,7 +690,7 @@ fn take_from_legacy_store(
 mod tests {
     use super::*;
     use crate::model::filesystem::Canonical;
-    use crate::services::recovery::types::RecoveryChunk;
+    use crate::services::recovery::types::{OnDisk, RecoveryChunk};
     use tempfile::TempDir;
 
     fn root(base: &TempDir) -> PathBuf {
@@ -680,7 +705,7 @@ mod tests {
             .save_recovery_owned(
                 id,
                 vec![RecoveryChunk::new(0, 0, b"text".to_vec())],
-                path,
+                path.map(|path| (path, OnDisk::local(path))),
                 None,
                 Some(1),
                 0,
@@ -811,6 +836,36 @@ mod tests {
         assert_eq!(content.chunks[0].content, b"old");
     }
 
+    /// Unnamed work is picked from every earlier version's store, whichever
+    /// root it is of.
+    #[test]
+    fn every_old_store_is_read_for_what_is_recoverable_anywhere() {
+        let base = TempDir::new().unwrap();
+        let root = root(&base);
+        let launch = crate::workspace::encode_path_for_filename(&root);
+        for (dir, id) in [
+            (base.path().join(LEGACY_DEFAULT).join(launch), "launch"),
+            (base.path().join(LEGACY_SESSIONS).join("one"), "daemon"),
+            (base.path().to_path_buf(), "flat"),
+        ] {
+            RecoveryStorage::with_dir(dir)
+                .save_recovery(
+                    id,
+                    vec![RecoveryChunk::new(0, 0, b"old".to_vec())],
+                    None,
+                    None,
+                    Some(1),
+                    0,
+                    3,
+                )
+                .unwrap();
+        }
+        let store = Store::open(base.path()).unwrap();
+        let mut listed = ids(&store.recoverable_anywhere());
+        listed.sort();
+        assert_eq!(listed, ["daemon", "flat", "launch"]);
+    }
+
     /// From a daemon's old store, only this project's entries: stamped with
     /// one of its workspaces, or unstamped for a file under it.
     #[test]
@@ -822,7 +877,7 @@ mod tests {
             old.save_recovery_owned(
                 id,
                 vec![RecoveryChunk::new(0, 0, b"x".to_vec())],
-                path,
+                path.map(|path| (path, OnDisk::local(path))),
                 None,
                 Some(1),
                 0,

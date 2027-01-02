@@ -46,12 +46,12 @@ fn git_log_view_does_not_render_indentation_guides() {
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
 
-    // Both panels have painted once the toolbar hint ("switch pane") and the
+    // Both panels have painted once the toolbar hint ("Switch pane") and the
     // commit-detail diff (the selected commit's `Author:` line) are on screen.
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("switch pane") && s.contains("Author:")
+            s.contains("Switch pane") && s.contains("Author:")
         })
         .unwrap();
 
@@ -101,7 +101,7 @@ fn git_log_file_opened_at_commit_shows_indentation_guides() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("switch pane")
+            s.contains("Switch pane")
                 && s.contains("Add indented file")
                 && s.contains("+++ b/indented.rs")
         })

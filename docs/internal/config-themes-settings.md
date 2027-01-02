@@ -40,6 +40,13 @@ Layer file locations:
 | Session | a volatile `.fresh/session.json` under the working directory |
 | System | none; the hardcoded default config |
 
+The Project and Session layers are the repository's: until the user trusts its
+folder, `ConfigResolver::load_repo_layer` loads neither, using the folder's trust
+record and the user's `workspace_trust.default_level`, and saving to them is
+refused. Don't let single settings through as harmless: which ones are is easy to
+get wrong (a key binding could grant trust), and every new field would need the
+decision made again.
+
 The config directory is OS-specific: macOS forces `~/.config/fresh`;
 Linux/Windows use the platform config directory under a `fresh` subfolder. A
 separate legacy search-path API also exists.

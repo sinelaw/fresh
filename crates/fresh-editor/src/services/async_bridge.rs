@@ -28,10 +28,9 @@ pub enum LspSemanticTokensResponse {
 
 /// How a completed remote attach is installed.
 pub enum RemoteAttachMode {
-    /// Global: replace the editor's single authority and restart the whole
-    /// editor around the remote backend (the original `setAuthority`-style
-    /// destructive transition). Every window becomes remote.
-    Restart,
+    /// Open the project there and show it: in a new window, or in the one
+    /// that has it open. Every other window stays as it is.
+    Open,
     /// Born-attached: spawn a *new window* whose authority is the remote
     /// backend, leaving existing (local / other-remote) windows untouched.
     /// The session coexists warm beside them; switching windows retargets the
@@ -46,11 +45,9 @@ pub enum RemoteAttachMode {
         /// if the connect fails. `None` mints a window, as before.
         adopt: Option<fresh_core::WindowId>,
     },
-    /// Reconnect an **existing dormant** session: a remote session restored
-    /// from disk (its backend spec known, but its live authority still the
-    /// local placeholder) whose user just switched to it. Re-point *that
-    /// window's* authority at the freshly-connected backend and park the
-    /// keepalive — no new window, no editor restart.
+    /// Connect a **dormant** session: a remote session restored from disk,
+    /// with no window yet (or a placeholder's), whose user just switched to
+    /// it. Its window is made on this connection.
     Reconnect { window_id: fresh_core::WindowId },
     /// No window: a plugin opened this machine to read it (`editor.openMachine`).
     /// The connection is registered and handed back as a machine handle. Its
@@ -88,7 +85,7 @@ pub struct RemoteAttachReady {
 impl std::fmt::Debug for RemoteAttachReady {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteAttachReady")
-            .field("label", &self.authority.display_label)
+            .field("label", &self.authority.programs().display_label)
             .finish_non_exhaustive()
     }
 }
@@ -107,6 +104,15 @@ pub enum AsyncMessage {
     /// died with the dropped carrier. This is the event-driven counterpart to
     /// the app-level `RemoteAttachMode::Reconnect` rebuild path.
     RemoteReconnected { connection_id: u64 },
+
+    /// Whether a language server's command resolves on `window_id`'s
+    /// authority, probed off the editor loop for the status bar (see
+    /// `Editor::lsp_commands_installed`).
+    LspCommandProbed {
+        window_id: fresh_core::WindowId,
+        command: String,
+        present: bool,
+    },
 
     /// Content for a remote session's placeholder buffer, read off the editor
     /// loop (see `Window::pending_content_load`). The main loop installs it into
@@ -137,6 +143,11 @@ pub enum AsyncMessage {
     LspDiagnostics {
         uri: String,
         diagnostics: Vec<Diagnostic>,
+        /// The language the server runs for (or the universal label), which
+        /// need not be the file's: rust-analyzer reports on `Cargo.toml`.
+        /// Servers of several languages may share a name, so the two
+        /// together say which one it was.
+        language: String,
         /// Name of the server that sent these diagnostics (for per-server tracking)
         server_name: String,
     },
@@ -176,6 +187,9 @@ pub enum AsyncMessage {
     /// LSP server crashed or failed
     LspError {
         language: String,
+        /// The server that failed (`LspServerConfig::display_name`): a
+        /// language can have several.
+        server_name: String,
         error: String,
         /// Path to the stderr log file for this LSP session
         stderr_log_path: Option<std::path::PathBuf>,
@@ -258,6 +272,8 @@ pub enum AsyncMessage {
     LspPulledDiagnostics {
         request_id: u64,
         uri: String,
+        /// The language the server runs for, as in `LspDiagnostics`.
+        language: String,
         /// Name of the server that produced this pull report. Pull
         /// diagnostics are tracked per-server (several servers can
         /// pull-serve the same URI), so the response must say who it
@@ -640,6 +656,20 @@ pub struct AsyncBridge {
     receiver: std::sync::Arc<std::sync::Mutex<mpsc::Receiver<AsyncMessage>>>,
 }
 
+/// Sends to an [`AsyncBridge`] and wakes the main loop, so no message waits
+/// for the loop's next tick.
+#[derive(Clone)]
+pub struct AsyncSender(mpsc::Sender<AsyncMessage>);
+
+impl AsyncSender {
+    pub fn send(&self, message: AsyncMessage) -> Result<(), mpsc::SendError<AsyncMessage>> {
+        self.0.send(message)?;
+        // After the send: the loop reads the channel once it wakes.
+        wake_main_loop();
+        Ok(())
+    }
+}
+
 /// A pipe whose read end the main loop waits on alongside its input, so a
 /// background thread can end that wait early.
 ///
@@ -700,12 +730,9 @@ fn wake_pipe() -> Option<&'static WakePipe> {
     PIPE.get_or_init(|| WakePipe::new().ok()).as_ref()
 }
 
-/// End the main loop's wait for input now (see [`AsyncBridge::wake`]), from
-/// any thread: for a message the loop should handle at once, such as a
-/// plugin's timer firing or a process it waits on finishing, and the
-/// commands a plugin sends in answer. Without it the loop finds them on its
-/// next tick, up to 50 ms later when idle, and a plugin waiting on a chain of
-/// them waits that long at each step.
+/// End the main loop's wait for input now, from any thread, for work it
+/// cannot see arrive. What goes through an [`AsyncSender`] wakes it already.
+/// No-op on Windows, where the loop polls.
 pub fn wake_main_loop() {
     #[cfg(unix)]
     if let Some(pipe) = wake_pipe() {
@@ -738,17 +765,7 @@ impl AsyncBridge {
         }
     }
 
-    /// End the main loop's wait for input now, so what was just sent is
-    /// handled without waiting for a key or the wait's timeout. Call it
-    /// after sending: the loop reads the channel after it empties the pipe.
-    ///
-    /// For senders whose messages should show at once (a terminal's
-    /// output); everything else is picked up on the loop's next tick.
-    pub fn wake(&self) {
-        wake_main_loop();
-    }
-
-    /// The descriptor [`Self::wake`] makes readable (the same for every
+    /// The descriptor [`wake_main_loop`] makes readable (the same for every
     /// bridge), for the main loop to wait on with its input; empty it with
     /// [`drain_wake_fd`].
     #[cfg(unix)]
@@ -763,8 +780,8 @@ impl AsyncBridge {
     /// - Cloned freely (cheap Arc internally)
     /// - Sent to async tasks
     /// - Stored in LspClient instances
-    pub fn sender(&self) -> mpsc::Sender<AsyncMessage> {
-        self.sender.clone()
+    pub fn sender(&self) -> AsyncSender {
+        AsyncSender(self.sender.clone())
     }
 
     /// Try to receive pending messages (non-blocking)
@@ -782,6 +799,57 @@ impl AsyncBridge {
         }
 
         messages
+    }
+
+    /// Consume this bridge handle into a receiver-only handle that does not
+    /// keep the channel open. Once all other [`AsyncBridge`] clones and
+    /// senders are dropped, blocking receives on the returned handle unblock
+    /// immediately with `None`.
+    pub fn into_receiver(self) -> AsyncBridgeReceiver {
+        AsyncBridgeReceiver {
+            receiver: self.receiver,
+        }
+    }
+}
+
+/// Receiver-only side of an [`AsyncBridge`] for background pump threads.
+///
+/// Unlike [`AsyncBridge`], holding this does not keep the underlying channel
+/// alive, so blocking waits terminate automatically when the owning subsystem
+/// drops its senders.
+pub struct AsyncBridgeReceiver {
+    receiver: std::sync::Arc<std::sync::Mutex<mpsc::Receiver<AsyncMessage>>>,
+}
+
+impl AsyncBridgeReceiver {
+    /// Block until at least one message arrives, then drain any additional
+    /// queued messages. Returns `None` when all senders have been dropped.
+    pub fn recv_all(&self) -> Option<Vec<AsyncMessage>> {
+        let receiver = self.receiver.lock().ok()?;
+        let first = receiver.recv().ok()?;
+        let mut messages = vec![first];
+        while let Ok(msg) = receiver.try_recv() {
+            messages.push(msg);
+        }
+        Some(messages)
+    }
+
+    /// Block until at least one message arrives or `timeout` elapses, then
+    /// drain any additional queued messages. Returns `None` when all senders
+    /// have been dropped, or `Some(Vec::new())` on timeout.
+    pub fn recv_timeout_all(&self, timeout: std::time::Duration) -> Option<Vec<AsyncMessage>> {
+        let receiver = self.receiver.lock().ok()?;
+        match receiver.recv_timeout(timeout) {
+            Ok(first) => {
+                let mut messages = vec![first];
+                while let Ok(msg) = receiver.try_recv() {
+                    messages.push(msg);
+                }
+                Some(messages)
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Some(Vec::new()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        }
     }
 }
 
@@ -811,7 +879,7 @@ mod tests {
         };
         // Many wakes, more than the pipe holds: none blocks.
         for _ in 0..100_000 {
-            window.wake();
+            wake_main_loop();
         }
         assert!(readable(1000));
         drain_wake_fd(fd);
@@ -947,6 +1015,7 @@ mod tests {
             .send(AsyncMessage::LspDiagnostics {
                 uri: "file:///test.rs".to_string(),
                 diagnostics: diagnostics.clone(),
+                language: "rust".to_string(),
                 server_name: "rust-analyzer".to_string(),
             })
             .unwrap();
@@ -958,11 +1027,13 @@ mod tests {
             AsyncMessage::LspDiagnostics {
                 uri,
                 diagnostics: diags,
+                language,
                 server_name,
             } => {
                 assert_eq!(uri, "file:///test.rs");
                 assert_eq!(diags.len(), 1);
                 assert_eq!(diags[0].message, "test error");
+                assert_eq!(language, "rust");
                 assert_eq!(server_name, "rust-analyzer");
             }
             _ => panic!("Expected LspDiagnostics message"),
@@ -977,6 +1048,7 @@ mod tests {
         sender
             .send(AsyncMessage::LspError {
                 language: "rust".to_string(),
+                server_name: "rust-analyzer".to_string(),
                 error: "Failed to initialize".to_string(),
                 stderr_log_path: None,
             })
@@ -988,10 +1060,12 @@ mod tests {
         match &messages[0] {
             AsyncMessage::LspError {
                 language,
+                server_name,
                 error,
                 stderr_log_path,
             } => {
                 assert_eq!(language, "rust");
+                assert_eq!(server_name, "rust-analyzer");
                 assert_eq!(error, "Failed to initialize");
                 assert!(stderr_log_path.is_none());
             }
@@ -1090,5 +1164,42 @@ mod tests {
             }
             _ => panic!("Expected ordered LspInitialized messages"),
         }
+    }
+
+    #[test]
+    fn into_receiver_blocks_until_message_and_unblocks_on_disconnect() {
+        use std::time::Duration;
+
+        let bridge = AsyncBridge::new();
+        let sender = bridge.sender();
+        let rx = bridge.into_receiver();
+
+        // Empty channel times out cleanly without disconnecting.
+        let empty = rx.recv_timeout_all(Duration::from_millis(10));
+        assert!(matches!(empty, Some(ref v) if v.is_empty()));
+
+        // Spawn a thread that sends two messages shortly, then drops the sender.
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            for lang in ["rust", "python"] {
+                sender
+                    .send(AsyncMessage::LspInitialized {
+                        handle_id: 0,
+                        language: lang.to_string(),
+                        server_name: "test".to_string(),
+                        capabilities: Default::default(),
+                    })
+                    .unwrap();
+            }
+        });
+
+        let mut received = Vec::new();
+        while let Some(batch) = rx.recv_all() {
+            received.extend(batch);
+        }
+        handle.join().unwrap();
+        assert_eq!(received.len(), 2);
+        // After all senders drop, recv_timeout_all also returns None immediately.
+        assert!(rx.recv_timeout_all(Duration::from_secs(5)).is_none());
     }
 }

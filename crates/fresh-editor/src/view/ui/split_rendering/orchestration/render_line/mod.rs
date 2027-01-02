@@ -18,6 +18,7 @@ use super::contexts::{DecorationContext, SelectionContext};
 use super::overlay_sweep::OverlayActiveSet;
 use super::selection_sweep::SelectionActiveSet;
 use super::tail_fill::{overlay_bg_style, resolve_tail_fill, TailFillInput};
+use crate::model::cursor::GoalColumn;
 use crate::view::theme::ThemeStyle;
 use cells::{render_line_cells, CellPassInput};
 use trailing::{
@@ -527,6 +528,9 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
     prefill_cell_theme_map(cell_theme_map, screen_width, render_area, gutter_width);
 
     let primary_cursor_position = selection.primary_cursor_position;
+    // The column the primary cursor is aiming for, which is what decides
+    // between two rows that each have a claim on one byte (see `RowEnd`).
+    let primary_goal_column = selection.primary_goal_column;
     // The line relative line numbers count from: this split's own primary
     // cursor, derived here rather than read from a per-buffer cache that
     // another split or window could have left behind.
@@ -638,12 +642,7 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
     // document's own paragraph direction.
     let para_mode = state.buffer_settings.paragraph_direction;
     let row_para_rtl = bidi_row::paragraph_directions(view_lines, para_mode, |byte| {
-        use crate::view::folding::indent_folding;
-        let start = indent_folding::line_start_byte_or_floor(&state.buffer, byte);
-        let end = indent_folding::line_end_byte_or_ceiling(&state.buffer, byte);
-        let end = end.min(start.saturating_add(4096));
-        let bytes = state.buffer.slice_bytes(start..end);
-        fresh_core::bidi::line_is_rtl(&String::from_utf8_lossy(&bytes), para_mode)
+        crate::view::line_direction::buffer_line_rtl(&state.buffer, byte, para_mode)
     });
     // A row the pipeline did not produce (the empty buffer's one line) has
     // no letters: it takes the document's default.
@@ -669,6 +668,7 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
                 ends_with_newline: false,
                 virtual_gutter_glyph: None,
                 virtual_line_style: None,
+                virtual_text: None,
             })
         } else {
             break;
@@ -940,8 +940,9 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             .unwrap_or(default_para_rtl);
         // The byte a caret at this row's logical end sits on: its newline's,
         // or the buffer's end on a last line with none. A row that wraps
-        // has none (the byte after its last cell is the next row's start,
-        // where the caret belongs). Only an RTL row uses it.
+        // has none: the byte after its last cell can be the next row's start
+        // too, so `locate_cursor_in_view_map` decides which row the caret is
+        // on. Only an RTL row uses it.
         let bidi_eol_byte: Option<usize> = if !para_rtl {
             None
         } else {
@@ -1069,14 +1070,22 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
         // found: a row that draws none, empty or carrying only decoration, has
         // no text end of its own and must not inherit another row's.
         let mut row_text_end_x: Option<u16> = None;
+        // Once per row, for everything that asks where the row ends: the
+        // caret gate below, the trailing fill's byte, and the row's mapping.
+        // Each re-deriving it walked `view_line.text` again for the same
+        // answer, and a second derivation is where the fill and the mapping
+        // came to disagree (issue #4075).
+        let row_end = row_end(current_view_line, &state.buffer);
         if !line_spans.is_empty() {
-            let row_end_exclusive = row_end_exclusive(current_view_line, &state.buffer);
             if let Some(x) = locate_cursor_in_view_map(
                 &line_view_map,
                 primary_cursor_position,
                 cursor_line_start_byte,
                 cursor_line_end_byte,
-                row_end_exclusive,
+                row_end,
+                bidi_row.as_ref().filter(|_| para_rtl).map(|br| br.eol_x),
+                primary_goal_column,
+                gutter_width,
                 is_on_cursor_line,
                 current_row,
                 &mut cursor,
@@ -1158,6 +1167,8 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             .last()
             .map(|prev: &ViewLineMapping| prev.line_end_byte)
             .unwrap_or(0);
+        let line_end_byte =
+            row_line_end_byte(current_view_line, prev_line_end_byte, state.buffer.len());
 
         // Paint trailing columns with the overlay-extend bg, or fall
         // back to the virtual-line bg. See `tail_fill` for the policy.
@@ -1170,11 +1181,9 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
                 syntax_extend_bg: cells.syntax_extend_bg,
                 first_line_byte_pos: cells.first_line_byte_pos,
                 last_line_byte_pos: cells.last_line_byte_pos,
-                row_end_byte: row_line_end_byte(
-                    current_view_line,
-                    prev_line_end_byte,
-                    state.buffer.len(),
-                ),
+                // The row's end, not the last position it drew: see
+                // `TailFillInput::row_end_byte`.
+                row_end_byte: row_end.map_or(line_end_byte, |end| end.position),
             }) {
                 push_span_with_map(
                     &mut line_spans,
@@ -1200,9 +1209,8 @@ pub(crate) fn render_view_lines(input: LineRenderInput<'_>) -> LineRenderOutput 
             current_view_line,
             &line_view_map,
             gutter_width,
-            prev_line_end_byte,
-            state.buffer.len(),
-            &state.buffer,
+            line_end_byte,
+            row_end,
         ));
 
         lines.push(Line::from(line_spans));
@@ -1587,8 +1595,19 @@ fn locate_cursor_in_view_map(
     cursor_line_end_byte: usize,
     // One byte past the last character this row drew, when the row ends on a
     // content character. That position is the row's own — it is where `End`
-    // goes — but no cell carries it, because the wrap consumed the separator.
-    row_end_exclusive: Option<usize>,
+    // goes — whether no cell carries it (the wrap consumed the separator) or
+    // the row below draws it as its first character (a `contested` end).
+    row_end: Option<RowEnd>,
+    // Where that position is drawn on a right-to-left row, whose text ends on
+    // the left (`BidiRow::eol_x`). `None` on a left-to-right row: there it is
+    // one cell past the row's last.
+    rtl_row_end_x: Option<u16>,
+    // The primary cursor's goal column (`Cursor::sticky_column`) and the width
+    // of the gutter the row was drawn after: together they say whether a
+    // cursor on a contested end is still aiming past this row's last
+    // character, and so whether the caret belongs here or on the row below.
+    goal_column: Option<GoalColumn>,
+    gutter_width: usize,
     is_on_cursor_line: bool,
     current_row: u16,
     cursor: &mut CursorTracker,
@@ -1632,14 +1651,31 @@ fn locate_cursor_in_view_map(
     // when they do not. No wider for the phantom case: a row drawing none of
     // the cursor's line cannot claim the cursor either way.
     // The position just past this row's last character sits one cell to its
-    // right. Claimed ahead of the nearest-visible fallback, which would hand it
-    // to the row below — the caret jumping a line when `End` goes there.
+    // right, or at the text's left end on a right-to-left row. Claimed ahead
+    // of the nearest-visible fallback, which would hand it to the row below —
+    // the caret jumping a line when `End` goes there.
+    //
+    // A contested end is the row below's first character too, so this row
+    // takes it only for a cursor whose goal column is at or past this row's
+    // own end column — the column `End` and a click past the row's content
+    // leave the cursor aiming at. The row's end column is one past its last
+    // cell, counted from the start of its content (the gutter is drawn before
+    // it, and a row with a contested end was soft-wrapped, which is never
+    // horizontally scrolled). Below that column the cursor walked onto the row
+    // below, which draws the byte: `Home`, a click, a `Left` step.
     if !cursor.found
-        && row_end_exclusive == Some(primary_cursor_position)
+        && row_end.is_some_and(|end| {
+            end.position == primary_cursor_position
+                && (!end.contested
+                    || last_visible_x.is_some_and(|x| {
+                        let end_col = (x as usize + 1).saturating_sub(gutter_width);
+                        goal_column.is_some_and(|goal| goal.is_past_content_end(end_col))
+                    }))
+        })
         && (is_on_cursor_line || row_draws_cursor_line)
     {
         if let Some(x) = last_visible_x {
-            cursor.place(x.saturating_add(1), current_row);
+            cursor.place(rtl_row_end_x.unwrap_or(x.saturating_add(1)), current_row);
         }
     }
     if let Some((fallback_x, _)) = nearest_fallback {
@@ -1670,15 +1706,28 @@ fn append_inline_diagnostic(
         return;
     }
 
-    // Truncate message to fit
-    let max_chars = available - gap;
-    let display: String = if message.chars().count() > max_chars {
-        let truncated: String = message.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{}…", truncated)
+    // Truncate message to fit, by display columns: a CJK message takes two
+    // columns a char, so counting chars pushed it past the edge.
+    use crate::primitives::display_width::{prefix_within_cols, str_width};
+    let max_cols = available - gap;
+    let display: String = if str_width(message) > max_cols {
+        // Cut per *cluster*, the unit the gate above and the renderer both
+        // measure in. Summing `char_width` over `chars()` instead counts a
+        // cluster at what its codepoints add up to, which is a different
+        // number for every glyph built from several of them: `⚠️` is
+        // `U+26A0` (1) + `U+FE0F` (0) by codepoint and two cells on the
+        // screen, so a message of them came back at half its width and ran
+        // past the edge it was being cut to fit inside (issue #3956). It
+        // could also stop between a base character and the selector or marks
+        // sharing its cell, cutting a glyph in half. `prefix_within_cols`
+        // leaves a straddling cluster out whole; the `…` is inside the
+        // budget, so the result is never wider than `max_cols`.
+        let budget = max_cols.saturating_sub(1);
+        format!("{}…", prefix_within_cols(message, budget).0)
     } else {
         message.to_string()
     };
-    let display_width = display.chars().count();
+    let display_width = str_width(&display);
 
     // Right-align: fill gap between code and diagnostic text
     let padding = available.saturating_sub(display_width);
@@ -1714,22 +1763,30 @@ fn append_inline_diagnostic(
     *rendered_cols += display_width;
 }
 
-/// Build the mouse-click/cursor-movement mapping for a rendered row.
-/// One byte past the last character a row drew, when that position belongs to
-/// the row and no cell carries it. `None` otherwise.
+/// One byte past the last character a row drew, when the row ends on a content
+/// character: the row's own end position, where `End` goes.
 ///
 /// A row ends on a content character whenever the wrap that ended it consumed a
 /// separator — which is what a compose-mode soft break does with the space it
 /// fell on. The position past that character is then the separator's own, drawn
-/// by nobody, and it is where `End` goes.
+/// by nobody.
 ///
 /// A wrap can also split a run with no whitespace in it at all — CJK text, a
 /// long URL, an unbreakable token — and there the byte past the last character
-/// is the first character of the NEXT row, which that row draws. Claiming it
-/// would paint the caret on the wrong row and send `End` off the row entirely.
-/// The two cases are told apart by the byte itself: a consumed separator is
-/// whitespace, the next row's first character is not.
-fn row_end_exclusive(view_line: &ViewLine, buffer: &crate::model::buffer::Buffer) -> Option<usize> {
+/// is the first character of the NEXT row, which that row draws. The position
+/// is still this row's end, but the two rows now claim one byte between them
+/// and only the cursor's goal column says which of them shows the caret: that
+/// end is `contested`. The two cases are told apart by the byte itself: a
+/// consumed separator is whitespace, the next row's first character is not.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RowEnd {
+    /// One byte past the row's last character.
+    position: usize,
+    /// Whether the row below draws that byte as its first character.
+    contested: bool,
+}
+
+fn row_end(view_line: &ViewLine, buffer: &crate::model::buffer::Buffer) -> Option<RowEnd> {
     // `char_source_bytes` is indexed by character of `text` (its length is
     // `text.chars().count()`), so the index of the last mapped byte is the
     // index of its character.
@@ -1744,12 +1801,11 @@ fn row_end_exclusive(view_line: &ViewLine, buffer: &crate::model::buffer::Buffer
         .chars()
         .nth(idx)
         .filter(|c| !c.is_whitespace())?;
-    let end = byte + ch.len_utf8();
-    if end >= buffer.len() || byte_at_is_whitespace(buffer, end) {
-        Some(end)
-    } else {
-        None
-    }
+    let position = byte + ch.len_utf8();
+    Some(RowEnd {
+        position,
+        contested: position < buffer.len() && !byte_at_is_whitespace(buffer, position),
+    })
 }
 
 /// Whether the buffer's character at `pos` is whitespace. `pos` must be a
@@ -1814,17 +1870,21 @@ fn row_line_end_byte(view_line: &ViewLine, prev_line_end_byte: usize, buffer_len
     }
 }
 
+/// Build the mouse-click/cursor-movement mapping for a rendered row.
 fn build_view_line_mapping(
     view_line: &ViewLine,
     line_view_map: &[Option<usize>],
     gutter_width: usize,
-    prev_line_end_byte: usize,
-    buffer_len: usize,
-    buffer: &crate::model::buffer::Buffer,
+    line_end_byte: usize,
+    row_end: Option<RowEnd>,
 ) -> ViewLineMapping {
-    let line_end_byte = row_line_end_byte(view_line, prev_line_end_byte, buffer_len);
-
-    let end_exclusive = row_end_exclusive(view_line, buffer).filter(|end| *end != line_end_byte);
+    // Split by who draws the row's end position: nobody (`end_exclusive`) or
+    // the row below, as its first character (`contested_end`). Both are the
+    // row's own end; they differ only in whether another row has a claim on
+    // the byte, and so in what it takes for this row to show the caret there.
+    let row_end = row_end.filter(|end| end.position != line_end_byte);
+    let end_exclusive = row_end.filter(|end| !end.contested).map(|end| end.position);
+    let contested_end = row_end.filter(|end| end.contested).map(|end| end.position);
 
     // Content mapping starts after the gutter
     let content_map = if line_view_map.len() >= gutter_width {
@@ -1846,6 +1906,8 @@ fn build_view_line_mapping(
         char_source_bytes: content_map,
         line_end_byte,
         is_plugin_virtual,
+        virtual_text: view_line.virtual_text,
         end_exclusive,
+        contested_end,
     }
 }

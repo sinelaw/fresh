@@ -88,7 +88,7 @@ pub mod term;
 #[cfg(windows)]
 pub mod windows_shell;
 
-pub use colors::{HostColors, PaneColors, TerminalColors, ANSI_PALETTE};
+pub use colors::{CellColor, HostColors, PaneAnsi, PaneColors, TerminalColors, ANSI_PALETTE};
 pub use graphics::{
     GraphicsBackend, GraphicsHost, GraphicsProbe, ImageAdvertising, ImageDraw, PaintedImage,
     GRAPHICS_QUERY,

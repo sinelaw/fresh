@@ -295,6 +295,26 @@ fn typing_in_a_side_edits_the_file_and_rediffs() {
         .unwrap();
 }
 
+/// The two sides stay unwrapped whatever Line Wrap is switched to: a line
+/// wrapped on one side only would put every row after it out of step.
+#[test]
+fn the_line_wrap_toggle_leaves_the_sides_unwrapped() {
+    let long = format!("start {}LONGEND\nafter\n", "word ".repeat(30));
+    let Compare { mut h, _tmp, .. } = compare(long.as_bytes(), b"start\nafter\n");
+    // On by default, so off and then on.
+    for state in ["Line wrap disabled", "Line wrap enabled"] {
+        h.run_palette_command("Toggle Line Wrap").unwrap();
+        h.wait_until(|h| status_has(h, state)).unwrap();
+        assert!(level(&h, "after"), "{state}:\n{}", h.screen_to_string());
+        assert_eq!(
+            row_of(&h, "LONGEND"),
+            None,
+            "{state}:\n{}",
+            h.screen_to_string()
+        );
+    }
+}
+
 /// Next Difference walks the changes in order and wraps at the end.
 #[test]
 fn next_difference_steps_through_the_changes_and_wraps() {

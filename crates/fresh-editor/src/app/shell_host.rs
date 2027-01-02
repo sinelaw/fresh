@@ -528,7 +528,14 @@ fn shade_pane_edges(
             (false, false) => continue,
         };
         let level = (distance + 1) as f32 / (EDGE_FADE_ROWS + 1) as f32;
-        crate::view::animation::shade_row_toward_background(buf, rect, row, level, editor_bg);
+        crate::view::animation::shade_row_toward_background(
+            buf,
+            rect,
+            row,
+            level,
+            editor_bg,
+            &editor.host_colors,
+        );
     }
 }
 
@@ -653,20 +660,21 @@ pub(crate) fn settle_pane_view(
         .buffers
         .get(&buffer_id)
         .map_or((0, false), |s| (s.buffer.len(), s.is_composite_buffer));
-    let (compose_width, top_byte) = win
+    let (compose_width, view_mode, top_byte) = win
         .buffers
         .splits()
         .and_then(|(_, vs)| vs.get(&pane))
         .map(|vs| {
             let t = vs.buffer_tab_state();
-            (t.compose_width, t.viewport.top_byte())
+            (t.compose_width, t.view_mode.clone(), t.viewport.top_byte())
         })
-        .unwrap_or((None, 0));
+        .unwrap_or_default();
     win.pane_handle_for(pane).settle(
         rect,
         rows,
         gutter_width,
         compose_width,
+        view_mode,
         top_byte,
         caret,
         caret_shown,
@@ -2740,6 +2748,14 @@ impl Editor {
                 };
                 let mods = crate::view::shell::input::crossterm_mods(mods);
                 self.aux_press_pane_content(pane, byte, x, y, button, mods);
+                // Not from under a prompt, which keeps the keyboard: the
+                // menu would be up with no key reaching it.
+                let prompting = self.active_window().prompt.is_some();
+                if button == "right" && mods.is_empty() && !prompting {
+                    if let Err(e) = self.offer_fixes_at_press(pane, byte, x, y) {
+                        tracing::warn!("code actions at the pointer failed: {e}");
+                    }
+                }
             }
             // **The content leaf holds the pointer its press captured.** A
             // move is the drag the press armed, if any — the buffer's text
@@ -2968,7 +2984,7 @@ impl Editor {
                     self.close_menu_with_auto_hide();
                 } else {
                     self.active_window_mut().on_editor_focus_lost();
-                    self.menu_state.open_menu(index);
+                    self.open_menu(index);
                 }
             }
             // -- file explorer ---------------------------------------------
@@ -3028,6 +3044,15 @@ impl Editor {
                     .top()
                     .and_then(|p| p.link_at_position(col, line));
                 if let Some(url) = link {
+                    // The link is the popup's markdown, not the user's (an
+                    // LSP hover shows the project's doc comments): only a web
+                    // page or a mail address goes to the system's opener.
+                    if !crate::view::popup::opens_in_browser(&url) {
+                        self.set_status_message(
+                            fresh_i18n::t!("popup.link_not_opened", url = &url).to_string(),
+                        );
+                        return;
+                    }
                     #[cfg(feature = "runtime")]
                     match open::that(&url) {
                         Err(e) => self.set_status_message(format!("Failed to open URL: {e}")),
@@ -3554,6 +3579,17 @@ impl Editor {
                     self.hand_key_to_editor(ev);
                 }
             }
+            // The panel's focused control makes what it shows its value
+            // before the shortcut acts on the form.
+            UiFact::PanelShortcut { slot, action } => {
+                if let Some(pk) = self.panel_key_of_slot(&slot) {
+                    self.settle_focused_widget(&pk);
+                }
+                self.active_window_mut().chord_state.clear();
+                if let Err(e) = self.handle_action(action.clone()) {
+                    tracing::warn!("panel shortcut {action:?} failed: {e}");
+                }
+            }
             UiFact::PanelKey(slot) => {
                 use crate::view::shell::widgets::Slot;
                 let Some(ev) = self.shell_key_event else {
@@ -3673,17 +3709,16 @@ impl Editor {
             // with a raw `MouseEvent` and a hand-written hit test over four
             // recorded rectangles.
             //
-            // **Selecting is not consenting.** A click moves the selection and
-            // leaves the prompt up; `[ OK ]` commits. Accepting on click made
-            // "Trust folder & Allow Tooling" a one-click grant of execution
-            // rights on a security prompt, with no chance to read the option
-            // before committing to it.
-            UiFact::TrustSelect(i) => self.set_workspace_trust_selection(i),
-            UiFact::TrustConfirm => {
-                let idx = self.current_workspace_trust_selection();
-                self.confirm_workspace_trust(idx);
+            // A button says what it does, and is the answer.
+            UiFact::TrustAnswer(trusted) => {
+                use crate::services::workspace_trust::TrustLevel;
+                self.answer_workspace_trust(match trusted {
+                    true => TrustLevel::Trusted,
+                    false => TrustLevel::Restricted,
+                });
             }
-            UiFact::TrustSecondary => self.decline_workspace_trust(),
+            UiFact::TrustEverywhere => self.toggle_workspace_trust_everywhere(),
+            UiFact::TrustDismiss => self.decline_workspace_trust(),
             // A button on the confirmation modal. One press is the answer —
             // see `UiFact::ConfirmChoose`.
             UiFact::ConfirmChoose(i) => self.confirm_dialog_choose(i),

@@ -71,6 +71,9 @@ pub(crate) enum MenuRowStyle {
     Highlighted,
     Hovered,
     Disabled,
+    /// A disabled item under the highlight: disabled ink on the
+    /// highlight's ground, so the highlight is seen to be there.
+    DisabledHighlighted,
     /// A `Label` item: disabled ink on the ordinary dropdown ground.
     Info,
     Separator,
@@ -89,6 +92,9 @@ impl MenuRowStyle {
         match item {
             MenuItem::Separator { .. } => MenuRowStyle::Separator,
             MenuItem::Label { .. } => MenuRowStyle::Info,
+            MenuItem::Action { .. } if !enabled && is_highlighted => {
+                MenuRowStyle::DisabledHighlighted
+            }
             MenuItem::Action { .. } if !enabled => MenuRowStyle::Disabled,
             _ if is_highlighted || has_open_submenu => MenuRowStyle::Highlighted,
             _ if is_hovered => MenuRowStyle::Hovered,
@@ -103,6 +109,7 @@ impl MenuRowStyle {
             MenuRowStyle::Highlighted => ("ui.menu_highlight_fg", "ui.menu_highlight_bg"),
             MenuRowStyle::Hovered => ("ui.menu_hover_fg", "ui.menu_hover_bg"),
             MenuRowStyle::Disabled => ("ui.menu_disabled_fg", "ui.menu_disabled_bg"),
+            MenuRowStyle::DisabledHighlighted => ("ui.menu_disabled_fg", "ui.menu_highlight_bg"),
             MenuRowStyle::Info => ("ui.menu_disabled_fg", "ui.menu_dropdown_bg"),
             MenuRowStyle::Separator => ("ui.menu_separator_fg", "ui.menu_dropdown_bg"),
         }
@@ -199,11 +206,29 @@ impl MenuState {
         Self::new(std::path::PathBuf::new())
     }
 
-    /// Open a menu by index
+    /// Open a menu by index, on its first row. The editor's own opening is
+    /// `Editor::open_menu`, which then skips to a row that can be chosen.
     pub fn open_menu(&mut self, index: usize) {
         self.active_menu = Some(index);
         self.highlighted_item = Some(0);
         self.submenu_path.clear();
+    }
+
+    /// Highlight the first row of the open level of `menu` that the arrow
+    /// keys would stop on; its first row when there is none.
+    pub fn highlight_first(&mut self, menu: &Menu) {
+        let row = self
+            .get_current_items_cloned(menu)
+            .and_then(|items| items.iter().position(|i| !self.should_skip_item(i)));
+        self.highlighted_item = Some(row.unwrap_or(0));
+    }
+
+    /// Highlight the last such row; the first row when there is none.
+    pub fn highlight_last(&mut self, menu: &Menu) {
+        let row = self
+            .get_current_items_cloned(menu)
+            .and_then(|items| items.iter().rposition(|i| !self.should_skip_item(i)));
+        self.highlighted_item = Some(row.unwrap_or(0));
     }
 
     /// Close the currently open menu (and all submenus)
@@ -229,8 +254,8 @@ impl MenuState {
             let next_idx = (active + i) % total;
             if self.is_menu_visible(&menus[next_idx]) {
                 self.active_menu = Some(next_idx);
-                self.highlighted_item = Some(0);
                 self.submenu_path.clear();
+                self.highlight_first(&menus[next_idx]);
                 return;
             }
         }
@@ -253,8 +278,8 @@ impl MenuState {
             let prev_idx = (active + total - i) % total;
             if self.is_menu_visible(&menus[prev_idx]) {
                 self.active_menu = Some(prev_idx);
-                self.highlighted_item = Some(0);
                 self.submenu_path.clear();
+                self.highlight_first(&menus[prev_idx]);
                 return;
             }
         }
@@ -305,7 +330,7 @@ impl MenuState {
                     ..
                 } if !submenu_items.is_empty() => {
                     self.submenu_path.push(highlighted);
-                    self.highlighted_item = Some(0);
+                    self.highlight_first(menu);
                     return true;
                 }
                 MenuItem::DynamicSubmenu { source, .. } => {
@@ -313,7 +338,7 @@ impl MenuState {
                     let generated = generate_dynamic_items(source, &self.themes_dir);
                     if !generated.is_empty() {
                         self.submenu_path.push(highlighted);
-                        self.highlighted_item = Some(0);
+                        self.highlight_first(menu);
                         return true;
                     }
                 }
@@ -398,7 +423,6 @@ impl MenuState {
             return;
         }
 
-        // Skip separators and disabled items
         let mut next = (idx + 1) % items.len();
         while next != idx && self.should_skip_item(&items[next]) {
             next = (next + 1) % items.len();
@@ -421,7 +445,6 @@ impl MenuState {
             return;
         }
 
-        // Skip separators and disabled items
         let total = items.len();
         let mut prev = (idx + total - 1) % total;
         while prev != idx && self.should_skip_item(&items[prev]) {
@@ -430,17 +453,12 @@ impl MenuState {
         self.highlighted_item = Some(prev);
     }
 
-    /// Check if a menu item should be skipped during navigation
+    /// Whether the arrow keys pass over `item`: a separator, or a disabled
+    /// item, which has nothing to choose.
     fn should_skip_item(&self, item: &MenuItem) -> bool {
         match item {
             MenuItem::Separator { .. } => true,
-            MenuItem::Action { when, .. } => {
-                // Skip disabled items (when condition evaluates to false)
-                match when.as_deref() {
-                    Some(condition) => !self.context.get(condition),
-                    None => false, // No condition means enabled, don't skip
-                }
-            }
+            MenuItem::Action { .. } => !is_menu_item_enabled(item, &self.context),
             _ => false,
         }
     }
@@ -704,6 +722,51 @@ mod tests {
         // With has_selection set to true, action should be enabled
         state.context.set(context_keys::HAS_SELECTION, true);
         assert!(state.get_highlighted_action(&[select_menu]).is_some());
+    }
+
+    /// A menu, a submenu, Home and End highlight a row that can be chosen,
+    /// as the arrow keys do; a menu with none, its first row.
+    #[test]
+    fn opening_and_the_ends_pass_over_disabled_rows() {
+        let row = |label: &str, when: Option<&str>| MenuItem::Action {
+            label: label.to_string(),
+            action: label.to_string(),
+            args: HashMap::new(),
+            when: when.map(str::to_string),
+            checkbox: None,
+        };
+        let off = Some(context_keys::HAS_SELECTION);
+        let rows = vec![row("a", off), row("b", None), row("c", None), row("d", off)];
+        let menu = |items: Vec<MenuItem>| Menu {
+            id: None,
+            label: "M".to_string(),
+            items,
+            when: None,
+        };
+        let menus = [
+            menu(vec![MenuItem::Submenu {
+                label: "Sub".to_string(),
+                items: rows.clone(),
+            }]),
+            menu(rows),
+            menu(vec![row("a", off), row("b", off)]),
+        ];
+        let mut state = MenuState::for_testing();
+
+        state.open_menu(0);
+        assert!(state.open_submenu(&menus));
+        assert_eq!(state.highlighted_item, Some(1));
+
+        state.open_menu(0);
+        state.next_menu(&menus);
+        assert_eq!(state.highlighted_item, Some(1));
+        state.highlight_last(&menus[1]);
+        assert_eq!(state.highlighted_item, Some(2));
+        state.highlight_first(&menus[1]);
+        assert_eq!(state.highlighted_item, Some(1));
+
+        state.next_menu(&menus);
+        assert_eq!(state.highlighted_item, Some(0));
     }
 
     #[test]

@@ -91,8 +91,17 @@ pub fn install_capture_handler() {
         // `try_lock`, never `lock`: this runs on a thread that was stopped
         // wherever it happened to be, and a handler that waits for a lock
         // is a handler that may never return.
+        //
+        // And only into room already made: growing the `Vec` here allocates
+        // *while holding the lock*, and a thread stopped inside `malloc`
+        // deadlocks on its own allocator lock right there — keeping the
+        // storage locked for good, so the sweep reports no thread at all.
+        // The reporter makes room for every thread before it asks; a stack
+        // that finds none is dropped.
         if let Ok(mut captured) = CAPTURED.try_lock() {
-            captured.push((tid, backtrace));
+            if captured.len() < captured.capacity() {
+                captured.push((tid, backtrace));
+            }
         }
     }
 
@@ -116,11 +125,14 @@ pub fn install_capture_handler() {
 /// Runs on an ordinary thread, so everything here — allocating, formatting,
 /// `tracing` — is unrestricted.
 pub fn dump_all_thread_backtraces() {
+    let thread_ids = threads_to_sweep();
+
+    // Room for every answer, made here, where allocating is safe: the
+    // handler stores only into room it finds.
     if let Ok(mut captured) = CAPTURED.try_lock() {
         captured.clear();
+        captured.reserve(thread_ids.len());
     }
-
-    let thread_ids = threads_to_sweep();
 
     tracing::error!("=== Thread Backtrace Dump ===");
     tracing::error!("Total threads: {}", thread_ids.len());
@@ -208,6 +220,9 @@ fn thread_name(tid: i32) -> String {
 mod tests {
     use super::*;
 
+    /// The storage is one static, so the tests that fill it take turns.
+    static STORAGE_TESTS: Mutex<()> = Mutex::new(());
+
     /// The enumeration has to see this thread and the process's others, or
     /// the dump silently reports nothing.
     #[test]
@@ -263,9 +278,11 @@ mod tests {
     /// own id — the property the dump reads back.
     #[test]
     fn a_signalled_thread_records_its_own_stack() {
+        let _turn = STORAGE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         install_capture_handler();
         if let Ok(mut captured) = CAPTURED.try_lock() {
             captured.clear();
+            captured.reserve(1);
         }
 
         // SAFETY: `gettid` is a plain syscall with no arguments.
@@ -278,5 +295,30 @@ mod tests {
             captured.iter().any(|(tid, _)| *tid == me),
             "the signalled thread should have recorded a backtrace"
         );
+    }
+
+    /// The handler never grows the storage: growing allocates while the
+    /// lock is held, and a thread that was stopped inside `malloc`
+    /// deadlocks there with the storage locked, which left a CI sweep
+    /// reporting "(backtrace storage is held by a stalled thread; none
+    /// reported)". With no room made, the stack is dropped instead.
+    #[test]
+    fn a_signalled_thread_with_no_room_made_stores_nothing() {
+        let _turn = STORAGE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        install_capture_handler();
+        if let Ok(mut captured) = CAPTURED.try_lock() {
+            *captured = Vec::new();
+        }
+
+        // SAFETY: signalling this very thread, whose handler is installed.
+        unsafe { libc::raise(libc::SIGUSR1) };
+
+        let captured = CAPTURED.try_lock().expect("storage should be free");
+        assert_eq!(
+            captured.capacity(),
+            0,
+            "the handler must not allocate room for itself"
+        );
+        assert!(captured.is_empty());
     }
 }

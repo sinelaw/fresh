@@ -37,7 +37,7 @@ function pluginsOnly() {
   plugins.offering = new Map([[7, []]]);
   // A background process started in each window; the ones killed, kept.
   const killed = [];
-  const process = (pid, window) => [pid, { window, started: Promise.resolve({ kill: async () => { killed.push(pid); return true; } }), writes: Promise.resolve(undefined) }];
+  const process = (pid, window) => [pid, { window, kill: async () => { killed.push(pid); return true; }, write: [], writes: Promise.resolve(undefined) }];
   plugins.processes = new Map([process(1, "ws-b"), process(2, "ws-a")]);
   return { plugins, fired, sections, killed };
 }

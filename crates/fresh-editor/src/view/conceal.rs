@@ -516,20 +516,29 @@ impl ConcealManager {
         starts
     }
 
-    /// Check if a byte position is inside any conceal range.
-    /// Returns the conceal info if concealed.
-    pub fn is_concealed(
+    /// The end of the hidden range `position` is in, in a view that is
+    /// composing or not: one drawn as nothing, rather than as a
+    /// replacement, and shown in such a view. Cursor-dependent activation
+    /// is not consulted: this asks what the markup is while no cursor is
+    /// on it.
+    pub fn hidden_end_at(
         &self,
         position: usize,
         marker_list: &MarkerList,
-    ) -> Option<(Range<usize>, Option<&str>)> {
-        for r in &self.ranges {
-            let range = r.range(marker_list);
-            if range.contains(&position) {
-                return Some((range, r.replacement.as_deref()));
-            }
-        }
-        None
+        composing: bool,
+    ) -> Option<usize> {
+        // The conceals over `position`, by their span markers in the marker
+        // tree, rather than a walk of every range.
+        marker_list
+            .query_range(position, position + 1)
+            .iter()
+            .filter_map(|(id, _, _)| self.marker_to_idx.get(id))
+            .map(|&idx| &self.ranges[idx])
+            .filter(|r| r.replacement.is_none() && (composing || !r.compose_only))
+            .map(|r| r.range(marker_list))
+            .filter(|range| range.contains(&position))
+            .map(|range| range.end)
+            .max()
     }
 
     /// Number of stored conceal ranges. Every viewport query walks all of

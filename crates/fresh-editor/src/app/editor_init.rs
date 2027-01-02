@@ -102,7 +102,7 @@ fn set_json_pointer(root: &mut serde_json::Value, pointer: &str, value: serde_js
 /// whole `/languages/<id>` entry). A config re-resolved from disk (a
 /// Settings save, `reloadConfig()`) gets them laid back on top — otherwise
 /// the next save would silently undo them (#3791).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct RuntimeSettings(Vec<(String, serde_json::Value)>);
 
 impl RuntimeSettings {
@@ -216,9 +216,20 @@ pub(crate) fn with_setting(
     path: &str,
     value: serde_json::Value,
 ) -> Result<crate::config::Config, serde_json::Error> {
+    if grants_trust(path) {
+        return Err(serde::de::Error::custom(
+            "only the user can set workspace trust",
+        ));
+    }
     let mut json = serde_json::to_value(config).unwrap_or_default();
     set_dot_path(&mut json, path, value);
     serde_json::from_value::<crate::config::Config>(json)
+}
+
+/// Whether dot path `path` is in `workspace_trust`, which plugins may not
+/// set: they can ask for trust, never grant it.
+pub(crate) fn grants_trust(path: &str) -> bool {
+    path.split('.').find(|s| !s.is_empty()) == Some("workspace_trust")
 }
 
 /// Set `plugins.<plugin>.settings.<field>` to `default` unless the config
@@ -317,7 +328,27 @@ pub(crate) fn pointer_is_a_real_setting(
     let Ok(round) = serde_json::to_value(&partial) else {
         return false;
     };
-    round.pointer(pointer) == Some(value)
+    round
+        .pointer(pointer)
+        .is_some_and(|kept| survives(value, kept))
+}
+
+/// Whether everything `written` says is in `kept`, what reading it back
+/// made of it: each key with what it holds, each list item for item. `kept`
+/// may say more — the defaults a setting's type fills in for a field left
+/// out, as a language server's `env` is for one written without it — but
+/// a key it lost is a key serde dropped, which is what the check is for.
+fn survives(written: &serde_json::Value, kept: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (written, kept) {
+        (Value::Object(w), Value::Object(k)) => w
+            .iter()
+            .all(|(key, v)| k.get(key).is_some_and(|kv| survives(v, kv))),
+        (Value::Array(w), Value::Array(k)) => {
+            w.len() == k.len() && w.iter().zip(k).all(|(v, kv)| survives(v, kv))
+        }
+        _ => written == kept,
+    }
 }
 
 /// Discover startup plugin directories and load every plugin found in them.
@@ -639,15 +670,28 @@ fn load_prompt_histories(
     histories
 }
 
+/// The config of the project at `root`, if it can't go by that of the one at
+/// `shared`: a project's own settings are for that project
+/// alone. `None` when they are one project, or neither has settings.
+pub(crate) fn own_project_config(
+    dir_context: &DirectoryContext,
+    shared: &std::path::Path,
+    root: &std::path::Path,
+) -> Option<crate::config::Config> {
+    let has_settings = |root: &std::path::Path| {
+        crate::config_io::ConfigResolver::new(dir_context.clone(), root.to_path_buf())
+            .repo_has_settings()
+    };
+    (shared != root && (has_settings(shared) || has_settings(root)))
+        .then(|| crate::config::Config::load_with_layers(dir_context, root))
+}
+
 /// Build the inert "shell" windows for every persisted session *other than*
 /// the active one, returning `(shells, dormant_remote)`.
 ///
 /// Background (restored, non-active) windows are distinct projects and do NOT
-/// inherit the active session's backend: when construction is an
-/// `install_authority` restart (the editor is rebuilt with a container/SSH/k8s
-/// authority re-rooted at the active project), fanning that authority onto
-/// every restored shell is exactly the bug where switching to another project
-/// via the Orchestrator dock kept acting through the devcontainer. Each shell
+/// inherit the active session's backend: a launch on another host is that
+/// project's alone. Each shell
 /// instead gets its own local authority — with its **own** per-session trust
 /// scoped to its root — and `shell_resources` (which already carries a local
 /// `fs_manager`) so its file explorer reads the host, not the active session's
@@ -666,6 +710,7 @@ pub(super) fn build_persisted_window_shells(
         crate::workspace_server::host::orchestrator::Orchestrator,
     >,
     shell_resources: &crate::app::window_resources::WindowResources,
+    config_root: &std::path::Path,
 ) -> (
     HashMap<fresh_core::WindowId, crate::app::window::Window>,
     HashMap<fresh_core::WindowId, crate::workspace_server::host::registry::PersistedWindow>,
@@ -709,47 +754,42 @@ pub(super) fn build_persisted_window_shells(
             dormant_remote.insert(id, ps.clone());
             continue;
         }
+        let mut resources = shell_resources.clone();
+        if let Some(own) = own_project_config(dir_context, config_root, &ps.root) {
+            resources.config = Arc::new(own);
+        }
         // This shell's own local authority, gated by its own per-session trust
         // + env (scoped to its root + project store) — never a clone of the
         // active session's handles.
         // `shell_resources.fs_manager` is the local host filesystem these
         // shells read through, so it's also what resolves a linked worktree
         // to the repo whose trust decision governs it.
-        let trust_owner = crate::services::workspace_trust::trust_owner_root(
-            shell_resources.fs_manager.filesystem().as_ref(),
-            &ps.root,
-        );
         let shell_authority = crate::services::authority::Authority::local_scoped(
-            crate::services::authority::SessionScope::for_root(
+            crate::services::authority::SessionScope::for_workspace(
+                shell_resources.fs_manager.filesystem().as_ref(),
+                dir_context,
                 &ps.root,
-                &dir_context.project_state_dir(&ps.root),
-                &dir_context.project_state_dir(&trust_owner),
             ),
         );
         let connection = std::sync::Arc::new(crate::services::authority::Connection::plain(
             shell_authority,
         ));
-        // A local session is a client of the editor's workspace server; a
-        // container session holds this placeholder until its plugin
-        // attaches it again.
+        // A client of the editor's workspace server, as the active window
+        // is.
         #[cfg(feature = "runtime")]
-        let connection = if ps.authority_spec.is_remote() {
-            connection
-        } else {
-            crate::workspace_server::editor_client::serve(
-                connection,
-                workspace_server,
-                &ps.root,
-                &id,
-                Some(&shell_resources.config),
-            )
-        };
+        let connection = crate::workspace_server::editor_client::serve(
+            connection,
+            workspace_server,
+            &ps.root,
+            &id,
+            Some(&resources.config),
+        );
         let mut shell = crate::app::window::Window::new(
             id.clone(),
             ps.label.clone(),
             ps.root.clone(),
             connection,
-            shell_resources.clone(),
+            resources,
         );
         shell.terminal_width = width;
         shell.terminal_height = height;
@@ -839,6 +879,8 @@ impl Editor {
             paste_pending: std::collections::HashMap::new(),
             paste_slow_path_just_armed: false,
             paste_render_suppress_until: None,
+            status_message_age: None,
+            ctrl_h_explained: false,
             system_clipboard_reader: None,
             system_clipboard_probe: None,
             paste_inline_wait: None,
@@ -883,8 +925,8 @@ impl Editor {
             last_interaction_hook: None,
             clipboard: crate::services::clipboard::Clipboard::new(),
             should_quit: false,
-            workspace_trust_prompt_cancellable: false,
-            workspace_trust_markers: Vec::new(),
+            workspace_trust_seen: Default::default(),
+            workspace_trust_question: Default::default(),
             should_detach: false,
             adopting_recovery: false,
             last_lock_sync: None,
@@ -1246,13 +1288,12 @@ impl Editor {
     fn local_authority_with_filesystem(
         filesystem: Arc<dyn FileSystem + Send + Sync>,
     ) -> crate::services::authority::Authority {
-        crate::services::authority::Authority {
-            filesystem,
-            ..crate::services::authority::Authority::local(
-                Arc::new(crate::services::workspace_trust::WorkspaceTrust::permissive()),
-                Arc::new(crate::services::env_provider::EnvProvider::inactive()),
-            )
-        }
+        let mut authority = crate::services::authority::Authority::local(
+            Arc::new(crate::services::workspace_trust::WorkspaceTrust::permissive()),
+            Arc::new(crate::services::env_provider::EnvProvider::inactive()),
+        );
+        authority.filesystem = filesystem;
+        authority
     }
 
     /// The connection of a local editor on `filesystem` (its window makes
@@ -1321,10 +1362,7 @@ impl Editor {
 
         // Apply the packages' language and LSP configs (the user's config
         // takes priority), by the rule a reload re-applies them with.
-        let session_languages = super::SessionLanguages {
-            packs: scan_result.language_configs.clone(),
-            pack_lsp: scan_result.lsp_configs.clone(),
-        };
+        let session_languages = super::SessionLanguages::of_scan(&scan_result);
         session_languages.reapply(&mut config);
 
         let theme_registry = Arc::new(theme_loader.load_all(&scan_result.bundle_theme_dirs));
@@ -1369,7 +1407,7 @@ impl Editor {
         state.apply_unnamed_buffer_config(&config);
         // Note: line_wrap_enabled is now stored in SplitViewState.viewport
         tracing::info!("EditorState created for buffer {:?}", buffer_id);
-        buffers.insert(buffer_id, state);
+        buffers.insert(buffer_id, state, crate::app::window::Backing::NoFile);
         event_logs.insert(buffer_id, EventLog::new());
 
         // Create metadata for the initial empty buffer. After Step 0l
@@ -1442,6 +1480,7 @@ impl Editor {
         let picked_active = crate::workspace_server::host::registry::pick_active_window_for_cwd(
             persisted_env.as_ref(),
             &working_dir,
+            &connection.authority.machine,
         );
         let (active_window_id, _active_window_root) = picked_active
             .map(|w| (w.id.clone(), w.root.clone()))
@@ -1506,10 +1545,8 @@ impl Editor {
         // spawner, each window's `resources.authority`) is wired from it at
         // construction, so there is no window in which, e.g., quick-open's
         // `git ls-files` runs through a local spawner while the filesystem is
-        // already remote. Runtime authority transitions still go through the
-        // destructive `install_authority` restart (principle 7), which
-        // rebuilds the editor with the next authority via this same path.
-        let process_spawner = Arc::clone(&connection.authority.process_spawner);
+        // already remote.
+        let process_spawner = Arc::clone(&connection.authority.programs().process_spawner);
 
         // Initialize Quick Open registry with all providers
         let mut quick_open_registry = QuickOpenRegistry::new();
@@ -1622,7 +1659,7 @@ impl Editor {
         };
 
         // Cache raw user config at startup (to avoid re-reading file every frame)
-        let user_config_raw = Config::read_user_config_raw(&working_dir);
+        let user_config_raw = Config::read_user_config_raw(&dir_context, &working_dir);
 
         // Wrap config in Arc and pre-seed the snapshot mirror + JSON cache.
         // Doing this at construction means the strong count of the live
@@ -1749,23 +1786,16 @@ impl Editor {
         };
 
         // The active window references the editor's boot connection, as a
-        // client of the editor's workspace server; a remote session
-        // restored onto the local boot backend holds it as a placeholder
-        // until it connects.
+        // client of the editor's workspace server: a container's too, whose
+        // files are this computer's, until its plugin attaches it again.
         #[cfg(feature = "runtime")]
-        let connection = if active_authority_spec.is_remote()
-            && !connection.authority.session_spec().is_remote()
-        {
-            connection
-        } else {
-            crate::workspace_server::editor_client::serve(
-                connection,
-                &workspace_server,
-                &active_root,
-                &active_window_id,
-                Some(&config_arc),
-            )
-        };
+        let connection = crate::workspace_server::editor_client::serve(
+            connection,
+            &workspace_server,
+            &active_root,
+            &active_window_id,
+            Some(&config_arc),
+        );
         let mut active_win = crate::app::window::Window::new(
             active_window_id.clone(),
             active_label,
@@ -1822,6 +1852,7 @@ impl Editor {
             &dir_context,
             &workspace_server,
             &background_shell_resources,
+            &working_dir,
         );
         windows.insert(active_window_id.clone(), active_win);
 
@@ -1915,7 +1946,8 @@ impl Editor {
             {
                 if let Some(s) = editor.windows.get_mut(&id) {
                     s.buffers.set_splits((mgr, vs));
-                    s.buffers.insert(buf, state);
+                    s.buffers
+                        .insert(buf, state, crate::app::window::Backing::NoFile);
                     s.buffer_metadata.insert(buf, metadata);
                     s.event_logs.insert(buf, event_log);
                 }
@@ -2336,6 +2368,7 @@ impl Editor {
                     .unwrap()
                     .reload_from_config(&self.config);
                 self.clipboard.apply_config(&self.config.clipboard);
+                self.apply_lsp_config();
                 {
                     let cfg = self.config.editor.clone();
                     let win = self.active_window_mut();
@@ -2372,6 +2405,12 @@ impl Editor {
     /// the plugin drew a control, the user clicked it, and "nothing happened"
     /// is the one outcome that teaches nothing.
     pub fn handle_save_setting(&mut self, path: String, value: serde_json::Value) {
+        if grants_trust(&path) {
+            self.set_status_message(format!(
+                "saveSetting({path}): only the user can set workspace trust"
+            ));
+            return;
+        }
         let pointer = json_pointer_for_dot_path(&path);
         if !pointer_is_a_real_setting(&path, &pointer, &value) {
             self.set_status_message(format!("saveSetting({path}): not a config setting"));
@@ -2407,6 +2446,22 @@ impl Editor {
         config: &mut crate::config::Config,
         changed_pointers: &[String],
     ) {
+        let mut runtime = std::mem::take(&mut self.runtime_settings);
+        self.lay_runtime_settings(config, &mut runtime, changed_pointers);
+        self.runtime_settings = runtime;
+    }
+
+    /// [`Self::reapply_session_config`], with nothing newly on disk.
+    pub(crate) fn lay_session_config(&self, config: &mut crate::config::Config) {
+        self.lay_runtime_settings(config, &mut self.runtime_settings.clone(), &[]);
+    }
+
+    fn lay_runtime_settings(
+        &self,
+        config: &mut crate::config::Config,
+        runtime: &mut RuntimeSettings,
+        changed_pointers: &[String],
+    ) {
         // Packs' languages first, so `setSetting` writes and registered
         // languages apply on top.
         self.session_languages.reapply(config);
@@ -2415,12 +2470,7 @@ impl Editor {
             .read()
             .map(|schemas| declared_defaults(&schemas))
             .unwrap_or_default();
-        lay_session_settings(
-            config,
-            &mut self.runtime_settings,
-            &defaults,
-            changed_pointers,
-        );
+        lay_session_settings(config, runtime, &defaults, changed_pointers);
     }
 
     /// Append a single config field to a plugin's accumulated schema and
@@ -2682,11 +2732,11 @@ impl Editor {
 /// their UIs (overlay headers, status messages) can look up the
 /// user's *actual* binding rather than hardcoding a key string.
 ///
-/// This runs once at startup. If the user later edits their keymap
-/// without restarting fresh, the labels go stale. That's acceptable
-/// for v1 — keymap edits today already require a restart for full
-/// effect; a subsequent commit can wire snapshot refresh into the
-/// keymap-reload path.
+/// Each plugin mode's actions are labelled under the mode's name
+/// (`<action>\0<mode>`), from the keys that run them in it.
+///
+/// It runs at startup, when a plugin defines a mode, when a plugin opens a
+/// prompt, and when the config (so the keymap) is reloaded.
 #[cfg(feature = "plugins")]
 fn populate_builtin_keybinding_labels(
     snapshot: &mut crate::services::plugins::api::EditorStateSnapshot,
@@ -2695,23 +2745,20 @@ fn populate_builtin_keybinding_labels(
     let Ok(resolver) = keybindings.read() else {
         return;
     };
-    // Clear stale built-in entries first so a re-populate after
-    // the user un-binds an action drops the label rather than
-    // leaving the old key visible. Entries whose `\0<context>`
-    // suffix isn't in our list are left alone — those belong to
-    // plugin-defined buffer modes and have their own
-    // re-population path in `handle_register_mode`.
-    let known_suffixes: Vec<String> = crate::input::keybindings::LABEL_CONTEXTS
-        .iter()
-        .map(|c| format!("\0{}", c.to_when_clause()))
-        .collect();
-    snapshot
-        .keybinding_labels
-        .retain(|k, _| !known_suffixes.iter().any(|s| k.ends_with(s)));
+    // Rebuilt whole, so a re-populate after the user un-binds an action
+    // drops its label rather than leaving the old key visible.
+    snapshot.keybinding_labels.clear();
     for (action_name, context, label) in resolver.action_labels() {
         snapshot
             .keybinding_labels
             .insert(format!("{action_name}\0{context}"), label);
+    }
+    // A plugin mode's actions, under the mode's name: the key that runs
+    // each there, the user's own binding for the mode over the plugin's.
+    for (mode, action_name, label) in resolver.mode_action_labels() {
+        snapshot
+            .keybinding_labels
+            .insert(format!("{action_name}\0{mode}"), label);
     }
 }
 
@@ -2857,5 +2904,40 @@ mod discovered_plugin_tests {
             p.settings["tools"],
             json!({ "mine": { "command": "x" }, "built": { "command": "y" } })
         );
+    }
+}
+
+#[cfg(test)]
+mod save_setting_tests {
+    use super::{json_pointer_for_dot_path, pointer_is_a_real_setting};
+    use serde_json::json;
+
+    fn real(path: &str, value: serde_json::Value) -> bool {
+        pointer_is_a_real_setting(path, &json_pointer_for_dot_path(path), &value)
+    }
+
+    /// A language's servers written with only the fields that matter: the
+    /// rest are their defaults when read back, and the write is a setting
+    /// (a spell checker added beside a language's server is written so).
+    #[test]
+    fn a_setting_written_without_its_default_fields_is_one() {
+        assert!(real(
+            "lsp.markdown",
+            json!([{ "command": "harper-ls", "args": ["--stdio"], "name": "Harper",
+                     "only_features": ["diagnostics", "code_action"] }])
+        ));
+        assert!(real("editor.tab_size", json!(2)));
+    }
+
+    /// What serde would drop is still refused: an unknown setting, and an
+    /// unknown key inside a known one.
+    #[test]
+    fn what_reading_back_would_lose_is_not_a_setting() {
+        assert!(!real("editor.no_such_setting", json!(true)));
+        assert!(!real(
+            "lsp.markdown",
+            json!([{ "command": "x", "comand": "y" }])
+        ));
+        assert!(!real("editor.tab_size", json!("two")));
     }
 }

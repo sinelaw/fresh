@@ -67,7 +67,18 @@ impl Editor {
             self.active_window_mut().menu_bar_auto_shown = true;
         }
         self.active_window_mut().on_editor_focus_lost();
-        self.menu_state.open_menu(0);
+        self.open_menu(0);
+    }
+
+    /// Open the menu at `index`, highlighting its first row that can be
+    /// chosen.
+    pub(crate) fn open_menu(&mut self, index: usize) {
+        self.menu_state.open_menu(index);
+        // What is enabled now, not at the last frame.
+        self.update_menu_context();
+        if let Some(menu) = self.all_menus().get(index) {
+            self.menu_state.highlight_first(menu);
+        }
     }
 
     /// Close the menu and auto-hide the menu bar if it was temporarily shown.
@@ -174,7 +185,7 @@ impl Editor {
         for (idx, menu) in all_menus.iter().enumerate() {
             // Match by id (locale-independent) rather than label (translated)
             if menu.match_id().eq_ignore_ascii_case(menu_name) {
-                self.menu_state.open_menu(idx);
+                self.open_menu(idx);
                 break;
             }
         }
@@ -198,7 +209,7 @@ impl Editor {
             .collect();
         if let Some(HoverTarget::MenuBarItem(hovered_menu_idx)) = new_target {
             if *hovered_menu_idx != active_menu_idx {
-                self.menu_state.open_menu(*hovered_menu_idx);
+                self.open_menu(*hovered_menu_idx);
                 return true; // Force re-render since menu changed
             }
         }
@@ -237,7 +248,7 @@ impl Editor {
                     if !items.is_empty() {
                         tracing::trace!("menu hover: opening submenu at item_idx={}", item_idx);
                         self.menu_state.submenu_path.push(item_idx);
-                        self.menu_state.highlighted_item = Some(0);
+                        self.menu_state.highlight_first(menu);
                         return true;
                     }
                 }
@@ -295,7 +306,7 @@ impl Editor {
                             item_idx
                         );
                         self.menu_state.submenu_path.push(item_idx);
-                        self.menu_state.highlighted_item = Some(0);
+                        self.menu_state.highlight_first(&all_menus[active_menu_idx]);
                         return true;
                     }
                 }
@@ -367,7 +378,7 @@ impl Editor {
                 self.menu_state.submenu_path.truncate(depth);
                 if !submenu_items.is_empty() {
                     self.menu_state.submenu_path.push(item_idx);
-                    self.menu_state.highlighted_item = Some(0);
+                    self.menu_state.highlight_first(menu);
                 }
                 Ok(Ok(()))
             }
@@ -377,7 +388,7 @@ impl Editor {
                 let generated = generate_dynamic_items(source, &self.menu_state.themes_dir);
                 if !generated.is_empty() {
                     self.menu_state.submenu_path.push(item_idx);
-                    self.menu_state.highlighted_item = Some(0);
+                    self.menu_state.highlight_first(menu);
                 }
                 Ok(Ok(()))
             }

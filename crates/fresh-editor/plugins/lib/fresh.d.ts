@@ -1221,6 +1221,13 @@ type BufferInfo = {
 	*/
 	use_tabs: boolean;
 	/**
+	* The direction the file is written in, as View ▸ Bidirectional Text
+	* ▸ Document Direction sets it: "auto" (each paragraph's own letters
+	* decide), "ltr" or "rtl". A plugin that lays the text out elsewhere
+	* (an export, a preview) should follow it.
+	*/
+	paragraph_direction: "auto" | "ltr" | "rtl";
+	/**
 	* Whether this tab was opened in "preview" (ephemeral) mode — true when
 	* opened via single-click in the file explorer and not yet committed
 	* (no edit, no double-click, no tab-click, no layout change). Plugins
@@ -1506,6 +1513,13 @@ type AddMenuItemOptions = {
 	*/
 	menu: string;
 	/**
+	* Submenu of that menu to put the row in, by its label (e.g.
+	* `"Markdown"`). When the menu has no submenu of that name, one is made
+	* holding this row, so plugins that name the same submenu share it.
+	* Omit to put the row in the menu itself.
+	*/
+	submenu?: string;
+	/**
 	* Row label, already localised by the plugin (`editor.t(…)`).
 	*/
 	label: string;
@@ -1517,22 +1531,28 @@ type AddMenuItemOptions = {
 	action: string;
 	/**
 	* Menu-context key whose boolean value renders the row's checkmark
-	* (e.g. `"dock"`). Omit for a plain action row.
+	* (e.g. `"dock"`), or a context the plugin sets with `setContext`,
+	* checked while set. Omit for a plain action row.
 	*/
 	checkbox?: string;
 	/**
-	* Menu-context key gating whether the row is enabled. Omit for a row
-	* that is always available.
+	* Menu-context key gating whether the row is enabled, or a context the
+	* plugin sets with `setContext`, enabled while set. Omit for a row that
+	* is always available.
 	*/
 	when?: string;
 	/**
 	* Insert directly after the existing row whose action or label this
-	* names. Ignored when nothing matches (the row is appended instead).
+	* names, or after the submenu holding that row. Ignored when nothing
+	* matches (the row is appended instead).
+	* With `submenu`, the rows looked at are the submenu's; when the row
+	* makes the submenu, they are the menu's, and this places the submenu.
 	*/
 	after?: string;
 	/**
 	* Insert directly before the existing row whose action or label this
-	* names. Ignored when `after` is set, or when nothing matches.
+	* names, of the same rows as `after`. Ignored when `after` is set, or
+	* when nothing matches.
 	*/
 	before?: string;
 };
@@ -1932,9 +1952,16 @@ type TerminalScreen = {
 	lines: Array<string>;
 	/**
 	* The same lines in their colors: styles as SGR escape codes, as the
-	* backing file holds its lines
+	* backing file holds its lines. The 16 ANSI colors are by number
+	* (`38;5;n`): see `palette`
 	*/
 	styled: Array<string>;
+	/**
+	* The 16 ANSI colors as the terminal is drawn now, each `[r, g, b]`:
+	* black, red, green, yellow, blue, magenta, cyan, white, then their
+	* bright forms
+	*/
+	palette: Array<[number, number, number]>;
 	/**
 	* The terminal's backing file (in `getTerminalDir()`), or "" when it
 	* has none. A checkpoint leaves the screen there too, after the
@@ -2035,6 +2062,11 @@ type CreateWindowWithTerminalOptions = {
 	* The grant is all-or-nothing on purpose: a script can call
 	* anything the plugin API exposes, so a narrower list would
 	* describe a boundary that isn't there.
+	*
+	* Nothing is minted or injected — whatever this is set to — when
+	* the new window's backend runs its terminals on another machine,
+	* because the token, `FRESH_SESSION` and `FRESH_BIN` all name this
+	* computer and mean nothing there.
 	*/
 	allowScript?: boolean;
 	/**
@@ -2227,6 +2259,14 @@ type CreateTerminalOptions = {
 	* The grant is all-or-nothing on purpose: a script can call
 	* anything the plugin API exposes, so a narrower list would
 	* describe a boundary that isn't there.
+	*
+	* Nothing is minted or injected — whatever this is set to — when
+	* the terminal will run on another machine, because the token,
+	* `FRESH_SESSION` and `FRESH_BIN` all name this computer and mean
+	* nothing there. Ask for it unconditionally and let the host
+	* decide; `editor.terminalsRunElsewhere()` is the same answer, for
+	* a plugin that needs to know in advance. Setting `local` brings
+	* the terminal back to this computer, so it is granted again.
 	*/
 	allowScript?: boolean;
 	/**
@@ -3597,8 +3637,9 @@ type WidgetSpec = {
 	* with a `▼` in the last cell inside its `]` (`▲` while its
 	* completion list is open), so the field says it has a list before
 	* it is focused. The list itself is still the plugin's
-	* `completions`: with the list closed, ↓ / Alt+↓ or a press on the
-	* arrow fires `completion_request`, which the plugin answers with
+	* `completions`: with the list closed, ↓ / Alt+↓, Enter in an empty
+	* field (as a dropdown opens on Enter) or a press on the arrow
+	* fires `completion_request`, which the plugin answers with
 	* `setCompletions`; a press on the arrow with the list open closes
 	* it (`completion_dismiss`). Opening on focus is left out on
 	* purpose — a list that opens as a form is walked covers the fields
@@ -4711,9 +4752,9 @@ type RemoteAgentSpec = {
 	*/
 	base_env?: [string, string][];
 	/**
-	* When true, attach as a NEW window (born-attached, coexisting with the
-	* existing windows) rather than re-pointing the window showing the current
-	* project. The Orchestrator sets this so a cloud session is a real session
+	* When true, the window it opens starts with a terminal (running
+	* `command`, if given) and is labelled `label`; otherwise it starts as any
+	* window does. The Orchestrator sets this so a cloud session is a real session
 	* row beside local ones.
 	*/
 	window?: boolean;
@@ -5054,6 +5095,24 @@ interface FreshConfig {
 	*/
 	lsp?: Record<string, FreshConfig.LspLanguageConfig>;
 	/**
+	* What a language server's diagnostics mean, beyond what their severity
+	* says, keyed by the `source` they carry — a server's display name.
+	*
+	* A prose checker reports a misspelling and an Oxford-comma suggestion
+	* at the same severity, so severity alone cannot tell them apart. Each
+	* class names the codes it covers and how to draw them; the first whose
+	* codes match wins, and a class with no codes matches anything that
+	* server reports, so it belongs last. A server with no entry here is
+	* drawn by severity as usual.
+	*/
+	diagnostic_classes?: Record<string, FreshConfig.DiagnosticClass[]>;
+	/**
+	* How a language server's code actions are offered in the menu, keyed
+	* like `diagnostic_classes` by the server's display name. A server with
+	* no entry is offered as it titles its actions.
+	*/
+	code_action_menus?: Record<string, FreshConfig.CodeActionMenu>;
+	/**
 	* Language servers for all languages, run alongside those in `lsp`.
 	* Keyed by a unique server name (e.g. "quicklsp").
 	*/
@@ -5082,6 +5141,12 @@ interface FreshConfig {
 	* Default: `{"skin":null}`
 	*/
 	web?: FreshConfig.WebConfig;
+	/**
+	* How folders without a trust decision of their own open.
+	*
+	* Default: `{"default_level":"ask"}`
+	*/
+	workspace_trust?: FreshConfig.WorkspaceTrustConfig;
 }
 declare namespace FreshConfig {
 	/**
@@ -5112,9 +5177,71 @@ interface ClipboardConfig {
 		use_system_clipboard?: boolean;
 	}
 	/**
+	* How a language server's code actions are offered in the menu Alt+. opens.
+	*
+	* A prose checker's answer for a misspelled word is a handful of
+	* corrections and a few things to do with the word, each titled in a
+	* sentence of the server's ("Replace with: “castle”", "Add "castel" to the
+	* workspace dictionary."). This says how to put them shortly instead. A
+	* server with no entry is offered as it titles its actions.
+	*/
+type CodeActionMenu = {
+		/**
+		* Offer a fix that replaces one span of a line with one line of text as
+		* that text alone (`castle`), under the text it replaces as the menu's
+		* title, rather than by the server's title for it.
+		*
+		* Default: `false`
+		*/
+		replacements_as_text?: boolean;
+		/**
+		* The server's commands to offer, by the command's name, each with the
+		* label it is offered under. When any are named, the server's other
+		* commands are left out; left empty, each is offered under its own
+		* title.
+		*/
+		commands?: Record<string, string>;
+	};
+	/**
 	* Terminal cursor style
 	*/
 type CursorStyle = "default" | "blinking_block" | "steady_block" | "blinking_bar" | "steady_bar" | "blinking_underline" | "steady_underline";
+	/**
+	* The trust level a folder opens with when the user made no decision for it.
+	*/
+type DefaultTrustLevel = "ask" | "trusted" | "restricted" | "blocked";
+	/**
+	* One kind of diagnostic a server reports, and how it should be drawn.
+	*/
+type DiagnosticClass = {
+		/**
+		* Diagnostic codes this class covers, matched on the start of the code
+		* so a rule suffixed per language (LanguageTool's `MORFOLOGIK_RULE_EN_GB`)
+		* is covered by its stem. Empty matches every code, which makes the
+		* class the server's catch-all.
+		*/
+		codes?: string[];
+		/**
+		* Which of the theme's four diagnostic levels the mark is coloured by.
+		* A class borrows a level rather than naming its own colour, so a theme
+		* keeps one set of diagnostic colours and a class picks among them.
+		*/
+		level?: DiagnosticLevel;
+		/**
+		* How the mark is drawn.
+		*
+		* Default: `"underline"`
+		*/
+		face?: DiagnosticFace;
+	};
+	/**
+	* How a classified diagnostic marks its span.
+	*/
+type DiagnosticFace = "underline" | "background";
+	/**
+	* The theme's diagnostic levels, as a class borrows one for its colour.
+	*/
+type DiagnosticLevel = "error" | "warning" | "info" | "hint";
 	/**
 	* One rule: when its key is pressed and the cursor's line matches, the
 	* line is rewritten from templates instead of the key's normal edit.
@@ -6162,6 +6289,17 @@ interface LanguageConfig {
 		*/
 		comment_prefix?: string | null;
 		/**
+		* Block comment opening (e.g. "/*"). Toggle Comment wraps each line in
+		* this and `block_comment_end` when the language has no
+		* `comment_prefix`.
+		*/
+		block_comment_start?: string | null;
+		/**
+		* Block comment closing (e.g. "*\/"). Only used together with
+		* `block_comment_start`.
+		*/
+		block_comment_end?: string | null;
+		/**
 		* Auto-indent new lines. `null` uses `editor.auto_indent`.
 		*/
 		auto_indent?: boolean | null;
@@ -6481,7 +6619,7 @@ interface SidebarConfig {
 interface StatusBarConfig {
 		/**
 		* Elements on the left side of the status bar.
-		* Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
+		* Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{word_count:words}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
 		*/
 		left?: StatusBarElement[];
 		/**
@@ -6610,6 +6748,16 @@ interface TerminalConfig {
 		* Default: `true`
 		*/
 		pass_ctrl_v_without_text?: boolean;
+		/**
+		* Let programs in the terminal set your clipboard (OSC 52: Neovim, tmux,
+		* agent CLIs, a remote shell over SSH). The status bar says each time
+		* one does. Off: their clipboard writes are ignored, so text a program
+		* prints (`cat` of an untrusted file) can't replace what you paste next.
+		* Programs can never read the clipboard. Default: true
+		*
+		* Default: `true`
+		*/
+		clipboard_write?: boolean;
 	}
 	/**
 	* How terminal programs' images are drawn.
@@ -6675,6 +6823,21 @@ interface WebConfig {
 		* `classic` paints the plain look in this file's `theme`. Unset: `default`.
 		*/
 		skin?: string | null;
+	}
+	/**
+	* How folders without a trust decision of their own open. Read only from your
+	* user config: a project's own config, or a plugin, can't set it.
+	*/
+interface WorkspaceTrustConfig {
+		/**
+		* Trust level of folders you haven't decided on: `ask` (when a program waits
+		* to run there), `trusted`, `restricted` or `blocked`. A level you choose for a
+		* folder wins. Applies to folders opened from then on. With `trusted`, any
+		* folder you open can run its code without asking.
+		*
+		* Default: `"ask"`
+		*/
+		default_level?: DefaultTrustLevel;
 	}
 }
 /**
@@ -7357,20 +7520,57 @@ interface EditorAPI {
 	*/
 	getAuthorityLabel(): string;
 	/**
+	* Whether a terminal this workspace opens runs on another machine — an
+	* SSH host, a container — rather than on the computer the editor runs on.
+	* `false` for an ordinary local workspace.
+	* 
+	* Ask before handing a terminal's child anything that only means
+	* something here: a path on this computer, or the editor's own control
+	* socket. A terminal that runs elsewhere is given no `FRESH_SESSION`,
+	* `FRESH_BIN` or `FRESH_CMD_TOKEN`, so a program started in it cannot
+	* drive this editor through the `fresh` CLI, and telling it to try only
+	* sends it after a socket and a binary its machine does not have.
+	* 
+	* Answers for the active workspace. A terminal created with `local` runs
+	* here whatever this says.
+	*/
+	terminalsRunElsewhere(): boolean;
+	/**
 	* Current Workspace Trust level for the active project: `"restricted"`,
 	* `"trusted"`, or `"blocked"` (empty when unavailable). Plugins that run
 	* repo-controlled work
 	* should treat anything other than `"trusted"` as "do not execute".
+	* 
+	* @param path - A file to ask about: the level of its own project, when
+	* it was opened from another than the workspace's
 	*/
-	workspaceTrustLevel(): string;
+	workspaceTrustLevel(path?: string): string;
+	/**
+	* Say that something the user just did (a command, a click) runs
+	* `program`, which needs the project trusted. If nobody has decided
+	* about the project yet (and the user hasn't put the question off), the
+	* trust prompt asks, naming `program`; otherwise the status bar says
+	* that it needs trust. Never grants trust: wait for the `trust_changed`
+	* hook. Returns whether the request was sent.
+	* 
+	* Don't call it for work a plugin starts by itself, such as when a file
+	* or folder opens: skip that quietly, and do it on `trust_changed`.
+	* 
+	* @param program - What wants to run, e.g. "git" or "direnv"
+	* @param path - The folder it works in, when that can be in another
+	* project than the workspace's
+	*/
+	requestWorkspaceTrust(program: string, path?: string): boolean;
 	/**
 	* Whether the Workspace Trust level is one the user chose (the trust
-	* dialog or a trust command) rather than one Fresh picked by itself — a
-	* folder with no project files is trusted silently. A plugin that runs
-	* a document's own code (not the project's tooling) should wait for a
-	* chosen `"trusted"`.
+	* dialog or a trust command) rather than the Restricted stand-in of a
+	* folder nobody has decided about yet. A plugin that runs a document's
+	* own code (not the project's tooling) should wait for a chosen
+	* `"trusted"`.
+	* 
+	* @param path - A file to ask about, as for `workspaceTrustLevel`
 	*/
-	workspaceTrustChosen(): boolean;
+	workspaceTrustChosen(path?: string): boolean;
 	/**
 	* Whether an environment is currently active (set via `editor.setEnv`).
 	* Lets the env-manager plugin
@@ -7509,6 +7709,35 @@ interface EditorAPI {
 	* with a drive letter and separator (such as `C:\`) or be a UNC path.
 	*/
 	pathIsAbsolute(path: string): boolean;
+	/**
+	* A directory name for data kept *about* a path, such as a plugin's own
+	* per-project state: the path's last component, reduced to letters,
+	* digits, `.`, `_` and `-`, then a `-` and 16 hex digits of a hash of
+	* the whole path.
+	* 
+	* Use this rather than building a name out of a path yourself. The
+	* result is a single path component of at most 65 characters, holding
+	* nothing a file cannot be called on any platform and no separator or
+	* drive letter for `pathJoin` to read as a prefix — which is what keeps
+	* `pathJoin(getDataDir(), "myplugin", pathStorageKey(project), name)`
+	* under the data dir even when the project is `C:\code\myrepo`.
+	* 
+	* The hash is what tells two projects apart, so the readable part is
+	* free to be lossy: a name written in another script keeps none of it
+	* and reads `dir`, and a filesystem root reads `root`. Two spellings of
+	* one path give one key, so `/a/b`, `/a//b`, `/a/b/` and `/a/./b` agree.
+	* 
+	* The answer is the same in every release, so a key can name a
+	* directory that outlives the editor. Nothing turns one back into a
+	* path, so keep the path itself if you will need it later.
+	* 
+	* @param path - the path to name a directory after
+	* 
+	* ```ts
+	* editor.pathStorageKey("/home/user/project"); // "project-4cbcabc04ebf2296"
+	* ```
+	*/
+	pathStorageKey(path: string): string;
 	/**
 	* Convert a file:// URI to a local file path.
 	* Handles percent-decoding and Windows drive letters.
@@ -9632,6 +9861,9 @@ interface EditorAPI {
 	* `action`) as well as by display label, so the placement survives a
 	* locale change. Naming a menu that doesn't exist is a no-op.
 	* 
+	* `submenu` groups related rows: the row goes in the menu's submenu of
+	* that label, which is made when there is none.
+	* 
 	* The options are checked when the call is made; options that don't match
 	* the type (for example a misspelled field name) make the call throw.
 	*/
@@ -9723,8 +9955,13 @@ interface EditorAPI {
 	disableLspForLanguage(language: string): boolean;
 	/**
 	* Restart LSP server for a specific language
+	* 
+	* With `server`, only the language's server of that name: it starts
+	* anew from the language's settings, or stops if they no longer have
+	* it. A plugin that adds or removes one server with `saveSetting`
+	* applies the change to open files this way, leaving the others be.
 	*/
-	restartLspForLanguage(language: string): boolean;
+	restartLspForLanguage(language: string, server?: string): boolean;
 	/**
 	* Claim an LSP URI scheme (e.g. "slang-synth"). LSP navigations that
 	* resolve to a non-file URI with this scheme are routed to the
@@ -10081,7 +10318,10 @@ interface EditorAPI {
 	*/
 	spawnHostProcess(command: string, args: string[], cwd?: string, stderrTo?: string): ProcessHandle<SpawnResult>;
 	/**
-	* Install a new authority via an opaque payload.
+	* Run the active window's programs (its processes, terminals and
+	* language servers) as an opaque payload says, such as in a container.
+	* Its open files stay as they are. A window on another machine is not
+	* changed.
 	* 
 	* The payload is a JS object describing filesystem + spawner +
 	* terminal wrapper + display label. The canonical schema lives in
@@ -10092,7 +10332,9 @@ interface EditorAPI {
 	*/
 	setAuthority(payload: AuthorityPayload): boolean;
 	/**
-	* Restore the default local authority on this window. Same semantics as
+	* Leave where the active window's programs run, or its machine: a window
+	* on this computer has its programs run here again, and one on another
+	* machine closes, for one on this computer. Fire-and-forget, as
 	* `setAuthority`.
 	*/
 	clearAuthority(): void;
@@ -10103,7 +10345,7 @@ interface EditorAPI {
 	* session in the background — and this returns a promise that settles on
 	* the real outcome:
 	* 
-	*   * resolves once the session (authority + window) is fully
+	*   * resolves once the session (always a window of its own) is fully
 	*     constructed, so a caller can keep its dialog open until there is a
 	*     real session to show;
 	*   * rejects with the failure reason (e.g. ssh "Could not resolve
@@ -11061,6 +11303,12 @@ interface HookEventMap {
 		* document undecorated until an edit or a scroll produces another
 		* batch. */
 		is_composing_in_any_split: boolean;
+		/** The text width of the pane composing this buffer (the narrowest, when
+		* more than one does), or null when none does. Read from the same live
+		* state as the batch, so a layout measured from it fits the pane it is
+		* drawn in. `getViewport()` is the focused pane's, which with the source
+		* and its rendered view side by side is the source. */
+		composing_pane_width: number | null;
 	};
 	// ── commands ─────────────────────────────────────────────────────────────
 	pre_command: {
@@ -11408,7 +11656,10 @@ interface EditorAPI {
 	*
 	* `layout` is a JSON string. A leaf is `{type: "scrollable", id}` or
 	* `{type: "fixed", id, height}`; `{type: "split", direction: "h" | "v",
-	* ratio, first, second}` arranges two of them, `"h"` side by side.
+	* ratio, first, second}` arranges two of them, `"h"` side by side. A
+	* fixed leaf that shows a widget panel is as tall as its panel, wherever
+	* it is drawn: a row that wraps where the pane is narrow takes the lines it
+	* wraps onto. `height`, in the terminal's rows, is where it starts.
 	*
 	* A leaf gets a new read-only panel buffer, which the group owns and
 	* closes with itself. A leaf with `bufferId` shows that existing buffer

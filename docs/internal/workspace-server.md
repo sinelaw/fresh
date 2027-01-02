@@ -43,20 +43,18 @@ becomes the host of a workspace of that server at the window's folder
 terminals, documents and language servers through that workspace
 (`workspace_server::editor_client::serve`). A folder already open on that host
 — in a browser, in another window — is that workspace: the window joins it
-and they share its documents. A window lets its workspace go itself,
-when it closes (`editor_client::release`, which `Editor::close_window`
-calls) or takes up another in its place (`Editor::set_session_connection`,
-`editor_client::serve_in_place_of`): it joins the new one first when its
-new backend reaches a workspace already open there (a reconnect to the same
-host), and otherwise lets the old one go first, so its own id is free.
+and they share its documents, unless its own connection to that host is
+lost. A window keeps the connection and the workspace it was opened with
+until it closes (see [Connections](#connections)), and then lets its
+workspace go itself (`editor_client::release`, which `Editor::close_window`
+calls).
 Letting go names the workspace the window was given, not an id
 (`Orchestrator::release`): one that is no longer started is untouched.
 When its last window lets it go, the workspace stops, unless a client of
 the server asked for it (opened it from the dock, viewed it, started it
 again): one the registry keeps goes back to sleep, listed still, and one
-it does not goes. While another client still works in a window's old
-workspace, the window's new one has a new id (`Orchestrator::adopt`
-never puts a second workspace under a started one's id), and the
+it does not goes. `Orchestrator::adopt` never puts a second workspace under
+a started one's id: the window's has a new one, and the
 registry keeps only a window's workspace under the window's own id
 (`editor_client::window_saved`). A workspace a window holds is not closed
 from the dock under it. A remote session not connected
@@ -68,6 +66,40 @@ the same process attaches its language-server manager to it
 the server tells them of its documents' opens, edits, saves and closes, so
 the editor sends none of its own for a shared document
 (`Window::lsp_synced_by_server`).
+
+### Connections
+
+What a window's paths name is settled when it is opened and never changes:
+
+- **A window's connection is for good.** Its machine and files are those of
+  the `Connection` it was built with; there is nothing to give it another.
+  Connecting to another machine opens a window there
+  (`Editor::open_remote_window`), and disconnecting closes it, so a path is
+  never read or saved on a machine other than the one it was opened on.
+- **A link that drops is repaired inside its connection.** The agent channel
+  of an SSH or Kubernetes connection is given a new transport
+  (`spawn_reconnect_task_with`); the filesystem, the workspace and the open
+  documents are the same objects before and after.
+- **Only where programs run can change.** An `Authority` has its files
+  (`machine`, `filesystem`) apart from its `Programs` (processes, terminals,
+  language servers), which are one shared cell. Attaching a container
+  (`Editor::run_programs_in`) sets that cell, for the workspace and every
+  window on it at once. The files stay this computer's, and so do the
+  documents, unsaved text and history. A container is refused where the
+  files are on another machine.
+
+Another window on the same workspace (Extract Tab) or another folder of the
+same machine (Switch Project) is given the connection the first one has
+(`editor_client::beside`, `Connection::for_project`).
+
+Which machine a connection is to is one type, `Machine`, made from what the
+connection was asked for, and compared nowhere but by equality. Two ways to
+ask for one host (`far`, `me@far`) are two machines. Workspaces, the files'
+last known contents and the cursor positions kept per file go by it.
+
+A container's window has its files at once, and its programs on this machine
+until its plugin attaches it; the agents its workspace keeps wait until then
+(`Workspace::resume_agents`), so they are not started outside the container.
 
 ## The registry
 
@@ -119,6 +151,11 @@ included, which is how a client learns its edit landed. The terminal editor
 keeps one edit in flight per document, and applies other clients' edits to
 its buffer without recording them for undo, so undo stays the user's own.
 
+Nothing but the server writes a file, so a file is open for editing only
+while its window holds the server's document of it: every buffer is put in a
+window with its `Backing` (`app/window/buffers.rs`), and a file without a
+document is read-only.
+
 ### Unsaved text: hot exit and interrupted saves
 
 The server keeps every document's unsaved text in the editor's recovery
@@ -132,14 +169,31 @@ no unsaved text (saved, reloaded, undone back to its file, discarded). A
 workspace that stops lets its entries go as unsaved work; one that dies
 leaves them under a dead lease, which the next start takes as the same.
 
+Each entry says whose it is: the workspace it was last edited or opened in,
+and the machine its file is on. Editor windows on one folder share a server,
+so a window names itself when it asks for its documents to be written
+(`recovery.write`, `window`); a window on a server of another process names
+none, as it shows that server's own workspace. A workspace is saved as soon
+as it has unsaved text, and work whose workspace is not saved is the next
+one's opened on the folder. A window that is no saved workspace (`fresh
+FILE`) leaves a saved one's work to it, edited or not.
+
 A document a client opens for a file takes the unsaved text kept for that
-file that nobody holds. When a client asks what is left to show
-(`doc.unshown`), the rest of the unsaved text last edited on the root comes
-back as documents no client shows yet, modified: not when the workspace
-starts, since another workspace on the same root may open the file first,
-and then it is that one's. Untitled documents come back when the workspace
-starts, for a client to join by number. A file changed on disk since comes
-back as an untitled copy beside it. The
+file that nobody holds, whoever's it was: it is that client's from then on.
+When a client asks what is left to show (`doc.unshown`), the rest of its
+workspace's comes back as documents no client shows yet, modified, with
+what was last edited on the root and is no saved workspace's; another saved
+workspace's is left to it. A window that restores nothing (`--no-restore`)
+is shown every workspace's (`everyones`), which stays each one's until it is
+edited. When a window closes, the unsaved text that is its own goes back to
+the store, for wherever its workspace is opened next. An editor's unnamed
+buffers come back the same way for a client with no store of its own (a
+browser), as untitled documents; an editor restores its own itself. An
+untitled document also comes back when a client joins it by number, and a new
+one takes a number none kept has. `doc.unnamed` lists the unnamed text left
+anywhere, and `doc.recover_unnamed` brings one back here. A file that is
+another version than the one the document was read from or last saved as
+comes back as an untitled copy beside it. The
 terminal editor opens what came back as tabs at startup, and so does the
 web client, after the tabs it remembers: modified, and a copy named as the
 file's unsaved copy (the document's info says whose copy it is, `copy_of`).

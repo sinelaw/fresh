@@ -84,15 +84,16 @@ pub fn context_menu(menu: &Menu) -> Node<UiMsg> {
         .iter()
         .enumerate()
         .map(|(i, label)| {
-            // As in the menu bar, a disabled row looks disabled even under
-            // the highlight.
-            let theme = if menu.disabled.get(i).copied().unwrap_or(false) {
-                crate::view::ui::MenuRowStyle::Disabled.shell_theme()
-            } else if i == menu.highlighted {
-                crate::view::ui::MenuRowStyle::Highlighted.shell_theme()
-            } else {
-                crate::view::ui::MenuRowStyle::Normal.shell_theme()
-            };
+            // As in the menu bar: a disabled row looks disabled, and under
+            // the highlight it keeps the highlight's ground.
+            let disabled = menu.disabled.get(i).copied().unwrap_or(false);
+            let theme = match (disabled, i == menu.highlighted) {
+                (true, true) => crate::view::ui::MenuRowStyle::DisabledHighlighted,
+                (true, false) => crate::view::ui::MenuRowStyle::Disabled,
+                (false, true) => crate::view::ui::MenuRowStyle::Highlighted,
+                (false, false) => crate::view::ui::MenuRowStyle::Normal,
+            }
+            .shell_theme();
             gesture(
                 text(row_label(label, menu.width))
                     .theme(theme)
@@ -137,7 +138,9 @@ pub fn context_menu(menu: &Menu) -> Node<UiMsg> {
                             "ui.menu_dropdown_bg",
                         ))
                         .w(Sizing::Cells(menu.width))
-                        .children(rows),
+                        // A menu taller than the screen scrolls, as the
+                        // menu bar's do.
+                        .child(super::menu::scrolling_rows(rows, Some(highlighted))),
                 )
                 // A right-click inside an open menu is swallowed so the menu stays
                 // put rather than being re-opened or re-targeted. Stopping is the

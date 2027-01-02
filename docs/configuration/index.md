@@ -47,6 +47,10 @@ Settings are loaded from multiple layers, with higher layers overriding lower on
 | **Project** | `.fresh/config.json` in project root | Single project | Project-specific settings |
 | **Session** | `.fresh/session.json` (temporary) | Current run | Temporary overrides |
 
+> **Note:** the **Project** and **Session** layers apply once you trust the
+> project. See
+> [Project Settings](../features/workspace-trust.md#project-settings).
+
 > **Note:** the **Session** layer here is a *config scope* — temporary
 > overrides for the current run, stored in `.fresh/session.json`. It is
 > unrelated to the [daemon](../features/session-persistence.md) you
@@ -265,6 +269,29 @@ To add syntax highlighting and LSP support for a new language, open **Settings �
 }
 ```
 :::
+
+`comment_prefix` is the line comment Toggle Comment (Ctrl+/) puts a line
+behind. A language whose comments only come in pairs — CSS, HTML — sets
+`block_comment_start` and `block_comment_end` instead, and Toggle Comment
+wraps each line in them. A prefix wins where a language has both, and both
+markers of a pair are needed for either to be used.
+
+A marker of nothing but whitespace is no marker, so setting
+`"comment_prefix": ""` on a language that has a pair says "no line comment
+here" and leaves the pair in use. A line already wrapped in the pair is left
+as it is when its neighbours are being wrapped, since `/* */` and `<!-- -->`
+do not nest; the next toggle takes the pair off all of them.
+
+```json
+{
+  "languages": {
+    "mylang": {
+      "block_comment_start": "/*",
+      "block_comment_end": "*/"
+    }
+  }
+}
+```
 
 The `grammar` field accepts a short name like `"bash"` or `"rust"` as well as the full display name. To see every grammar available in your environment — including built-in grammars, user-installed grammars, language packs, bundles, and plugin-registered grammars — run:
 

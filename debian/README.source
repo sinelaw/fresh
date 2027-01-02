@@ -39,6 +39,12 @@ with oldstable's and stable's as baselines:
 
 A minimum version is written only where some suite ships a version too old
 for Fresh; one the package name already implies (-0.26 and 0.26) never is.
+A dependency for which Fresh accepts several incompatible versions, as it does
+base64 (">=0.22, <0.24"), names none of them and gives both bounds, so the
+entries hold for testing and unstable while a transition is between them.
+chardetng is another: 0.1 and 1.0 differ in their API, and debian/rules sets
+`--cfg chardetng_0_1` when the archive has 0.1. Once testing has 1.0, drop that
+cfg (debian/rules, Cargo.toml, model/encoding.rs) and require "1".
 
 and `scripts/debian.py check Packages.xz` checks that the archive can supply
 every dependency of the build. Upstream CI runs the check, and the

@@ -87,6 +87,67 @@
   via the command palette.
 
 [1m[96m╔════════════════════════════════════════════════════════════╗[0m
+[1m[96m║[0m                     [1m[93mWRITING DOCUMENTS[0m                      [1m[96m║[0m
+[1m[96m╚════════════════════════════════════════════════════════════╝[0m
+
+[1m[92mMarkdown Views[0m
+[2m────────────────────────────────────────────────────────────[0m
+  A Markdown file opens as its source. The View menu shows it in
+  three views, and the command palette has the same commands:
+
+  [1mMarkdown: Source View[0m       the text as written, markup and all
+  [1mMarkdown: Rendered View[0m     the document formatted: a preview
+  [1mMarkdown: Source and Rendered Side by Side[0m
+                              write on the left, see it on the right
+
+  Choosing the view a file is in again goes back to the source, and
+  "Markdown: Next View" steps through the three. View ▸ Markdown:
+  Contents shows the outline of the document's headings, to jump to
+  a section.
+
+[1m[95mExport: PDF and HTML[0m
+[2m────────────────────────────────────────────────────────────[0m
+  File ▸ Export… makes a PDF or an HTML page of the document, with
+  a preview of the page. Choose a style (Book, Article, Modern,
+  Magazine or Terminal), the fonts and the size. Diagrams, formulas
+  and music are drawn by their programs where they are installed;
+  without one, a formula is set as text. "Markdown: Install Help
+  for Renderers" says which programs a document's blocks need.
+
+  The dialog says when Save to names a file that is there already
+  (its button then reads Replace). When the export is written, a
+  notice says where, with Open and Show folder. For a PDF, the
+  preview's heading and the notice count the pages, so you can see
+  when it fits. Alt+Enter exports from any field, and the dialog
+  keeps your choices for next time.
+
+  Footnotes print as a paper's: [^1] in the text, and the note on a
+  line of its own, "[^1]: The note.". An image alone in its paragraph
+  is a figure captioned by its title, or else its alt text; <sup> and
+  <sub> raise and lower text.
+
+  The title, author and date above the text come from front matter
+  at the top of the file, which the rendered view shows the same way:
+
+    ---
+    title: Field Notes
+    author: A. Writer
+    date: December 2026
+    ---
+
+[1m[95mWords and Spelling[0m
+[2m────────────────────────────────────────────────────────────[0m
+  The status bar counts the words of a Markdown, text or Typst file
+  as you write, leaving out the markup, and the words selected when
+  there is a selection: "Words: 120 of 900".
+
+  Edit ▸ Check Spelling underlines misspelled words and repeated
+  words as you type, using Harper (writewithharper.com), which runs
+  on your computer. Alt+. on an underlined word offers corrections
+  and adds the word to your dictionary. Fresh says how to install
+  Harper the first time, and the choice is kept in your settings.
+
+[1m[96m╔════════════════════════════════════════════════════════════╗[0m
 [1m[96m║[0m                  [1m[93mINTEGRATED TERMINAL[0m                       [1m[96m║[0m
 [1m[96m╚════════════════════════════════════════════════════════════╝[0m
 

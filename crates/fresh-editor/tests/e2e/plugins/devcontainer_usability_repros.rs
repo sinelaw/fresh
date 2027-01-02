@@ -187,6 +187,7 @@ fn attach_via_fake(harness: &mut EditorTestHarness) {
         if harness
             .editor()
             .authority()
+            .programs()
             .display_label
             .starts_with("Container:")
         {
@@ -385,7 +386,7 @@ fn palette_attach_command_hidden_when_already_attached() {
     harness.tick_and_render().unwrap();
 
     attach_via_fake(&mut harness);
-    // The plugin reacts to `set_boot_authority` via the
+    // The plugin reacts to being attached via the
     // `authority_changed` hook; that's a fire-and-forget message,
     // so we tick the harness until the registry reflects the
     // unregister side-effect (or time out so a real regression
@@ -404,7 +405,7 @@ fn palette_attach_command_hidden_when_already_attached() {
         !attach_visible,
         "`Dev Container: Attach` must not be offered while already attached \
          (display label: {:?}); only `Detach` should be state-relevant.",
-        harness.editor().authority().display_label,
+        harness.editor().authority().programs().display_label,
     );
 }
 

@@ -73,6 +73,7 @@ export {
   tree,
   treeNode,
   WidgetPanel,
+  wrappingRow,
 } from "./widgets.ts";
 export type {
   ButtonKind,

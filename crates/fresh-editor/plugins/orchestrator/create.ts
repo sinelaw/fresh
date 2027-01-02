@@ -9,7 +9,7 @@ import { splitAgentCmd } from "../lib/agent_launch.ts";
 import { label, raw } from "../lib/widgets.ts";
 import { FRESH_CLI_ALLOW_SCRIPT, FRESH_CLI_SYSTEM_PROMPT, agentEntryForCmd, resolveAgentLaunch } from "./agents.ts";
 import { type DockStore, customNameFor, recordInteraction, workspaceCustomName } from "./dock_store.ts";
-import { classifyWorktree, detectDefaultBranch, pathIsInsideGitWorkTree, resolveCanonicalRepoRoot } from "./git.ts";
+import { classifyWorktree, detectDefaultBranch, gitRefusal, pathIsInsideGitWorkTree, resolveCanonicalRepoRoot } from "./git.ts";
 import { appendHistory } from "./history.ts";
 import { type HostKeyQuestion, offerHostKeyTrust } from "./hostkey.ts";
 import { REMOTE_CREATE_TIMEOUT_S, createRemoteWorktree, specSshArgv } from "./machines.ts";
@@ -19,7 +19,8 @@ import { type Sessions, allSessions, dropSession, forgetDiscoveredId, getSession
 import { lastNonEmptyLine, spawnCollect } from "./shell.ts";
 import { isHostKeyFailure, isLocalDir } from "./ssh.ts";
 import { type AgentSession, type CreateSpec, type DockView, type FormView, type RemoteFacet } from "./types.ts";
-import { normRoot, slugify } from "./util.ts";
+import { projectStateDir } from "../lib/path_slug.ts";
+import { normRoot } from "./util.ts";
 
 const editor = getEditor();
 
@@ -409,7 +410,7 @@ export async function discardCreatedWorktree(repoRoot: string, root: string): Pr
 export async function freeWorktreeName(projectPath: string, name: string): Promise<string> {
   const repoRoot = (await resolveCanonicalRepoRoot(projectPath)) ?? projectPath;
   const taken = async (n: string): Promise<boolean> => {
-    const root = editor.pathJoin(editor.getDataDir(), "orchestrator", slugify(repoRoot), n);
+    const root = editor.pathJoin(projectStateDir(editor, repoRoot), n);
     if (await editor.fileExistsAsync(editor.localPath(root))) return true;
     const ref = await spawnCollect(
       "git",
@@ -447,6 +448,16 @@ export async function runLocalCreate(cr: Creator, id: WindowId): Promise<void> {
   // Re-probe is-git so we trust the latest filesystem state, not a UI flag.
   const isGit = await pathIsInsideGitWorkTree(projectPath);
   if (!getSession(cr.sessions, id)?.pending) return; // dismissed mid-probe
+  // Not trusted, git may not run there. The folder itself still opens; a
+  // branch was asked for by name, so without it the create fails.
+  if (!isGit && (spec.createWorktree || checkoutBranch || newBranch)) {
+    const refused = await gitRefusal(projectPath);
+    if (!getSession(cr.sessions, id)?.pending) return;
+    if (refused && (checkoutBranch || newBranch)) {
+      failPending(cr, id, refused);
+      return;
+    }
+  }
   const createWorktree = isGit === true && spec.createWorktree;
 
   let repoRoot = projectPath;
@@ -469,7 +480,7 @@ export async function runLocalCreate(cr: Creator, id: WindowId): Promise<void> {
   relabelPending(cr, id, sessionName);
 
   const root = createWorktree
-    ? editor.pathJoin(editor.getDataDir(), "orchestrator", slugify(repoRoot), sessionName)
+    ? editor.pathJoin(projectStateDir(editor, repoRoot), sessionName)
     : projectPath;
 
   // Recovery idempotency: a worktree left on disk by an interrupted run is

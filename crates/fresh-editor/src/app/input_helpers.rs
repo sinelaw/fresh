@@ -237,9 +237,10 @@ impl Editor {
                     self.active_event_log_mut().append(applied);
                 }
             } else {
-                // Single cursor - apply normally
+                // Single cursor - apply normally. Typed, so a run of it is
+                // undone a word at a time (`EventLog::append_typed`).
                 for event in events {
-                    self.active_event_log_mut().append(event.clone());
+                    self.active_event_log_mut().append_typed(event.clone());
                     self.apply_event_to_active_buffer(&event);
                 }
             }

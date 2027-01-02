@@ -100,7 +100,7 @@ fn quit_from_clean_workspace_prompts_for_dirty_background_workspace() {
     );
     // Same question the single-workspace case asks, with the cross-workspace
     // total in it.
-    harness.assert_screen_contains("1 buffer has unsaved changes");
+    harness.assert_screen_contains("1 file has unsaved changes");
     harness.assert_screen_contains("Save and Quit");
     harness.assert_screen_contains("Quit (recoverable)");
 }
@@ -125,7 +125,7 @@ fn quit_prompt_counts_dirty_buffers_across_workspaces() {
         .unwrap();
     harness.render().unwrap();
 
-    harness.assert_screen_contains("2 buffers have unsaved changes");
+    harness.assert_screen_contains("2 files have unsaved changes");
 }
 
 /// Defect 2: a clean exit must not delete recovery data for a workspace whose
@@ -368,7 +368,7 @@ fn quit_prompt_names_the_workspaces_holding_unsaved_work() {
         .unwrap();
     harness.render().unwrap();
 
-    harness.assert_screen_contains("3 buffers have unsaved changes");
+    harness.assert_screen_contains("3 files have unsaved changes");
     // The workspace holding more than one is qualified with its count; the
     // one holding a single buffer is named bare.
     harness.assert_screen_contains("workspace_b: 2");
@@ -403,7 +403,7 @@ fn quit_prompt_stays_plain_when_all_unsaved_work_is_in_view() {
         .unwrap();
     harness.render().unwrap();
 
-    harness.assert_screen_contains("1 buffer has unsaved changes.");
+    harness.assert_screen_contains("1 file has unsaved changes.");
     let screen = harness.screen_to_string();
     assert!(
         !screen.contains("workspace_b"),

@@ -3,19 +3,17 @@
 //! keyboard input and asserts only on rendered screen content — never on
 //! internal state — per CONTRIBUTING.md's "observe, not inspect" rule.
 //!
-//! These cover four flows visible to the user when opening a folder:
+//! These cover the flows visible to the user when opening a folder:
 //!
-//! - **Path-only env (`.venv`)**: auto-activate silently, status pill shows
-//!   `.venv ✓`, no popup, no trust modal.
-//! - **Shell env (`.envrc`)**: the *core* trust modal (the same single prompt
-//!   manifests get), with concrete framing naming `.envrc`. Picking "Trust"
-//!   elevates trust and env-manager activates direnv in response — driven by
-//!   the `trust_changed` hook, not a separate plugin "Trust & activate" popup.
-//! - **Project manifest (`Cargo.toml`)**: trust modal fires with concrete
-//!   framing that names the actual marker.
-//! - **Cancel the trust modal** (T19 — Ctrl+Q quit without picking): the
-//!   on-disk trust file must NOT be written, so the next open of the same
-//!   folder re-fires the prompt.
+//! - **An environment (`.venv`, `.envrc`) in a folder nobody has decided
+//!   about**: opening asks nothing and the environment stays off.
+//!   `Env: Activate` raises the *core* trust modal. Picking "Trust"
+//!   elevates trust and env-manager activates the environment in response —
+//!   driven by the `trust_changed` hook, not a separate plugin
+//!   "Trust & activate" popup.
+//! - **Project manifest (`Cargo.toml`)**: asks nothing either.
+//! - **Cancel the trust modal** (T19): the on-disk trust file must NOT be
+//!   written, so `Env: Activate` after the next open asks again.
 
 use crate::common::harness::{copy_plugin, copy_plugin_lib, EditorTestHarness};
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -79,11 +77,9 @@ fn pty_available() -> bool {
 /// at startup. `EditorTestHarness::with_config_and_working_dir` skips two
 /// hooks `main.rs` runs immediately after editor construction:
 ///
-/// 1. `editor.maybe_prompt_workspace_trust()` (`main.rs:3902`) — resolves
-///    the per-folder trust level. Without this, trust stays at the default
-///    `Restricted`, so env-manager's `maybeAutoActivate` short-circuits on
-///    the `isTrusted()` check for path-only envs and the open-time trust
-///    modal never fires for project manifests.
+/// 1. `editor.anchor_workspace_trust()` — adopts the per-folder trust
+///    decision (Restricted and undecided for a folder never decided about).
+///    The harness otherwise runs under a permissive trust with no store.
 /// 2. `editor.fire_plugins_loaded_hook()` (`main.rs:3840`) — dispatches
 ///    the `plugins_loaded` lifecycle event. Without this, env-manager's
 ///    `maybeAutoActivate` (registered on that hook) never runs at all.
@@ -123,8 +119,8 @@ fn boot_with_dir_context(
         )
         .unwrap(),
     };
-    // Wire a per-project trust store so `set_level` calls inside
-    // `maybe_prompt_workspace_trust` actually persist to disk. The
+    // Wire a per-project trust store so the trust prompt's `set_level`
+    // actually persists to disk. The
     // harness builds `WorkspaceTrust::permissive()` without a store;
     // without this step, T19's persistence assertion can't tell the
     // difference between "decision recorded" and "no store wired" — both
@@ -140,7 +136,7 @@ fn boot_with_dir_context(
         .authority()
         .workspace_trust
         .set_store(Some(store));
-    harness.editor_mut().maybe_prompt_workspace_trust(false);
+    harness.editor_mut().anchor_workspace_trust();
     // Republish the plugin state snapshot so JS reads the trust level
     // we just installed. Without this, `editor.workspaceTrustLevel()`
     // from the plugin returns whatever was current when the editor was
@@ -153,12 +149,44 @@ fn boot_with_dir_context(
     harness
 }
 
+/// Nothing is asked for the folder as it opens, and its environment is off.
+fn assert_opened_quietly(harness: &mut EditorTestHarness) {
+    for _ in 0..20 {
+        harness.editor_mut().process_async_messages();
+        harness.render().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let s = harness.screen_to_string();
+    assert!(
+        !s.contains("Trust this project?")
+            && !s.contains("Environment detected")
+            && !s.contains("Trust & activate"),
+        "the user only opened the folder.\nScreen:\n{s}"
+    );
+    assert!(!harness.editor().authority().env_provider.is_active());
+}
+
+/// Run `Env: Activate` from the command palette.
+fn env_activate(harness: &mut EditorTestHarness) {
+    harness
+        .send_key(KeyCode::Char('p'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.type_text("Env: Activate").unwrap();
+    harness
+        .wait_until(|h| h.screen_to_string().matches("Env: Activate").count() > 1)
+        .unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+}
+
 /// A bare `.venv` is executable content: activating it runs the repo's Python,
 /// which auto-executes any `.pth`/`sitecustomize.py` shipped inside the venv (a
 /// documented malware-drop vector), and a virtualenv is a module-namespace
-/// boundary — NOT a security boundary. So a venv-only folder raises the single
-/// core trust modal like any other executable content; it must NOT silently
-/// auto-trust. Once trusted, the path-only env activates with no second prompt.
+/// boundary — NOT a security boundary. So in a folder nobody has decided about
+/// it stays off, and activating it by hand has core ask — the single core trust
+/// modal; it must NOT silently auto-trust. Once trusted, the
+/// path-only env activates with no second prompt.
 #[test]
 fn test_venv_prompts_then_activates_on_trust() {
     let tmp = TempDir::new().unwrap();
@@ -168,13 +196,13 @@ fn test_venv_prompts_then_activates_on_trust() {
 
     let mut harness = boot_harness_like_main(120, 40, project);
 
-    // venv-only raises the core trust modal naming the marker — not silently
-    // trusted, not silently activated.
+    assert_opened_quietly(&mut harness);
+
+    // Activating the venv raises the core trust modal — not
+    // silently trusted, not silently activated.
+    env_activate(&mut harness);
     harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("SECURITY WARNING") && s.contains("Detected: .venv")
-        })
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
     let s = harness.screen_to_string();
     assert!(
@@ -182,10 +210,8 @@ fn test_venv_prompts_then_activates_on_trust() {
         "venv must not surface the env-manager popup"
     );
 
-    // Trust the folder: mnemonic 't' selects "Trust", Enter confirms.
-    harness
-        .send_key(KeyCode::Char('t'), KeyModifiers::NONE)
-        .unwrap();
+    // Trust the folder: Left goes to "Trust", Enter confirms.
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -195,7 +221,7 @@ fn test_venv_prompts_then_activates_on_trust() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            !s.contains("SECURITY WARNING")
+            !s.contains("Trust this project?")
                 && s.contains(".venv")
                 && (s.contains("Activating") || s.contains("active"))
         })
@@ -204,16 +230,16 @@ fn test_venv_prompts_then_activates_on_trust() {
 
 /// A session opened through the Orchestrator — a window created via
 /// `create_window_with_terminal`, the path the "New Session (Local)" flow and
-/// the session dock drive — must run the same workspace-trust decision a direct
-/// `fresh <dir>` launch gets. For a `.venv` that means: raise the core trust
-/// modal (a venv is executable content, not silently trusted), and once trusted
-/// activate the env in the new window via the `trust_changed` hook.
+/// the session dock drive — must get the same workspace-trust handling a
+/// direct `fresh <dir>` launch gets. For a `.venv` that means: it opens
+/// quietly, activating it raises the core trust modal (a venv is executable content, not silently
+/// trusted), and once trusted the env activates in the new window via the
+/// `trust_changed` hook.
 ///
-/// Regression (issue #2355): the orchestrator window used to bypass
-/// `maybe_prompt_workspace_trust` entirely, so the session never got the trust
-/// decision and never activated. This drives the create-window action and
-/// asserts the modal appears in the new window and that trusting activates the
-/// env there.
+/// Regression (issue #2355): the orchestrator window used to bypass the trust
+/// handling entirely, so the session never got the trust decision and never
+/// activated. This drives the create-window action and asserts the modal
+/// appears in the new window and that trusting activates the env there.
 #[test]
 fn test_orchestrator_session_prompts_then_activates_venv() {
     if !pty_available() {
@@ -255,36 +281,33 @@ fn test_orchestrator_session_prompts_then_activates_venv() {
         )
         .expect("create orchestrator session window");
 
-    // The new session gets the trust decision just like a direct launch: the
-    // core modal fires in the new window, naming the marker. (Before the
-    // regression fix it never appeared — the session bypassed the prompt.)
+    // The new session gets the trust handling of a direct launch: quiet as it
+    // opens, and the core modal for `Env: Activate` in the new
+    // window. (Before the regression fix the session bypassed trust.)
+    assert_opened_quietly(&mut harness);
+    env_activate(&mut harness);
     harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("SECURITY WARNING") && s.contains("Detected: .venv")
-        })
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
 
-    // Trust it (mnemonic 't' + Enter); the path-only env then activates in the
+    // Trust it (Left + Enter); the path-only env then activates in the
     // new window via `trust_changed`.
-    harness
-        .send_key(KeyCode::Char('t'), KeyModifiers::NONE)
-        .unwrap();
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            !s.contains("SECURITY WARNING")
+            !s.contains("Trust this project?")
                 && s.contains(".venv")
                 && (s.contains("Activating") || s.contains("active"))
         })
         .unwrap();
 }
 
-/// `.envrc` raises the *core* trust modal — the single trust prompt, same as
-/// any other executable content — with concrete framing naming the marker.
+/// Activating an `.envrc` raises the *core* trust modal — the single trust prompt, same as
+/// any other executable content.
 /// Picking "Trust" elevates trust, and env-manager activates direnv in
 /// response to the resulting `trust_changed` hook. There is no separate,
 /// plugin-owned "Trust & activate" popup (that duplicate was removed).
@@ -297,12 +320,11 @@ fn test_envrc_raises_core_trust_modal_and_activates_on_trust() {
 
     let mut harness = boot_harness_like_main(140, 40, project);
 
-    // The core trust modal fires for `.envrc`, naming the marker concretely.
+    assert_opened_quietly(&mut harness);
+    // The core trust modal fires for `.envrc`.
+    env_activate(&mut harness);
     harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("SECURITY WARNING") && s.contains("Detected: .envrc")
-        })
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
     // The old plugin-owned combined popup must NOT appear — that's the
     // duplicate this change removed.
@@ -312,10 +334,8 @@ fn test_envrc_raises_core_trust_modal_and_activates_on_trust() {
         ".envrc must not surface the env-manager trust popup (duplicate removed)"
     );
 
-    // Select "Trust this folder" (mnemonic `t`), then confirm with Enter.
-    harness
-        .send_key(KeyCode::Char('t'), KeyModifiers::NONE)
-        .unwrap();
+    // Go to "Trust" with Left, then confirm with Enter.
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();
@@ -326,54 +346,49 @@ fn test_envrc_raises_core_trust_modal_and_activates_on_trust() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            !s.contains("SECURITY WARNING") && s.contains("Activating direnv")
+            !s.contains("Trust this project?") && s.contains("Activating direnv")
         })
         .unwrap();
 }
 
-/// A project manifest (`Cargo.toml`) raises the core trust modal with
-/// *concrete framing* — the body must name the actual marker so the user
-/// knows why they're being asked.
+/// A project manifest (`Cargo.toml`) alone asks nothing: opening a folder is
+/// not running anything.
 #[test]
-fn test_cargo_toml_raises_trust_modal_with_concrete_framing() {
+fn test_cargo_toml_alone_asks_nothing_on_open() {
     let tmp = TempDir::new().unwrap();
     let project = tmp.path().to_path_buf();
     make_cargo_toml(&project);
     setup_env_manager(&project);
 
     let mut harness = boot_harness_like_main(140, 40, project);
-
-    harness
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("SECURITY WARNING") && s.contains("Detected: Cargo.toml")
-        })
-        .unwrap();
-    // env popup must NOT be present — manifest-only flow is the core modal.
+    for _ in 0..10 {
+        harness.render().unwrap();
+    }
     let s = harness.screen_to_string();
     assert!(
-        !s.contains("Environment detected"),
-        "Cargo.toml-only folder must not fire the env popup"
+        !s.contains("Trust this project?") && !s.contains("Environment detected"),
+        "nothing wanted to run.\nScreen:\n{s}"
+    );
+    assert_eq!(
+        harness.editor().authority().workspace_trust.level(),
+        fresh::services::workspace_trust::TrustLevel::Restricted
     );
 }
 
-/// T19 — the user opens a folder that fires the trust modal, then quits
-/// without picking a row (Ctrl+Q). The contract: trust must NOT be
-/// recorded, so the next open re-prompts. Before the fix in
-/// `0424342`, the initial-Restricted seed was being persisted, so this
-/// test would observe the modal absent on second open — a clear
-/// indicator that the cancel had been (incorrectly) interpreted as a
-/// choice.
+/// T19 — the user activates a folder's environment, then cancels the trust
+/// prompt. The contract: trust must NOT be recorded, so activating it after
+/// the next open asks again. A cancel interpreted as a choice would leave the modal
+/// absent on the second open.
 ///
 /// Critical setup detail: the two boots share a `DirectoryContext` so
 /// any `trust.json` written by boot 1 is visible to boot 2. Without
 /// this, each harness gets a fresh `data_dir` and the test would pass
 /// even with the bug present.
 #[test]
-fn test_quit_cancels_trust_modal_without_recording_decision() {
+fn test_cancel_records_no_decision() {
     let tmp = TempDir::new().unwrap();
     let project = tmp.path().to_path_buf();
-    make_cargo_toml(&project);
+    make_envrc(&project);
     setup_env_manager(&project);
 
     // Shared state dir so trust persistence (if any) survives between
@@ -384,34 +399,24 @@ fn test_quit_cancels_trust_modal_without_recording_decision() {
     {
         let mut harness =
             boot_with_dir_context(140, 40, project.clone(), Some(dir_context.clone()));
+        env_activate(&mut harness);
         harness
-            .wait_until(|h| {
-                let s = h.screen_to_string();
-                s.contains("SECURITY WARNING") && s.contains("Detected: Cargo.toml")
-            })
+            .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
             .unwrap();
-        // Quit via Ctrl+Q. The trust modal's non-cancellable variant
-        // binds the global quit key to "close + quit editor."
+        harness.send_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         harness
-            .send_key(KeyCode::Char('q'), KeyModifiers::CONTROL)
+            .wait_until(|h| !h.screen_to_string().contains("Trust this project?"))
             .unwrap();
         // Harness drops here; equivalent to a clean exit. Any decision
         // the editor recorded is now on disk under `dir_context`.
     }
 
-    // Boot a *second* harness with the same dir_context. The trust
-    // store reads from the same `<data_dir>/workspaces/<encoded>/
-    // trust.json`, so any persisted decision from boot 1 short-
-    // circuits `maybe_prompt_workspace_trust`. If the modal appears
-    // again, no decision was recorded — the fix is correct. If the
-    // modal does NOT appear, the quit was (incorrectly) interpreted
-    // as choosing Restricted.
+    // A second boot with the same dir_context reads the same trust.json: a
+    // recorded decision would keep the modal away.
     let mut harness2 = boot_with_dir_context(140, 40, project, Some(dir_context));
+    env_activate(&mut harness2);
     harness2
-        .wait_until(|h| {
-            let s = h.screen_to_string();
-            s.contains("SECURITY WARNING") && s.contains("Detected: Cargo.toml")
-        })
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
 }
 
@@ -426,12 +431,11 @@ fn test_lowering_trust_deactivates_the_env() {
     setup_env_manager(&project);
 
     let mut harness = boot_harness_like_main(120, 40, project);
+    env_activate(&mut harness);
     harness
-        .wait_until(|h| h.screen_to_string().contains("SECURITY WARNING"))
+        .wait_until(|h| h.screen_to_string().contains("Trust this project?"))
         .unwrap();
-    harness
-        .send_key(KeyCode::Char('t'), KeyModifiers::NONE)
-        .unwrap();
+    harness.send_key(KeyCode::Left, KeyModifiers::NONE).unwrap();
     harness
         .send_key(KeyCode::Enter, KeyModifiers::NONE)
         .unwrap();

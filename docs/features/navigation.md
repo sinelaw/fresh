@@ -23,7 +23,7 @@ When opening a large file, the gutter shows **byte offsets** instead of line num
 
 ## Split View
 
-Use the command palette for "Split Vertical", "Split Horizontal", "Close Split", "Next Split", and "Previous Split".
+Use the **View** menu, or the command palette for "Split Vertical", "Split Horizontal", "Close Split", "Next Split", and "Previous Split".
 
 "Next Pane" and "Previous Pane" step through every tab in every split as one list. They have no key by default; run them from the command palette or bind them in the [Keybinding Editor](./keybinding-editor.md).
 

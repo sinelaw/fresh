@@ -17,7 +17,8 @@ import { type MachineOption, loadRepositories, machineKeyLabel, machineOptionKey
 import { allSessions, getSession } from "./sessions.ts";
 import { isHostKeyFailure } from "./ssh.ts";
 import { type AgentSession, type Repository } from "./types.ts";
-import { expandHome, homeDir, slugify, tildePath } from "./util.ts";
+import { projectStateDir, safeNameComponent } from "../lib/path_slug.ts";
+import { expandHome, homeDir, tildePath } from "./util.ts";
 
 const editor = getEditor();
 
@@ -197,8 +198,16 @@ export function cmdField(f: NewSessionForm): WidgetSpec[] {
 
 // "Teach Fresh CLI" is local-only: the CLI it teaches drives this editor
 // over a local socket, which a shell on another machine cannot reach.
+//
+// For a new workspace that is the backend being chosen here. For "run it in
+// the workspace I am in" the backend was chosen when that workspace was
+// opened — possibly by `fresh <host>:<dir>` on the command line, with no form
+// involved — so ask the host where its terminals run instead of reading
+// `backend`, which only ever describes a workspace this dialogue would create
+// (fresh#4057).
 export function teachApplies(wf: WorkspaceForm): boolean {
-  return !!wf.form && (wf.form.target === "current" || wf.form.backend === "local");
+  if (!wf.form) return false;
+  return wf.form.target === "current" ? !editor.terminalsRunElsewhere() : wf.form.backend === "local";
 }
 
 // Local backend: Project Path, with the linked-worktree hint under it.
@@ -226,8 +235,11 @@ export function localBodyFields(wf: WorkspaceForm): WidgetSpec[] {
 
 // What the workspace will be called: the typed name, or the auto-generated
 // default the Workspace Name field is showing as its placeholder.
+/// The name the launch will use, which is also the worktree's directory and
+/// the branch cut for it — so a typed name is reduced to what both can hold
+/// *here*, where the form previews it, rather than quietly somewhere later.
 export function plannedWorkspaceName(wf: WorkspaceForm, f: NewSessionForm): string {
-  return f.name.value.trim() || formDefaultSessionName(wf, f);
+  return safeNameComponent(f.name.value.trim()) || formDefaultSessionName(wf, f);
 }
 
 // The auto-name an empty Workspace field launches with. The folder probe names
@@ -330,7 +342,7 @@ export function worktreeFields(wf: WorkspaceForm, f: NewSessionForm): WidgetSpec
 // the project path the user can see in the field above.
 export function localWorktreePath(f: NewSessionForm, name: string): string {
   const project = expandHome(f.projectPath.value.trim() || f.defaultProjectPath);
-  return editor.pathJoin(editor.getDataDir(), "orchestrator", slugify(project), name);
+  return editor.pathJoin(projectStateDir(editor, project), name);
 }
 
 // The worktree group for a remote workspace. Same three controls the local

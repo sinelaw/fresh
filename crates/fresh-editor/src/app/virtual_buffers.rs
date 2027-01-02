@@ -114,7 +114,7 @@ impl Editor {
             .get_mut(&self.active_window)
             .map(|w| &mut w.buffers)
             .expect("active window present")
-            .insert(buffer_id, state);
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
         self.active_window_mut()
             .event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());
@@ -351,7 +351,8 @@ impl crate::app::window::Window {
             .margins
             .configure_for_line_numbers(self.config().editor.line_numbers);
 
-        self.buffers.insert(buffer_id, state);
+        self.buffers
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
         self.event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());
 
@@ -388,7 +389,8 @@ impl crate::app::window::Window {
             .margins
             .configure_for_line_numbers(self.config().editor.line_numbers);
 
-        self.buffers.insert(buffer_id, state);
+        self.buffers
+            .insert(buffer_id, state, crate::app::window::Backing::NoFile);
         self.event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());
 

@@ -1,7 +1,7 @@
 //! Line/selection move helpers for editor actions.
 
 use crate::model::buffer::Buffer;
-use crate::model::cursor::{Cursor, Cursors};
+use crate::model::cursor::{Cursor, Cursors, GoalColumn};
 use crate::model::event::{CursorId, Event};
 use crate::state::EditorState;
 use std::ops::Range;
@@ -228,7 +228,7 @@ pub(crate) fn move_lines(
         Option<Range<usize>>,
         usize,
         Option<usize>,
-        Option<usize>,
+        Option<GoalColumn>,
     )> = cursors
         .iter()
         .map(|(cursor_id, cursor)| {

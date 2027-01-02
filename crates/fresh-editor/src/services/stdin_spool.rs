@@ -187,6 +187,10 @@ impl FileSystem for SpoolFileSystem {
         self.inner.remote_connection_info()
     }
 
+    fn trust_place(&self) -> Option<&str> {
+        self.inner.trust_place()
+    }
+
     fn is_remote_connected(&self) -> bool {
         self.inner.is_remote_connected()
     }
@@ -197,6 +201,14 @@ impl FileSystem for SpoolFileSystem {
 
     fn remote_reconnect_notify(&self) -> Option<std::sync::Arc<tokio::sync::Notify>> {
         self.inner.remote_reconnect_notify()
+    }
+
+    fn retry_remote_connection(&self) {
+        self.inner.retry_remote_connection()
+    }
+
+    fn take_remote_retry_failure(&self) -> Option<String> {
+        self.inner.take_remote_retry_failure()
     }
 
     // --- the ones the spool actually answers -----------------------------

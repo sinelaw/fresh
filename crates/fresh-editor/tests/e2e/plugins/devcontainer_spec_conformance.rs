@@ -791,11 +791,7 @@ fn shutdown_action_stop_container_must_stop_on_detach() {
     harness
         .run_palette_command("Dev Container: Detach")
         .unwrap();
-    // Detach calls `clearAuthority` which (mirroring
-    // `setAuthority`) stages a `pending_authority` for the local
-    // default and signals quit. Production's `main.rs` swaps it
-    // in via `set_boot_authority`; the harness takes it as it ticks,
-    // and the status bar drops the container.
+    // Detach calls `clearAuthority`: the status bar drops the container.
     wait_for(&mut harness, "the container off the status bar", |h| {
         attached_container(h).is_none()
     });

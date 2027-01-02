@@ -40,38 +40,208 @@ impl Editor {
         &mut self,
         level: crate::services::workspace_trust::TrustLevel,
     ) {
-        use crate::services::workspace_trust::TrustLevel;
         // Trust is a per-window gate: each `Window` owns its own authority +
         // `WorkspaceTrust` (issue #2280), and the guarding spawners read the
-        // level live at spawn time. Writing the new level here is the whole
-        // change — `set_level` itself documents "no rebuild required". The
-        // next authority-routed spawn (LSP, terminal command, task, formatter,
-        // plugin `spawnProcess`) honours the new level automatically.
+        // level live at spawn time — `set_level` itself documents "no rebuild
+        // required". The next authority-routed spawn (LSP, terminal command,
+        // task, formatter, plugin `spawnProcess`) honours the new level
+        // automatically; what else follows (the project's environment,
+        // language servers, plugins) is `workspace_trust_changed`, the same
+        // for a change made in another client.
         //
         // We deliberately do NOT `request_restart` here: that tears down and
         // rebuilds the *entire* editor — every orchestrator session window,
         // not just this one — which discarded other sessions' buffers and
         // reset the layout when toggling a single session's trust (the
         // trust-level-modal reset bug).
+        let folder = self.workspace_trust_target();
+        self.set_project_trust_level(&folder, level);
+    }
+
+    /// [`Self::set_workspace_trust_level`] for the project at `folder`, the
+    /// workspace's or one a file was opened from.
+    pub(crate) fn set_project_trust_level(
+        &mut self,
+        folder: &std::path::Path,
+        level: crate::services::workspace_trust::TrustLevel,
+    ) {
+        let was = self.authority().workspace_trust.level();
+        if self
+            .authority()
+            .workspace_trust
+            .of_known(folder)
+            .other
+            .is_none()
+        {
+            self.authority().workspace_trust.set_level(level);
+            self.workspace_trust_changed(level, was, false);
+            return;
+        }
+        self.authority().workspace_trust.answer(Some(folder), level);
+        self.follow_workspace_trust();
+        self.set_status_message(format!("{}: {}", folder.display(), trust_message(level)));
+    }
+
+    /// Follow the active window's trust: when its level is not the one this
+    /// editor last reacted to, it was changed elsewhere (another client of
+    /// the folder's workspace server, which shares it), and gets the same
+    /// reaction as a change made here. The first look at a window only
+    /// notes its level. Returns whether anything changed.
+    pub(crate) fn follow_workspace_trust(&mut self) -> bool {
+        let id = self.active_window_id();
         let trust = &self.authority().workspace_trust;
-        trust.set_level(level);
+        let now = (
+            trust.level(),
+            trust.level_changes(),
+            trust.project_changes(),
+        );
+        match self.workspace_trust_seen.get(&id).copied() {
+            None => {
+                self.workspace_trust_seen.insert(id, now);
+                self.say_what_waits_for_trust();
+                false
+            }
+            // Another project's changed: what works on files opened from it.
+            Some(seen) if (seen.0, seen.1) == (now.0, now.1) && seen.2 != now.2 => {
+                self.workspace_trust_seen.insert(id, now);
+                // A window on that project goes by its config, which may
+                // choose what runs only while it is trusted.
+                self.sync_windows_config();
+                if seen.2 .1 != now.2 .1 {
+                    self.stop_language_servers_for_trust();
+                }
+                self.start_waiting_servers();
+                self.tell_plugins_of_trust(now.0);
+                true
+            }
+            Some(seen) if seen != now => {
+                // The same level after changes in between (Trusted,
+                // Restricted, Trusted): what it let run was stopped and
+                // started again meanwhile.
+                let round_trip = seen.0 == now.0;
+                self.workspace_trust_changed(now.0, seen.0, round_trip);
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// Start the language servers of the open files that waited for trust.
+    pub(crate) fn start_waiting_servers(&mut self) {
+        let mut languages: Vec<String> = self
+            .buffers()
+            .iter()
+            .map(|(_, state)| state.language.clone())
+            .collect();
+        languages.sort();
+        languages.dedup();
+        for language in languages {
+            self.reopen_buffers_for_language(&language);
+        }
+    }
+
+    /// What a change of the active window's trust from `was` to `level`
+    /// does, whoever made it: the project's environment and language
+    /// servers follow it, the status bar says so, and the plugins hear it.
+    /// `round_trip`: the level is `was` again after changes in between.
+    fn workspace_trust_changed(
+        &mut self,
+        level: crate::services::workspace_trust::TrustLevel,
+        was: crate::services::workspace_trust::TrustLevel,
+        round_trip: bool,
+    ) {
+        use crate::services::workspace_trust::TrustLevel;
+        let trust = &self.authority().workspace_trust;
+        let now = (level, trust.level_changes(), trust.project_changes());
+        self.workspace_trust_seen
+            .insert(self.active_window_id(), now);
         // An activated project environment ran repo code to get its
         // variables; below Trusted it must not reach anything spawned from
         // here on, so lowering trust deactivates it (#3780). Already-running
         // language servers are relaunched without it, as `clearEnv` does.
         if level != TrustLevel::Trusted && self.authority().env_provider.is_active() {
             self.authority().env_provider.clear();
-            #[cfg(feature = "plugins")]
-            self.refresh_active_window_lsp_for_env();
         }
-        let msg = match level {
-            TrustLevel::Trusted => t!("trust.now_trusted"),
-            TrustLevel::Restricted => t!("trust.now_restricted"),
-            TrustLevel::Blocked => t!("trust.now_blocked"),
+        // What the project's own config sets is part of the config
+        // only while the folder is trusted: before the servers below start.
+        if (was == TrustLevel::Trusted) != (level == TrustLevel::Trusted) {
+            self.follow_repo_config();
         }
-        .to_string();
-        self.active_window_mut().status_message = Some(msg);
+        // A language server is the project's tooling: one started while the
+        // folder was trusted does not go on running under less. Trusting it
+        // again starts them below, as for a folder trusted the first time.
+        // Only on leaving Trusted: a server a person started by hand under
+        // Restricted stays when Restricted is chosen again. After a change
+        // and back, the servers of a workspace server were stopped and
+        // started there: the handles to the old ones go.
+        if (was == TrustLevel::Trusted && level != TrustLevel::Trusted) || round_trip {
+            self.stop_language_servers_for_trust();
+        }
+        // Language servers set to start by themselves were held back while
+        // the folder was untrusted (and asked for this): start them for the
+        // files already open.
+        if level == TrustLevel::Trusted {
+            self.start_waiting_servers();
+        }
+        self.active_window_mut().status_message = Some(trust_message(level));
+        self.tell_plugins_of_trust(level);
+    }
 
+    /// The project's config, resolved again now that the folder's trust
+    /// changed whether its settings count, if it has any.
+    fn follow_repo_config(&mut self) {
+        let resolver = self.config_resolver();
+        if !resolver.repo_has_settings() {
+            return;
+        }
+        self.reload_config();
+        let root = self.working_dir().to_path_buf();
+        self.drop_servers_of(&root);
+    }
+
+    /// The servers the config of the project at `root` sets, gone from the
+    /// config in use, must not be left to start by hand either: a reload only
+    /// sets those the config has.
+    pub(crate) fn drop_servers_of(&mut self, root: &std::path::Path) {
+        let gone: Vec<String> =
+            crate::config_io::ConfigResolver::new(self.dir_context.clone(), root.to_path_buf())
+                .repo_lsp_languages()
+                .into_iter()
+                .filter(|language| !self.config.lsp.contains_key(language))
+                .collect();
+        for language in gone {
+            self.active_window_mut()
+                .lsp
+                .set_language_configs(language, Vec::new());
+        }
+    }
+
+    /// Say, once as a folder opens, what is off in it that may surprise the
+    /// user: nobody has decided about it, and nobody is asked for opening it.
+    fn say_what_waits_for_trust(&mut self) {
+        let trust = &self.authority().workspace_trust;
+        if trust.is_chosen() {
+            return;
+        }
+        let button = t!("statusbar.trust.restricted");
+        let waiting = if trust.needs_trusting_again() {
+            t!("trust.again", button = button)
+        } else if self.config_resolver().repo_has_settings() {
+            t!("trust.settings_off", button = button)
+        } else {
+            return;
+        };
+        self.set_status_message(waiting.to_string());
+    }
+
+    fn config_resolver(&self) -> crate::config_io::ConfigResolver {
+        crate::config_io::ConfigResolver::new(
+            self.dir_context.clone(),
+            self.working_dir().to_path_buf(),
+        )
+    }
+
+    fn tell_plugins_of_trust(&mut self, level: crate::services::workspace_trust::TrustLevel) {
         // Refresh the plugin-visible state snapshot so `editor.workspaceTrustLevel()`
         // reflects the new level, then notify plugins. The `trust_changed` hook
         // lets trust-gated work re-trigger inline — env-manager re-activates a
@@ -90,6 +260,8 @@ impl Editor {
                 },
             );
         }
+        #[cfg(not(feature = "plugins"))]
+        let _ = level;
     }
 
     /// Handle an action (for normal mode and command execution).
@@ -182,7 +354,7 @@ impl Editor {
             }
             Action::WorkspaceTrustPrompt => {
                 // Voluntarily-opened: cancellable (Esc / Cancel just closes).
-                self.show_workspace_trust_popup(true);
+                self.show_workspace_trust_popup();
             }
             Action::Save => {
                 // Check if buffer has a file path - if not, redirect to SaveAs
@@ -328,6 +500,7 @@ impl Editor {
             Action::ReviewInterruptedSaves => {
                 self.review_interrupted_saves();
             }
+            Action::RecoverUnsavedBuffer => self.start_recover_unsaved_prompt(),
             Action::OpenUpdateLog => {
                 self.show_self_update_output();
             }
@@ -875,6 +1048,14 @@ impl Editor {
                     .unwrap_or(false);
                 self.active_window_mut()
                     .mark_buffer_read_only(buffer_id, is_now_read_only);
+                if !is_now_read_only && self.active_window().is_file_without_document(buffer_id) {
+                    let name = self.get_buffer_display_name(buffer_id);
+                    let reason = t!("buffer.no_document");
+                    self.set_status_message(crate::app::shared_docs::read_only_because(
+                        &name, &reason,
+                    ));
+                    return Ok(());
+                }
 
                 let state_str = if is_now_read_only {
                     t!("view.state_enabled").to_string()
@@ -2283,7 +2464,6 @@ impl Editor {
     /// Whether the active buffer's primary cursor sits in a right-to-left
     /// paragraph (its logical line, under the current paragraph mode).
     pub(crate) fn bidi_cursor_paragraph_rtl(&self) -> bool {
-        use crate::view::folding::indent_folding;
         if !fresh_core::bidi::enabled() {
             return false;
         }
@@ -2297,12 +2477,11 @@ impl Editor {
         }
         let state = self.active_state();
         let pos = self.active_cursors().primary().position;
-        let start = indent_folding::line_start_byte_or_floor(&state.buffer, pos);
-        let end = indent_folding::line_end_byte_or_ceiling(&state.buffer, pos);
-        let end = end.min(start.saturating_add(4096));
-        let bytes = state.buffer.slice_bytes(start..end);
-        let text = String::from_utf8_lossy(&bytes);
-        fresh_core::bidi::line_is_rtl(&text, state.buffer_settings.paragraph_direction)
+        crate::view::line_direction::buffer_line_rtl(
+            &state.buffer,
+            pos,
+            state.buffer_settings.paragraph_direction,
+        )
     }
 
     /// The buffer whose paragraph direction View > Bidirectional Text shows:
@@ -2356,9 +2535,12 @@ impl Editor {
             set = true;
             if let Some((path, file_state)) = self.active_window().file_state_on_close_snapshot(id)
             {
+                let machine = self.active_window().machine();
                 let ephemeral = self.config().editor.ephemeral_file_patterns.clone();
                 self.spawn_off_loop_effect("paragraph_direction", move || {
-                    crate::workspace::PersistedFileWorkspace::save(&path, file_state, &ephemeral);
+                    crate::workspace::PersistedFileWorkspace::save(
+                        &machine, &path, file_state, &ephemeral,
+                    );
                 });
             }
         }
@@ -2421,5 +2603,104 @@ impl Editor {
         } else {
             action
         }
+    }
+}
+
+/// Why `program` did not run in a project whose trust is `level`, or `None`
+/// where it may.
+pub(crate) fn trust_refusal(
+    level: crate::services::workspace_trust::TrustLevel,
+    program: &str,
+) -> Option<String> {
+    use crate::services::workspace_trust::TrustLevel;
+    match level {
+        TrustLevel::Trusted => None,
+        TrustLevel::Restricted => Some(
+            t!(
+                "trust.needed",
+                program = program,
+                button = t!("statusbar.trust.restricted")
+            )
+            .to_string(),
+        ),
+        TrustLevel::Blocked => Some(t!("trust.blocks", program = program).to_string()),
+    }
+}
+
+fn trust_message(level: crate::services::workspace_trust::TrustLevel) -> String {
+    use crate::services::workspace_trust::TrustLevel;
+    match level {
+        TrustLevel::Trusted => t!("trust.now_trusted"),
+        TrustLevel::Restricted => t!("trust.now_restricted"),
+        TrustLevel::Blocked => t!("trust.now_blocked"),
+    }
+    .to_string()
+}
+
+#[cfg(test)]
+mod trust_notice_tests {
+    use crate::app::Editor;
+    use crate::config::Config;
+    use crate::config_io::DirectoryContext;
+
+    /// What the status bar says as the editor opens a folder with
+    /// `repo_config`, whose trust record (if any) is `record`. Nothing is
+    /// asked or written for it.
+    fn said_on_opening(repo_config: &str, record: Option<&str>) -> Option<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("repo");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(".fresh")).unwrap();
+        std::fs::write(root.join(".fresh/config.json"), repo_config).unwrap();
+        let dirs = DirectoryContext::for_testing(&base.join("home"));
+        let recorded = dirs.project_state_dir(&root).join("trust.json");
+        if let Some(record) = record {
+            std::fs::create_dir_all(recorded.parent().unwrap()).unwrap();
+            std::fs::write(&recorded, record).unwrap();
+        }
+        let mut editor = Editor::for_test(
+            Config::load_with_layers(&dirs, &root),
+            100,
+            24,
+            Some(root),
+            crate::workspace_server::editor_client::start_server(&dirs.data_dir),
+            dirs,
+            crate::view::color_support::ColorCapability::TrueColor,
+            std::sync::Arc::new(crate::model::filesystem::StdFileSystem),
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        editor.anchor_workspace_trust();
+        editor.process_async_messages();
+        assert!(!editor.workspace_trust_on_top());
+        let on_disk = std::fs::read_to_string(&recorded).ok();
+        assert_eq!(on_disk.as_deref(), record);
+        editor.get_status_message().cloned()
+    }
+
+    const SETS: &str = r#"{"editor": {"tab_size": 7}}"#;
+    const NOTHING: &str = "{}";
+
+    #[test]
+    fn opening_says_what_is_off_until_the_folder_is_trusted() {
+        let said = said_on_opening(SETS, None).unwrap();
+        assert!(said.contains("Project settings off"), "{said}");
+        assert_eq!(said_on_opening(NOTHING, None), None);
+        for level in ["trusted", "restricted", "blocked"] {
+            let decided = format!(r#"{{"level":"{level}","chosen":true}}"#);
+            assert_eq!(said_on_opening(SETS, Some(&decided)), None, "{level}");
+        }
+    }
+
+    /// One an older version trusted, maybe by itself.
+    #[test]
+    fn opening_says_a_folder_needs_trusting_again() {
+        let said = said_on_opening(NOTHING, Some(r#"{"level":"trusted"}"#)).unwrap();
+        assert!(said.contains("again"), "{said}");
     }
 }

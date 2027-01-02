@@ -34,6 +34,7 @@
 //! as an inert shell (no splits/LSP) restored lazily on first dive/preview.
 
 use crate::model::filesystem::Canonical;
+use crate::services::authority::Machine;
 use fresh_editor_core::model::host_path::AsHostPath;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -995,12 +996,18 @@ fn migrate_session_workspaces_into_store(
 /// stays purely as orchestrator-dialog grouping metadata. The previous
 /// base window is eligible too — if it was the user's last-used window in
 /// this cwd, reopening it is just a clean editor at the cwd.
+///
+/// `cwd` is a folder of `machine`. The same path on another is another
+/// folder, so its workspace is no candidate: its window could open none of
+/// the files here (#4090). It stays listed.
 pub(crate) fn pick_active_window_for_cwd<'a>(
     env: Option<&'a PersistedWindows>,
     cwd: &Path,
+    machine: &Machine,
 ) -> Option<&'a PersistedWindow> {
     env?.windows
         .iter()
+        .filter(|w| w.authority_spec.machine() == *machine)
         .filter(|w| window_matches_cwd(w, cwd))
         .max_by_key(|w| (w.durable, &w.id))
 }
@@ -1252,8 +1259,9 @@ mod tests {
             make_window("ws-2", "/repoA", Some("/repoA")),
             make_window("ws-3", "/repoA", Some("/repoA")),
         ]);
-        let picked = pick_active_window_for_cwd(Some(&env), Path::new("/repoB"))
-            .expect("a /repoB session exists");
+        let picked =
+            pick_active_window_for_cwd(Some(&env), Path::new("/repoB"), &Machine::ThisComputer)
+                .expect("a /repoB session exists");
         assert_eq!(picked.id, id("ws-1"), "must pick the /repoB session");
     }
 
@@ -1265,8 +1273,56 @@ mod tests {
         legacy.durable = false;
         let env = env_with(vec![make_window("ws-2", "/repoA", Some("/repoA")), legacy]);
         let picked =
-            pick_active_window_for_cwd(Some(&env), Path::new("/repoA")).expect("matching window");
+            pick_active_window_for_cwd(Some(&env), Path::new("/repoA"), &Machine::ThisComputer)
+                .expect("matching window");
         assert_eq!(picked.id, id("ws-2"));
+    }
+
+    #[test]
+    fn pick_active_here_skips_the_same_path_on_another_machine() {
+        // #4090: `/home/me` over SSH is not this computer's `/home/me`.
+        use crate::services::authority::{RemoteAgentSpec, RemoteTransportSpec};
+        let mut remote = make_window("ws-9", "/home/me", None);
+        remote.authority_spec =
+            crate::services::authority::SessionAuthoritySpec::RemoteAgent(RemoteAgentSpec {
+                transport: RemoteTransportSpec::Ssh {
+                    user: None,
+                    host: "far".into(),
+                    port: None,
+                    identity_file: None,
+                    remote_path: None,
+                    extra_args: Vec::new(),
+                },
+                base_env: Vec::new(),
+                window: true,
+                label: None,
+                command: None,
+                adopt_window: None,
+            });
+        let far = remote.authority_spec.machine();
+        let mut other = remote.clone();
+        if let crate::services::authority::SessionAuthoritySpec::RemoteAgent(agent) =
+            &mut other.authority_spec
+        {
+            if let RemoteTransportSpec::Ssh { host, .. } = &mut agent.transport {
+                *host = "elsewhere".into();
+            }
+        }
+        let only_other = env_with(vec![other]);
+        let cwd = Path::new("/home/me");
+        assert!(
+            pick_active_window_for_cwd(Some(&only_other), cwd, &far).is_none(),
+            "two remote machines are not one"
+        );
+        let mut older_remote = remote.clone();
+        older_remote.id = id("ws-1");
+        let env = env_with(vec![make_window("ws-2", "/home/me", None), older_remote]);
+        let there = pick_active_window_for_cwd(Some(&env), cwd, &far).expect("the remote one");
+        assert_eq!(there.id, id("ws-1"), "though the local one is newer");
+        let env = env_with(vec![make_window("ws-2", "/home/me", None), remote]);
+        let here = pick_active_window_for_cwd(Some(&env), cwd, &Machine::ThisComputer)
+            .expect("the local one");
+        assert_eq!(here.id, id("ws-2"), "though the remote one is newer");
     }
 
     #[test]
@@ -1280,7 +1336,8 @@ mod tests {
             make_window("ws-9", "/repoB", Some("/repoB")),
         ]);
         let picked =
-            pick_active_window_for_cwd(Some(&env), Path::new("/repoA")).expect("matching window");
+            pick_active_window_for_cwd(Some(&env), Path::new("/repoA"), &Machine::ThisComputer)
+                .expect("matching window");
         assert_eq!(
             picked.id,
             id("ws-7"),
@@ -1295,7 +1352,12 @@ mod tests {
             make_window("ws-1", "/repoA", Some("/repoA")),
             make_window("ws-2", "/repoB", Some("/repoB")),
         ]);
-        assert!(pick_active_window_for_cwd(Some(&env), Path::new("/repoC")).is_none());
+        assert!(pick_active_window_for_cwd(
+            Some(&env),
+            Path::new("/repoC"),
+            &Machine::ThisComputer
+        )
+        .is_none());
     }
 
     #[test]
@@ -1306,7 +1368,8 @@ mod tests {
             make_window("ws-2", "/repoB", None),
         ]);
         let picked =
-            pick_active_window_for_cwd(Some(&env), Path::new("/repoA")).expect("matching window");
+            pick_active_window_for_cwd(Some(&env), Path::new("/repoA"), &Machine::ThisComputer)
+                .expect("matching window");
         assert_eq!(picked.id, id("ws-1"));
     }
 

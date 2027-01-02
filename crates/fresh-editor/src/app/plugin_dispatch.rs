@@ -457,13 +457,16 @@ impl Editor {
         snapshot.terminal_draws_pixels =
             self.active_window().resources.graphics_host.draws_pixels();
 
-        // Authority label tracks `Editor::authority` (the active
-        // authority). It can't be sourced from `Window::resources.authority`
-        // because `set_boot_authority` replaces `self.authority` by value
-        // — the per-window resource clones still point at the previous
-        // authority handle. Reading from `Editor` keeps the snapshot in
-        // lockstep with the canonical seat.
-        snapshot.authority_label = self.authority().display_label.clone();
+        // Where the active window's programs run now.
+        snapshot.authority_label = self.authority().programs().display_label.clone();
+
+        // Where a terminal this window opens would run. Read from the same
+        // canonical seat as the label above, and for the same reason. Plugins
+        // that hand a spawned child something only this computer has — above
+        // all the Orchestrator, which teaches an agent the `fresh` CLI — gate
+        // on it, because the host withholds `FRESH_SESSION` / `FRESH_BIN` /
+        // `FRESH_CMD_TOKEN` from a terminal that runs elsewhere.
+        snapshot.terminals_run_elsewhere = !self.authority().terminals_run_here();
 
         // Surface the active project's Workspace Trust level so plugins that
         // run repo-controlled work can gate on it.
@@ -474,6 +477,7 @@ impl Editor {
             .as_str()
             .to_string();
         snapshot.workspace_trust_chosen = self.authority().workspace_trust.is_chosen();
+        snapshot.project_trust = self.authority().workspace_trust.other_projects();
         snapshot.env_active = self.authority().env_provider.is_active();
         snapshot.orchestrator_mode = self.orchestrator_mode();
         snapshot.file_launch = self.file_launch();
@@ -715,8 +719,9 @@ impl Editor {
                 range,
                 options,
                 compose_only,
+                epoch,
             } => {
-                self.handle_add_overlay(buffer_id, namespace, range, options, compose_only);
+                self.handle_add_overlay(buffer_id, namespace, range, options, compose_only, epoch);
             }
             PluginCommand::RemoveOverlay { buffer_id, handle } => {
                 self.handle_remove_overlay(buffer_id, handle);
@@ -737,16 +742,20 @@ impl Editor {
                 buffer_id,
                 start,
                 end,
+                epoch,
             } => {
-                self.handle_clear_overlays_in_range(buffer_id, start, end);
+                self.handle_clear_overlays_in_range(buffer_id, start, end, epoch);
             }
             PluginCommand::ClearOverlaysInRangeForNamespace {
                 buffer_id,
                 namespace,
                 start,
                 end,
+                epoch,
             } => {
-                self.handle_clear_overlays_in_range_for_namespace(buffer_id, namespace, start, end);
+                self.handle_clear_overlays_in_range_for_namespace(
+                    buffer_id, namespace, start, end, epoch,
+                );
             }
 
             // ==================== Virtual Text Commands ====================
@@ -965,10 +974,11 @@ impl Editor {
             // ==================== Menu Commands ====================
             PluginCommand::AddMenuItem {
                 menu_label,
+                submenu,
                 item,
                 position,
             } => {
-                self.handle_add_menu_item(menu_label, item, position);
+                self.handle_add_menu_item(menu_label, submenu, item, position);
             }
             PluginCommand::AddMenu { menu, position } => {
                 self.handle_add_menu(menu, position);
@@ -1894,6 +1904,20 @@ impl Editor {
             PluginCommand::ExecuteAction { action_name } => {
                 self.without_macro_recording(|editor| editor.handle_execute_action(action_name));
             }
+            // Asked at the end of this pass (`ask_for_workspace_trust_if_needed`),
+            // if the user hasn't answered already: the status bar says then
+            // why nothing happens.
+            PluginCommand::RequestWorkspaceTrust { program, path } => {
+                let authority = self.authority();
+                let level = authority.workspace_trust.ask_to_run(
+                    authority.filesystem.as_ref(),
+                    path.as_deref(),
+                    &program,
+                );
+                if let Some(why) = super::action_dispatch::trust_refusal(level, &program) {
+                    self.set_status_message(why);
+                }
+            }
             PluginCommand::CompleteCommand {
                 request_id,
                 ok,
@@ -2042,8 +2066,8 @@ impl Editor {
                 self.handle_disable_lsp_for_language(language);
             }
 
-            PluginCommand::RestartLspForLanguage { language } => {
-                self.handle_restart_lsp_for_language(language);
+            PluginCommand::RestartLspForLanguage { language, server } => {
+                self.handle_restart_lsp_for_language(language, server);
             }
 
             PluginCommand::RegisterLspUriScheme { scheme } => {
@@ -3360,8 +3384,8 @@ impl Editor {
 
     /// Fire every timer that has come due — called once per editor tick.
     ///
-    /// Returns whether anything fired, so the tick can decide to render. The
-    /// handler runs through `Action::PluginAction`, the same dispatch a
+    /// A fire asks for no frame: what the handler draws arrives as commands,
+    /// which do. The handler runs through `Action::PluginAction`, the same dispatch a
     /// command or keybinding uses — so a handler that throws is caught and
     /// logged here, and the timer's next tick still fires. That is the
     /// property a detached `delay` loop lacks: one unguarded rejection there
@@ -3372,11 +3396,11 @@ impl Editor {
     /// a later tick drains, so they cannot mutate it underneath us — but
     /// collecting first keeps that a property of this function rather than of
     /// the channel's timing.
-    pub fn check_plugin_timers(&mut self) -> bool {
+    pub fn check_plugin_timers(&mut self) {
         use crate::input::keybindings::Action;
 
         if self.plugin_timers.is_empty() {
-            return false;
+            return;
         }
         let now = self.time_source.now();
 
@@ -3392,7 +3416,7 @@ impl Editor {
             }
         }
         if due.is_empty() {
-            return false;
+            return;
         }
         // A one-shot is retired before its handler runs, so a handler that
         // throws can't leave a dead timer armed, and one that re-arms itself
@@ -3412,7 +3436,6 @@ impl Editor {
                 }
             }
         });
-        true
     }
 
     /// Re-read and run `~/.config/fresh/init.ts` — `editor.reloadInit()`, and
@@ -3523,6 +3546,10 @@ impl Editor {
         use crate::input::keybindings::Action;
         use std::collections::HashMap;
 
+        if refused_to_plugins(&action_name) {
+            return;
+        }
+
         // Parse the action name into an Action enum
         if let Some(action) = Action::from_str(&action_name, &HashMap::new()) {
             // Execute the action
@@ -3541,25 +3568,8 @@ impl Editor {
     fn handle_execute_actions(&mut self, actions: Vec<fresh_core::api::ActionSpec>) {
         use crate::input::keybindings::Action;
 
-        // Plugins may *request* the trust prompt (`workspace_trust_prompt`,
-        // which asks the user) but must never *set* the trust level
-        // themselves. Granting/lowering trust is a user+core decision — the
-        // same boundary VS Code, JetBrains, and Zed enforce: an extension can
-        // open the prompt, the user decides. Silently drop any attempt to
-        // dispatch the level-setting actions through this generic channel.
-        const PLUGIN_FORBIDDEN_ACTIONS: &[&str] = &[
-            "workspace_trust_trust",
-            "workspace_trust_restrict",
-            "workspace_trust_block",
-        ];
-
         for action_spec in actions {
-            if PLUGIN_FORBIDDEN_ACTIONS.contains(&action_spec.action.as_str()) {
-                tracing::warn!(
-                    "plugin attempted to set workspace trust via '{}' — denied; \
-                     plugins may request the prompt (workspace_trust_prompt), not set the level",
-                    action_spec.action
-                );
+            if refused_to_plugins(&action_spec.action) {
                 continue;
             }
             if let Some(action) = Action::from_str(&action_spec.action, &action_spec.args) {
@@ -3920,7 +3930,7 @@ impl Editor {
             meta.hidden_from_tabs = true;
             meta.auto_revert_enabled = false;
         }
-        if let Some(sync) = self.active_window().shared_docs.get(&buffer_id) {
+        if let Some(sync) = self.active_window().buffers.docs().get(&buffer_id) {
             sync.set_auto_revert(true);
         }
         let active_split = self.active_window().split_manager().active_split();
@@ -3980,7 +3990,8 @@ impl Editor {
 
         if self
             .active_window()
-            .shared_docs
+            .buffers
+            .docs()
             .contains_key(&actual_buffer_id)
         {
             // A workspace document: the server alone reads its file, and
@@ -4200,7 +4211,6 @@ impl Editor {
                     stderr,
                     exit_code,
                 });
-                crate::services::async_bridge::wake_main_loop();
             });
         } else {
             self.plugin_manager
@@ -4282,7 +4292,6 @@ impl Editor {
                                 exit_code: -1,
                             },
                         ));
-                        crate::services::async_bridge::wake_main_loop();
                         tracing::error!("Failed to spawn background process: {}", e);
                         return;
                     }
@@ -4327,7 +4336,6 @@ impl Editor {
                                         data,
                                     },
                                 ));
-                            crate::services::async_bridge::wake_main_loop();
                         };
                         loop {
                             let n = match stdout.read(&mut buf).await {
@@ -4405,7 +4413,6 @@ impl Editor {
                         exit_code,
                     },
                 ));
-                crate::services::async_bridge::wake_main_loop();
             });
         } else {
             // No runtime - reject immediately
@@ -5042,39 +5049,6 @@ impl Editor {
         // popup's (#3796).
         self.release_plugin_key_hold_for_popup();
 
-        // Build popup list items from actions
-        let items: Vec<crate::model::event::PopupListItemData> = actions
-            .iter()
-            .map(|action| crate::model::event::PopupListItemData {
-                // Unique among the actions: the plugin API refuses a
-                // repeated one.
-                id: action.id.clone(),
-                text: action.label.clone(),
-                detail: None,
-                icon: None,
-                data: Some(action.id.clone()),
-            })
-            .collect();
-
-        // The popup_id lives on the popup itself via its
-        // `PopupResolver::PluginAction` — no side-channel stack.
-        // Drop the incoming `actions` vec; its ids are already
-        // encoded as each list item's `data` field below.
-        drop(actions);
-
-        // Create popup with message + action list
-        let popup_data = crate::model::event::PopupData {
-            kind: crate::model::event::PopupKindHint::List,
-            title: Some(title),
-            description: Some(message),
-            transient: false,
-            content: crate::model::event::PopupContentData::List { items, selected: 0 },
-            position: crate::model::event::PopupPositionData::BottomRight,
-            width: width.unwrap_or(60),
-            max_height: 15,
-            bordered: true,
-        };
-
         // Action popups are buffer-independent notifications; route
         // them to the editor-level popup stack so they remain visible
         // (and dismissible) regardless of which buffer is focused —
@@ -5083,22 +5057,19 @@ impl Editor {
         //
         // The resolver carries the popup_id so confirm/cancel fires
         // `action_popup_result` for exactly THIS popup, even when
-        // multiple plugin popups are stacked concurrently.
-        let (popup_bg, popup_border) = {
-            let theme = self.theme();
-            crate::state::popup_styles(&theme)
-        };
-        let mut popup_obj =
-            crate::state::convert_popup_data_to_popup(&popup_data, popup_bg, popup_border);
-        popup_obj.resolver = crate::view::popup::PopupResolver::PluginAction {
-            popup_id: popup_id.clone(),
-        };
-        if !focus {
-            // Come up by itself: the keyboard stays where it was, and the
-            // title says which key gives it to the popup.
-            popup_obj.focused = false;
-            popup_obj.focus_key_hint = self.popup_focus_key_hint();
-        }
+        // multiple plugin popups are stacked concurrently; each action's
+        // id is its row's `data`.
+        let rows: Vec<(String, String)> = actions.into_iter().map(|a| (a.id, a.label)).collect();
+        let popup_obj = self.action_popup(
+            title,
+            message,
+            rows,
+            crate::view::popup::PopupResolver::PluginAction {
+                popup_id: popup_id.clone(),
+            },
+            focus,
+            width,
+        );
 
         // Buffer-scoped popup: a plugin raised this for one specific buffer
         // (e.g. asm-lsp's `.asm-lsp.toml` offer on `after_file_open`), so it
@@ -5117,16 +5088,7 @@ impl Editor {
             if let Some(stack) = stack {
                 // Dedup by `popup_id` within this buffer's stack — repeated
                 // file-open hooks shouldn't pile up duplicate offers.
-                let existing_idx = stack.all().iter().position(|p| {
-                    matches!(
-                        &p.resolver,
-                        crate::view::popup::PopupResolver::PluginAction { popup_id: id } if id == &popup_id,
-                    )
-                });
-                match existing_idx.and_then(|idx| stack.get_mut(idx)) {
-                    Some(slot) => *slot = popup_obj,
-                    None => stack.show(popup_obj),
-                }
+                stack.show_or_replace_resolver(popup_obj);
                 tracing::info!("Action popup shown on buffer {:?}: id={}", bid, popup_id,);
                 return;
             }
@@ -5163,19 +5125,7 @@ impl Editor {
         // each one re-pushing "rust-lsp-help"), replace it in place
         // instead of stacking another copy. Without this, dismissing
         // one reveals the same popup underneath — #1941 issue 4.
-        let existing_idx = self.global_popups.all().iter().position(|p| {
-            matches!(
-                &p.resolver,
-                crate::view::popup::PopupResolver::PluginAction { popup_id: id } if id == &popup_id,
-            )
-        });
-        if let Some(idx) = existing_idx {
-            if let Some(slot) = self.global_popups.get_mut(idx) {
-                *slot = popup_obj;
-            }
-        } else {
-            self.global_popups.show(popup_obj);
-        }
+        self.global_popups.show_or_replace_resolver(popup_obj);
         tracing::info!(
             "Action popup shown: id={}, stack_depth={}",
             popup_id,
@@ -5459,9 +5409,21 @@ impl Editor {
         // token bound to the TARGET window + that allowlist (with
         // `FRESH_SESSION`). This is what lets an agent spawned into an
         // *existing* window drive the editor exactly like one born via
-        // `createWindowWithTerminal` — both paths share the same helper.
-        let terminal_env =
-            crate::app::terminal::agent_command_env(target_id.clone(), env, allow_script);
+        // `createWindowWithTerminal` — both paths share the same helper. A
+        // terminal that will run on the target window's remote backend gets
+        // none of them; one the caller pinned to this computer (`local`) does,
+        // because that is where they mean something.
+        let runs_here = local
+            || self
+                .windows
+                .get(&target_id)
+                .is_some_and(|w| !w.terminals_run_elsewhere());
+        let terminal_env = crate::app::terminal::agent_command_env(
+            target_id.clone(),
+            env,
+            allow_script,
+            runs_here,
+        );
 
         let result = {
             let target = self
@@ -5689,7 +5651,7 @@ impl Editor {
                     .ok()
             });
             let sender = bridge.sender();
-            let spawner = self.authority().process_spawner.clone();
+            let spawner = self.authority().programs().process_spawner.clone();
 
             // Kill plumbing: register a oneshot keyed by process_id, same
             // pattern as handle_spawn_host_process. JS calls
@@ -5713,7 +5675,6 @@ impl Editor {
                             stderr: result.stderr,
                             exit_code: result.exit_code,
                         });
-                        crate::services::async_bridge::wake_main_loop();
                     }
                     Err(e) => {
                         #[allow(clippy::let_underscore_must_use)]
@@ -5723,7 +5684,6 @@ impl Editor {
                             stderr: e.to_string(),
                             exit_code: -1,
                         });
-                        crate::services::async_bridge::wake_main_loop();
                     }
                 }
             });
@@ -5755,111 +5715,16 @@ impl Editor {
         // Payload is opaque at the fresh-core layer; the concrete schema lives
         // in services::authority::AuthorityPayload so core stays ignorant of backend kinds.
         match serde_json::from_value::<crate::services::authority::AuthorityPayload>(payload) {
-            Ok(parsed) => {
-                // The new authority shares the editor's live trust + env
-                // handles, so its spawners are gated and env'd identically.
-                let trust = std::sync::Arc::clone(&self.authority().workspace_trust);
-                let env = std::sync::Arc::clone(&self.authority().env_provider);
-                // Record the spec on the active session *before* the restart
-                // so it persists (save-on-restart) and the rebuilt editor
-                // restores this session under the same backend instead of
-                // degrading it to local. The payload is cloned because
-                // `from_plugin_payload` consumes it.
-                let spec = crate::services::authority::SessionAuthoritySpec::Plugin(parsed.clone());
-                match crate::services::authority::Authority::from_plugin_payload(parsed, trust, env)
-                {
-                    Ok(auth) => {
-                        tracing::info!("Plugin installed new authority");
-                        let landed = self.install_authority(auth);
-                        if let Some(w) = self.windows.get_mut(&landed) {
-                            w.authority_spec = spec;
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!("setAuthority: invalid payload: {}", e);
-                        self.set_status_message(format!("setAuthority rejected: {}", e));
-                    }
+            Ok(parsed) => match self.run_programs_in(&self.active_window.clone(), Some(parsed)) {
+                Ok(()) => tracing::info!("Plugin attached the active window's programs"),
+                Err(e) => {
+                    tracing::warn!("setAuthority: refused: {}", e);
+                    self.set_status_message(format!("setAuthority rejected: {}", e));
                 }
-            }
+            },
             Err(e) => {
                 tracing::warn!("setAuthority: failed to parse payload: {}", e);
                 self.set_status_message(format!("setAuthority rejected: {}", e));
-            }
-        }
-    }
-
-    /// If the just-activated window is a **dormant remote** session — restored
-    /// from disk so its backend spec is remote but its live authority is still
-    /// the local placeholder (no live keepalive) — start reconnecting it. SSH /
-    /// Kubernetes reconnect from core via [`Self::start_remote_connect`]; a
-    /// container (`Plugin`) session needs its owning plugin to re-attach (only
-    /// the devcontainer plugin can run `devcontainer up`), left to a follow-up.
-    /// Idempotent: a reconnect already in flight for this window is a no-op.
-    pub(crate) fn reconnect_dormant_session_if_needed(&mut self, window_id: fresh_core::WindowId) {
-        // The *activate* path (diving into a session). A live session already
-        // holds its connection, so leave it alone here — switching to an
-        // already-connected window must not tear down and rebuild it. A local
-        // session has nothing to reconnect.
-        if self.window_connection_is_live(&window_id) {
-            return;
-        }
-        // A session still descriptor-backed in `dormant_remote` (its window,
-        // when present, is the disconnected shell a failed connect built)
-        // connects through the dive gate (`bring_dormant_remote_online`) or
-        // the indicator's explicit Retry. Re-firing here would start a second
-        // connect on the very activation that surfaces a failure.
-        if self.dormant_remote.contains_key(&window_id) {
-            return;
-        }
-        self.start_remote_reconnect(window_id);
-    }
-
-    /// Reconnect a session's remote backend on *explicit user request* — the
-    /// remote status indicator's Reconnect / Retry action.
-    ///
-    /// Unlike [`Self::reconnect_dormant_session_if_needed`] (the activate path,
-    /// which no-ops while a keepalive is parked) this forces the connect even
-    /// for a *live* remote `Window` that lost its carrier: such a window keeps
-    /// its now-stale keepalive and `Window`, so the activate-path guard would
-    /// wrongly skip it. On success the `RemoteAttachReady::Reconnect` handler
-    /// re-points the window's authority, replaces the stale keepalive, and
-    /// respawns its dead embedded terminals (see `async_dispatch.rs`).
-    pub(crate) fn force_reconnect_remote_session(&mut self, window_id: fresh_core::WindowId) {
-        self.start_remote_reconnect(window_id);
-    }
-
-    /// Shared body of the two reconnect entry points: read the window's backend
-    /// spec and, for a remote-agent session, kick off the async connect tagged
-    /// with this window so its result re-points *this* window.
-    fn start_remote_reconnect(&mut self, window_id: fresh_core::WindowId) {
-        let Some(spec) = self
-            .windows
-            .get(&window_id)
-            .map(|w| w.authority_spec.clone())
-        else {
-            return;
-        };
-        match spec {
-            crate::services::authority::SessionAuthoritySpec::Local => {}
-            crate::services::authority::SessionAuthoritySpec::RemoteAgent(agent_spec) => {
-                // Synthetic, window-derived request id so the in-flight/cancel
-                // tracking works and a repeated switch doesn't double-connect.
-                let request_id = crate::app::window_actions::reconnect_request_id(&window_id);
-                if self.remote_attach_inflight.contains(&request_id) {
-                    return;
-                }
-                // Clear any prior FailedAttach so the indicator shows
-                // "Connecting" (not a stale error) while this retry runs.
-                if let Some(w) = self.windows.get_mut(&window_id) {
-                    w.remote_reconnect_error = None;
-                }
-                self.start_remote_connect(agent_spec, Some(window_id), request_id, false);
-            }
-            crate::services::authority::SessionAuthoritySpec::Plugin(_) => {
-                // Container: only the owning plugin can rebuild the backend
-                // (`devcontainer up`). TODO(per-session): fire a
-                // `session_reattach_requested` hook so it can.
-                tracing::debug!("remote session {window_id}: reattach is plugin-driven (TODO)");
             }
         }
     }
@@ -5876,17 +5741,16 @@ impl Editor {
                     return;
                 }
             };
-        // A plugin attach: spawn a born-attached window or restart (per
-        // `spec.window`), not a reconnect of an existing one.
+        // A plugin attach opens a window; it does not reconnect one.
         self.start_remote_connect(spec, None, request_id, false);
     }
 
     /// Spawn the async remote connect (carrier + agent bootstrap) for `spec`
     /// and report the result back via the bridge. Shared by the plugin
-    /// `attachRemoteAgent` op and the reconnect-on-activate path:
-    /// `reconnect_window = Some(id)` re-points *that dormant window's*
-    /// authority on success (no new window / no restart); `None` follows
-    /// `spec.window` (born-attached window vs. global restart).
+    /// `attachRemoteAgent` op and the dive into a dormant session:
+    /// `reconnect_window = Some(id)` makes *that session's* window on success;
+    /// `None` opens one for `spec`, seeded with a terminal of its own when it
+    /// asks for that (`spec.window`).
     ///
     /// `for_machine` connects for a plugin's `openMachine` handle instead of a
     /// window. Its authority gets `TrustLevel::Blocked`, so it cannot run anything.
@@ -5915,8 +5779,7 @@ impl Editor {
         self.remote_attach_cancels.insert(request_id, cancel_tx);
 
         // Window-mode opts captured before `spec` is consumed — when `window`
-        // is set the main loop spawns a born-attached new window instead of
-        // restarting the whole editor.
+        // is set the main loop seeds the window it opens with a terminal.
         let window_mode = spec.window;
         // The placeholder the Orchestrator already put the user in, if any.
         let window_adopt = spec.adopt_window.clone();
@@ -5925,24 +5788,30 @@ impl Editor {
         // A remote session gets its **own** fresh trust + env handles — never
         // a clone of the launching session's `Arc`s — so a born-attached
         // remote window can't share (and leak) trust/env with the window it
-        // was launched from. The trust *level* is copied by value from the
-        // launching context (independent handle thereafter); env starts
-        // inactive (the remote's env rides the spawner's captured probe).
+        // was launched from. Nor its level: the folder there is undecided
+        // until the connect lands and its own decision, kept per host, is
+        // read (`handle_remote_attach_ready`). Trusting a project here says
+        // nothing about a folder on another machine. Env starts inactive
+        // (the remote's env rides the spawner's captured probe).
         let trust = std::sync::Arc::new(crate::services::workspace_trust::WorkspaceTrust::new(
             None,
             if for_machine {
                 crate::services::workspace_trust::TrustLevel::Blocked
             } else {
-                self.authority().workspace_trust.level()
+                crate::services::workspace_trust::TrustLevel::Restricted
             },
         ));
+        trust.set_remote(true);
+        if !for_machine {
+            // Nobody has decided yet: what is refused asks, once anchored.
+            trust.set_level_transient(crate::services::workspace_trust::TrustLevel::Restricted);
+        }
         let env = std::sync::Arc::new(crate::services::env_provider::EnvProvider::inactive());
 
         // The connect (spawn the carrier, bootstrap the agent, await `ready`)
         // is async and can take seconds, so run it on the runtime and report
         // back via the bridge instead of blocking the event loop. On success
-        // the main loop installs the authority + keepalive (restart or new
-        // window); on failure it surfaces the error. Both transports converge
+        // the main loop opens a window on the connection; on failure it surfaces the error. Both transports converge
         // on the same `RemoteAttachReady`; only the connect future differs.
         use crate::services::authority::RemoteTransportSpec;
         let base_env = spec.base_env.clone();
@@ -5962,7 +5831,7 @@ impl Editor {
                     adopt: window_adopt.clone(),
                 }
             } else {
-                crate::services::async_bridge::RemoteAttachMode::Restart
+                crate::services::async_bridge::RemoteAttachMode::Open
             }
         };
 
@@ -6014,7 +5883,7 @@ impl Editor {
             } => {
                 let _ = base_env; // SSH probes its own env on the remote host.
                 let params = crate::services::remote::ConnectionParams {
-                    user: user.clone().filter(|u| !u.is_empty()),
+                    user,
                     host: host.clone(),
                     port,
                     identity_file: identity_file.map(std::path::PathBuf::from),
@@ -6107,7 +5976,6 @@ impl Editor {
                         callback_id: callback_id_u64,
                     },
                 ));
-                crate::services::async_bridge::wake_main_loop();
             });
         } else {
             std::thread::sleep(std::time::Duration::from_millis(duration_ms));
@@ -6173,7 +6041,6 @@ impl Editor {
                     stderr,
                     exit_code,
                 });
-                crate::services::async_bridge::wake_main_loop();
             });
         } else {
             self.plugin_manager
@@ -6892,8 +6759,28 @@ impl Editor {
         self.active_window_mut().warning_domains.lsp.clear();
     }
 
-    fn handle_restart_lsp_for_language(&mut self, language: String) {
-        tracing::info!("Plugin restarting LSP for language: {}", language);
+    fn handle_restart_lsp_for_language(&mut self, language: String, server: Option<String>) {
+        tracing::info!(
+            "Plugin restarting LSP for language: {} ({:?})",
+            language,
+            server
+        );
+        // A server the language's settings no longer have, or have turned
+        // off, is stopped the way the LSP popup's Stop row stops one: its
+        // documents closed, its status and its diagnostics cleared.
+        if let Some(name) = &server {
+            let configured = self.config.lsp.get(&language).is_some_and(|servers| {
+                servers
+                    .as_slice()
+                    .iter()
+                    .any(|c| c.enabled && c.display_name() == *name)
+            });
+            if !configured {
+                self.send_did_close_to_server(&language, name);
+                self.stop_lsp_server_and_cleanup(&language, Some(name));
+                return;
+            }
+        }
         let file_path = self
             .active_window()
             .buffer_metadata
@@ -6901,7 +6788,10 @@ impl Editor {
             .and_then(|meta| meta.file_path().cloned());
         let __active_id = self.active_window.clone();
         let success = if let Some(lsp) = self.windows.get_mut(&__active_id).map(|w| &mut w.lsp) {
-            let (ok, msg) = lsp.manual_restart(&language, file_path.as_deref());
+            let (ok, msg) = match &server {
+                Some(name) => lsp.manual_restart_server(&language, name, file_path.as_deref()),
+                None => lsp.manual_restart(&language, file_path.as_deref()),
+            };
             self.active_window_mut().status_message = Some(msg);
             ok
         } else {
@@ -7151,6 +7041,25 @@ impl Editor {
     }
 }
 
+/// Whether `action` is one a plugin may not run. Plugins may *request* the
+/// trust prompt (`workspace_trust_prompt`, which asks the user) but must
+/// never *set* the trust level themselves. Granting/lowering trust is a
+/// user+core decision — the same boundary VS Code, JetBrains, and Zed
+/// enforce: an extension can open the prompt, the user decides.
+fn refused_to_plugins(action: &str) -> bool {
+    let sets_trust = matches!(
+        action,
+        "workspace_trust_trust" | "workspace_trust_restrict" | "workspace_trust_block"
+    );
+    if sets_trust {
+        tracing::warn!(
+            "plugin attempted to set workspace trust via '{action}' — denied; \
+             plugins may request the prompt (workspace_trust_prompt), not set the level"
+        );
+    }
+    sets_trust
+}
+
 /// Clamp a plugin-requested `[start, end)` text range to a buffer's live
 /// length.
 ///
@@ -7193,6 +7102,11 @@ impl Window {
                     language: state.language.clone(),
                     tab_size: state.buffer_settings.tab_size,
                     use_tabs: state.buffer_settings.use_tabs,
+                    paragraph_direction: state
+                        .buffer_settings
+                        .paragraph_direction
+                        .name()
+                        .to_string(),
                     is_preview: self.is_buffer_preview(*buffer_id),
                     splits: Vec::new(),
                 }
@@ -7352,6 +7266,7 @@ impl Window {
                 language: state.language.clone(),
                 tab_size: state.buffer_settings.tab_size,
                 use_tabs: state.buffer_settings.use_tabs,
+                paragraph_direction: state.buffer_settings.paragraph_direction.name().to_string(),
                 is_preview,
                 splits,
             };

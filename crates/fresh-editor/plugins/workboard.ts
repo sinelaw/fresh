@@ -1200,6 +1200,10 @@ function boardMove(key: string, to: string, index: number): void {
     save();
   }
   refresh();
+  // Answer the move even when it changed nothing (a card this board keeps
+  // in its state's place, a backend that refused): until the board comes
+  // back, the host draws the card where it was asked to go.
+  lastFrame = "";
   reveal(cardByKey(card.key) ?? card);
 }
 
@@ -1923,7 +1927,14 @@ editor.registerCommand("%cmd.new_board", "%cmd.new_board_desc", "workboard_new_b
 editor.registerCommand("%cmd.columns", "%cmd.columns_desc", "workboard_edit_columns", null, { terminalBypass: true });
 editor.registerCommand("%cmd.board_settings", "%cmd.board_settings_desc", "workboard_edit_board", null, { terminalBypass: true });
 editor.registerCommand("%cmd.jump_next", "%cmd.jump_next_desc", "workboard_jump_next", null, { terminalBypass: true });
-editor.addMenuItem({ menu: "View", label: t("menu.workboard"), action: "workboard_toggle" });
+// View ▸ Workboard, with the other panels: under the orchestrator's dock (the
+// end of the menu if that isn't there).
+editor.addMenuItem({
+  menu: "View",
+  label: t("menu.workboard"),
+  action: "workboard_toggle",
+  after: "orchestrator_dock_toggle",
+});
 
 editor.exportPluginApi("workboard", {
   open: () => {

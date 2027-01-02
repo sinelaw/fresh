@@ -372,10 +372,15 @@ impl Editor {
                     } else {
                         std::borrow::Cow::Borrowed(info.key.as_str())
                     };
-                let description = if is_current {
-                    Some(format!("{} {}", display_key, t!("prompt.current")))
-                } else {
-                    Some(display_key.to_string())
+                // Where the theme comes from, when that says more than its
+                // name: a built-in's key is its name, and printing it again
+                // made the list two identical columns.
+                let source = (display_key != info.name.as_str()).then_some(display_key);
+                let description = match (source, is_current) {
+                    (Some(src), true) => Some(format!("{} {}", src, t!("prompt.current"))),
+                    (None, true) => Some(t!("prompt.current").to_string()),
+                    (Some(src), false) => Some(src.to_string()),
+                    (None, false) => None,
                 };
                 crate::input::commands::Suggestion {
                     id: info.key.clone(),
@@ -495,6 +500,10 @@ impl Editor {
             .iter()
             .map(|(uri, diags)| (uri.clone(), diags.clone()))
             .collect();
+        // Built once for the sweep: what each server says about its own
+        // diagnostics comes from the config, which does not change under us.
+        let classes =
+            crate::services::lsp::diagnostics::DiagnosticClasses::from_config(self.config());
         for (uri, diagnostics) in entries {
             if let Some(buffer_id) = self.find_buffer_by_uri(&uri) {
                 if let Some(state) = self
@@ -508,6 +517,7 @@ impl Editor {
                         state,
                         &diagnostics,
                         &self.theme.read().unwrap(),
+                        &classes,
                     );
                 }
             }

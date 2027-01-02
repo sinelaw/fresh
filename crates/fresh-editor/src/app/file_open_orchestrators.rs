@@ -15,8 +15,12 @@ use fresh_editor_core::model::host_path::{AsHostPath, HostPathBuf};
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::services::authority::Machine;
+use crate::workspace_server::host::docs::ReadAs;
+
 use fresh_i18n::t;
 
+use crate::app::window::Backing;
 use crate::model::event::BufferId;
 use crate::state::EditorState;
 
@@ -106,7 +110,7 @@ impl Editor {
             .and_then(|state| state.buffer.file_path())
             .is_some_and(|file| file == canonical.as_path());
         // Locks cover local files only
-        if already_own || window.host_key().is_some() {
+        if already_own || window.machine() != Machine::ThisComputer {
             return None;
         }
         match self.recovery_service.lock().unwrap().lock_file(&canonical) {
@@ -122,18 +126,18 @@ impl Editor {
         }
     }
 
-    /// The first window other than `except`, on the same authority, with a
+    /// The first window other than `except`, on the same machine, with a
     /// tab on the file at canonical `path`.
     fn window_with_file(
         &self,
         path: &Path,
         except: fresh_core::WindowId,
     ) -> Option<OpenInAnotherWorkspace> {
-        let host = self.windows.get(&except).map(|w| w.host_key());
+        let machine = self.windows.get(&except)?.machine();
         let mut others: Vec<_> = self
             .windows
             .iter()
-            .filter(|(id, w)| **id != except && Some(w.host_key()) == host)
+            .filter(|(id, w)| **id != except && w.machine() == machine)
             .collect();
         // The same answer every time a file is open in more than one
         others.sort_by_key(|(id, _)| *id);
@@ -156,11 +160,11 @@ impl Editor {
             return;
         };
         let canonical = active.resolve_open_path(path).canonical_path;
-        let host = active.host_key();
+        let machine = active.machine();
         let copies: Vec<(fresh_core::WindowId, BufferId)> = self
             .windows
             .iter()
-            .filter(|(id, w)| **id != self.active_window && w.host_key() == host)
+            .filter(|(id, w)| **id != self.active_window && w.machine() == machine)
             .flat_map(|(id, w)| {
                 w.file_buffers(true)
                     .filter(|(buffer_id, file)| {
@@ -289,6 +293,14 @@ impl Editor {
         self.open_file_with_kind(path, OpenKind::Commit)
     }
 
+    /// Show a file where it is open, in another workspace; its buffer there.
+    fn go_to_open_file(&mut self, open: OpenInAnotherWorkspace) -> BufferId {
+        self.set_active_window(open.window);
+        self.set_active_buffer(open.buffer);
+        self.reveal_active_split_if_hidden_by_maximize();
+        open.buffer
+    }
+
     /// `open_file` with explicit [`OpenKind`]. `open_file_preview` uses
     /// `OpenKind::Preview` to route through all of `open_file`'s
     /// cross-cutting concerns (focus, language detection, status, the
@@ -313,11 +325,7 @@ impl Editor {
             if kind == OpenKind::Preview {
                 return Err(elsewhere.into());
             }
-            let buffer_id = elsewhere.buffer;
-            self.set_active_window(elsewhere.window);
-            self.set_active_buffer(buffer_id);
-            self.reveal_active_split_if_hidden_by_maximize();
-            return Ok(buffer_id);
+            return Ok(self.go_to_open_file(elsewhere));
         }
 
         self.close_hidden_copies_elsewhere(path);
@@ -362,23 +370,6 @@ impl Editor {
 
         // Read-only if another editor has it open
         self.sync_file_locks();
-
-        // Its unsaved work, wherever it was left: the file's entry finds it
-        // from any project. A preview is only a look, and shows the file.
-        if kind == OpenKind::Commit && !self.adopting_recovery {
-            if let Some(file) = self
-                .buffers()
-                .get(&buffer_id)
-                .and_then(|state| state.buffer.file_path())
-                .map(Path::to_path_buf)
-            {
-                self.adopt_recovery_for_window(
-                    self.active_window.clone(),
-                    Some(std::slice::from_ref(&file)),
-                    super::recovery_actions::AdoptScope::OpenFiles,
-                );
-            }
-        }
 
         // Deliberately opening the file that is currently being previewed is
         // the commitment the preview was waiting for, so the tab stops being
@@ -451,6 +442,27 @@ impl Editor {
                 t!("buffer.opened", name = display_name)
             };
             self.active_window_mut().status_message = Some(message.to_string());
+        }
+
+        // Its unsaved work, wherever it was left: the file's entry finds it
+        // from any project. A preview is only a look, and shows the file.
+        // Last, so that what it says of that work is what the status bar shows.
+        if kind == OpenKind::Commit && !self.adopting_recovery {
+            if let Some(file) = self
+                .buffers()
+                .get(&buffer_id)
+                .and_then(|state| state.buffer.file_path())
+                .map(Path::to_path_buf)
+            {
+                self.adopt_recovery_for_window(
+                    self.active_window.clone(),
+                    Some(std::slice::from_ref(&file)),
+                    super::recovery_actions::AdoptScope::OpenFiles,
+                );
+                // An unsaved copy beside it, when it changed on disk since,
+                // is a tab of its own: the file stays in front.
+                self.set_active_buffer(buffer_id);
+            }
         }
 
         Ok(buffer_id)
@@ -534,139 +546,21 @@ impl Editor {
     // `open_local_file` lives on `impl Window` — call it via
     // `self.active_window_mut().open_local_file(path)`.
 
-    /// Open a file with a specific encoding (no auto-detection).
+    /// Open a file with a specific encoding, whatever its detected one.
     ///
     /// Used when the user disables auto-detection in the file browser
-    /// and selects a specific encoding to use.
+    /// and selects a specific encoding to use, or picks one for a large file
+    /// that is read only whole in its own. One open already is read again in
+    /// `encoding`, unless it is in it.
     pub fn open_file_with_encoding(
         &mut self,
         path: &Path,
         encoding: crate::model::buffer::Encoding,
     ) -> anyhow::Result<BufferId> {
-        // Use the same base directory logic as open_file
-        let base_dir = self.working_dir().to_path_buf();
-
-        let resolved_path = if path.is_relative() {
-            base_dir.join(path)
-        } else {
-            path.to_path_buf()
-        };
-
-        // Save user-visible path for language detection before canonicalizing
-        let display_path = resolved_path.clone();
-
-        // Canonicalize the path
-        let canonical_path = self
-            .authority()
-            .filesystem
-            .canonicalize(resolved_path.as_host())
-            .unwrap_or_else(|_| HostPathBuf::from_path_buf(resolved_path.clone()));
-        let path = canonical_path.as_path();
-
-        // Check if already open
-        let already_open = self
-            .buffers()
-            .iter()
-            .find(|(_, state)| state.buffer.file_path() == Some(path))
-            .map(|(id, _)| *id);
-
-        if let Some(id) = already_open {
-            // File is already open - update its encoding and reload
-            if let Some(state) = self
-                .windows
-                .get_mut(&self.active_window)
-                .map(|w| &mut w.buffers)
-                .expect("active window present")
-                .get_mut(&id)
-            {
-                state.buffer.set_encoding(encoding);
-            }
-            self.set_active_buffer(id);
-            return Ok(id);
+        let buffer_id = self.open_file_read_as(path, ReadAs::In(encoding))?;
+        if self.active_state().buffer.encoding() != encoding {
+            self.reload_with_encoding(encoding)?;
         }
-
-        // Create new buffer with specified encoding
-        let buffer_id = self.alloc_buffer_id();
-
-        // Load buffer with the specified encoding (use canonical path for I/O)
-        let buffer = crate::model::buffer::Buffer::load_from_file_with_encoding(
-            path,
-            encoding,
-            Arc::clone(&self.authority().filesystem),
-            crate::model::buffer::BufferConfig {
-                estimated_line_length: self.config.editor.estimated_line_length,
-                large_file_threshold: Some(self.config.editor.large_file_threshold_bytes as usize),
-            },
-        )?;
-        let first_line = buffer.first_line_lossy();
-        // Create editor state with the buffer
-        // Use display_path for language detection (glob patterns match user-visible paths)
-        let detected =
-            crate::primitives::detected_language::DetectedLanguage::from_path_with_fallback(
-                &display_path,
-                first_line.as_deref(),
-                &self.grammar_registry,
-                &self.config.languages,
-                self.config.default_language.as_deref(),
-                buffer.filesystem().as_ref(),
-            );
-
-        let mut state = EditorState::from_buffer_with_language(buffer, detected);
-
-        state
-            .margins
-            .configure_for_line_numbers(self.config.editor.line_numbers);
-        state.apply_occurrence_highlight(self.config.editor.highlight_occurrences);
-
-        self.windows
-            .get_mut(&self.active_window)
-            .map(|w| &mut w.buffers)
-            .expect("active window present")
-            .insert(buffer_id, state);
-        self.active_window_mut()
-            .event_logs
-            .insert(buffer_id, crate::model::event::EventLog::new());
-
-        let metadata = super::types::BufferMetadata::with_file(
-            &*std::sync::Arc::clone(&self.authority().filesystem),
-            path.to_path_buf(),
-            &display_path,
-            self.working_dir(),
-            self.authority().path_translation.as_ref(),
-            self.config.editor.auto_read_only,
-        );
-        self.active_window_mut()
-            .buffer_metadata
-            .insert(buffer_id, metadata);
-
-        // Add to preferred split's tabs (avoids labeled splits like sidebars)
-        let target_split = self.active_window().preferred_split_for_file();
-        let line_wrap = self.active_window().resolve_line_wrap_for_buffer(buffer_id);
-        let wrap_column = self
-            .active_window()
-            .resolve_wrap_column_for_buffer(buffer_id);
-        if let Some(view_state) = self
-            .windows
-            .get_mut(&self.active_window)
-            .and_then(|w| w.buffers.split_view_states_mut())
-            .expect("active window must have a populated split layout")
-            .get_mut(&target_split)
-        {
-            view_state.add_buffer(buffer_id);
-            let buf_state = view_state.ensure_buffer_state(buffer_id);
-            buf_state.apply_config_defaults(crate::view::split::ViewConfigDefaults {
-                line_numbers: self.config.editor.line_numbers,
-                highlight_current_line: self.config.editor.highlight_current_line,
-                line_wrap,
-                wrap_indent: self.config.editor.wrap_indent,
-                wrap_column,
-                rulers: self.config.editor.rulers.clone(),
-                scroll_offset: self.config.editor.scroll_offset,
-            });
-        }
-
-        self.set_active_buffer(buffer_id);
-
         Ok(buffer_id)
     }
 
@@ -703,8 +597,28 @@ impl Editor {
 
         // The workspace server reads it again in the new encoding.
         self.reload_shared_doc_in(buffer_id, encoding)?;
-        if let Some(state) = self.buffers_mut().get_mut(&buffer_id) {
+        let is_text = self.buffers_mut().get_mut(&buffer_id).is_some_and(|state| {
             state.highlighter.invalidate_all();
+            !state.buffer.is_binary()
+        });
+        // Taken for a binary file until the user said what its text is in.
+        let window = self.active_window_mut();
+        let was_binary = window
+            .buffer_metadata
+            .get_mut(&buffer_id)
+            .filter(|_| is_text)
+            .is_some_and(|m| std::mem::take(&mut m.binary));
+        if was_binary {
+            if let Some(m) = window.buffer_metadata.get_mut(&buffer_id) {
+                m.enable_lsp();
+            }
+            let locked = window.resources.config.editor.auto_read_only
+                && window
+                    .buffers
+                    .get(&buffer_id)
+                    .and_then(|s| s.buffer.file_path())
+                    .is_some_and(|p| !window.authority().filesystem.is_writable(p.as_host()));
+            window.mark_buffer_read_only(buffer_id, locked);
         }
 
         // Reset cursor to start in the split view state
@@ -727,6 +641,16 @@ impl Editor {
     /// Called after user confirms they want to load a large file with an encoding like
     /// GB18030, GBK, Shift-JIS, or EUC-KR that requires loading the entire file into memory.
     pub fn open_file_large_encoding_confirmed(&mut self, path: &Path) -> anyhow::Result<BufferId> {
+        self.open_file_read_as(path, ReadAs::DetectedWhole)
+    }
+
+    /// Open a file and show it, read as `read` says when it is not open yet.
+    fn open_file_read_as(&mut self, path: &Path, read: ReadAs) -> anyhow::Result<BufferId> {
+        if let Some(elsewhere) = self.file_open_in_other_window(path) {
+            return Ok(self.go_to_open_file(elsewhere));
+        }
+        self.close_hidden_copies_elsewhere(path);
+
         // Use the same base directory logic as open_file
         let base_dir = self.working_dir().to_path_buf();
 
@@ -759,22 +683,31 @@ impl Editor {
             return Ok(id);
         }
 
-        // Create new buffer with forced full loading
         let buffer_id = self.alloc_buffer_id();
 
-        // Load buffer with forced full loading (bypasses the large file
-        // encoding check): the workspace server's document of it, read
-        // whole there, when the window works through a server.
-        let (buffer, shared) = match self.active_window().open_file_document(path, true)? {
-            Some((buffer, sync)) => (buffer, Some(sync)),
-            None => (
-                crate::model::buffer::Buffer::load_large_file_confirmed(
-                    path,
-                    self.config.editor.large_file_threshold_bytes as usize,
-                    Arc::clone(&self.authority().filesystem),
-                )?,
-                None,
-            ),
+        // The workspace server's document of it, read there, when the
+        // window works through a server.
+        let (buffer, backing) = match self.active_window().open_file_document(path, read)? {
+            Some((buffer, sync)) => (buffer, Backing::Document(sync)),
+            None => {
+                use crate::model::buffer::{Buffer, BufferConfig};
+                let threshold = self.config.editor.large_file_threshold_bytes as usize;
+                let fs = Arc::clone(&self.authority().filesystem);
+                let buffer = match read {
+                    ReadAs::Detected => Buffer::load_from_file_for_editing(path, threshold, fs)?,
+                    ReadAs::DetectedWhole => {
+                        Buffer::load_large_file_confirmed(path, threshold, fs)?
+                    }
+                    ReadAs::In(encoding) => {
+                        let config = BufferConfig {
+                            estimated_line_length: self.config.editor.estimated_line_length,
+                            large_file_threshold: Some(threshold),
+                        };
+                        Buffer::load_from_file_with_encoding(path, encoding, fs, config)?
+                    }
+                };
+                (buffer, Backing::ReadOnlyFile)
+            }
         };
         let first_line = buffer.first_line_lossy();
         // Create editor state with the buffer
@@ -807,22 +740,22 @@ impl Editor {
             .get_mut(&self.active_window)
             .map(|w| &mut w.buffers)
             .expect("active window present")
-            .insert(buffer_id, state);
+            .insert(buffer_id, state, backing);
         self.active_window_mut().event_logs.insert(buffer_id, log);
 
-        let metadata = super::types::BufferMetadata::with_file(
+        let mut metadata = super::types::BufferMetadata::with_file(
             &*std::sync::Arc::clone(&self.authority().filesystem),
             path.to_path_buf(),
             &display_path,
             self.working_dir(),
-            self.authority().path_translation.as_ref(),
+            self.authority().programs().path_translation.as_ref(),
             self.config.editor.auto_read_only,
         );
         // The server follows the document's file, by the buffer's
         // auto-revert setting.
-        if let Some(sync) = shared {
-            sync.set_auto_revert(metadata.auto_revert_enabled);
-            self.active_window_mut().shared_docs.insert(buffer_id, sync);
+        match self.active_window().buffers.docs().get(&buffer_id) {
+            Some(sync) => sync.set_auto_revert(metadata.auto_revert_enabled),
+            None => metadata.read_only = true,
         }
         self.active_window_mut()
             .buffer_metadata
@@ -866,6 +799,8 @@ impl Editor {
 
         self.active_window_mut().status_message =
             Some(t!("buffer.opened", name = display_name).to_string());
+        // Read-only if another editor has it open
+        self.sync_file_locks();
 
         Ok(buffer_id)
     }
@@ -903,7 +838,7 @@ impl Editor {
         &mut self,
         uri: &crate::app::types::LspUri,
     ) -> anyhow::Result<BufferId> {
-        let translation = self.authority().path_translation.clone();
+        let translation = self.authority().programs().path_translation.clone();
         let host_path = uri
             .to_host_path(translation.as_ref())
             .ok_or_else(|| anyhow::anyhow!("URI is not a file path"))?;
@@ -914,7 +849,11 @@ impl Editor {
         // workspace edits) expect — they want the cursor to land in
         // the destination buffer afterward.
         if self.authority().filesystem.exists(host_path.as_host()) {
-            return self.open_file(&host_path);
+            // Followed into a dependency: nobody is asked to trust it.
+            self.active_window_mut().following_definition = true;
+            let opened = self.open_file(&host_path);
+            self.active_window_mut().following_definition = false;
+            return opened;
         }
 
         // Case 2: container-only fetch. Only meaningful when the
@@ -966,7 +905,7 @@ impl Editor {
             )
         })?;
 
-        let spawner = self.authority().process_spawner.clone();
+        let spawner = self.authority().programs().process_spawner.clone();
         let path_arg = container_path.to_string_lossy().into_owned();
         let result = runtime
             .block_on(spawner.spawn("cat".into(), vec![path_arg], None))
@@ -1061,7 +1000,7 @@ impl Editor {
             .get_mut(&self.active_window)
             .map(|w| &mut w.buffers)
             .expect("active window present")
-            .insert(buffer_id, state);
+            .insert(buffer_id, state, Backing::ReadOnlyFile);
         self.active_window_mut()
             .event_logs
             .insert(buffer_id, crate::model::event::EventLog::new());
@@ -1275,7 +1214,9 @@ impl crate::app::window::Window {
         if state.buffer.is_modified() {
             log.clear_saved_position();
         }
-        self.buffers.insert(buffer_id, state);
+        let documented = shared.is_some();
+        let backing = shared.map_or(Backing::ReadOnlyFile, Backing::Document);
+        self.buffers.insert(buffer_id, state, backing);
         self.event_logs.insert(buffer_id, log);
 
         // Create metadata for this buffer
@@ -1284,9 +1225,12 @@ impl crate::app::window::Window {
             path.to_path_buf(),
             display_path,
             &self.root,
-            self.authority().path_translation.as_ref(),
+            self.authority().programs().path_translation.as_ref(),
             self.resources.config.editor.auto_read_only,
         );
+
+        // Nothing but the server could write it.
+        metadata.read_only |= !documented;
 
         // Mark binary files in metadata and disable LSP
         if is_binary {
@@ -1319,9 +1263,8 @@ impl crate::app::window::Window {
 
         // The server follows a shared document's file, by this buffer's
         // auto-revert setting.
-        if let Some(sync) = shared {
+        if let Some(sync) = self.buffers.docs().get(&buffer_id) {
             sync.set_auto_revert(metadata.auto_revert_enabled);
-            self.shared_docs.insert(buffer_id, sync);
         }
 
         // Store metadata for this buffer
@@ -1338,22 +1281,16 @@ impl crate::app::window::Window {
         self.authority_spec.remote_backend_info(false).is_none()
     }
 
-    /// Which authority this window's files are on: `None` for this machine,
-    /// the host for a remote one. The same path under two is two files.
-    ///
-    /// A remote workspace not connected yet runs on a local placeholder; its
-    /// files are still the remote host's, so it is keyed by the backend it
-    /// will reconnect to — never as this machine.
-    pub(crate) fn host_key(&self) -> Option<String> {
-        if let Some(host) = self.authority().filesystem.remote_connection_info() {
-            return Some(host.to_owned());
-        }
-        self.authority_spec.is_remote().then(|| {
-            format!(
-                "unconnected:{}",
-                serde_json::to_string(&self.authority_spec).unwrap_or_default()
-            )
-        })
+    /// Whether a workspace is saved for the window.
+    pub(crate) fn is_saved(&self) -> bool {
+        crate::workspace::workspace_path_for(&self.root, &self.id).is_ok_and(|path| path.exists())
+    }
+
+    /// The window as its workspace server knows it: as a workspace of its
+    /// own; or, on a server of another process, whose workspace is kept
+    /// there and not here, none: it shows that one's.
+    pub(crate) fn as_served(&self) -> Option<fresh_core::WindowId> {
+        self.machine().is_named_for_good().then(|| self.id.clone())
     }
 
     /// This window's file buffers that have a tab, with their files: what a
@@ -1492,6 +1429,16 @@ impl crate::app::window::Window {
             anyhow::bail!(t!("buffer.cannot_open_directory"));
         }
 
+        // What works on it goes by the trust of its project.
+        if let Some(dir) = path.parent() {
+            let authority = self.authority();
+            authority.workspace_trust.opened(
+                authority.filesystem.as_ref(),
+                dir,
+                !self.following_definition,
+            );
+        }
+
         // Check if file is already open - return existing buffer without switching
         let already_open = self
             .buffers
@@ -1532,9 +1479,12 @@ impl crate::app::window::Window {
         // built from when the window works through a server: the file is
         // read there, once, never here as well.
         let mut refused = None;
-        let (document, shared) = match self.open_file_document(&canonical_path, false) {
+        let (document, shared) = match self.open_file_document(&canonical_path, ReadAs::Detected) {
             Ok(Some((buffer, sync))) => (Some(buffer), Some(sync)),
-            Ok(None) => (None, None),
+            Ok(None) => {
+                refused = Some(anyhow::anyhow!("not connected to the workspace"));
+                (None, None)
+            }
             // The user is asked first (the caller's prompt), and the file is
             // opened again if they agree.
             Err(e) if e.is::<crate::model::buffer::LargeFileEncodingConfirmation>() => {
@@ -1547,7 +1497,7 @@ impl crate::app::window::Window {
                 (None, None)
             }
         };
-        let mut state = if file_exists {
+        let state = if file_exists {
             // Load from canonical path (for I/O and dedup), detect language from
             // display path (for glob pattern matching against user-visible names).
             let buffer = match document {
@@ -1612,8 +1562,10 @@ impl crate::app::window::Window {
             state
         };
         if let Some(e) = refused {
-            state.editing_disabled = true;
-            self.status_message = Some(format!("{}: read-only: {e:#}", path.display()));
+            self.status_message = Some(crate::app::shared_docs::read_only_because(
+                &path.display().to_string(),
+                &format!("{e:#}"),
+            ));
         }
         // Note: line_wrap_enabled is set on SplitViewState.viewport when the split is created
 

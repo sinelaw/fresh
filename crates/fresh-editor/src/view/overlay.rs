@@ -10,7 +10,7 @@ pub use fresh_core::overlay::{OverlayHandle, OverlayNamespace};
 #[derive(Debug, Clone, PartialEq)]
 pub enum OverlayFace {
     /// Underline with a specific style
-    Underline { color: Color, style: UnderlineStyle },
+    Underline { color: Color },
     /// Background color
     Background { color: Color },
     /// Foreground (text) color
@@ -139,19 +139,6 @@ impl OverlayFace {
             OverlayFace::Style { style }
         }
     }
-}
-
-/// Style of underline
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnderlineStyle {
-    /// Straight line
-    Straight,
-    /// Wavy/squiggly line (for errors)
-    Wavy,
-    /// Dotted line
-    Dotted,
-    /// Dashed line
-    Dashed,
 }
 
 /// Priority for overlay z-ordering

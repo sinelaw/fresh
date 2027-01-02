@@ -39,21 +39,12 @@ impl Window {
 
         // Update split view state (source of truth for view mode and line numbers)
         if let Some(vs) = self.split_view_states_mut().get_mut(&active_split) {
-            vs.buffer_tab_state_mut().view_mode = view_mode.clone();
-            // In Compose mode, disable builtin line wrap - the plugin handles
-            // wrapping by inserting Break tokens in the view transform pipeline.
-            // In Source mode, respect the user's default_wrap preference.
-            vs.buffer_tab_state_mut().viewport.line_wrap_enabled = match view_mode {
-                ViewMode::PageView => false,
-                // A per-buffer override wins over the global/language default
-                // when returning to Source mode.
-                ViewMode::Source => vs
-                    .buffer_tab_state_mut()
-                    .line_wrap_override
-                    .unwrap_or(default_wrap),
-            };
             match view_mode {
                 ViewMode::PageView => {
+                    vs.buffer_tab_state_mut().view_mode = ViewMode::PageView;
+                    // Builtin line wrap is off: the plugin wraps, by inserting
+                    // Break tokens in the view transform pipeline.
+                    vs.buffer_tab_state_mut().viewport.line_wrap_enabled = false;
                     vs.buffer_tab_state_mut().show_line_numbers = false;
                     // Apply page_width from language config if available
                     if let Some(width) = page_width {
@@ -61,6 +52,7 @@ impl Window {
                     }
                 }
                 ViewMode::Source => {
+                    vs.buffer_tab_state_mut().leave_page_view(default_wrap);
                     // Clear compose width to remove margins
                     vs.buffer_tab_state_mut().compose_width = None;
                     // A per-buffer override wins over the global default.

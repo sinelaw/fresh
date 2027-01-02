@@ -52,8 +52,15 @@ export type ExportOptions = {
   colors: "paper" | "theme";
   /** Put the document's images in the file, so it stands alone. */
   embedImages: boolean;
+  /** Draw the front matter's title, subtitle, author and date as a title
+   * block over the text, as Pandoc and most Jekyll and Hugo themes do.
+   * Off: the front matter is the file's metadata only, and the text's own
+   * `#` headings are its titles. */
+  titleBlock: boolean;
   /** Open the file once it is made. */
   open: boolean;
+  /** Open the folder it is in once it is made. */
+  openFolder: boolean;
 };
 
 /** The choices kept between exports (not the path: each document's own). */
@@ -62,7 +69,7 @@ type Kept = Omit<ExportOptions, "path">;
 const KEPT_STATE = "exportOptions";
 const DEFAULTS: Kept = {
   format: "html", style: "book", textFont: "", codeFont: "", fontSize: 16,
-  draw: true, colors: "paper", embedImages: true, open: false,
+  draw: true, colors: "paper", embedImages: true, titleBlock: false, open: false, openFolder: false,
 };
 
 function kept(): Kept {
@@ -80,8 +87,48 @@ function kept(): Kept {
     draw: bool(v.draw, DEFAULTS.draw),
     colors: v.colors === "theme" ? "theme" : "paper",
     embedImages: bool(v.embedImages, DEFAULTS.embedImages),
+    titleBlock: bool(v.titleBlock, DEFAULTS.titleBlock),
     open: bool(v.open, DEFAULTS.open),
+    openFolder: bool(v.openFolder, DEFAULTS.openFolder),
   };
+}
+
+/** Where each document was last exported, by its default stem: the next
+ * export starts there, in that export's name. */
+const PATHS_STATE = "exportPaths";
+
+function savedPath(stem: string): string | null {
+  const v = editor.getGlobalState(PATHS_STATE) as Record<string, unknown> | null;
+  const p = v && typeof v === "object" ? v[stem] : null;
+  return typeof p === "string" && p !== "" ? p : null;
+}
+
+function savePath(stem: string, path: string): void {
+  const v = editor.getGlobalState(PATHS_STATE) as Record<string, unknown> | null;
+  editor.setGlobalState(PATHS_STATE, { ...(v && typeof v === "object" ? v : {}), [stem]: path });
+}
+
+/** `path` as Save to shows it: relative to the document's folder `dir`
+ * when it is in it (`paper.pdf`, `out/paper.pdf`), else in full. A short
+ * value fits the field, so what is edited is what is seen.
+ *
+ * Either separator is one: `pathJoin` writes `/` and a Windows folder
+ * comes with `\`, so `C:\docs` holds `C:/docs/paper.pdf`. */
+export function shownPath(path: string, dir: string): string {
+  if (dir === "") return path;
+  const slashed = (p: string) => p.replace(/\\/g, "/");
+  const d = slashed(dir);
+  const base = d.endsWith("/") ? d : d + "/";
+  return slashed(path).startsWith(base) && path.length > base.length ? path.slice(base.length) : path;
+}
+
+/** Whether Save to's `typed` value is outside the document's folder: a
+ * full path, or one that climbs out with `..`. */
+export function leavesFolder(typed: string, dir: string): boolean {
+  const t = typed.trim();
+  if (t === "") return false;
+  if (editor.pathIsAbsolute(t)) return shownPath(t, dir) === t;
+  return t.split(/[\\/]/).includes("..");
 }
 
 /** `path` with the format's extension in place of an export's own. */
@@ -104,8 +151,9 @@ export type ExportDialogContext = {
   /** The buffer isn't Markdown: it is exported as a listing, which has
    * nothing to draw and no images. */
   listing: boolean;
-  /** The document's files are on this computer (a PDF can be made). */
-  local: boolean;
+  /** The document's front matter has a title: a title block can be drawn
+   * from it (with its subtitle, author and date). */
+  frontMatter: boolean;
   /** This build of Fresh has the typesetter (a PDF and the preview can be
    * made). */
   typesetter: boolean;
@@ -124,7 +172,7 @@ export type ExportDialogContext = {
 export type PreviewRoom = { cols: number; rows: number };
 
 /** What the preview shows: the page's picture, or why there is none. */
-type Preview = { handle: number; cols: number; rows: number } | { message: string };
+type Preview = { handle: number; cols: number; rows: number; pages: number } | { message: string };
 
 /** Fonts the page wants that aren't installed (`showExportFonts`). */
 export type FontOffer = {
@@ -139,11 +187,16 @@ export type FontOffer = {
   unavailable: string[];
 };
 
-/** The fonts the dialog offers, and their download under way or failed. */
-type Fonts = { offer: FontOffer | null; busy: string; error: string };
+/** The fonts the dialog offers, and their download under way, failed or
+ * done (`done`: those it downloaded). */
+type Fonts = { offer: FontOffer | null; busy: string; error: string; done: string };
+
+/** What is at the path now: a file the export replaces, or no folder yet,
+ * which the export makes. */
+type Target = { replaces: boolean; newFolder: string };
 
 type State = Kept & {
-  path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview; fonts: Fonts;
+  path: string; error: string; ctx: ExportDialogContext; room: PreviewRoom; preview: Preview; fonts: Fonts; target: Target;
   /** The key of the control that has the focus. */
   focus: string;
 };
@@ -293,6 +346,7 @@ async function downloadFonts(): Promise<void> {
   s.fonts.busy = "";
   if (failed !== null) s.fonts.error = failed;
   else {
+    s.fonts.done = s.fonts.offer?.families.join(", ") ?? "";
     // The button goes with the offer: the focus goes back to the font.
     s.fonts.offer = s.fonts.offer && s.fonts.offer.unavailable.length > 0
       ? { ...s.fonts.offer, families: [], download: null }
@@ -305,16 +359,19 @@ async function downloadFonts(): Promise<void> {
 }
 
 /** Why a PDF can't be made, as a message key, when the format is PDF and
- * it can't: this Fresh has no typesetter, or the document isn't on this
- * computer. */
+ * it can't: this Fresh has no typesetter. (Where the document is doesn't
+ * matter: the typesetter hands back the PDF's bytes, written through the
+ * document's own filesystem as an HTML page is, on another machine too.) */
 function pdfBlocked(s: State): string | null {
-  if (s.format !== "pdf") return null;
-  if (!s.ctx.typesetter) return "export.no_pdf";
-  return s.ctx.local ? null : "export.pdf_remote";
+  return s.format === "pdf" && !s.ctx.typesetter ? "export.no_pdf" : null;
 }
 
 function options(s: State): ExportOptions {
-  const path = s.path.trim();
+  const typed = s.path.trim();
+  // A name with no extension gets the format's: a page or a PDF without
+  // one is not opened as either.
+  const named = typed !== "" && !/[\\/]$/.test(typed);
+  const path = named && editor.pathExtname(typed) === "" ? `${typed}.${s.format}` : typed;
   return {
     format: s.format,
     path: path === "" || editor.pathIsAbsolute(path) ? path : editor.pathJoin(s.ctx.dir, path),
@@ -325,7 +382,9 @@ function options(s: State): ExportOptions {
     draw: s.draw && s.ctx.trusted,
     colors: s.colors,
     embedImages: s.embedImages,
+    titleBlock: s.titleBlock && s.ctx.frontMatter,
     open: s.open,
+    openFolder: s.openFolder,
   };
 }
 
@@ -343,9 +402,12 @@ function previewSpec(s: State): WidgetSpec {
   // The page as wide as the column, cut at the bottom of the room: the
   // rest scrolls into view, with the wheel or, once Tab has focused the
   // page, the arrow and page keys.
+  // A PDF's heading counts its pages, so a page too many shows as the
+  // choices change (a web page has none).
   if ("handle" in p) {
     const page = image(p.handle, p.rows, { key: "export-preview-page", focusable: true });
-    return col(section(t("export.preview")), scroll([page], { key: "export-preview" }));
+    const title = s.format === "pdf" ? t("export.preview_pages", { count: p.pages.toLocaleString() }) : t("export.preview");
+    return col(section(title), scroll([page], { key: "export-preview" }));
   }
   // While there is no picture, why; and blank rows under it, so the dialog
   // keeps its shape while the page is drawn.
@@ -410,6 +472,9 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   add(text({ value: s.path, label: t("export.path"), labelWidth: lw, fullWidth: true, elide: "head", key: "export-path" }));
   const blocked = pdfBlocked(s);
   if (blocked) note(t(blocked));
+  if (s.target.replaces) note(t("export.replaces", { name: editor.pathBasename(options(s).path) }));
+  if (s.target.newFolder) note(t("export.new_folder", { dir: s.target.newFolder }));
+  else if (leavesFolder(s.path, s.ctx.dir)) note(t("export.outside_folder", { dir: editor.pathDirname(options(s).path) }));
   gap();
   heading("export.section_page");
   choice(STYLES.map((st) => t(`export.style_${st}`)), STYLES.indexOf(s.style), t("export.style"), "export-style");
@@ -438,6 +503,7 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   if (offer && offer.unavailable.length > 0) note(t("export.fonts_unavailable", { names: offer.unavailable.join(", ") }));
   if (s.fonts.busy) note(s.fonts.busy);
   if (s.fonts.error) note(`✗ ${s.fonts.error}`);
+  if (s.fonts.done) note(`✓ ${t("export.fonts_done", { names: s.fonts.done })}`);
   gap();
   heading("export.section_options");
   // Toggles chip first: in the field column when each one's words fit on
@@ -446,8 +512,10 @@ function formSpec(s: State, f: Frame): { spec: WidgetSpec; top: boolean } {
   if (!s.ctx.listing) {
     flags.push([s.draw && s.ctx.trusted, t("export.draw"), "export-draw", !s.ctx.trusted]);
     flags.push([s.embedImages, t("export.embed_images"), "export-images", false]);
+    if (s.ctx.frontMatter) flags.push([s.titleBlock, t("export.title_block"), "export-title-block", false]);
   }
   flags.push([s.open, t("export.open"), "export-open", false]);
+  flags.push([s.openFolder, t("export.open_folder"), "export-open-folder", false]);
   const chip = 4;
   const indent = flags.every(([, text]) => GUTTER + lw + 2 + chip + width(text) <= f.formCols - SLACK) ? lw : 0;
   const head = GUTTER + (indent ? indent + 2 : 0) + chip;
@@ -485,8 +553,10 @@ function footerSpec(s: State, f: Frame): WidgetSpec[] {
     flexSpacer(),
     button(t("export.cancel"), { key: "export-cancel", hint: "Esc" }),
     spacer(3),
-    button(t("export.run"), {
-      intent: "primary", key: "export-run", hint: "Ctrl+Enter", disabled: pdfBlocked(s) !== null,
+    // Alt+Enter, the shortcut every terminal sends (Ctrl+Enter reaches
+    // only those with the kitty keyboard protocol; tmux sends it as Enter).
+    button(t(s.target.replaces ? "export.replace" : "export.run"), {
+      intent: "primary", key: "export-run", hint: "Alt+Enter", disabled: pdfBlocked(s) !== null,
     }),
     spacer(PAD),
   );
@@ -498,10 +568,37 @@ function render(): void {
   if (panel && state) panel.update(spec(state));
 }
 
+/** Looks at what is at the path, for the notes under it: a file there, or
+ * no folder yet. */
+async function checkTarget(): Promise<void> {
+  const s = state;
+  if (!s) return;
+  const path = options(s).path;
+  const dir = path === "" ? "" : editor.pathDirname(path);
+  const [there, folder] = path === "" ? [false, true] : await Promise.all([editor.fileExistsAsync(path), editor.fileExistsAsync(dir)]);
+  // The path changed while it looked: the later look answers.
+  if (state !== s || options(s).path !== path) return;
+  const target: Target = { replaces: there, newFolder: folder || dir === "" ? "" : dir };
+  if (target.replaces !== s.target.replaces || target.newFolder !== s.target.newFolder) {
+    s.target = target;
+    render();
+  }
+}
+
 /** The preview is drawn again a moment after the last change. */
 function changed(): void {
   // Without the preview's column there is nothing to draw.
   if (state && state.room.cols > 0) state.ctx.preview(options(state), state.room);
+}
+
+/** Keeps the dialog's choices for the next export, cancelled or not. */
+function keep(s: State): void {
+  // The folder's trust is not a choice, nor is a document without a title
+  // to set: Draw and the title block are kept as the user left them.
+  const o = options(s);
+  const k: Kept = { ...o, draw: s.draw, titleBlock: s.titleBlock };
+  delete (k as Partial<ExportOptions>).path;
+  editor.setGlobalState(KEPT_STATE, k);
 }
 
 function close(): void {
@@ -510,6 +607,7 @@ function close(): void {
   panel = null;
   state = null;
   if (!s) return;
+  keep(s);
   releasePreview(s.preview);
   s.ctx.closed();
 }
@@ -524,10 +622,7 @@ function submit(): void {
   }
   if (pdfBlocked(s) !== null) return;
   const o = options(s);
-  // The folder's trust is not a choice: Draw is kept as the user left it.
-  const keep: Kept = { ...o, draw: s.draw };
-  delete (keep as Partial<ExportOptions>).path;
-  editor.setGlobalState(KEPT_STATE, keep);
+  savePath(s.ctx.stem, o.path);
   const run = s.ctx.run;
   close();
   run(o);
@@ -549,10 +644,10 @@ async function suggestFonts(key: string, typed: string): Promise<void> {
 export function openExportDialog(ctx: ExportDialogContext): void {
   close();
   const k = kept();
-  const path = `${ctx.stem}.${k.format}`;
+  const path = shownPath(withFormatExtension(savedPath(ctx.stem) ?? `${ctx.stem}.${k.format}`, k.format), ctx.dir);
   state = {
     ...k, path, error: "", ctx, room: frame().room, preview: { message: t("export.preview_wait") },
-    fonts: { offer: null, busy: "", error: "" }, focus: "export-run",
+    fonts: { offer: null, busy: "", error: "", done: "" }, target: { replaces: false, newFolder: "" }, focus: "export-run",
   };
   panel = new FloatingWidgetPanel();
   panel.mount(spec(state), {
@@ -568,6 +663,7 @@ export function openExportDialog(ctx: ExportDialogContext): void {
   editor.floatingPanelControl(panel.id(), "fill", 1);
   panel.setFocusKey("export-run");
   changed();
+  void checkTarget();
 }
 
 function handle(e: WidgetEvt): void {
@@ -577,13 +673,16 @@ function handle(e: WidgetEvt): void {
   switch (e.event_type) {
     case "change":
       switch (e.widget_key) {
-        case "export-path":
+        case "export-path": {
+          const outside = leavesFolder(s.path, s.ctx.dir);
           if (typeof payload.value === "string") s.path = payload.value;
-          if (s.error) {
+          if (s.error || leavesFolder(s.path, s.ctx.dir) !== outside) {
             s.error = "";
             render();
           }
+          void checkTarget();
           return;
+        }
         case "export-text-font":
         case "export-code-font":
           if (typeof payload.value !== "string") return;
@@ -606,6 +705,7 @@ function handle(e: WidgetEvt): void {
           }
           render();
           changed();
+          void checkTarget();
           return;
         }
         case "export-style":
@@ -636,12 +736,15 @@ function handle(e: WidgetEvt): void {
       const checked = typeof payload.checked === "boolean" ? payload.checked : null;
       if (e.widget_key === "export-draw") s.draw = checked ?? !s.draw;
       else if (e.widget_key === "export-images") s.embedImages = checked ?? !s.embedImages;
+      else if (e.widget_key === "export-title-block") s.titleBlock = checked ?? !s.titleBlock;
       else if (e.widget_key === "export-open") s.open = checked ?? !s.open;
+      else if (e.widget_key === "export-open-folder") s.openFolder = checked ?? !s.openFolder;
       else return;
       // The spec says what is checked, so the box changes only when it is
       // drawn again.
       render();
-      if (e.widget_key === "export-draw" || e.widget_key === "export-images") changed();
+      // Opening the file or its folder doesn't change the page.
+      if (e.widget_key !== "export-open" && e.widget_key !== "export-open-folder") changed();
       return;
     }
     case "activate":

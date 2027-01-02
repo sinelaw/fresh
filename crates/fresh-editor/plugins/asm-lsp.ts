@@ -41,6 +41,7 @@ const INSTALL_COMMANDS = {
   cargo: "cargo install asm-lsp",
   binstall: "cargo binstall asm-lsp",
 };
+const ASM_LSP_URL = "https://github.com/bergercookie/asm-lsp";
 
 let asmLspError: {
   language: string;
@@ -82,10 +83,11 @@ editor.on("lsp_status_clicked", (data) => {
   editor.showActionPopup({
     id: "asm-lsp-help",
     title: "Assembly Language Server Not Found",
-    message: `"${asmLspError.serverCommand}" provides completion, diagnostics, hover docs for opcodes/registers/directives, and go-to-definition for assembly (GAS, NASM, MASM). Requires Rust's cargo to install.\n\nOptional per-project config: .asm-lsp.toml (choose assembler and instruction set).\nSee: https://github.com/bergercookie/asm-lsp`,
+    message: "Needs Rust's cargo.",
     actions: [
       { id: "copy_cargo", label: `Copy: ${INSTALL_COMMANDS.cargo}` },
       { id: "copy_binstall", label: `Copy: ${INSTALL_COMMANDS.binstall}` },
+      { id: "copy_url", label: `Copy URL: ${ASM_LSP_URL}` },
       { id: "disable", label: "Disable Assembly LSP" },
       { id: "dismiss", label: "Dismiss (ESC)" },
     ],
@@ -113,6 +115,11 @@ editor.on("action_popup_result", (data) => {
     case "copy_binstall":
       editor.setClipboard(INSTALL_COMMANDS.binstall);
       editor.setStatus("Copied: " + INSTALL_COMMANDS.binstall);
+      break;
+
+    case "copy_url":
+      editor.setClipboard(ASM_LSP_URL);
+      editor.setStatus("Copied: " + ASM_LSP_URL);
       break;
 
     case "disable":

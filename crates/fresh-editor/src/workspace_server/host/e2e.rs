@@ -161,6 +161,8 @@ fn two_clients_edit_one_document_concurrently_and_converge() {
             path: Some(path),
             untitled: None,
             full_load: false,
+            encoding: None,
+            followed: false,
         };
         let da = a.call(&open).await.unwrap();
         let db = b.call(&open).await.unwrap();
@@ -308,7 +310,7 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
     // One-shot processes, run by the server: piped (bytes) and to their
     // end.
     let out = rt
-        .block_on(auth.process_spawner.spawn(
+        .block_on(auth.programs().process_spawner.spawn(
             "sh".into(),
             vec!["-c".into(), "echo hi; echo > ran-here".into()],
             Some(s.root.to_string_lossy().into_owned()),
@@ -319,7 +321,7 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
     assert!(s.root.join("ran-here").is_file());
     let (_keep_running, never_killed) = tokio::sync::oneshot::channel();
     let out = rt
-        .block_on(auth.process_spawner.spawn_cancellable(
+        .block_on(auth.programs().process_spawner.spawn_cancellable(
             "sh".into(),
             vec!["-c".into(), "echo out; echo err >&2; exit 3".into()],
             None,
@@ -335,6 +337,7 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
     rt.block_on(async {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let mut child = auth
+            .programs()
             .long_running_spawner
             .spawn_stdio("cat", &[], Vec::new(), Some(&s.root), None)
             .await
@@ -355,10 +358,14 @@ fn the_editors_authority_reaches_files_processes_and_servers_through_the_server(
 }
 
 /// A restricted workspace gives an editor that does not trust it its
-/// files, and runs nothing for it: no process, no `sudo`.
+/// files, and runs only what Restricted allows anywhere: a program from
+/// `$PATH`, not one of the project's own, and no `sudo`.
 #[test]
-fn a_restricted_workspace_gives_the_editor_files_and_runs_nothing() {
-    let s = Server::start_as(&[("a.txt", "hello\n")], false);
+fn a_restricted_workspace_gives_the_editor_files_and_runs_only_what_is_safe() {
+    let s = Server::start_as(
+        &[("a.txt", "hello\n"), ("tool.sh", "#!/bin/sh\necho ran\n")],
+        false,
+    );
     let (auth, _keep) = s.editor_authority_trusting(WorkspaceTrust::new(
         Some(s.root.clone()),
         TrustLevel::Restricted,
@@ -372,13 +379,25 @@ fn a_restricted_workspace_gives_the_editor_files_and_runs_nothing() {
         .unwrap_err();
     assert!(refused.to_string().contains("restricted"), "{refused}");
     assert!(!s.path("c.txt").exists());
+    let ran = runtime()
+        .block_on(auth.programs().process_spawner.spawn(
+            "sh".into(),
+            vec!["-c".into(), "echo safe".into()],
+            None,
+        ))
+        .unwrap();
+    assert_eq!(ran.stdout, "safe\n");
     let refused = runtime()
-        .block_on(
-            auth.process_spawner
-                .spawn("sh".into(), vec!["-c".into(), "true".into()], None),
-        )
+        .block_on(auth.programs().process_spawner.spawn(
+            s.path("tool.sh").to_string_lossy().into_owned(),
+            vec![],
+            None,
+        ))
         .unwrap_err();
-    assert!(refused.to_string().contains("restricted"), "{refused}");
+    assert!(
+        refused.to_string().contains("from inside the project"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -386,11 +405,7 @@ fn the_editors_terminals_run_on_the_server() {
     use std::io::Read;
     let s = Server::start(&[]);
     let (auth, _keep) = s.editor_authority();
-    let pty = auth
-        .terminal_wrapper
-        .pty
-        .clone()
-        .expect("terminals open on the server");
+    let pty = auth.pty.clone().expect("terminals open on the server");
     let (pair, _colors) = pty
         .0
         .openpty(
@@ -460,8 +475,11 @@ fn the_editor_and_another_client_share_a_document() {
         false,
     )
     .unwrap();
-    let window = ed.active_window_id();
-    ed.set_session_authority(window, auth);
+    ed.open_remote_window(
+        Arc::new(crate::services::authority::Connection::plain(auth)),
+        s.root.clone(),
+        crate::services::authority::SessionAuthoritySpec::Local,
+    );
     let path = s.path("a.txt");
     ed.open_file(&path).unwrap();
     assert_eq!(ed.buffer_text(), "hello\n");
@@ -477,6 +495,8 @@ fn the_editor_and_another_client_share_a_document() {
             path: Some(path.to_string_lossy().into_owned()),
             untitled: None,
             full_load: false,
+            encoding: None,
+            followed: false,
         }))
         .unwrap()
         .doc;

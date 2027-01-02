@@ -8,6 +8,7 @@
 //                    selected item previewed, Escape puts the view back
 // — and the general pick-from-a-list / ask-for-text prompts plugins use.
 
+/** import type { Chrome } from "./chrome.js" */
 import { rpcIn } from "./rpc.js";
 import { shownFrom, parentOf } from "./paths.js";
 import { FilePicker, startFolder, joined } from "./file_browser.js";
@@ -131,7 +132,7 @@ const ROWS_SHOWN = 300;
 // The prompt that picks from `o`'s list. Enter with nothing left to pick
 // is a cancel.
 /** function pickSpec<T>(o: PickOptions<T>, fuzzy: Fuzzy) => PromptSpec */
-function pickSpec(o, fuzzy) {
+export function pickSpec(o, fuzzy) {
   const rows = o.items.map((it) => previewingItem(it.label, it.detail, () => { o.onAccept(it); }, () => { o.onChange(it); }));
   return {
     ...promptSpec(o.title, o.value, "", async (q) => rankedBy(rows, [(it) => it.label, (it) => it.detail ?? ""], q, fuzzy), (_q) => {},

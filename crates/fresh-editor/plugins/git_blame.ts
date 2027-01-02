@@ -3,7 +3,7 @@ import {
   type GitRepo,
   git,
   repoRelativePath,
-  resolveGitRepoForPath,
+  gitRepoForCommand,
 } from "./lib/git_repo.ts";
 
 const editor = getEditor();
@@ -732,9 +732,9 @@ async function show_git_blame() : Promise<void> {
 
   // Resolve the file's repo once (its own sub-project in a monorepo); every
   // git call for this blame view runs there.
-  const repo = await resolveGitRepoForPath(editor, filePath);
+  const { repo, refused } = await gitRepoForCommand(editor, filePath);
   if (!repo) {
-    editor.setStatus(editor.t("status.no_blame_info"));
+    if (!refused) editor.setStatus(editor.t("status.no_blame_info"));
     return;
   }
 

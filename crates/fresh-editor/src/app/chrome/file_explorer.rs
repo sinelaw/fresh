@@ -437,6 +437,15 @@ impl Editor {
         use crate::services::process_hidden::HideWindow;
         use std::process::Command;
 
+        // By itself, on hover: nothing of a project's nobody trusted, whose
+        // repository config names programs git runs.
+        let cwd = self.working_dir().to_string_lossy().into_owned();
+        let trust = &self.authority().workspace_trust;
+        if trust.decide("git", Some(&cwd)) != crate::services::workspace_trust::SpawnDecision::Allow
+        {
+            return None;
+        }
+
         // Run git diff --numstat for the file
         let output = Command::new("git")
             .args(BIG_FILE_ARGS)

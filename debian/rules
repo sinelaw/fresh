@@ -17,8 +17,10 @@ export CARGO_HOME := $(CURDIR)/debian/cargo_home
 export DEB_CARGO_CRATE := fresh-editor_$(DEB_VERSION_UPSTREAM)
 # Selects fresh-js's system QuickJS backend. The cargo wrapper moves RUSTFLAGS
 # into the config `prepare-debian` writes, so it must be set by then.
-export RUSTFLAGS := --cfg fresh_js_system
-export RUSTDOCFLAGS := --cfg fresh_js_system
+# chardetng 0.1 (testing) and 1.0 (unstable) differ in their API.
+FRESH_CFGS := --cfg fresh_js_system $(if $(wildcard /usr/share/cargo/registry/chardetng-0.1.*),--cfg chardetng_0_1)
+export RUSTFLAGS := $(FRESH_CFGS)
+export RUSTDOCFLAGS := $(FRESH_CFGS)
 
 # runtime: the editor; plugins + embed-plugins: the plugin runtime and the
 # bundled plugins; precompiled-plugins: the bundled plugins compiled with

@@ -72,13 +72,15 @@ fn theorem_undoing_past_save_point_keeps_buffer_dirty() {
         .expect("load_buffer_from_text failed");
     let api = harness.api_mut();
 
-    // Two edits past the save point.
+    // Two edits past the save point: two words, since typing is undone a
+    // word at a time.
     api.dispatch_seq(&[
         Action::MoveDocumentEnd,
         Action::InsertChar('b'),
+        Action::InsertChar(' '),
         Action::InsertChar('c'),
     ]);
-    assert_eq!(api.buffer_text(), "abc");
+    assert_eq!(api.buffer_text(), "ab c");
     assert!(api.is_modified());
 
     // Undo once — back one edit, still dirty.
@@ -86,7 +88,7 @@ fn theorem_undoing_past_save_point_keeps_buffer_dirty() {
     assert_eq!(api.buffer_text(), "ab");
     assert!(
         api.is_modified(),
-        "1 undo from 'abc' to 'ab' is still dirty"
+        "1 undo from 'ab c' to 'ab' is still dirty"
     );
 
     // Undo again — back to "a", which is the save point: clean.

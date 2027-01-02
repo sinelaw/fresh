@@ -123,7 +123,7 @@ bundled plugin on both engines. Its results still stand.
 | --- | --- |
 | `fresh-quickjs-sys` | Runs bindgen against the installed `quickjs.h` at build time and links `libquickjs.a`. `shim.c` exports the header's static-inline helpers and value macros (`JS_FreeValue`, `JS_DupValue`, `JS_NewInt64`, tag reads, …) as real functions, so Rust never encodes the `JSValue` layout. That layout is NaN-boxed on 32-bit targets. The shim also gives one signature for the calls that differ between the two engines. |
 | `fresh-quickjs` | A safe wrapper of about 600 lines: `Runtime`, `Context`, `Value`, `eval`/`compile_check`, native functions backed by Rust closures, calls into JS, JSON bridging to `serde_json`, the pending-job loop, a memory limit and an interrupt deadline. |
-| `compat/` + `compat_system` / `compat-ng` | The same plugin harness, run once on the system QuickJS and once on quickjs-ng through rquickjs 0.11 (what Fresh ships today). |
+| `compat/` + `compat_system` / `compat-ng` | The same plugin harness, run once on the system QuickJS and once on quickjs-ng through the rquickjs version Fresh ships (0.11 for the results below). |
 | `fresh-parser-js` example `dump_plugins_js` | Writes the JS the runtime actually executes for each bundled plugin. It transpiles and bundles each plugin exactly as the loader does, and also writes out the runtime's JS bootstrap. |
 
 Debian specifics handled by `build.rs`:

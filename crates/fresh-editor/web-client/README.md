@@ -306,9 +306,9 @@ shortcuts, the focused control, the panel's own keys, its mode's other
 keys, then the editor), the events its plugin hears, its mutations and
 commands. It draws the kinds the orchestrator and workboard plugins use
 (row, col, hint bar, label, raw rows, toggle, dropdown, radio, button,
-spacer, divider, list, tree, text, labelled section, overlay, board);
-another kind (dualList, number, popup, component, windowEmbed) is
-refused. A board is the editor's: its columns side by side, each
+spacer, divider, list, tree, text, labelled section, overlay, board),
+and the rest of the editor's but `windowEmbed`, which is refused
+(`widget_spec.js` `REFUSED_KINDS`). A board is the editor's: its columns side by side, each
 scrolling its cards; one selection across them that stays on its card
 wherever the plugin moves it (↑/↓, Home/End, PgUp/PgDn in a column,
 ←/→ to the nearest card of the next column with cards and back to the
@@ -549,8 +549,9 @@ Operations:
   rows, px_width, px_height}`: in pixels where the client knows them, which
   a program laying out images is told), `term.attach` (the replay, and
   `{name, command, agent, title, state, colors}`), `term.colors`
-  (`{foreground, background}`: the client's theme's colours for terminals,
-  which are the workspace's while it is the client in use), `term.focus`
+  (`{foreground, background, ansi}`: the client's theme's colours for
+  terminals, `ansi` its 16 ANSI ones — left out, the standard ones — which
+  are the workspace's while it is the client in use), `term.focus`
   (this client is the one in use: its page or window took the focus).
   Each terminal is drawn in the workspace's colours, with any its program
   set itself (OSC 4/10/11) over them; when they change, its clients get a
@@ -572,8 +573,10 @@ Operations:
   it failed), `doc.torn_write`; `disk.pace` (from now on, while the
   client is connected, the server looks at the documents' files for
   changes only when asked) and `disk.check` (look now); `recovery.write`
-  (write the documents' unsaved text to recovery now; the server's own
-  clock stops while the client is connected)
+  (`{window}`: write the documents' unsaved text to recovery now, that of
+  those the client holds as editor window `window`'s work, or without it
+  the server's workspace's; the server's own clock stops while the client
+  is connected)
 - `proc.run` (`{program, args, cwd, stdout_to, host}`: answers `{proc}`;
   `proc.exit` says how it ended; with `host`, it runs on the server's own
   computer whatever host the workspace is on, as the editor's
@@ -828,15 +831,25 @@ untitled, len, version, lines, large, modified, language, encoding,
 line_ending, readonly, binary, copy_of}`; `path` is null and `untitled` the
 number for an untitled document, and `copy_of` names the file an untitled
 document is an unsaved copy of (restored after that file changed on disk).
-`doc.unshown` lists the documents holding unsaved text no client shows
-(`{docs: [{doc, path, untitled, copy_of}]}`); the client opens them in tabs
-when it starts. `doc.recover` (`{docs}`, documents clients hold) brings
+`doc.unshown` (`{window, everyones}`) lists the documents holding unsaved
+text no client shows (`{docs: [{doc, path, untitled, copy_of}]}`): editor
+window `window`'s, or without it the server's workspace's; `everyones`:
+other saved workspaces' on the folder too, which stay theirs until they are
+edited. The client opens them in tabs when
+it starts. `doc.recover` (`{docs}`, documents clients hold) brings
 back the unsaved text kept for their files that nobody held when they were
 opened (another editor had the file open, and let it go): into each as an
 edit from the server (`doc.ops`, client 0), or beside it as an untitled
 copy when it holds unsaved text of its own or its file changed on disk
-since; it answers the documents the text went to, as `doc.unshown` lists
-them.
+since; it answers the documents the text went to, and any other unsaved
+copy of those files no client shows, as `doc.unshown` lists them. The client
+asks it of each file it opens, and shows the copies in tabs beside it.
+`doc.unnamed` lists the unsaved text of unnamed buffers and untitled
+documents that nobody holds, any workspace's (`{kept: [{id, text, place}]}`:
+`text` its start, null when it can't be read; `place` the file it is a copy
+of, or the folder it was edited in), and `doc.recover_unnamed` (`{id}`)
+brings one back as an untitled document of this workspace, answered as
+`doc.unshown` lists it: the command Recover Unsaved Buffer.
 
 Events: `doc.ops`, `doc.saved`, `doc.renamed` (`{doc, from, info}`; `from`
 is null for an untitled document saved as a file),
@@ -1043,6 +1056,7 @@ stylesheet.
 | `--popup-bg`, `--popup-fg`, `--popup-border` | palette, popups, context menus, dialogs |
 | `--shadow` | shadows and the dialog backdrop |
 | `--terminal-bg`, `--terminal-fg` | the terminal |
+| `--terminal-ansi-black` … `-white`, `--terminal-ansi-bright-black` … `-bright-white` | the 16 ANSI colours its programs print; a theme that does not set one leaves the stylesheet's |
 | `--caret`, `--selection`, `--current-line`, `--occurrence` | the editor's cursor, selection, current line, occurrences |
 | `--selection-fg` | selected text in a buffer; no theme sets it (the text keeps its own colours), a skin may (inverse video) |
 | `--whitespace`, `--ruler` | whitespace indicators; rulers (indentation guides are `--fg`, faint) |
@@ -1305,7 +1319,9 @@ by row belongs in a string.
 
 The client is plain JavaScript checked by [inty](https://github.com/sinelaw/inty)
 (types are inferred; where one is stated it is a `/** … */` annotation, so
-the files run as they are):
+the files run as they are; a type of a module the file doesn't import is
+named by `/** import type { Pane } from "./view.js" */`, which loads
+nothing):
 
 ```
 cargo install --git https://github.com/sinelaw/inty inty-cli

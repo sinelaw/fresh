@@ -1,0 +1,55 @@
+# Package every crate the way "Publish to crates.io" does, without uploading,
+# so a crate that can't be published is found before a release.
+
+name: Cargo package
+
+permissions:
+  contents: read
+
+on:
+  # A full run builds every crate from its package, so pull requests get it only
+  # when they change what goes into one; the nightly run covers the rest.
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'crates/*/Cargo.toml'
+      - 'crates/*/build.rs'
+      - 'scripts/strip-gui-for-publish.sh'
+      - 'scripts/check-crate-sizes.sh'
+      - '.github/workflows/cargo-package.yml'
+      - '.github/workflows/cargo-publish.yml'
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  cargo-package:
+    name: cargo package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+
+      - name: Remove unpublishable gui dep from fresh-editor
+        run: ./scripts/strip-gui-for-publish.sh
+
+      # Before the build, which takes minutes.
+      - name: Check package sizes
+        run: |
+          rm -rf target/package
+          cargo package --allow-dirty --no-verify
+          ./scripts/check-crate-sizes.sh target/package
+
+      - name: Build each crate from its package
+        run: cargo package --allow-dirty

@@ -98,6 +98,13 @@ type AddMenuItemOptions = {
   */
   menu: string;
   /**
+  * Submenu of that menu to put the row in, by its label (e.g.
+  * `"Markdown"`). When the menu has no submenu of that name, one is made
+  * holding this row, so plugins that name the same submenu share it.
+  * Omit to put the row in the menu itself.
+  */
+  submenu?: string;
+  /**
   * Row label, already localised by the plugin (`editor.t(…)`).
   */
   label: string;
@@ -109,22 +116,28 @@ type AddMenuItemOptions = {
   action: string;
   /**
   * Menu-context key whose boolean value renders the row's checkmark
-  * (e.g. `"dock"`). Omit for a plain action row.
+  * (e.g. `"dock"`), or a context the plugin sets with `setContext`,
+  * checked while set. Omit for a plain action row.
   */
   checkbox?: string;
   /**
-  * Menu-context key gating whether the row is enabled. Omit for a row
-  * that is always available.
+  * Menu-context key gating whether the row is enabled, or a context the
+  * plugin sets with `setContext`, enabled while set. Omit for a row that
+  * is always available.
   */
   when?: string;
   /**
   * Insert directly after the existing row whose action or label this
-  * names. Ignored when nothing matches (the row is appended instead).
+  * names, or after the submenu holding that row. Ignored when nothing
+  * matches (the row is appended instead).
+  * With `submenu`, the rows looked at are the submenu's; when the row
+  * makes the submenu, they are the menu's, and this places the submenu.
   */
   after?: string;
   /**
   * Insert directly before the existing row whose action or label this
-  * names. Ignored when `after` is set, or when nothing matches.
+  * names, of the same rows as `after`. Ignored when `after` is set, or
+  * when nothing matches.
   */
   before?: string;
 };
@@ -428,6 +441,13 @@ type BufferInfo = {
   * `tab_size` spaces, resolved the same way as `tab_size`.
   */
   use_tabs: boolean;
+  /**
+  * The direction the file is written in, as View ▸ Bidirectional Text
+  * ▸ Document Direction sets it: "auto" (each paragraph's own letters
+  * decide), "ltr" or "rtl". A plugin that lays the text out elsewhere
+  * (an export, a preview) should follow it.
+  */
+  paragraph_direction: "auto" | "ltr" | "rtl";
   /**
   * Whether this tab was opened in "preview" (ephemeral) mode — true when
   * opened via single-click in the file explorer and not yet committed
@@ -804,6 +824,14 @@ type CreateTerminalOptions = {
   * The grant is all-or-nothing on purpose: a script can call
   * anything the plugin API exposes, so a narrower list would
   * describe a boundary that isn't there.
+  *
+  * Nothing is minted or injected — whatever this is set to — when
+  * the terminal will run on another machine, because the token,
+  * `FRESH_SESSION` and `FRESH_BIN` all name this computer and mean
+  * nothing there. Ask for it unconditionally and let the host
+  * decide; `editor.terminalsRunElsewhere()` is the same answer, for
+  * a plugin that needs to know in advance. Setting `local` brings
+  * the terminal back to this computer, so it is granted again.
   */
   allowScript?: boolean;
   /**
@@ -1177,6 +1205,11 @@ type CreateWindowWithTerminalOptions = {
   * The grant is all-or-nothing on purpose: a script can call
   * anything the plugin API exposes, so a narrower list would
   * describe a boundary that isn't there.
+  *
+  * Nothing is minted or injected — whatever this is set to — when
+  * the new window's backend runs its terminals on another machine,
+  * because the token, `FRESH_SESSION` and `FRESH_BIN` all name this
+  * computer and mean nothing there.
   */
   allowScript?: boolean;
   /**
@@ -1951,6 +1984,24 @@ interface FreshConfig {
   */
   lsp?: Record<string, FreshConfig.LspLanguageConfig>;
   /**
+  * What a language server's diagnostics mean, beyond what their severity
+  * says, keyed by the `source` they carry — a server's display name.
+  *
+  * A prose checker reports a misspelling and an Oxford-comma suggestion
+  * at the same severity, so severity alone cannot tell them apart. Each
+  * class names the codes it covers and how to draw them; the first whose
+  * codes match wins, and a class with no codes matches anything that
+  * server reports, so it belongs last. A server with no entry here is
+  * drawn by severity as usual.
+  */
+  diagnostic_classes?: Record<string, FreshConfig.DiagnosticClass[]>;
+  /**
+  * How a language server's code actions are offered in the menu, keyed
+  * like `diagnostic_classes` by the server's display name. A server with
+  * no entry is offered as it titles its actions.
+  */
+  code_action_menus?: Record<string, FreshConfig.CodeActionMenu>;
+  /**
   * Language servers for all languages, run alongside those in `lsp`.
   * Keyed by a unique server name (e.g. "quicklsp").
   */
@@ -1979,6 +2030,12 @@ interface FreshConfig {
   * Default: `{"skin":null}`
   */
   web?: FreshConfig.WebConfig;
+  /**
+  * How folders without a trust decision of their own open.
+  *
+  * Default: `{"default_level":"ask"}`
+  */
+  workspace_trust?: FreshConfig.WorkspaceTrustConfig;
 }
 ```
 
@@ -2017,12 +2074,94 @@ interface ClipboardConfig {
   }
 ```
 
+### `FreshConfig.CodeActionMenu`
+
+How a language server's code actions are offered in the menu Alt+. opens.
+
+A prose checker's answer for a misspelled word is a handful of
+corrections and a few things to do with the word, each titled in a
+sentence of the server's ("Replace with: “castle”", "Add "castel" to the
+workspace dictionary."). This says how to put them shortly instead. A
+server with no entry is offered as it titles its actions.
+
+```typescript
+type CodeActionMenu = {
+    /**
+    * Offer a fix that replaces one span of a line with one line of text as
+    * that text alone (`castle`), under the text it replaces as the menu's
+    * title, rather than by the server's title for it.
+    *
+    * Default: `false`
+    */
+    replacements_as_text?: boolean;
+    /**
+    * The server's commands to offer, by the command's name, each with the
+    * label it is offered under. When any are named, the server's other
+    * commands are left out; left empty, each is offered under its own
+    * title.
+    */
+    commands?: Record<string, string>;
+  };
+```
+
 ### `FreshConfig.CursorStyle`
 
 Terminal cursor style
 
 ```typescript
 type CursorStyle = "default" | "blinking_block" | "steady_block" | "blinking_bar" | "steady_bar" | "blinking_underline" | "steady_underline";
+```
+
+### `FreshConfig.DefaultTrustLevel`
+
+The trust level a folder opens with when the user made no decision for it.
+
+```typescript
+type DefaultTrustLevel = "ask" | "trusted" | "restricted" | "blocked";
+```
+
+### `FreshConfig.DiagnosticClass`
+
+One kind of diagnostic a server reports, and how it should be drawn.
+
+```typescript
+type DiagnosticClass = {
+    /**
+    * Diagnostic codes this class covers, matched on the start of the code
+    * so a rule suffixed per language (LanguageTool's `MORFOLOGIK_RULE_EN_GB`)
+    * is covered by its stem. Empty matches every code, which makes the
+    * class the server's catch-all.
+    */
+    codes?: string[];
+    /**
+    * Which of the theme's four diagnostic levels the mark is coloured by.
+    * A class borrows a level rather than naming its own colour, so a theme
+    * keeps one set of diagnostic colours and a class picks among them.
+    */
+    level?: DiagnosticLevel;
+    /**
+    * How the mark is drawn.
+    *
+    * Default: `"underline"`
+    */
+    face?: DiagnosticFace;
+  };
+```
+
+### `FreshConfig.DiagnosticFace`
+
+How a classified diagnostic marks its span.
+
+```typescript
+type DiagnosticFace = "underline" | "background";
+```
+
+### `FreshConfig.DiagnosticLevel`
+
+The theme's diagnostic levels, as a class borrows one for its colour.
+
+```typescript
+type DiagnosticLevel = "error" | "warning" | "info" | "hint";
 ```
 
 ### `FreshConfig.EditorConfig`
@@ -3142,6 +3281,17 @@ interface LanguageConfig {
     */
     comment_prefix?: string | null;
     /**
+    * Block comment opening (e.g. "/*"). Toggle Comment wraps each line in
+    * this and `block_comment_end` when the language has no
+    * `comment_prefix`.
+    */
+    block_comment_start?: string | null;
+    /**
+    * Block comment closing (e.g. "*\/"). Only used together with
+    * `block_comment_start`.
+    */
+    block_comment_end?: string | null;
+    /**
     * Auto-indent new lines. `null` uses `editor.auto_indent`.
     */
     auto_indent?: boolean | null;
@@ -3513,7 +3663,7 @@ Example: `{"left": ["{filename}", "{cursor:compact}"], "right": ["{language}", "
 interface StatusBarConfig {
     /**
     * Elements on the left side of the status bar.
-    * Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
+    * Default: ["{trust}", "{remote}", "{terminal_restart}", "{cursor}", "{word_count:words}", "{diagnostics}", "{cursor_count}", "{search_nav}", "{messages}"]
     */
     left?: StatusBarElement[];
     /**
@@ -3651,6 +3801,16 @@ interface TerminalConfig {
     * Default: `true`
     */
     pass_ctrl_v_without_text?: boolean;
+    /**
+    * Let programs in the terminal set your clipboard (OSC 52: Neovim, tmux,
+    * agent CLIs, a remote shell over SSH). The status bar says each time
+    * one does. Off: their clipboard writes are ignored, so text a program
+    * prints (`cat` of an untrusted file) can't replace what you paste next.
+    * Programs can never read the clipboard. Default: true
+    *
+    * Default: `true`
+    */
+    clipboard_write?: boolean;
   }
 ```
 
@@ -3748,6 +3908,25 @@ interface WebConfig {
     * `classic` paints the plain look in this file's `theme`. Unset: `default`.
     */
     skin?: string | null;
+  }
+```
+
+### `FreshConfig.WorkspaceTrustConfig`
+
+How folders without a trust decision of their own open. Read only from your
+user config: a project's own config, or a plugin, can't set it.
+
+```typescript
+interface WorkspaceTrustConfig {
+    /**
+    * Trust level of folders you haven't decided on: `ask` (when a program waits
+    * to run there), `trusted`, `restricted` or `blocked`. A level you choose for a
+    * folder wins. Applies to folders opened from then on. With `trusted`, any
+    * folder you open can run its code without asking.
+    *
+    * Default: `"ask"`
+    */
+    default_level?: DefaultTrustLevel;
   }
 ```
 
@@ -4601,9 +4780,9 @@ type RemoteAgentSpec = {
   */
   base_env?: [string, string][];
   /**
-  * When true, attach as a NEW window (born-attached, coexisting with the
-  * existing windows) rather than re-pointing the window showing the current
-  * project. The Orchestrator sets this so a cloud session is a real session
+  * When true, the window it opens starts with a terminal (running
+  * `command`, if given) and is labelled `label`; otherwise it starts as any
+  * window does. The Orchestrator sets this so a cloud session is a real session
   * row beside local ones.
   */
   window?: boolean;
@@ -5334,9 +5513,16 @@ type TerminalScreen = {
   lines: Array<string>;
   /**
   * The same lines in their colors: styles as SGR escape codes, as the
-  * backing file holds its lines
+  * backing file holds its lines. The 16 ANSI colors are by number
+  * (`38;5;n`): see `palette`
   */
   styled: Array<string>;
+  /**
+  * The 16 ANSI colors as the terminal is drawn now, each `[r, g, b]`:
+  * black, red, green, yellow, blue, magenta, cyan, white, then their
+  * bright forms
+  */
+  palette: Array<[number, number, number]>;
   /**
   * The terminal's backing file (in `getTerminalDir()`), or "" when it
   * has none. A checkpoint leaves the screen there too, after the
@@ -7298,8 +7484,9 @@ type WidgetSpec = {
   * with a `▼` in the last cell inside its `]` (`▲` while its
   * completion list is open), so the field says it has a list before
   * it is focused. The list itself is still the plugin's
-  * `completions`: with the list closed, ↓ / Alt+↓ or a press on the
-  * arrow fires `completion_request`, which the plugin answers with
+  * `completions`: with the list closed, ↓ / Alt+↓, Enter in an empty
+  * field (as a dropdown opens on Enter) or a press on the arrow
+  * fires `completion_request`, which the plugin answers with
   * `setCompletions`; a press on the arrow with the list open closes
   * it (`completion_dismiss`). Opening on focus is left out on
   * purpose — a list that opens as a form is walked covers the fields

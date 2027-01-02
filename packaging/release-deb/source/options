@@ -1,2 +1,7 @@
 # Exclude generated artifacts and large caches from the .debian.tar.xz delta.
+#
+# These patterns match at any depth, the hazard #4033 was about, and they do
+# reach inside vendor/. That is safe only because the orig tarball is cut from
+# the same staged tree dpkg-source compares against, so no vendored path ever
+# appears in the delta. Keep it that way, or carve vendor/ out of the regex.
 extend-diff-ignore = "(?:^|/)(?:target|node_modules|perf\.data.*|flamegraph\.svg|\.cargo-home)(?:/|$)"

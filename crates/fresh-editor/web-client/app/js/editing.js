@@ -4,6 +4,7 @@
 // (one undo step) from the last position to the first so earlier positions
 // stay valid; each caret is then placed where its replacement says.
 
+/** import type { Buffer, Lines } from "./buffer.js" */
 import { listOf, found, some, none } from "./maybe.js";
 import { insOp, delOp } from "./ot.js";
 import { byteLen, holdsBytes } from "./utf8.js";

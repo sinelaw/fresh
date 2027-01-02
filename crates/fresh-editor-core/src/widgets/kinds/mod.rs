@@ -364,6 +364,19 @@ pub trait WidgetImpl: Sync {
     ) {
     }
 
+    /// The surface is about to act ahead of this focused widget (a
+    /// dialog-wide shortcut, such as a form's Alt+Enter): the kind makes
+    /// what it shows its value, so the surface acts on that. A number
+    /// commits the draft being typed. Default: nothing to settle.
+    fn settle(
+        &self,
+        _spec: &WidgetSpec,
+        _widget_key: &str,
+        _panel: &mut crate::widgets::WidgetPanelState,
+        _fx: &mut KeyFx,
+    ) {
+    }
+
     /// The semantic event the plugin-facing `WidgetAction::Activate`
     /// (a mode binding's Enter) fires against this kind when focused.
     /// `None` = activation is a no-op for this kind — deliberately

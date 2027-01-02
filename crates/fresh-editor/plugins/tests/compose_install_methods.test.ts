@@ -67,6 +67,11 @@ eq(installCommand("lean", nixos), "nix-env -iA nixos.elan", "lean on NixOS: Nixp
 eq(installCommand("lean", { os: "linux", distro: ["gentoo"] }), "curl https://elan.lean-lang.org/elan-init.sh -sSf | sh", "lean elsewhere");
 eq(installCommand("utftex", ubuntu), null, "no simple command: nothing");
 eq(installCommand("pdftocairo", { os: "other", distro: [] }), null, "unknown OS: nothing");
+eq(installCommand("harper-ls", arch), "sudo pacman -S harper", "Harper on Arch");
+eq(installCommand("harper-ls", nixos), "nix-env -iA nixos.harper", "Harper on NixOS");
+eq(installCommand("harper-ls", macos), "brew install harper", "Harper on macOS");
+eq(installCommand("harper-ls", windows), "scoop install harper", "Harper on Windows");
+eq(installCommand("harper-ls", ubuntu), "cargo install harper-ls --locked", "Harper from crates.io where apt has none");
 eq(installCommand("lilypond", null), null, "unknown platform: nothing");
 eq(installCommand("my-renderer", arch), null, "a program Fresh doesn't know");
 eq(installCommand("constructor", arch), null, "not a property of every object");

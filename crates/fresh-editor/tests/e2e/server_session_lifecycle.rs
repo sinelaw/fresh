@@ -10,6 +10,7 @@
 //        must work after initialize_editor() — this is the code that runs when
 //        the client sends OpenFiles.
 
+use crate::common::global_state::pin_data_dir;
 use fresh::config::Config;
 use fresh::config_io::DirectoryContext;
 use fresh::session_daemon::editor_server::{EditorServer, EditorServerConfig};
@@ -172,6 +173,9 @@ fn test_editor_server_initialize_restores_unnamed_buffers() {
     std::fs::create_dir(&project_dir).unwrap();
 
     let dir_context = DirectoryContext::for_testing(temp_dir.path());
+    // Workspaces are saved where they are looked up, as in a real run: whose
+    // unsaved work it is depends on which are saved
+    let _pin = pin_data_dir(dir_context.data_dir.clone());
     let session_name = unique_session_name("restore-unnamed");
 
     // --- Session 1: type into unnamed buffer, shutdown ---

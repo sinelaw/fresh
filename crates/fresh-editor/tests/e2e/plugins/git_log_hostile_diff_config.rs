@@ -130,7 +130,7 @@ fn git_log_detail_parses_diff_under_hostile_diff_config() {
     harness
         .wait_until(|h| {
             let s = h.screen_to_string();
-            s.contains("switch pane")
+            s.contains("Switch pane")
                 && s.contains("Author:")
                 && s.contains(CTX_ROW)
                 && s.contains(ADDED_ROW)

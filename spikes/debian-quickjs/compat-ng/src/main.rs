@@ -60,18 +60,13 @@ fn error_string(ctx: &rquickjs::Ctx, e: rquickjs::Error) -> String {
     e.to_string()
 }
 
-fn run_jobs(rt: &Runtime) -> Result<(), String> {
-    loop {
-        match rt.execute_pending_job() {
-            Ok(true) => continue,
-            Ok(false) => return Ok(()),
-            Err(e) => {
-                return Err(e
-                    .0
-                    .with(|ctx| error_string(&ctx, rquickjs::Error::Exception)));
-            }
-        }
-    }
+fn run_jobs(ctx: &Context) -> Result<(), String> {
+    ctx.with(|ctx| {
+        ctx.drain_jobs().map_err(|e| match e.into_value(&ctx) {
+            Ok(exc) => error_string(&ctx, ctx.throw(exc)),
+            Err(e) => e.to_string(),
+        })
+    })
 }
 
 fn run_plugin(name: &str, source: &str, bootstrap: &str) -> serde_json::Value {
@@ -118,14 +113,14 @@ fn run_plugin(name: &str, source: &str, bootstrap: &str) -> serde_json::Value {
             ctx.eval_with_options::<(), _>(wrapped.as_bytes(), opts)
                 .map_err(|e| error_string(&ctx, e))
         })
-        .and_then(|_| run_jobs(&rt));
+        .and_then(|_| run_jobs(&ctx));
     deadline.set(soon());
     let fire = ctx
         .with(|ctx| {
             ctx.eval::<(), _>("__fireAll()")
                 .map_err(|e| error_string(&ctx, e))
         })
-        .and_then(|_| run_jobs(&rt));
+        .and_then(|_| run_jobs(&ctx));
     deadline.set(None);
     let handlers: serde_json::Value = ctx.with(|ctx| {
         ctx.eval::<String, _>("__report()")

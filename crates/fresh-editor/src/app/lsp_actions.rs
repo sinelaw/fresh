@@ -5,6 +5,7 @@
 
 use super::Editor;
 use crate::input::commands::Suggestion;
+use crate::services::lsp::manager::ServerKey;
 use crate::view::prompt::{Prompt, PromptType};
 use fresh_i18n::t;
 
@@ -167,7 +168,7 @@ impl Editor {
 
             let Some(uri) = super::types::file_path_to_lsp_uri_with_translation(
                 &buf_path,
-                self.authority().path_translation.as_ref(),
+                self.authority().programs().path_translation.as_ref(),
             ) else {
                 continue;
             };
@@ -980,16 +981,26 @@ impl Editor {
         language: &str,
         server_name: Option<&str>,
     ) -> bool {
-        // Snapshot the server names we're about to drop — once the
-        // handles are gone the manager can't enumerate them anymore,
-        // and we need the names for the status + diagnostic cleanup.
-        let stopping_names: Vec<String> = if let Some(name) = server_name {
-            vec![name.to_string()]
-        } else {
-            self.lsp()
-                .map(|lsp| lsp.server_names_for_language(language))
-                .unwrap_or_default()
-        };
+        // Snapshot the servers we're about to drop — once the handles are
+        // gone the manager can't enumerate them anymore, and we need them
+        // for the status + diagnostic cleanup. Each under the language it
+        // reports as, which for a universal server isn't `language`.
+        let stopping: Vec<ServerKey> = self
+            .lsp()
+            .map(|lsp| match server_name {
+                Some(name) => lsp
+                    .server(language, name)
+                    .map(|sh| sh.key())
+                    .into_iter()
+                    .collect(),
+                None => lsp
+                    .all_handles()
+                    .iter()
+                    .filter(|sh| sh.is_server_for(language))
+                    .map(|sh| sh.key())
+                    .collect(),
+            })
+            .unwrap_or_default();
 
         let __active_id = self.active_window.clone();
 
@@ -1007,13 +1018,12 @@ impl Editor {
             return false;
         }
 
-        for name in &stopping_names {
-            self.active_window_mut()
-                .lsp_server_statuses
-                .remove(&(language.to_string(), name.clone()));
+        for server in &stopping {
+            self.active_window_mut().lsp_server_statuses.remove(server);
+            let (language, name) = server;
             // Clear diagnostics this server published so overlays clear
             // from every buffer it touched (not just the active one).
-            self.clear_diagnostics_for_server(name);
+            self.clear_diagnostics_for_server(language, name);
         }
 
         // Clear any in-flight `$/progress` entries for this language
@@ -1041,6 +1051,28 @@ impl Editor {
         }
 
         true
+    }
+
+    /// Stop the active window's language servers because its workspace is
+    /// no longer trusted ([`LspManager::stop_for_trust`]), and clear what
+    /// they showed: their status, their diagnostics, their progress.
+    ///
+    /// [`LspManager::stop_for_trust`]: crate::services::lsp::manager::LspManager::stop_for_trust
+    pub(crate) fn stop_language_servers_for_trust(&mut self) {
+        let id = self.active_window.clone();
+        let stopped = match self.windows.get_mut(&id) {
+            Some(w) => w.lsp.stop_for_trust(),
+            None => return,
+        };
+        for (language, name) in &stopped {
+            self.active_window_mut()
+                .lsp_server_statuses
+                .remove(&(language.clone(), name.clone()));
+            self.clear_diagnostics_for_server(language, name);
+        }
+        if !stopped.is_empty() {
+            self.active_window_mut().lsp_progress.clear();
+        }
     }
 
     /// Disable LSP for a specific buffer and clear all LSP-related data
@@ -1352,7 +1384,7 @@ impl Editor {
                 // Update buffer metadata to point at the temp file, enabling LSP
                 let plugin_file_uri = super::types::LspUri::from_host_path(
                     &plugin_file,
-                    self.authority().path_translation.as_ref(),
+                    self.authority().programs().path_translation.as_ref(),
                 );
                 if let Some(uri) = plugin_file_uri {
                     if let Some(metadata) =
@@ -1416,7 +1448,7 @@ impl Editor {
                     if let Some(handle) = lsp.get_handle("typescript") {
                         if let Some(uri) = super::types::file_path_to_lsp_uri_with_translation(
                             &workspace_dir,
-                            self.authority().path_translation.as_ref(),
+                            self.authority().programs().path_translation.as_ref(),
                         ) {
                             let name = workspace_dir
                                 .file_name()

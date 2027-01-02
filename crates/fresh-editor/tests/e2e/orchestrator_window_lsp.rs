@@ -144,6 +144,8 @@ fn orchestrator_window_drives_its_own_lsp_indicator() -> anyhow::Result<()> {
     // next/prev-window e2e tests. The *assertion* below is on rendered
     // output only.
     let agent_dir = tempfile::tempdir()?;
+    // Language servers start only in a trusted folder.
+    harness.trust_folder(agent_dir.path());
     let agent_id = harness
         .editor_mut()
         .create_window_at(agent_dir.path().to_path_buf(), "agent".to_string());

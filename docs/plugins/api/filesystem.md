@@ -373,6 +373,42 @@ with a drive letter and separator (such as `C:\`) or be a UNC path.
 pathIsAbsolute(path: string): boolean;
 ```
 
+### `pathStorageKey`
+
+A directory name for data kept *about* a path, such as a plugin's own
+per-project state: the path's last component, reduced to letters,
+digits, `.`, `_` and `-`, then a `-` and 16 hex digits of a hash of
+the whole path.
+
+Use this rather than building a name out of a path yourself. The
+result is a single path component of at most 65 characters, holding
+nothing a file cannot be called on any platform and no separator or
+drive letter for `pathJoin` to read as a prefix — which is what keeps
+`pathJoin(getDataDir(), "myplugin", pathStorageKey(project), name)`
+under the data dir even when the project is `C:\code\myrepo`.
+
+The hash is what tells two projects apart, so the readable part is
+free to be lossy: a name written in another script keeps none of it
+and reads `dir`, and a filesystem root reads `root`. Two spellings of
+one path give one key, so `/a/b`, `/a//b`, `/a/b/` and `/a/./b` agree.
+
+The answer is the same in every release, so a key can name a
+directory that outlives the editor. Nothing turns one back into a
+path, so keep the path itself if you will need it later.
+
+
+```ts
+editor.pathStorageKey("/home/user/project"); // "project-4cbcabc04ebf2296"
+```
+
+```typescript
+pathStorageKey(path: string): string;
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `path` | the path to name a directory after |
+
 ### `fileUriToPath`
 
 Convert a file:// URI to a local file path.
@@ -485,20 +521,49 @@ repo-controlled work
 should treat anything other than `"trusted"` as "do not execute".
 
 ```typescript
-workspaceTrustLevel(): string;
+workspaceTrustLevel(path?: string): string;
 ```
+
+| Parameter | Description |
+|-----------|-------------|
+| `path` | A file to ask about: the level of its own project, when it was opened from another than the workspace's |
+
+### `requestWorkspaceTrust`
+
+Say that something the user just did (a command, a click) runs
+`program`, which needs the project trusted. If nobody has decided
+about the project yet (and the user hasn't put the question off), the
+trust prompt asks, naming `program`; otherwise the status bar says
+that it needs trust. Never grants trust: wait for the `trust_changed`
+hook. Returns whether the request was sent.
+
+Don't call it for work a plugin starts by itself, such as when a file
+or folder opens: skip that quietly, and do it on `trust_changed`.
+
+```typescript
+requestWorkspaceTrust(program: string, path?: string): boolean;
+```
+
+| Parameter | Description |
+|-----------|-------------|
+| `program` | What wants to run, e.g. "git" or "direnv" |
+| `path` | The folder it works in, when that can be in another project than the workspace's |
 
 ### `workspaceTrustChosen`
 
 Whether the Workspace Trust level is one the user chose (the trust
-dialog or a trust command) rather than one Fresh picked by itself — a
-folder with no project files is trusted silently. A plugin that runs
-a document's own code (not the project's tooling) should wait for a
-chosen `"trusted"`.
+dialog or a trust command) rather than the Restricted stand-in of a
+folder nobody has decided about yet. A plugin that runs a document's
+own code (not the project's tooling) should wait for a chosen
+`"trusted"`.
 
 ```typescript
-workspaceTrustChosen(): boolean;
+workspaceTrustChosen(path?: string): boolean;
 ```
+
+| Parameter | Description |
+|-----------|-------------|
+| `path` | A file to ask about, as for `workspaceTrustLevel` |
 
 ### `envActive`
 
@@ -805,9 +870,32 @@ authority changes, it already reports the new label.
 getAuthorityLabel(): string;
 ```
 
+### `terminalsRunElsewhere`
+
+Whether a terminal this workspace opens runs on another machine — an
+SSH host, a container — rather than on the computer the editor runs on.
+`false` for an ordinary local workspace.
+
+Ask before handing a terminal's child anything that only means
+something here: a path on this computer, or the editor's own control
+socket. A terminal that runs elsewhere is given no `FRESH_SESSION`,
+`FRESH_BIN` or `FRESH_CMD_TOKEN`, so a program started in it cannot
+drive this editor through the `fresh` CLI, and telling it to try only
+sends it after a socket and a binary its machine does not have.
+
+Answers for the active workspace. A terminal created with `local` runs
+here whatever this says.
+
+```typescript
+terminalsRunElsewhere(): boolean;
+```
+
 ### `setAuthority`
 
-Install a new authority via an opaque payload.
+Run the active window's programs (its processes, terminals and
+language servers) as an opaque payload says, such as in a container.
+Its open files stay as they are. A window on another machine is not
+changed.
 
 The payload is a JS object describing filesystem + spawner +
 terminal wrapper + display label. The canonical schema lives in
@@ -822,7 +910,9 @@ setAuthority(payload: AuthorityPayload): boolean;
 
 ### `clearAuthority`
 
-Restore the default local authority on this window. Same semantics as
+Leave where the active window's programs run, or its machine: a window
+on this computer has its programs run here again, and one on another
+machine closes, for one on this computer. Fire-and-forget, as
 `setAuthority`.
 
 ```typescript
@@ -837,7 +927,7 @@ the editor spawns the carrier, bootstraps the agent and builds the
 session in the background — and this returns a promise that settles on
 the real outcome:
 
-  * resolves once the session (authority + window) is fully
+  * resolves once the session (always a window of its own) is fully
     constructed, so a caller can keep its dialog open until there is a
     real session to show;
   * rejects with the failure reason (e.g. ssh "Could not resolve

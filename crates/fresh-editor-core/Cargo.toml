@@ -80,7 +80,9 @@ dirs = { version = "6.0" }
 unicode-width = { version = "0.2" }
 unicode-segmentation = { version = "1.12" }
 encoding_rs = "0.8"
-chardetng = "0.1"
+# 1.x. Debian testing still ships 0.1, which `--cfg chardetng_0_1` selects the
+# calls for (debian/rules sets it; see `model::encoding`).
+chardetng = ">=0.1, <2"
 # Not optional: the text model fingerprints what a save wrote
 # (`model::filesystem::ContentDigest`), and the model is always compiled.
 sha2 = "0.10"

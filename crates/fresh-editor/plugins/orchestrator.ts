@@ -220,6 +220,7 @@ import {
 import {
   closeForm,
   formLink,
+  onFormTrustChanged,
   openForm,
   openWorkspaceForm,
   registerForm,
@@ -347,7 +348,7 @@ function createContext(dock: DockView, formView: FormView) {
   const lifecycle = createLifecycle(sessions, probes, dockStore);
   const placeholders = createPlaceholderPages(dock, dockStore);
   const creator = createCreator(dock, formView, sessions, dockStore, hostKey, placeholders);
-  const sync = createSessionSync(dock, sessions, dockStore, placeholders, creator);
+  const sync = createSessionSync(dock, sessions, dockStore, placeholders, creator, probes);
   const activity = createActivity(dock, sessions, agentState, attention, dockStore, placeholders);
   const workspaceForm = createWorkspaceForm(
     dock,
@@ -1314,21 +1315,23 @@ async function apiUnarchiveWorkspace(target: string): Promise<boolean> {
   // Match on the archived path first (unique), then the display name, which
   // is what a human reads off the listing. A name shared by two archived
   // workspaces resolves to the newest, matching the listing's own order.
-  let match: ArchivedSession | null = null;
-  for (const { manifest } of await scanArchiveManifests()) {
+  // The manifest's own path travels with the match: the entry has to be
+  // cleared from the file it was read out of (see `loadArchiveManifest`).
+  let match: { entry: ArchivedSession; at: string } | null = null;
+  for (const { path, manifest } of await scanArchiveManifests()) {
     for (const e of manifest.sessions) {
       if (e.root === want) {
-        match = e;
+        match = { entry: e, at: path };
         break;
       }
-      if (e.label === want && (!match || e.archived_at > match.archived_at)) {
-        match = e;
+      if (e.label === want && (!match || e.archived_at > match.entry.archived_at)) {
+        match = { entry: e, at: path };
       }
     }
-    if (match && match.root === want) break;
+    if (match && match.entry.root === want) break;
   }
   if (!match) return false;
-  const res = await unarchiveOne(match);
+  const res = await unarchiveOne(match.entry, match.at);
   if (!res.ok) throw new Error(res.err || "unarchive failed");
   void refreshDiscoveredWorktrees(ctx.sync);
   // The manifest changed, so push it the same way the archive path does.
@@ -1469,6 +1472,8 @@ editor.on("ready", () => {
 });
 
 editor.on("config_changed", () => onConfigChanged(ctx.dockUi));
+
+editor.on("trust_changed", () => onFormTrustChanged(ctx.workspaceForm));
 
 editor.on("workspace_server_event", (args) => {
   const ev = args.event as { ev: string; [key: string]: unknown };

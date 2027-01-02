@@ -139,6 +139,22 @@
         "tour_step_bg": null,
         "terminal_bg": null,
         "terminal_fg": null,
+        "terminal_ansi_black": null,
+        "terminal_ansi_red": null,
+        "terminal_ansi_green": null,
+        "terminal_ansi_yellow": null,
+        "terminal_ansi_blue": null,
+        "terminal_ansi_magenta": null,
+        "terminal_ansi_cyan": null,
+        "terminal_ansi_white": null,
+        "terminal_ansi_bright_black": null,
+        "terminal_ansi_bright_red": null,
+        "terminal_ansi_bright_green": null,
+        "terminal_ansi_bright_yellow": null,
+        "terminal_ansi_bright_blue": null,
+        "terminal_ansi_bright_magenta": null,
+        "terminal_ansi_bright_cyan": null,
+        "terminal_ansi_bright_white": null,
         "status_warning_indicator_bg": null,
         "status_warning_indicator_fg": null,
         "status_error_indicator_bg": null,
@@ -1713,6 +1729,198 @@
           ],
           "default": null,
           "x-fallback": "editor.fg"
+        },
+        "terminal_ansi_black": {
+          "description": "The embedded terminal's black: ANSI color 0 of the 16 its programs\nprint (`ls --color`, git, prompts). Each of the 16 left unset is the\none of the terminal Fresh runs in.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_red": {
+          "description": "The embedded terminal's red (ANSI color 1)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_green": {
+          "description": "The embedded terminal's green (ANSI color 2)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_yellow": {
+          "description": "The embedded terminal's yellow (ANSI color 3)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_blue": {
+          "description": "The embedded terminal's blue (ANSI color 4)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_magenta": {
+          "description": "The embedded terminal's magenta (ANSI color 5)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_cyan": {
+          "description": "The embedded terminal's cyan (ANSI color 6)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_white": {
+          "description": "The embedded terminal's white (ANSI color 7)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_bright_black": {
+          "description": "The embedded terminal's bright black (ANSI color 8)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_bright_red": {
+          "description": "The embedded terminal's bright red (ANSI color 9)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_bright_green": {
+          "description": "The embedded terminal's bright green (ANSI color 10)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_bright_yellow": {
+          "description": "The embedded terminal's bright yellow (ANSI color 11)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_bright_blue": {
+          "description": "The embedded terminal's bright blue (ANSI color 12)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_bright_magenta": {
+          "description": "The embedded terminal's bright magenta (ANSI color 13)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_bright_cyan": {
+          "description": "The embedded terminal's bright cyan (ANSI color 14)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "terminal_ansi_bright_white": {
+          "description": "The embedded terminal's bright white (ANSI color 15)",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StyledColorDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "status_warning_indicator_bg": {
           "description": "Warning indicator background in status bar",

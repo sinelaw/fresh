@@ -413,7 +413,9 @@ function loadThemeSections(): ThemeSection[] {
       const displayName = tr(`field.${i18nKey}`, params)
         ?? (colorName ? tr("field.attributes_of", { field: colorName }) : undefined)
         ?? (fallbackDesc || key);
-      const description = tr(`field.${i18nKey}_desc`, params)
+      // The 16 ANSI colors each have a name of their own, and one description.
+      const descKey = kind === "color" && key.startsWith("terminal_ansi_") ? "terminal_ansi" : i18nKey;
+      const description = tr(`field.${descKey}_desc`, params)
         ?? (colorName ? tr("field.attributes_of_desc", { field: colorName }) : undefined)
         ?? fallbackDesc;
       return {

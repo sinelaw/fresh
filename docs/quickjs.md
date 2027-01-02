@@ -14,7 +14,7 @@ Fresh uses QuickJS for its JavaScript plugin runtime (with oxc_transformer for T
 
 | Component | Status |
 |-----------|--------|
-| QuickJS runtime (rquickjs 0.11) | ✅ Complete |
+| QuickJS runtime (rquickjs 0.15) | ✅ Complete |
 | TypeScript transpilation (oxc 0.108) | ✅ Complete |
 | ES module bundling | ✅ Complete |
 | Proc macro TypeScript generation | ✅ Complete |
@@ -62,8 +62,8 @@ plugins/lib/fresh.d.ts          # Generated TypeScript definitions
 
 ## Dependencies
 
-- `rquickjs` 0.11 - QuickJS bindings
-- `rquickjs-serde` 0.4 - Serde integration
+- `rquickjs` 0.15 - QuickJS bindings
+- `rquickjs-serde` 0.9 - Serde integration
 - `oxc_*` 0.108 - TypeScript transpilation (feature `oxc`, default; without it `fresh-parser-js` runs the system `esbuild`)
 - `fresh-plugin-api-macros` - Proc macros
 

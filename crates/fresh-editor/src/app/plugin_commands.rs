@@ -31,6 +31,70 @@ fn menu_item_matches(item: &crate::config::MenuItem, needle: &str) -> bool {
     }
 }
 
+/// Whether `item` is a submenu with a row `needle` names, however deep.
+fn submenu_holds(item: &crate::config::MenuItem, needle: &str) -> bool {
+    match item {
+        crate::config::MenuItem::Submenu { items, .. } => items
+            .iter()
+            .any(|i| menu_item_matches(i, needle) || submenu_holds(i, needle)),
+        _ => false,
+    }
+}
+
+/// Put `item` among `items` where `position` says, and return its index.
+/// `Before`/`After` name a neighbour as [`menu_item_matches`] reads one, or a
+/// row in a submenu of `items`, whose neighbour the item then is: a row that
+/// moves into a submenu still says where its old neighbours go. An unmatched
+/// neighbour appends rather than dropping the row.
+fn insert_menu_item(
+    items: &mut Vec<crate::config::MenuItem>,
+    item: crate::config::MenuItem,
+    position: MenuPosition,
+) -> usize {
+    let find = |needle: &str| {
+        items
+            .iter()
+            .position(|i| menu_item_matches(i, needle))
+            .or_else(|| items.iter().position(|i| submenu_holds(i, needle)))
+    };
+    let idx = match position {
+        MenuPosition::Top => Some(0),
+        MenuPosition::Bottom => None,
+        MenuPosition::Before(name) => find(&name),
+        MenuPosition::After(name) => find(&name).map(|i| i + 1),
+    }
+    .unwrap_or(items.len());
+    items.insert(idx, item);
+    idx
+}
+
+/// Put `item` in the submenu of `items` labelled `label`, where `position`
+/// says among that submenu's rows. When there is none, make one holding
+/// `item`, and `position` places the submenu among `items`. Returns the
+/// item's index in whichever list `position` was read against.
+fn insert_submenu_item(
+    items: &mut Vec<crate::config::MenuItem>,
+    label: String,
+    item: crate::config::MenuItem,
+    position: MenuPosition,
+) -> usize {
+    use crate::config::MenuItem;
+    let existing = items.iter_mut().find_map(|i| match i {
+        MenuItem::Submenu { label: l, items } if *l == label => Some(items),
+        _ => None,
+    });
+    match existing {
+        Some(rows) => insert_menu_item(rows, item, position),
+        None => {
+            let submenu = MenuItem::Submenu {
+                label,
+                items: vec![item],
+            };
+            insert_menu_item(items, submenu, position)
+        }
+    }
+}
+
 /// Build `FileSearchOptions` from the common grep parameters.
 fn make_search_opts(
     fixed_string: bool,
@@ -85,6 +149,7 @@ impl Editor {
         range: std::ops::Range<usize>,
         options: OverlayOptions,
         compose_only: bool,
+        epoch: Option<u64>,
     ) {
         if let Some(state) = self
             .windows
@@ -92,6 +157,14 @@ impl Editor {
             .expect("active window present")
             .buffer_state_mut(buffer_id)
         {
+            // Repair a stale range, as a conceal's is: the plugin computed it
+            // against the hook epoch, and more edits may have landed since.
+            // Skip it if the epoch is too old to map (the line's next
+            // `lines_changed` redoes it).
+            let Some((start, end)) = state.map_plugin_range(range.start, range.end, epoch) else {
+                return;
+            };
+            let range = start..end;
             let face = OverlayFace::from_options(options.clone());
             // Added directly rather than through an `AddOverlay` event, which
             // has no `compose_only`: that event's only effect is this add.
@@ -269,6 +342,7 @@ impl Editor {
         buffer_id: BufferId,
         start: usize,
         end: usize,
+        epoch: Option<u64>,
     ) {
         if let Some(state) = self
             .windows
@@ -276,6 +350,9 @@ impl Editor {
             .expect("active window present")
             .buffer_state_mut(buffer_id)
         {
+            let Some((start, end)) = state.map_plugin_range(start, end, epoch) else {
+                return;
+            };
             state
                 .overlays
                 .remove_in_range(&(start..end), &mut state.marker_list);
@@ -290,6 +367,7 @@ impl Editor {
         namespace: OverlayNamespace,
         start: usize,
         end: usize,
+        epoch: Option<u64>,
     ) {
         if let Some(state) = self
             .windows
@@ -297,6 +375,9 @@ impl Editor {
             .expect("active window present")
             .buffer_state_mut(buffer_id)
         {
+            let Some((start, end)) = state.map_plugin_range(start, end, epoch) else {
+                return;
+            };
             state.overlays.remove_in_range_for_namespace(
                 &(start..end),
                 &namespace,
@@ -992,26 +1073,18 @@ impl Editor {
     /// `position`'s `Before`/`After` neighbour is resolved by
     /// [`menu_item_matches`] — action id or display label — so a plugin can
     /// say "after `toggle_file_explorer`" instead of guessing the
-    /// translated label of the row it wants to sit next to. An unmatched
-    /// neighbour appends rather than dropping the row.
+    /// translated label of the row it wants to sit next to. `submenu` puts
+    /// the row a level down ([`insert_submenu_item`]).
     pub(super) fn handle_add_menu_item(
         &mut self,
         menu_label: String,
+        submenu: Option<String>,
         item: crate::config::MenuItem,
         position: MenuPosition,
     ) {
-        let inserted = self.with_menu_by_label(&menu_label, |menu| {
-            let find = |needle: &str| menu.items.iter().position(|i| menu_item_matches(i, needle));
-            let insert_idx = match position {
-                MenuPosition::Top => 0,
-                MenuPosition::Bottom => menu.items.len(),
-                MenuPosition::Before(label) => find(&label).unwrap_or(menu.items.len()),
-                MenuPosition::After(label) => {
-                    find(&label).map(|i| i + 1).unwrap_or(menu.items.len())
-                }
-            };
-            menu.items.insert(insert_idx, item);
-            insert_idx
+        let inserted = self.with_menu_by_label(&menu_label, |menu| match submenu {
+            Some(label) => insert_submenu_item(&mut menu.items, label, item, position),
+            None => insert_menu_item(&mut menu.items, item, position),
         });
 
         match inserted {
@@ -1584,25 +1657,16 @@ impl Editor {
         }
     }
 
-    /// Open a file into an inactive session — load the buffer
-    /// (which `open_file_no_focus` attaches to the active
-    /// session by default), then re-target its membership to
-    /// the requested target session and add it as a leaf in
-    /// that session's stashed split tree (or seed the stash
-    /// with it for never-activated sessions).
+    /// Open a file into an inactive session, as a tab of its own split tree:
+    /// opened by that window, so its document is on that window's workspace.
     pub(super) fn handle_open_file_in_inactive_session(
         &mut self,
         target: fresh_core::WindowId,
         path: std::path::PathBuf,
     ) {
-        let buffer_id = match self.open_file_no_focus(&path) {
-            Ok(id) => id,
-            Err(e) => {
-                tracing::error!("Failed to open file in inactive session: {}", e);
-                return;
-            }
-        };
-        self.move_buffer_membership_to_window(buffer_id, target);
+        self.with_window_retargeted(target, |editor| {
+            editor.handle_open_file_in_background(path);
+        });
     }
 
     /// Handle ShowBuffer command.
@@ -1767,12 +1831,17 @@ impl Editor {
         // when the pane has none yet, never borrowed from whatever buffer
         // the pane has as its tab.
         let active_split = self.effective_active_split();
+        let default_wrap = self.active_window().resolve_line_wrap_for_buffer(buffer_id);
         if let Some(view_state) = self
             .active_window_mut()
             .split_view_states_mut()
             .get_mut(&active_split)
         {
-            view_state.ensure_buffer_state(buffer_id).view_mode = view_mode;
+            let buf_state = view_state.ensure_buffer_state(buffer_id);
+            match view_mode {
+                ViewMode::Source => buf_state.leave_page_view(default_wrap),
+                ViewMode::PageView => buf_state.view_mode = view_mode,
+            }
         }
     }
 
@@ -2385,41 +2454,10 @@ impl Editor {
 
         self.mode_registry.register(mode);
 
-        // Update keybinding labels in plugin state snapshot for getKeybindingLabel API
+        // The plugins' keybinding labels (getKeybindingLabel) name the
+        // mode's actions' keys now, the user's own for the mode first.
         #[cfg(feature = "plugins")]
-        {
-            use crate::input::keybindings::parse_key_seq;
-            let mode_context = crate::input::keybindings::KeyContext::Mode(name.clone());
-            if let Some(snapshot_handle) =
-                self.plugin_manager.read().unwrap().state_snapshot_handle()
-            {
-                if let Ok(mut snapshot) = snapshot_handle.write() {
-                    // Remove old labels for this mode
-                    snapshot
-                        .keybinding_labels
-                        .retain(|k, _| !k.ends_with(&format!("\0{}", name)));
-                    // Add current labels from plugin defaults in KeybindingResolver
-                    let keybindings_read = self.keybindings.read().unwrap();
-                    if let Some(mode_bindings) =
-                        keybindings_read.get_plugin_defaults().get(&mode_context)
-                    {
-                        for (key_code, modifiers) in mode_bindings.keys() {
-                            let label =
-                                crate::input::keybindings::format_keybinding(key_code, modifiers);
-                            if let Some((_key_str, cmd)) = bindings.iter().find(|(k, _)| {
-                                parse_key_seq(k).and_then(|s| s.single())
-                                    == Some(crate::input::keybindings::Key::new(
-                                        *key_code, *modifiers,
-                                    ))
-                            }) {
-                                let key = format!("{}\0{}", cmd, name);
-                                snapshot.keybinding_labels.insert(key, label);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        self.refresh_keybinding_labels_snapshot();
 
         tracing::info!("Registered buffer mode '{}'", name);
     }
@@ -2764,7 +2802,7 @@ impl Editor {
         let authority = window.authority();
         Some(BaselineSource {
             filesystem: authority.filesystem.clone(),
-            spawner: authority.process_spawner.clone(),
+            spawner: authority.programs().process_spawner.clone(),
             // Decode the baseline the way the buffer's own bytes were decoded.
             encoding: window
                 .buffer_state(buffer_id)
@@ -3200,7 +3238,7 @@ impl Editor {
         callback_id: fresh_core::api::JsCallbackId,
     ) -> Option<(
         crate::services::runtime::LiveRuntime,
-        std::sync::mpsc::Sender<crate::services::async_bridge::AsyncMessage>,
+        crate::services::async_bridge::AsyncSender,
     )> {
         let Some(runtime) = self.tokio_runtime.clone() else {
             self.plugin_manager
@@ -3233,7 +3271,7 @@ impl Editor {
                 .home_dir()
                 .unwrap_or_default()
                 .to_string_lossy(),
-            "label": authority.display_label,
+            "label": authority.programs().display_label,
         })
     }
 
@@ -3459,7 +3497,7 @@ impl Editor {
         // Anything else is asked with `printenv` through its spawner, off the
         // editor thread.
         let filesystem = authority.filesystem.clone();
-        let spawner = authority.process_spawner.clone();
+        let spawner = authority.programs().process_spawner.clone();
         let Some((runtime, sender)) = self.off_loop_parts(callback_id) else {
             return;
         };
@@ -3610,7 +3648,7 @@ impl Editor {
                 return;
             }
         };
-        let spawner = authority.process_spawner.clone();
+        let spawner = authority.programs().process_spawner.clone();
         let filesystem = authority.filesystem.clone();
         // Killed by the handle's `kill()` (`KillHostProcess`, keyed by the
         // callback id); dropped when the run settles.
@@ -4352,10 +4390,9 @@ impl crate::app::window::Window {
         // for the active-split fallback is some other buffer entirely.
         for target_split in targets {
             if let Some(view_state) = self.split_view_states_mut().get_mut(&target_split) {
-                view_state
-                    .ensure_buffer_state(buffer_id)
-                    .viewport
-                    .line_wrap_enabled = enabled;
+                let buf_state = view_state.ensure_buffer_state(buffer_id);
+                buf_state.viewport.line_wrap_enabled = enabled;
+                buf_state.line_wrap_set_by_plugin = true;
             }
         }
     }
@@ -4371,6 +4408,35 @@ mod tests {
     use fresh_core::api::LayoutHints;
     use std::sync::Arc;
     use tempfile::TempDir;
+
+    /// `after`/`before` a row that is in a submenu place the item next to the
+    /// submenu; a row of the menu itself by that name comes first.
+    #[test]
+    fn a_menu_row_goes_beside_the_submenu_holding_its_neighbour() {
+        use super::{insert_menu_item, MenuPosition};
+        use crate::config::MenuItem;
+        let row = |name: &str| MenuItem::Action {
+            label: name.to_string(),
+            action: name.to_string(),
+            args: Default::default(),
+            when: None,
+            checkbox: None,
+        };
+        let sub = |label: &str, items| MenuItem::Submenu {
+            label: label.to_string(),
+            items,
+        };
+        let mut items = vec![
+            sub("Splits", vec![row("close_split"), row("both")]),
+            row("both"),
+            row("last"),
+        ];
+        let mut add = |position| insert_menu_item(&mut items, row("new"), position);
+        assert_eq!(add(MenuPosition::After("close_split".into())), 1);
+        assert_eq!(add(MenuPosition::Before("close_split".into())), 0);
+        assert_eq!(add(MenuPosition::After("both".into())), 4);
+        assert_eq!(add(MenuPosition::After("nothing".into())), 6);
+    }
 
     fn make_editor() -> (Editor, TempDir) {
         let config = Config::default();
@@ -4471,9 +4537,15 @@ mod tests {
 
         let source = editor.baseline_source(1).expect("the owner is open");
         assert_eq!(source.encoding, Encoding::Utf16Le);
-        let owner_spawner = &editor.windows[&owner].authority().process_spawner;
+        let owner_spawner = &editor.windows[&owner]
+            .authority()
+            .programs()
+            .process_spawner;
         assert!(
-            !Arc::ptr_eq(owner_spawner, &editor.authority().process_spawner),
+            !Arc::ptr_eq(
+                owner_spawner,
+                &editor.authority().programs().process_spawner
+            ),
             "each window has its own backend"
         );
         assert!(

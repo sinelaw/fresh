@@ -4,7 +4,7 @@
  * as a magazine's pull quote between two.
  */
 
-import type { Block, ListItem } from "../export.ts";
+import type { Block, ListItem, Note } from "../export.ts";
 import type { Ctx, Doc } from "./context.ts";
 import { drawLine } from "./draw.ts";
 import { padTop, sequence, type Laid, type Prep } from "./env.ts";
@@ -50,6 +50,27 @@ export function prepareList(b: { ordered: boolean; start: number; tight: boolean
     const between = b.tight ? (term ? 0 : 0.15 * spec.body) : spec.gap;
     const out = sequence(laid.map((l, k) => ({ laid: k > 0 ? { ...l, before: between } : l })));
     return { ...out, before: 0, after: ctx.tight ? 0 : spec.gap };
+  };
+}
+
+/** The footnotes, after the text: numbered as the text cites them, in
+ * smaller type set ragged, under a short rule. */
+export function prepareNotes(notes: Note[], doc: Doc, ctx: Ctx): Prep {
+  const spec = doc.spec;
+  const look: Look = { ...ctx.look, size: ctx.look.size * 0.85 };
+  const list = prepareList({
+    ordered: true, start: 1, tight: notes.every((n) => n.c.length <= 1),
+    items: notes.map((n) => ({ task: null, c: n.c })),
+  }, doc, { ...ctx, look, plain: true, prev: null });
+  return (env, box): Laid => {
+    const laid = list(env, box);
+    if (laid.lines.length === 0) return laid;
+    const w = env.inner(box, env.col) * 0.3;
+    const rule = 0.55;
+    const top = laid.lines[0];
+    padTop(top, rule + 0.9 * spec.body);
+    top.items.unshift({ t: "rect", x: env.side(box.start, w, env.col), y: 0, w, h: rule, color: spec.ink.line });
+    return { ...laid, before: 1.6 * spec.body };
   };
 }
 

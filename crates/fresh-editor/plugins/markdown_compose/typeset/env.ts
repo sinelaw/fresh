@@ -14,9 +14,11 @@ import type { Attrs, Collector, Measured } from "./text.ts";
 export type Box = { start: number; end: number };
 
 /** A block laid out: its lines, and the space it wants before and after
- * it. `glued`: its first line stays with what is before it (a figure
- * with the line that introduces it). */
-export type Laid = { lines: FlowLine[]; before: number; after: number; glued?: boolean };
+ * it. `glued`: its first line stays with the text before it (a figure
+ * with the line that introduces it). `prose`: it ends in running text,
+ * which may introduce what follows; after anything else (a table, a
+ * code block, another figure) a glued block may begin a page. */
+export type Laid = { lines: FlowLine[]; before: number; after: number; glued?: boolean; prose?: boolean };
 
 /** A block's layout, once the text is measured, in a box of a column. */
 export type Prep = (env: Env, box: Box) => Laid;
@@ -120,6 +122,7 @@ export function sequence(parts: { laid: Laid; flush?: boolean }[]): Laid {
   let before = 0;
   let after = 0;
   let glued: boolean | undefined;
+  let prose: boolean | undefined;
   for (const { laid, flush } of parts) {
     if (laid.lines.length === 0) continue;
     if (lines.length === 0) {
@@ -127,10 +130,11 @@ export function sequence(parts: { laid: Laid; flush?: boolean }[]): Laid {
       glued = laid.glued;
     } else {
       laid.lines[0].before = flush ? 0 : Math.max(after, laid.before);
-      if (laid.glued) laid.lines[0].canBreak = false;
+      if (laid.glued && prose) laid.lines[0].canBreak = false;
     }
     for (const one of laid.lines) lines.push(one);
     after = laid.after;
+    prose = laid.prose;
   }
-  return { lines, before, after, glued };
+  return { lines, before, after, glued, prose };
 }

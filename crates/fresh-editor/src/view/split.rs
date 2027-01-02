@@ -218,6 +218,11 @@ pub struct BufferViewState {
     /// working while composing.
     pub fold_indicators_plugin_override: Option<bool>,
 
+    /// Whether a plugin set this view's line wrap (`setLineWrap`). A group
+    /// panel showing a file follows `editor.line_wrap` unless it did: Compare
+    /// Files keeps its two panes unwrapped so their rows line up.
+    pub line_wrap_set_by_plugin: bool,
+
     /// Plugin-managed state (arbitrary key-value pairs).
     /// Plugins can store per-buffer-per-split state here via the `setViewState`/`getViewState` API.
     /// Persisted across sessions via workspace serialization.
@@ -290,6 +295,7 @@ impl BufferViewState {
             highlight_current_line: true,
             line_numbers_override: None,
             line_numbers_plugin_override: None,
+            line_wrap_set_by_plugin: false,
             line_wrap_override: None,
             highlight_current_line_override: None,
             indentation_guide_user_override: None,
@@ -379,6 +385,17 @@ impl BufferViewState {
         }
     }
 
+    /// Leave page view for the source, whose line wrap is the user's again:
+    /// their pin, else `default_wrap`. Compose had set it for its own rows.
+    pub fn leave_page_view(&mut self, default_wrap: bool) {
+        if self.view_mode != ViewMode::PageView {
+            return;
+        }
+        self.view_mode = ViewMode::Source;
+        self.line_wrap_set_by_plugin = false;
+        self.viewport.line_wrap_enabled = self.line_wrap_override.unwrap_or(default_wrap);
+    }
+
     /// Whether this view is in page view (compose mode), which is what decides
     /// whether compose's decorations — soft breaks, `composeOnly` lines — are
     /// drawn in it, and so whether its scroll math counts them.
@@ -419,6 +436,7 @@ impl Clone for BufferViewState {
             // hide its gutter for the same reason.
             line_numbers_plugin_override: self.line_numbers_plugin_override,
             line_wrap_override: self.line_wrap_override,
+            line_wrap_set_by_plugin: self.line_wrap_set_by_plugin,
             highlight_current_line_override: self.highlight_current_line_override,
             indentation_guide_user_override: self.indentation_guide_user_override,
             fold_indicators_override: self.fold_indicators_override,

@@ -200,6 +200,9 @@ fn setup(
             .unwrap_or_default()
             .contains("METHOD:textDocument/didOpen")
     })?;
+    // The server's log runs ahead of the editor: a request made before the
+    // editor has read the server's capabilities is never sent.
+    harness.wait_for_lsp_ready("lua")?;
 
     Ok((harness, test_file))
 }

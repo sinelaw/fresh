@@ -310,6 +310,10 @@ editor.on("editor_initialized", () => {
 editor.on("focus_gained", () => {
   refreshAndRescan();
 });
+// git doesn't run in a repository until the folder is trusted.
+editor.on("trust_changed", () => {
+  refreshAndRescan();
+});
 // `color_names` is read inside the refresh, so without this the setting
 // changes nothing until the next file open/save/explorer change — the
 // user ticks the box in Settings and the explorer just sits there.

@@ -1,0 +1,87 @@
+{
+  "ar": {
+    "statusbar.words": "عدد الكلمات",
+    "status.words": "الكلمات: %{count}",
+    "status.words_selected": "الكلمات: %{selected} من %{count}"
+  },
+  "bg": {
+    "statusbar.words": "Брой думи",
+    "status.words": "Думи: %{count}",
+    "status.words_selected": "Думи: %{selected} от %{count}"
+  },
+  "cs": {
+    "statusbar.words": "Počet slov",
+    "status.words": "Slova: %{count}",
+    "status.words_selected": "Slova: %{selected} z %{count}"
+  },
+  "de": {
+    "statusbar.words": "Wortzahl",
+    "status.words": "Wörter: %{count}",
+    "status.words_selected": "Wörter: %{selected} von %{count}"
+  },
+  "en": {
+    "statusbar.words": "Word Count",
+    "status.words": "Words: %{count}",
+    "status.words_selected": "Words: %{selected} of %{count}"
+  },
+  "es": {
+    "statusbar.words": "Recuento de palabras",
+    "status.words": "Palabras: %{count}",
+    "status.words_selected": "Palabras: %{selected} de %{count}"
+  },
+  "fr": {
+    "statusbar.words": "Nombre de mots",
+    "status.words": "Mots : %{count}",
+    "status.words_selected": "Mots : %{selected} sur %{count}"
+  },
+  "he": {
+    "statusbar.words": "ספירת מילים",
+    "status.words": "מילים: %{count}",
+    "status.words_selected": "מילים: %{selected} מתוך %{count}"
+  },
+  "it": {
+    "statusbar.words": "Conteggio parole",
+    "status.words": "Parole: %{count}",
+    "status.words_selected": "Parole: %{selected} di %{count}"
+  },
+  "ja": {
+    "statusbar.words": "単語数",
+    "status.words": "単語数: %{count}",
+    "status.words_selected": "単語数: %{selected} / %{count}"
+  },
+  "ko": {
+    "statusbar.words": "단어 수",
+    "status.words": "단어: %{count}",
+    "status.words_selected": "단어: %{count}개 중 %{selected}개"
+  },
+  "pt-BR": {
+    "statusbar.words": "Contagem de palavras",
+    "status.words": "Palavras: %{count}",
+    "status.words_selected": "Palavras: %{selected} de %{count}"
+  },
+  "ru": {
+    "statusbar.words": "Количество слов",
+    "status.words": "Слов: %{count}",
+    "status.words_selected": "Слов: %{selected} из %{count}"
+  },
+  "th": {
+    "statusbar.words": "จำนวนคำ",
+    "status.words": "คำ: %{count}",
+    "status.words_selected": "คำ: %{selected} จาก %{count}"
+  },
+  "uk": {
+    "statusbar.words": "Кількість слів",
+    "status.words": "Слів: %{count}",
+    "status.words_selected": "Слів: %{selected} з %{count}"
+  },
+  "vi": {
+    "statusbar.words": "Số từ",
+    "status.words": "Số từ: %{count}",
+    "status.words_selected": "Số từ: %{selected} / %{count}"
+  },
+  "zh-CN": {
+    "statusbar.words": "字数统计",
+    "status.words": "字数：%{count}",
+    "status.words_selected": "字数：%{selected} / %{count}"
+  }
+}

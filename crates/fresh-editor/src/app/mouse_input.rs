@@ -771,6 +771,12 @@ impl Editor {
             .split_view_states()
             .get(&split_id)
             .and_then(|vs| vs.buffer_tab_state().compose_width);
+        let view_mode = self
+            .active_window()
+            .split_view_states()
+            .get(&split_id)
+            .map(|vs| vs.buffer_tab_state().view_mode.clone())
+            .unwrap_or_default();
 
         // Convert screen position to buffer byte position
         let Some(byte_pos) = super::click_geometry::screen_to_buffer_position(
@@ -782,6 +788,7 @@ impl Editor {
             fallback,
             false, // Don't include gutter
             compose_width,
+            &view_mode,
         ) else {
             // Mouse is in the gutter: drop the pending request and arm the
             // dismiss grace period.
@@ -804,6 +811,7 @@ impl Editor {
             content_rect,
             gutter_width,
             compose_width,
+            &view_mode,
         );
         let text_col = content_col.saturating_sub(gutter_width) as usize;
         let visual_row = row.saturating_sub(content_rect.y) as usize;

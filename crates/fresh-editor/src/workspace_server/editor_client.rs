@@ -36,7 +36,7 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 
 use crate::workspace_server::host::authority::HostEnv;
-use crate::workspace_server::host::docs::READ_CAP;
+use crate::workspace_server::host::docs::{ReadAs, READ_CAP};
 use crate::workspace_server::host::orchestrator::Orchestrator;
 use crate::workspace_server::host::workspace::Workspace;
 use crate::workspace_server::protocol::client::{error_code, Client, Killer, Pipe};
@@ -45,7 +45,7 @@ use anyhow::{anyhow, Context};
 use fresh_editor_core::model::buffer::LargeFileEncodingConfirmation;
 
 use crate::services::authority::{
-    Authority, CommandWrap, Connection, HostPty, PtyHost, TerminalWrapper,
+    Authority, CommandWrap, Connection, HostPty, Machine, Programs, PtyHost, TerminalWrapper,
 };
 use crate::services::env_provider::EnvProvider;
 use crate::services::remote::{
@@ -69,7 +69,8 @@ pub struct Keepalive {
 /// `req()`, made again once the server's workspace is trusted when the
 /// server refused it for being restricted and the editor trusts the
 /// folder: what the user trusts here, the server's workspace is trusted
-/// for. A restricted editor gets the refusal.
+/// for, unless a decision is already recorded for it there. A restricted
+/// editor gets the refusal.
 pub(crate) async fn trusted<T, Fut>(
     client: &Client,
     trust: &WorkspaceTrust,
@@ -80,7 +81,15 @@ where
 {
     match req().await {
         Err(e) if error_code(&e) == Some("untrusted") && trust.level() == TrustLevel::Trusted => {
-            client.call(&msg::WorkspaceTrust {}).await?;
+            // Only where nobody decided: a folder the person blocked or
+            // restricted there (or in another client) stays so, and the
+            // refusal stands.
+            client
+                .call(&msg::WorkspaceTrust {
+                    unless_chosen: true,
+                    ..Default::default()
+                })
+                .await?;
             req().await
         }
         other => other,
@@ -88,15 +97,14 @@ where
 }
 
 /// What a window served by a workspace server holds ([`serve`]): its
-/// client of the server, the workspace the server gave it, and the backend
-/// it was served over. The window lets them go itself ([`release`]); the
+/// client of the server and the workspace the server gave it, which has the
+/// backend. The window lets them go itself ([`release`]); the
 /// client lives as long as the window's connection (this holds it), so the
 /// workspace its requests name stays held for the window while it is open.
 struct Served {
     client: Client,
     orch: Arc<Orchestrator>,
     workspace: Arc<Workspace>,
-    backend: Arc<Connection>,
 }
 
 /// A workspace server on the user's registry in `data_dir`, its dock read.
@@ -135,104 +143,86 @@ pub fn serve(
     window: &fresh_core::WindowId,
     config: Option<&crate::config::Config>,
 ) -> Arc<Connection> {
-    serve_from(None, connection, orch, root, window, config)
-}
-
-/// [`serve`] `connection` for a window that held `held` until now (its
-/// backend reconnected, or it moved to another): the window takes up its
-/// new workspace in place of the one `held` served it
-/// ([`Orchestrator::adopt_in_place_of`]).
-pub fn serve_in_place_of(
-    held: &Connection,
-    connection: Arc<Connection>,
-    orch: &Arc<Orchestrator>,
-    root: &Path,
-    window: &fresh_core::WindowId,
-    config: Option<&crate::config::Config>,
-) -> Arc<Connection> {
-    serve_from(take(held), connection, orch, root, window, config)
-}
-
-fn serve_from(
-    from: Option<Box<Served>>,
-    connection: Arc<Connection>,
-    orch: &Arc<Orchestrator>,
-    root: &Path,
-    window: &fresh_core::WindowId,
-    config: Option<&crate::config::Config>,
-) -> Arc<Connection> {
-    // The window's client leaves the workspace it had first (a clone of
-    // the client a task still holds does not keep it started for the
-    // window).
-    if let Some(from) = &from {
-        from.orch.leave(from.client.id(), &from.workspace.id);
-    }
     if connection.authority.shared_docs.is_some() {
-        if let Some(from) = from {
-            from.orch.release(&from.workspace);
-        }
         return connection;
     }
-    let name = if connection.authority.display_label.is_empty() {
-        "local".to_string()
-    } else {
-        connection.authority.display_label.clone()
-    };
     // The workspace's host reaches the backend through the window's own
     // objects, and keeps its connection (carrier, reconnect tasks) alive.
     let host = crate::workspace_server::host::authority::Authority::adopted(
-        name,
+        connection.authority.host_name(),
         connection.authority.share(),
         Some(Box::new(connection.clone())),
     );
-    let root = root.to_path_buf();
-    let session = match from {
-        Some(from) => orch.adopt_in_place_of(&from.workspace, host, root, window, config),
-        None => orch.adopt(host, root, window, config),
-    };
-    let client = Client::attach(orch.clone()).in_workspace(session.id.clone());
-    let mut authority = session.ws.authority.editor().share();
-    authority.terminal_wrapper.pty = Some(PtyHost(Arc::new(ServerPty::new(
+    let workspace = orch.adopt(host, root.to_path_buf(), window, config);
+    client_of(orch, workspace)
+}
+
+/// `workspace` as a window's connection: a client of its own, over the
+/// workspace's backend.
+fn client_of(orch: &Arc<Orchestrator>, workspace: Arc<Workspace>) -> Arc<Connection> {
+    let client = Client::attach(orch.clone()).in_workspace(workspace.id.clone());
+    let mut authority = workspace.ws.authority.editor().share();
+    authority.pty = Some(PtyHost(Arc::new(ServerPty::new(
         client.clone(),
         authority.workspace_trust.clone(),
     ))));
     authority.shared_docs = Some(SharedDocs::new(
         client.clone(),
-        Some(Arc::downgrade(&session)),
+        Some(Arc::downgrade(&workspace)),
     ));
     Arc::new(Connection {
         authority,
         keepalive: std::sync::Mutex::new(Some(Box::new(Served {
             client,
             orch: orch.clone(),
-            workspace: session,
-            backend: connection,
+            workspace,
         }))),
     })
 }
 
-/// What serves `connection`, taken out of it: none for a connection that
-/// is not a client of the server, or was let go already.
-fn take(connection: &Connection) -> Option<Box<Served>> {
-    let mut kept = connection.keepalive.lock().unwrap();
-    if !kept.as_ref().is_some_and(|k| k.is::<Served>()) {
-        return None;
-    }
-    kept.take()?.downcast::<Served>().ok()
+/// The connection of another window on the workspace `connection` serves its
+/// own: the same files, documents and programs, by the same backend, for a
+/// client of its own. None for a connection not served by a workspace server
+/// in this process.
+pub fn beside(connection: &Connection) -> Option<Arc<Connection>> {
+    let kept = connection.keepalive.lock().unwrap();
+    let served = kept.as_ref()?.downcast_ref::<Served>()?;
+    served.orch.join(&served.workspace);
+    Some(client_of(&served.orch, served.workspace.clone()))
 }
 
-/// The window lets `connection` go (it closes, or moves to another
-/// folder): its client leaves the workspace the server gave it (a clone
-/// of the client a task still holds does not keep the workspace started
-/// for a window that is gone), and the window lets the workspace go
-/// ([`Orchestrator::release`]). Hands back the backend the connection was
-/// served over, to serve again where the window goes; none for a
+/// What keeps the backend of `connection` alive, for another folder of its
+/// machine served over it: its workspace's host, which is not always the
+/// one this window brought (it may have joined the workspace); the
+/// connection itself, for one that is not a client of a server in this
+/// process.
+pub fn backend_of(connection: &Arc<Connection>) -> Box<dyn std::any::Any + Send> {
+    let kept = connection.keepalive.lock().unwrap();
+    match kept.as_ref().and_then(|k| k.downcast_ref::<Served>()) {
+        Some(served) => Box::new(served.workspace.ws.authority.clone()),
+        None => Box::new(connection.clone()),
+    }
+}
+
+/// The window closes and lets `connection` go: its client leaves the
+/// workspace the server gave it (a clone of the client a task still holds
+/// does not keep the workspace started for a window that is gone), and the
+/// window lets the workspace go ([`Orchestrator::release`]). Nothing for a
 /// connection that is not a client of the server, or was let go already.
-pub fn release(connection: &Connection) -> Option<Arc<Connection>> {
-    let served = take(connection)?;
+pub fn release(connection: &Connection) {
+    let served = {
+        let mut kept = connection.keepalive.lock().unwrap();
+        match kept.take().map(|k| k.downcast::<Served>()) {
+            Some(Ok(served)) => served,
+            Some(Err(other)) => {
+                *kept = Some(other);
+                return;
+            }
+            None => return,
+        }
+    };
     served.orch.leave(served.client.id(), &served.workspace.id);
     served.orch.release(&served.workspace);
-    Some(served.backend)
 }
 
 /// The window `window` was saved under `label`: the server's registry
@@ -631,6 +621,12 @@ impl SharedDocs {
         self.client.id()
     }
 
+    /// The server's workspace these documents are in, when the server is in
+    /// this process.
+    pub(crate) fn workspace_here(&self) -> Option<Arc<Workspace>> {
+        self.servers.as_ref()?.upgrade()
+    }
+
     /// The server's workspace these documents are in: the one every
     /// request of this handle names.
     pub fn workspace(&self) -> Option<&msg::WindowId> {
@@ -754,16 +750,22 @@ impl SharedDocs {
         anyhow::bail!("document {doc} kept changing while it was read")
     }
 
-    /// Open (or join) the document of the file at `path`. A large file read
-    /// only whole, in its encoding, is refused unless `full_load` (the user
-    /// agreed): as [`LargeFileEncodingConfirmation`], the question the
-    /// editor asks before such a read.
-    pub fn open(&self, path: &Path, full_load: bool) -> anyhow::Result<OpenedDoc> {
+    /// Open (or join) the document of the file at `path`, read as `read`
+    /// says when it is not open yet. A large file read only whole, in its
+    /// detected encoding, is refused until the user agreed
+    /// ([`ReadAs::DetectedWhole`]): as [`LargeFileEncodingConfirmation`], the
+    /// question the editor asks before such a read.
+    pub fn open(&self, path: &Path, read: ReadAs) -> anyhow::Result<OpenedDoc> {
         let info = self
             .call(msg::DocOpen {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
-                full_load,
+                full_load: read == ReadAs::DetectedWhole,
+                encoding: match read {
+                    ReadAs::In(encoding) => Some(encoding.display_name().to_string()),
+                    ReadAs::Detected | ReadAs::DetectedWhole => None,
+                },
+                followed: false,
             })
             .map_err(|e| full_load_question(e, path))?;
         self.opened(info)
@@ -777,15 +779,24 @@ impl SharedDocs {
             path: None,
             untitled: Some(n),
             full_load: false,
+            encoding: None,
+            followed: false,
         })?;
         self.opened(info)
     }
 
-    /// The documents holding unsaved text no client shows: what the
-    /// server brought back from recovery, or kept when the last client let
-    /// them go.
-    pub fn unshown(&self) -> anyhow::Result<Vec<msg::UnshownDoc>> {
-        Ok(self.call(msg::DocUnshown {})?.docs)
+    /// The documents holding unsaved text no client shows that window
+    /// `window` (none: the server's own workspace) is to show
+    /// (`everyones`: every one on its folder): what
+    /// the server brought back from recovery, or kept when the last client
+    /// let them go.
+    pub fn unshown(
+        &self,
+        window: Option<fresh_core::WindowId>,
+        everyones: bool,
+    ) -> anyhow::Result<Vec<msg::UnshownDoc>> {
+        let unshown = self.call(msg::DocUnshown { window, everyones })?;
+        Ok(unshown.docs)
     }
 
     /// Follow `path` on disk (`fs.watch`): the watch, and its `fs.changed`
@@ -838,9 +849,11 @@ impl SharedDocs {
     }
 
     /// Write the documents' unsaved text to the recovery store now: the
-    /// editor's recovery clock paces the server's from then on.
-    pub fn write_recovery(&self) {
-        if let Err(e) = self.call(msg::RecoveryWrite {}) {
+    /// editor's recovery clock paces the server's from then on. Those this
+    /// client holds are the work of `window` (none: of the server's own
+    /// workspace).
+    pub fn write_recovery(&self, window: Option<fresh_core::WindowId>) {
+        if let Err(e) = self.call(msg::RecoveryWrite { window }) {
             tracing::warn!("workspace server: recovery not written: {e}");
         }
     }
@@ -1220,12 +1233,16 @@ impl TermShared {
         }
         let opened = match self.client.call_here(&req) {
             // The editor's trust allows a terminal: so does the server's
-            // workspace, now.
+            // workspace, now, unless a decision is recorded for it there (a
+            // person's Blocked stands, and the refusal with it).
             Err(e)
                 if error_code(&e) == Some("untrusted")
                     && self.trust.level() == TrustLevel::Trusted =>
             {
-                self.client.call_here(&msg::WorkspaceTrust {})?;
+                self.client.call_here(&msg::WorkspaceTrust {
+                    unless_chosen: true,
+                    ..Default::default()
+                })?;
                 self.client.call_here(&req)
             }
             other => other,
@@ -1315,6 +1332,7 @@ impl HostPty for ServerPty {
             &msg::TermColorsSet {
                 foreground: rgb(colors.foreground),
                 background: rgb(colors.background),
+                ansi: Some(colors.ansi.map(|c| rgb(c.rgb()))),
             },
             |e| tracing::warn!("workspace server: the terminals' colors were not set: {e:#}"),
         );
@@ -1562,8 +1580,8 @@ pub fn connect(
         probe: process_spawner.clone(),
         runtime: rt,
     });
-    let authority = Authority {
-        filesystem: Arc::new(filesystem),
+    let programs = Programs {
+        plugin: None,
         process_spawner,
         long_running_spawner: long_running,
         // The user's shell on the server's host, as the server starts it;
@@ -1572,20 +1590,20 @@ pub fn connect(
             command: SERVER_SHELL.to_string(),
             args: Vec::new(),
             manages_cwd: true,
-            pty: Some(PtyHost(Arc::new(ServerPty::new(
-                client.clone(),
-                trust.clone(),
-            )))),
+            pty: None,
         },
         display_label: label,
         place_name: None,
         path_translation: None,
-        workspace_trust: trust,
-        env_provider: env,
         command_wrap: CommandWrap::Direct,
-        // Its language servers are not shared: the editor runs its own.
-        shared_docs: Some(SharedDocs::new(client.clone(), None)),
     };
+    let machine = Machine::WorkspaceServer {
+        addr: addr.to_string(),
+    };
+    let mut authority = Authority::new(machine, Arc::new(filesystem), programs, trust.clone(), env);
+    authority.pty = Some(PtyHost(Arc::new(ServerPty::new(client.clone(), trust))));
+    // Its language servers are not shared: the editor runs its own.
+    authority.shared_docs = Some(SharedDocs::new(client.clone(), None));
     Ok((
         authority,
         Keepalive {
@@ -1655,6 +1673,40 @@ mod tests {
         .into_owned()
     }
 
+    /// Another project opened from a window that joined a workspace is
+    /// reached over the workspace's connection, which it keeps: the one the
+    /// window brought went as it joined.
+    #[test]
+    fn another_project_keeps_the_connection_of_the_workspace_a_window_joined() {
+        let (dir, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = dir.path().canonical().unwrap();
+        let orch = start_server(state.path());
+        let scope = || crate::services::authority::SessionScope {
+            trust: Arc::new(WorkspaceTrust::permissive()),
+            env: Arc::new(EnvProvider::inactive()),
+        };
+        let window = |carrier: &Arc<()>| {
+            let connection = Connection {
+                authority: Authority::local_scoped(scope()),
+                keepalive: std::sync::Mutex::new(Some(Box::new(carrier.clone()))),
+            };
+            let id = fresh_core::WindowId::generate();
+            serve(Arc::new(connection), &orch, &root, &id, None)
+        };
+        let (first, second) = (Arc::new(()), Arc::new(()));
+        let windows = [window(&first), window(&second)];
+        assert_eq!(Arc::strong_count(&second), 1, "it joined the first's");
+
+        let other = windows[1].for_project(&root, scope()).unwrap();
+        for w in windows {
+            release(&w);
+        }
+        assert!(Arc::strong_count(&first) > 1, "the connection is kept");
+        drop(other);
+        assert!(until(|| Arc::strong_count(&first) == 1));
+        orch.shutdown();
+    }
+
     /// An editor's client takes over the server's look at the files only
     /// once the editor runs with it (`pace_disk`): until then (the session
     /// daemon's client, made before its editor, which starts with the first
@@ -1689,6 +1741,8 @@ mod tests {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                encoding: None,
+                followed: false,
             }))
             .unwrap()
             .doc;
@@ -1767,6 +1821,8 @@ mod tests {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                encoding: None,
+                followed: false,
             }))
             .unwrap()
             .doc;
@@ -1845,7 +1901,7 @@ mod tests {
         let (dir, _state, _rt, editor) = editor_on_server();
         let path = dir.path().canonical().unwrap().join("diff.txt");
         std::fs::write(&path, "one\n").unwrap();
-        let opened = editor.open(&path, false).unwrap();
+        let opened = editor.open(&path, ReadAs::Detected).unwrap();
         let doc = opened.info.doc;
         let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
 
@@ -1877,7 +1933,7 @@ mod tests {
         assert!(content.len() > READ_CAP);
         std::fs::write(&path, &content).unwrap();
 
-        let opened = editor.open(&path, false).unwrap();
+        let opened = editor.open(&path, ReadAs::Detected).unwrap();
 
         assert!(!opened.info.large, "held whole, under the large-file size");
         let text = opened.text.expect("its text, held whole");
@@ -1971,6 +2027,8 @@ mod tests {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                encoding: None,
+                followed: false,
             }))
             .unwrap();
         assert!(info.large, "read as it is viewed");
@@ -2012,7 +2070,7 @@ mod tests {
         let (dir, _state, rt, editor) = editor_on_server();
         let path = dir.path().canonical().unwrap().join("a.txt");
         std::fs::write(&path, "one\n").unwrap();
-        let opened = editor.open(&path, false).unwrap();
+        let opened = editor.open(&path, ReadAs::Detected).unwrap();
         let doc = opened.info.doc;
         let other = editor.client.clone();
         let edited = rt
@@ -2048,7 +2106,7 @@ mod tests {
         std::fs::write(&path, &file).unwrap();
         let (_ed, orch, workspace, _state) = editor_in(&root, 100);
         let docs = SharedDocs::new(Client::attach(orch).in_workspace(workspace), None);
-        let opened = docs.open(&path, false).unwrap();
+        let opened = docs.open(&path, ReadAs::Detected).unwrap();
         assert!(opened.info.large, "read as it is viewed");
         let mut info = opened.info;
         let rt = runtime();
@@ -2102,6 +2160,8 @@ mod tests {
                 path: Some(path.to_string_lossy().into_owned()),
                 untitled: None,
                 full_load: false,
+                encoding: None,
+                followed: false,
             }))
             .unwrap();
         assert!(info.large, "read as it is viewed");

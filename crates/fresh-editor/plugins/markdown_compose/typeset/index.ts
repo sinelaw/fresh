@@ -13,7 +13,7 @@
  * the designs `page_designs.ts` gives the HTML page as CSS.
  */
 
-import type { Block, PageOptions } from "../export.ts";
+import { TITLE_HEADING, type Block, type PageOptions } from "../export.ts";
 import { prepareBlocks, prepareTitleBlock } from "./blocks.ts";
 import type { Ctx, Doc } from "./context.ts";
 import { specFor, type Spec } from "./design.ts";
@@ -27,6 +27,14 @@ export type MeasureFn = (request: TypesetMeasureRequest) => Promise<TypesetMeasu
 
 export { specFor };
 
+/** The images that can be drawn: one of a type not read here (SVG), or
+ * damaged, is shown as its alt text, as one that isn't there. */
+async function readable(images: Map<string, string>, measure: MeasureFn): Promise<Map<string, string>> {
+  if (images.size === 0) return images;
+  const sizes = (await measure({ styles: {}, paragraphs: [], images: [...images.values()] })).images;
+  return new Map([...images].filter((_, k) => sizes[k]));
+}
+
 /** `blocks` as pages, ready for `typesetRender`. */
 export async function typesetDocument(blocks: Block[], opts: PageOptions, measure: MeasureFn): Promise<TypesetRenderRequest> {
   let spec: Spec = specFor(opts);
@@ -36,7 +44,7 @@ export async function typesetDocument(blocks: Block[], opts: PageOptions, measur
   const dir = opts.dir === "rtl" ? "rtl" : "ltr";
   const c = new Collector(spec.families);
   const doc: Doc = {
-    spec, c, drawings: opts.drawings, images: opts.images, lang: opts.lang, dir, anchors: new Map(),
+    spec, c, drawings: opts.drawings, images: await readable(opts.images, measure), lang: opts.lang, dir, fixedDir: opts.fixedDir, anchors: new Map(),
     prepare: (bs, ctx) => prepareBlocks(bs, doc, ctx),
     // A drawing's size is as it shows beside 16px text: here, beside the body's.
     drawingScale: spec.body / 16,
@@ -46,7 +54,7 @@ export async function typesetDocument(blocks: Block[], opts: PageOptions, measur
   const ctx: Ctx = { look: body, prev: null, tight: false, cols: columns, top: true };
   const meta = opts.meta ?? {};
   const titleBlock = prepareTitleBlock(meta, doc, ctx);
-  const main = prepareBlocks(blocks, doc, { ...ctx, first: titleBlock === null });
+  const main = prepareBlocks(blocks, doc, { ...ctx, prev: titleBlock ? TITLE_HEADING : null, first: titleBlock === null });
   // What every page has: its number, and the title at its head.
   const folio = spec.folio
     ? digits(c, { face: spec.folio.face, weight: spec.folio.weight, size: spec.folio.size, color: spec.folio.color })
@@ -82,7 +90,8 @@ export async function typesetDocument(blocks: Block[], opts: PageOptions, measur
     const out: TypesetItem[] = [];
     if (paper) out.push({ t: "rect", x: 0, y: 0, w: page.w, h: page.h, color: spec.ink.bg });
     for (const one of items) out.push(one);
-    if (folio && spec.folio && (k > 0 || spec.folio.first)) {
+    // A page alone is numbered by nothing: no "1" under a flyer.
+    if (folio && spec.folio && (k > 0 || (spec.folio.first && flowed.pages.length > 1))) {
       const line = env.number(folio, String(k + 1));
       const x = spec.folio.align === "center" ? (page.w - line.width) / 2 : dir === "rtl" ? frame.x : frame.x + width - line.width;
       drawLine(line, x, page.h - spec.margin.bottom / 2 + spec.folio.size / 3, out);
@@ -101,7 +110,7 @@ export async function typesetDocument(blocks: Block[], opts: PageOptions, measur
     outline: flowed.outline,
     images: c.images,
     title: runningTitle,
-    author: meta.author,
+    author: opts.author ?? meta.author,
     lang: opts.lang,
     pdf: true,
   };

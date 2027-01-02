@@ -63,7 +63,7 @@ fn quitting_with_unsaved_work_asks_in_a_centred_dialog() {
     assert!(!harness.should_quit(), "the question must block the exit");
 
     harness.assert_screen_contains("Unsaved Changes");
-    harness.assert_screen_contains("1 buffer has unsaved changes.");
+    harness.assert_screen_contains("1 file has unsaved changes.");
     harness.assert_screen_contains("Save and Quit");
     harness.assert_screen_contains("Discard and Quit");
     harness.assert_screen_contains("Cancel");
@@ -726,8 +726,8 @@ fn cancelling_the_save_as_of_save_and_quit_reports_a_cancelled_quit() {
 }
 
 /// **The count agrees with its noun in the user's language** (issue #3399).
-/// Russian has three integer forms — 1 буфер, 2 буфера, 5 буферов — and a
-/// single "many" string read "2 буферов", wrong the way "1 files" is wrong in
+/// Russian has three integer forms — 1 файл, 2 файла, 5 файлов — and a
+/// single "many" string read "2 файлов", wrong the way "1 files" is wrong in
 /// English.
 #[test]
 fn the_unsaved_count_takes_the_form_its_number_needs_in_russian() {
@@ -744,8 +744,8 @@ fn the_unsaved_count_takes_the_form_its_number_needs_in_russian() {
     harness.render().unwrap();
 
     quit(&mut harness);
-    harness.assert_screen_contains("2 буфера имеют несохранённые изменения");
-    harness.assert_screen_not_contains("2 буферов");
+    harness.assert_screen_contains("2 файла имеют несохранённые изменения");
+    harness.assert_screen_not_contains("2 файлов");
 }
 
 /// **The quit prompt names what holds the quit, and why** (issue #3400):
@@ -776,7 +776,7 @@ fn the_quit_prompt_lists_each_unsaved_buffer_with_its_reason() {
     harness.render().unwrap();
 
     quit(&mut harness);
-    harness.assert_screen_contains("2 buffers have unsaved changes.");
+    harness.assert_screen_contains("2 files have unsaved changes.");
     harness.assert_screen_contains("notes.txt — unsaved changes");
     harness.assert_screen_contains("other.txt — changed on disk");
 }
@@ -800,7 +800,7 @@ fn the_quit_prompt_trims_a_long_list() {
     harness.render().unwrap();
 
     quit(&mut harness);
-    harness.assert_screen_contains("8 buffers have unsaved changes.");
+    harness.assert_screen_contains("8 files have unsaved changes.");
     harness.assert_screen_contains("f1.txt — unsaved changes");
     harness.assert_screen_contains("f6.txt — unsaved changes");
     harness.assert_screen_not_contains("f7.txt — unsaved changes");

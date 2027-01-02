@@ -110,7 +110,8 @@ fn migrated_undo_past_save_point_keeps_buffer_modified() {
     events.extend(insert_chars(" world"));
     events.push(InputEvent::AssertBufferText("hello world".into()));
     events.push(InputEvent::AssertIsModified(true));
-    events.extend(undos(" world".len()));
+    // " world" is one word, so one undo (typing is undone a word at a time).
+    events.extend(undos(1));
     events.push(InputEvent::AssertBufferText("hello".into()));
     events.push(InputEvent::AssertIsModified(false));
     // One more Undo crosses the save point.
@@ -152,7 +153,8 @@ fn migrated_undo_after_save_as_marks_buffer_unmodified() {
     events.push(InputEvent::AssertBufferText("hello world".into()));
     events.push(InputEvent::AssertIsModified(true));
     // Step 5: Undo back to the save point.
-    events.extend(undos(" world".len()));
+    // " world" is one word, so one undo (typing is undone a word at a time).
+    events.extend(undos(1));
     events.push(InputEvent::AssertBufferText("hello".into()));
     // KEY ASSERTION (issue #191 for Save As).
     events.push(InputEvent::AssertIsModified(false));
@@ -239,7 +241,8 @@ fn anti_undo_to_text_without_save_as_stays_modified() {
     events.extend(insert_chars("hello"));
     // No Save / SaveAs here.
     events.extend(insert_chars(" world"));
-    events.extend(undos(" world".len()));
+    // " world" is one word, so one undo (typing is undone a word at a time).
+    events.extend(undos(1));
     events.push(InputEvent::AssertBufferText("hello".into()));
     // Without a Save As call, undoing to 'hello' must NOT clear
     // is_modified — there is no save point to land on.

@@ -255,6 +255,10 @@
  *   | {io: {kind: String, message: String}}
  *   | {identity_not_preserved: {hard_links: Boolean, message: String}} */
 
+// How a fetch went: the HTTP status the server answered (the file is
+// written only for a 2xx one), or why there was none (`error`).
+/** type Fetched = {status: Number | Null, error: String | Null} */
+
 /** type FileBytes = {data64: String} */
 
 // Metadata about a file or directory
@@ -304,6 +308,8 @@
 // new entry's. A client hands back the entries' keys and these controls as
 // edited; the server reads the values from them.
 /** type InlineValues = {values: SettingControl[], blank: SettingControl} */
+
+/** type Installed = {installed: Boolean} */
 
 /** type Killed = {killed: Boolean} */
 
@@ -357,10 +363,11 @@
  *   data_dir: String,
  *   home_dir: String,
  *   dock_open: Boolean,
+ *   locale: String,
  * } */
 
 // The documents `doc.recover` brought text back into: those asked about,
-// and the untitled copies made beside them.
+// and the untitled copies beside them that no client shows yet.
 /** type Recovered = {docs: UnshownDoc[]} */
 
 // The latest release's notes. Returned by `editor.releaseNotes()`.
@@ -545,6 +552,10 @@
 // 255).
 /** type TokenColor = [Number, Number, Number] | String */
 
+/** type Unnamed = {kept: UnnamedText[]} */
+
+/** type UnnamedText = {id: String, text: String | Null, place: String} */
+
 /** type Unsaved = {version: Number, ranges: [Number, Number][]} */
 
 /** type Unshown = {docs: UnshownDoc[]} */
@@ -578,3 +589,6 @@
 /** type WindowState = {state: Dict<Dict<Json>>} */
 
 /** type WorkspaceOpened = {workspace: Json} */
+
+// The trust of the project a `workspace.trust_ask` is about, now.
+/** type WorkspaceTrustAsked = {level: String} */

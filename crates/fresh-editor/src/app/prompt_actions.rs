@@ -749,6 +749,9 @@ impl Editor {
             PromptType::RecentFiles => {
                 self.open_recent_file(&input);
             }
+            PromptType::RecoverUnsavedBuffer => {
+                self.recover_unsaved_buffer(&input);
+            }
             PromptType::QueryReplaceConfirm => {
                 // This is handled by InsertChar, not PromptConfirm
                 // But if somehow Enter is pressed, treat it as skip (n)
@@ -926,7 +929,7 @@ impl Editor {
                     full_path.clone(),
                     &full_path,
                     self.working_dir(),
-                    self.authority().path_translation.as_ref(),
+                    self.authority().programs().path_translation.as_ref(),
                     self.config.editor.auto_read_only,
                 );
                 let active_buffer = self.active_buffer();

@@ -18,6 +18,7 @@
 use crate::app::types::{HoverTarget, PointerDrag, SelectionDrag, TabContextMenu};
 use crate::app::BufferId;
 use crate::input::keybindings::Action;
+use crate::model::cursor::GoalColumn;
 use crate::model::event::{CursorId, LeafId, SplitDirection};
 use anyhow::Result as AnyhowResult;
 use fresh_i18n::t;
@@ -1274,6 +1275,12 @@ impl Editor {
             .split_view_states()
             .get(&leaf_id)
             .and_then(|vs| vs.buffer_tab_state().compose_width);
+        let view_mode = self
+            .active_window()
+            .split_view_states()
+            .get(&leaf_id)
+            .map(|vs| vs.buffer_tab_state().view_mode.clone())
+            .unwrap_or_default();
 
         // Calculate the target position and selection geometry by
         // reading buffer state directly, then dispatch the move via
@@ -1322,6 +1329,7 @@ impl Editor {
                                 fallback,
                                 true, // Allow gutter clicks for drag selection
                                 compose_width,
+                                &view_mode,
                             )?;
                         // Pointer outside the text area: the row→line lookup
                         // can only name lines that are on screen, so it clamps
@@ -1359,15 +1367,38 @@ impl Editor {
                 // (tabs at the buffer's tab stops, counted from the start of
                 // a wrapped row); a head off screen has no drawn row, and
                 // falls back to the line's character widths.
-                let new_sticky_column = view
-                    .as_deref()
-                    .and_then(|v| v.byte_to_visual_column(new_position))
-                    .or_else(|| {
-                        crate::primitives::display_width::visual_column_of(
-                            &state.buffer,
+                // The dragged-to text column, which is what keeps the caret on
+                // the row dragged over when the head lands on the end of a row
+                // a wrap broke inside a run: that byte is the row below's
+                // first character, so `byte_to_visual_column` reads as that
+                // row's column 0 and the caret jumped a row while the
+                // selection still ended at this row's right edge. A click at
+                // the same cell takes the clicked column for the same reason
+                // (see `click_handlers`); soft wrap rules out a horizontal
+                // scroll, so the screen column is the text column.
+                let dragged_text_col =
+                    (col as usize).saturating_sub(content_rect.x as usize + gutter_width as usize);
+                let drag_column_claims_row_end = view.as_deref().is_some_and(|v| {
+                    v.rows.iter().any(|r| {
+                        r.claims_contested_end(
                             new_position,
+                            Some(GoalColumn::walked(dragged_text_col)),
                         )
-                    });
+                    })
+                });
+                let new_sticky_column = if drag_column_claims_row_end {
+                    Some(GoalColumn::walked(dragged_text_col))
+                } else {
+                    view.as_deref()
+                        .and_then(|v| v.byte_to_visual_column(new_position))
+                        .or_else(|| {
+                            crate::primitives::display_width::visual_column_of(
+                                &state.buffer,
+                                new_position,
+                            )
+                        })
+                        .map(GoalColumn::walked)
+                };
                 Some((target_position, new_position, anchor_pos, new_sticky_column))
             })
         else {

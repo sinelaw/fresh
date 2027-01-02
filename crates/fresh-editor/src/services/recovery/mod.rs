@@ -7,8 +7,9 @@
 //!
 //! ## How it works
 //!
-//! 1. **One store per project root** (see [`store`]), shared by every launch
-//!    mode, so any editor showing a workspace finds its unsaved work.
+//! 1. **One store** (see [`store`]), shared by every launch mode, so any
+//!    editor showing a workspace finds its unsaved work. Each entry records
+//!    the workspace it is the work of and the machine its file is on.
 //! 2. **Each running editor holds a lock** and writes only under its own
 //!    directory, so other editors leave its live buffers alone, and what it
 //!    held becomes recoverable the moment it stops, however it stops.
@@ -36,17 +37,71 @@ pub use storage::RecoveryStorage;
 pub use store::{all_entries, entries_dir, entries_for_root};
 pub use types::{
     generate_buffer_id, path_hash, ChunkMeta, ChunkedRecoveryData, ChunkedRecoveryIndex,
-    HotExitEntry, InplaceWriteRecovery, RecoveryChunk, RecoveryEntry, RecoveryMetadata,
+    HotExitEntry, InplaceWriteRecovery, OnDisk, RecoveryChunk, RecoveryEntry, RecoveryMetadata,
     RecoveryResult, SaveOutcome, SessionInfo, MAX_CHUNK_SIZE,
 };
 
 use crate::model::buffer::TextBuffer;
 use crate::model::filesystem::Canonical;
 use fresh_core::WindowId;
+use fresh_editor_core::machine::Machine;
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use store::Store;
+
+/// Whose unsaved work a buffer's is: what its entry records, and what a
+/// window is shown the work of.
+#[derive(Debug, Clone, Copy)]
+pub struct Home<'a> {
+    /// The window's workspace, saved or not: while none is saved under this
+    /// id, the next workspace on `root` takes its work ([`is_anothers`]).
+    pub workspace: &'a WindowId,
+    /// Whether it is saved. One that is not takes only work that has no
+    /// workspace yet: that of a saved one stays its (`fresh FILE` on a file
+    /// with unsaved work of one).
+    pub saved: bool,
+    pub root: &'a Path,
+    pub machine: &'a Machine,
+}
+
+impl Home<'_> {
+    /// The root as entries record it: canonicalized as workspace files are,
+    /// so one root is one name.
+    fn recorded_root(&self) -> PathBuf {
+        self.root
+            .canonical()
+            .unwrap_or_else(|_| self.root.to_path_buf())
+    }
+
+    /// Whether work of the workspace `owner` becomes this one's when it is
+    /// edited or opened in it.
+    pub fn takes(&self, owner: Option<&WindowId>) -> bool {
+        owner != Some(self.workspace) && (self.saved || owner.is_none())
+    }
+
+    /// Make the unsaved work kept in `entry` this workspace's, its content
+    /// left as it is. Failing (logged), it stays whose it was.
+    pub fn take(&self, entry: &HotExitEntry) {
+        if let Err(e) = entry.set_home(self.workspace, &self.recorded_root(), self.machine) {
+            tracing::warn!(
+                "Could not make unsaved work {} that of workspace {}: {e}",
+                entry.id(),
+                self.workspace
+            );
+        }
+    }
+}
+
+/// Whether work of the workspace `owner` is left to it by `asking`: it is
+/// another one that is saved, so it shows its work when it is opened.
+///
+/// Work shown there all the same (`--no-restore`) stays the other's until it
+/// is edited; work opened in any other way is made the window's
+/// ([`Home::take`]).
+pub fn is_anothers(owner: Option<&WindowId>, asking: &WindowId, saved: &HashSet<WindowId>) -> bool {
+    owner.is_some_and(|owner| owner != asking && saved.contains(owner))
+}
 
 /// How an entry's content comes back ([`RecoveryService::restore`]),
 /// decided in one place for whatever restores it: the editor's own buffers
@@ -109,6 +164,17 @@ pub enum Taking {
     Kept { changed_on_disk: Option<PathBuf> },
     /// Another editor or workspace took it first, or it could not be taken.
     Gone,
+}
+
+/// An unnamed buffer's unsaved work that no running editor holds
+/// ([`RecoveryService::list_unnamed`]).
+pub struct Unnamed {
+    pub entry: RecoveryEntry,
+    /// The start of its text; none when that can't be read.
+    pub text: Option<String>,
+    /// Where it is from: the file it is an unsaved copy of, else the folder
+    /// it was last edited in; for one that can't be read, where it is kept.
+    pub place: String,
 }
 
 /// Replace `buffer`'s content with `content`, and mark it modified: its
@@ -196,61 +262,60 @@ impl RecoveryService {
         generate_buffer_id()
     }
 
-    /// Write buffer content to entry `id`, for a buffer in a window on
-    /// `root`, and return the handle the buffer keeps.
+    /// Write buffer content to entry `id`, for a buffer whose work is
+    /// `home`'s, and return the handle the buffer keeps.
     #[allow(clippy::too_many_arguments)]
     pub fn save_buffer(
         &mut self,
-        root: &Path,
+        home: Home<'_>,
         id: &str,
         chunks: Vec<RecoveryChunk>,
-        original_path: Option<&Path>,
+        original: Option<(&Path, OnDisk)>,
         buffer_name: Option<&str>,
         line_count: Option<usize>,
         original_file_size: usize,
         final_size: usize,
-        host: Option<&str>,
     ) -> io::Result<Option<HotExitEntry>> {
         let Some(store) = self.store.as_mut() else {
             return Ok(None);
         };
-        // Canonicalized as workspace files are, so one root is one hint
-        let root = root.canonical().unwrap_or_else(|_| root.to_path_buf());
-        store.own_entry(id).save_recovery_owned(
+        let storage = store.own_entry(id);
+        let recorded = storage.read_metadata(id).ok().flatten();
+        let owner = recorded.as_ref().and_then(|m| m.workspace_id.as_ref());
+        // Another's work it does not take stays all that one's
+        let its = owner == Some(home.workspace) || home.takes(owner);
+        storage.save_recovery_owned(
             id,
             chunks,
-            original_path,
+            original,
             buffer_name,
             line_count,
             original_file_size,
             final_size,
-            None,
-            Some(&root),
-            host,
+            its.then_some(home.workspace),
+            its.then(|| home.recorded_root()).as_deref(),
+            its.then_some(home.machine),
         )?;
         Ok(Some(store.own_handle(id)))
     }
 
-    /// Write `buffer`'s unsaved content to entry `id`, as a buffer last
-    /// edited on `root` holding the file `path` (none: an unnamed buffer,
+    /// Write `buffer`'s unsaved content to entry `id`, as `home`'s work, a
+    /// buffer holding the file `original`, read or last saved as that version
+    /// of it (none: an unnamed buffer,
     /// named `buffer_name` when it has a name), and make the buffer the one
     /// that entry backs. A large file's buffer writes only its changes to
-    /// the file. Returns whether it wrote: a large file with no changes, or
+    /// the file; an unnamed one, however large, its whole text. Returns whether it wrote: a large file with no changes, or
     /// content that could not be read (logged), writes nothing.
     pub fn back_up(
         &mut self,
-        root: &Path,
+        home: Home<'_>,
         id: &str,
         buffer: &mut TextBuffer,
-        path: Option<&Path>,
+        original: Option<(&Path, OnDisk)>,
         buffer_name: Option<&str>,
     ) -> io::Result<bool> {
-        let host = buffer
-            .filesystem()
-            .remote_connection_info()
-            .map(str::to_owned);
         let line_count = buffer.line_count();
-        let (chunks, original_size, final_size) = if buffer.is_large_file() {
+        let (chunks, original_size, final_size) = if buffer.is_large_file() && original.is_some() {
             let chunks = match buffer.get_recovery_chunks() {
                 Ok(chunks) => chunks,
                 Err(e) => {
@@ -276,15 +341,14 @@ impl RecoveryService {
             (vec![RecoveryChunk::new(0, 0, content)], 0, total_bytes)
         };
         let handle = self.save_buffer(
-            root,
+            home,
             id,
             chunks,
-            path,
+            original,
             buffer_name,
             line_count,
             original_size,
             final_size,
-            host.as_deref(),
         )?;
         match handle {
             Some(handle) => buffer.set_backed_by(handle),
@@ -338,25 +402,81 @@ impl RecoveryService {
         ids
     }
 
-    /// The unsaved work no running editor holds, newest first: for a window
-    /// on host `Some(host)` (`Some(None)` for this machine), or anywhere
-    /// (`None`). With `legacy` — a root and its
+    /// The unsaved work no running editor holds, newest first: that on
+    /// `machine`, or anywhere (`None`). With `legacy` — a root and its
     /// [`Self::known_workspace_ids`] — also earlier versions' entries for it.
     pub fn list_recoverable(
         &self,
         legacy: Option<(&Path, &HashSet<WindowId>)>,
-        host: Option<Option<&str>>,
+        machine: Option<&Machine>,
     ) -> Vec<RecoveryEntry> {
         let Some(store) = &self.store else {
             return Vec::new();
         };
         let mut entries = store.recoverable(legacy);
-        if let Some(host) = host {
-            entries.retain(|entry| {
-                entry.metadata.remote == host.is_some() && entry.metadata.host.as_deref() == host
-            });
+        if let Some(machine) = machine {
+            entries.retain(|entry| entry.metadata.is_on(machine));
         }
         entries
+    }
+
+    /// The unsaved work no running editor holds that the workspace `asking`,
+    /// at `root` on `machine`, shows when it is opened: its own, and what
+    /// was last edited on its root that is no other saved workspace's
+    /// ([`is_anothers`]). `everyones`: theirs as well. `open` are the
+    /// workspaces on the root this editor has open, `saved` every saved one.
+    pub fn list_for_workspace(
+        &self,
+        asking: &WindowId,
+        root: &Path,
+        machine: &Machine,
+        open: impl IntoIterator<Item = WindowId>,
+        saved: &HashSet<WindowId>,
+        everyones: bool,
+    ) -> Vec<RecoveryEntry> {
+        let canonical = root.canonical().unwrap_or_else(|_| root.to_path_buf());
+        let known = Self::known_workspace_ids(root, open);
+        let mut entries = self.list_recoverable(Some((root, &known)), Some(machine));
+        entries.retain(|entry| {
+            let owner = entry.metadata.workspace_id.as_ref();
+            owner == Some(asking)
+                || (entry.metadata.root.as_deref() == Some(canonical.as_path())
+                    && (everyones || !is_anothers(owner, asking, saved)))
+        });
+        entries
+    }
+
+    /// Every unnamed buffer's unsaved work no running editor holds, newest
+    /// first: of any workspace, folder and machine, there or not any more.
+    pub fn list_unnamed(&self) -> Vec<Unnamed> {
+        let entries = self.store.iter().flat_map(Store::recoverable_anywhere);
+        entries
+            .filter(|entry| entry.metadata.original_path.is_none())
+            .map(|entry| {
+                let text = match self.load_recovery(&entry, None) {
+                    Ok(RecoveryResult::Recovered { content, .. })
+                    | Ok(RecoveryResult::RecoveredPartial { content, .. }) => {
+                        let text = String::from_utf8_lossy(&content);
+                        let line = text.lines().map(str::trim).find(|line| !line.is_empty());
+                        Some(line.unwrap_or_default().chars().take(60).collect())
+                    }
+                    other => {
+                        tracing::warn!("Unsaved work in {} can't be read: {other:?}", entry.id);
+                        None
+                    }
+                };
+                let place = match text {
+                    Some(_) => {
+                        let copy_of = entry.metadata.copy_of.as_deref();
+                        copy_of.or(entry.metadata.root.as_deref())
+                    }
+                    None => entry.metadata_path.parent(),
+                }
+                .map(|place| place.display().to_string())
+                .unwrap_or_default();
+                Unnamed { entry, text, place }
+            })
+            .collect()
     }
 
     /// Take `entry` (from [`Self::list_recoverable`]) over for a buffer of
@@ -402,7 +522,13 @@ impl RecoveryService {
     /// For entries with original_file_size > 0, returns RecoveredChunks so the caller
     /// can apply chunks directly to the buffer (more efficient than full reconstruction).
     /// For new buffer entries (original_file_size == 0), the full content is in the chunks.
-    pub fn load_recovery(&self, entry: &RecoveryEntry) -> io::Result<RecoveryResult> {
+    /// `now`: the entry's file as it is on disk, for its text to go over (none:
+    /// it is not to go over a file).
+    pub fn load_recovery(
+        &self,
+        entry: &RecoveryEntry,
+        now: Option<&OnDisk>,
+    ) -> io::Result<RecoveryResult> {
         let storage = RecoveryStorage::with_dir(
             entry
                 .metadata_path
@@ -410,21 +536,19 @@ impl RecoveryService {
                 .unwrap_or(Path::new("."))
                 .to_path_buf(),
         );
-        // A remote file's path names nothing on this host
-        let local = !entry.metadata.remote;
         // Check if we need the original file for reconstruction
         if entry.metadata.original_file_size > 0 {
             // Large file recovery - return chunks to apply on top of original
             if let Some(ref original_path) = entry.metadata.original_path {
                 // Check if original file was modified since recovery was saved
-                if entry.original_file_modified() {
+                if now.is_some_and(|now| entry.original_changed(now)) {
                     return Ok(RecoveryResult::OriginalFileModified {
                         id: entry.id.clone(),
                         original_path: original_path.clone(),
                     });
                 }
 
-                if local && !original_path.exists() {
+                if !now.is_some_and(OnDisk::exists) {
                     return Ok(RecoveryResult::Corrupted {
                         id: entry.id.clone(),
                         reason: format!(
@@ -453,11 +577,13 @@ impl RecoveryService {
 
         // New buffer or small file - chunk contains full content
         // For file-backed small files, check if the original was modified on disk
-        if entry.metadata.original_path.is_some() && entry.original_file_modified() {
-            return Ok(RecoveryResult::OriginalFileModified {
-                id: entry.id.clone(),
-                original_path: entry.metadata.original_path.clone().unwrap(),
-            });
+        if let (Some(original_path), Some(now)) = (&entry.metadata.original_path, now) {
+            if entry.original_changed(now) {
+                return Ok(RecoveryResult::OriginalFileModified {
+                    id: entry.id.clone(),
+                    original_path: original_path.clone(),
+                });
+            }
         }
 
         // Load the chunk data directly
@@ -494,11 +620,11 @@ impl RecoveryService {
 
     /// Take `entry` (from [`Self::list_recoverable`]) over and read how it
     /// comes back ([`Self::restore`]): the one decision every restore
-    /// makes, the editor's and the workspace server's. `into_file`: it
-    /// goes into its file's buffer, which changes over the file (a large
-    /// file's) need; else they are kept. What is not restored is given
-    /// back.
-    pub fn take(&mut self, entry: &RecoveryEntry, into_file: bool) -> Taking {
+    /// makes, the editor's and the workspace server's. `file`: the version
+    /// of its file that its file's buffer holds, for the text to go into it,
+    /// which changes over the file (a large file's) need; none, for an
+    /// unnamed buffer's. What is not restored is given back.
+    pub fn take(&mut self, entry: &RecoveryEntry, file: Option<&OnDisk>) -> Taking {
         let entry = match self.claim(entry) {
             Ok(Some(entry)) => entry,
             Ok(None) => return Taking::Gone,
@@ -515,11 +641,11 @@ impl RecoveryService {
                 incomplete,
             })
         };
-        let (why, changed_on_disk) = match self.restore(&entry) {
+        let (why, changed_on_disk) = match self.restore(&entry, file) {
             Restore::Whole(content) => {
                 return Taking::Taken(taken(Content::Whole(content), None, None))
             }
-            Restore::Chunks(chunks) if into_file => {
+            Restore::Chunks(chunks) if file.is_some() => {
                 return Taking::Taken(taken(Content::Chunks(chunks), None, None))
             }
             Restore::Chunks(_) => ("changes to a file with no buffer for it".to_string(), None),
@@ -565,9 +691,9 @@ impl RecoveryService {
 
     /// How `entry` (one this editor claimed) comes back: whole, as changes
     /// over its file, as an incomplete only copy, as a copy beside a file
-    /// that changed since, or not at all for now.
-    pub fn restore(&self, entry: &RecoveryEntry) -> Restore {
-        match self.load_recovery(entry) {
+    /// that changed since, or not at all for now. `file`: see [`Self::take`].
+    pub fn restore(&self, entry: &RecoveryEntry, file: Option<&OnDisk>) -> Restore {
+        match self.load_recovery(entry, file) {
             Ok(RecoveryResult::Recovered { content, .. }) => Restore::Whole(content),
             Ok(RecoveryResult::RecoveredChunks { chunks, .. }) => Restore::Chunks(chunks),
             // A short read must never replace a file's contents: the next
@@ -597,10 +723,7 @@ impl RecoveryService {
             Ok(RecoveryResult::OriginalFileModified { original_path, .. })
                 if entry.metadata.original_file_size == 0 =>
             {
-                let mut unpinned = entry.clone();
-                unpinned.metadata.original_path = None;
-                unpinned.metadata.original_mtime = None;
-                match self.load_recovery(&unpinned) {
+                match self.load_recovery(entry, None) {
                     Ok(RecoveryResult::Recovered { content, .. }) => Restore::Copy {
                         content,
                         original_path,
@@ -646,6 +769,18 @@ mod tests {
         root
     }
 
+    static WORKSPACE: std::sync::OnceLock<WindowId> = std::sync::OnceLock::new();
+
+    /// The work of a workspace on `root`, on this computer.
+    fn on(root: &Path) -> Home<'_> {
+        Home {
+            workspace: WORKSPACE.get_or_init(|| WindowId::from_string("ws")),
+            saved: true,
+            root,
+            machine: &Machine::ThisComputer,
+        }
+    }
+
     /// Back up `text` for a buffer in a window on `root`; returns its handle.
     fn back_up(
         service: &mut RecoveryService,
@@ -655,8 +790,18 @@ mod tests {
     ) -> HotExitEntry {
         let id = RecoveryService::new_entry_id();
         let chunks = vec![RecoveryChunk::new(0, 0, text.to_vec())];
+        let original = path.map(|path| (path, OnDisk::local(path)));
         service
-            .save_buffer(root, &id, chunks, path, None, Some(1), 0, text.len(), None)
+            .save_buffer(
+                on(root),
+                &id,
+                chunks,
+                original,
+                None,
+                Some(1),
+                0,
+                text.len(),
+            )
             .unwrap()
             .unwrap()
     }
@@ -664,7 +809,7 @@ mod tests {
     /// Everything recoverable on this machine: the store is one for every
     /// root, and each test has its own.
     fn recoverable(service: &RecoveryService, _root: &Path) -> Vec<RecoveryEntry> {
-        service.list_recoverable(None, Some(None))
+        service.list_recoverable(None, Some(&Machine::ThisComputer))
     }
 
     // The crash tests below stop a save between its steps — record the save
@@ -731,7 +876,7 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert!(entries[0].metadata.saving.is_none());
         assert!(matches!(
-            next.load_recovery(&entries[0]).unwrap(),
+            next.load_recovery(&entries[0], None).unwrap(),
             RecoveryResult::Recovered { content, .. } if content == b"footnotes"
         ));
         std::fs::write(&target, b"someone else's").unwrap();
@@ -775,7 +920,7 @@ mod tests {
             assert!(entry.begin_save(&target, 5).unwrap());
             let chunks = vec![RecoveryChunk::new(0, 0, b"second".to_vec())];
             crashed
-                .save_buffer(&root, entry.id(), chunks, None, None, Some(1), 0, 6, None)
+                .save_buffer(on(&root), entry.id(), chunks, None, None, Some(1), 0, 6)
                 .unwrap();
         }
 
@@ -805,7 +950,7 @@ mod tests {
 
         let mut texts: Vec<Vec<u8>> = recoverable(&service(&base), &root)
             .iter()
-            .map(|e| match service(&base).load_recovery(e).unwrap() {
+            .map(|e| match service(&base).load_recovery(e, None).unwrap() {
                 RecoveryResult::Recovered { content, .. } => content,
                 other => panic!("{other:?}"),
             })
@@ -819,10 +964,11 @@ mod tests {
         assert_eq!(recoverable(&service(&base), &root).len(), 3);
     }
 
-    /// An entry records the root it was last edited under, canonicalized:
-    /// where its work is offered when no open file or layout claims it.
+    /// An entry records the workspace it was last edited in, and the root,
+    /// canonicalized: where its work is offered when that workspace is not
+    /// saved.
     #[test]
-    fn an_entry_records_the_root_it_was_edited_under() {
+    fn an_entry_records_the_workspace_and_root_it_was_edited_in() {
         let base = TempDir::new().unwrap();
         let root = project(&base);
         let mut crashed = service(&base);
@@ -830,43 +976,146 @@ mod tests {
         drop(crashed);
         let entry = recoverable(&service(&base), &root).remove(0);
         assert_eq!(entry.metadata.root, Some(root.canonical().unwrap()));
-        assert_eq!(entry.metadata.workspace_id, None);
+        assert_eq!(entry.metadata.workspace_id.as_ref(), WORKSPACE.get());
     }
 
-    /// A remote buffer's entry is restored only into a window on its host,
-    /// and a local one only into a local window: the paths name files on
-    /// different hosts.
+    /// An entry is restored only on its own machine, whose paths alone name
+    /// its file. Two that are displayed alike (one address behind two jump
+    /// hosts) are two machines.
     #[test]
-    fn remote_and_local_entries_stay_apart() {
+    fn entries_of_two_machines_stay_apart() {
         let base = TempDir::new().unwrap();
         let root = project(&base);
+        let behind = |jump: &str| Machine::Ssh {
+            user: None,
+            host: "10.0.0.5".into(),
+            port: None,
+            extra_args: vec!["-J".into(), jump.into()],
+        };
+        let (one, two) = (behind("one"), behind("two"));
         let mut crashed = service(&base);
+        let home = Home {
+            machine: &one,
+            ..on(&root)
+        };
         let chunks = vec![RecoveryChunk::new(0, 0, b"remote".to_vec())];
+        let there = OnDisk::new(Some(std::time::SystemTime::now()), Some(3));
+        let file = Some((Path::new("/srv/app.txt"), there));
         crashed
-            .save_buffer(
-                &root,
-                "r",
-                chunks,
-                Some(Path::new("/srv/app.txt")),
-                None,
-                Some(1),
-                0,
-                6,
-                Some("srv"),
-            )
+            .save_buffer(home, "r", chunks, file, None, Some(1), 0, 6)
             .unwrap();
         drop(crashed);
 
         let next = service(&base);
-        assert!(next.list_recoverable(None, Some(None)).is_empty());
-        let remote = next.list_recoverable(None, Some(Some("srv")));
+        assert!(recoverable(&next, &root).is_empty());
+        assert!(next.list_recoverable(None, Some(&two)).is_empty());
+        let remote = next.list_recoverable(None, Some(&one));
         assert_eq!(remote.len(), 1);
+        // A version that reads no machine must not take it for a local file's
         assert_eq!(remote[0].metadata.original_mtime, None);
-        assert!(
-            next.list_recoverable(None, Some(Some("other-host")))
-                .is_empty(),
-            "the same path on another host is another file"
-        );
+        assert!(remote[0].metadata.remote);
+        assert_eq!(remote[0].metadata.original, Some(there));
+        // Its file there changed since
+        let now = OnDisk::new(Some(std::time::SystemTime::UNIX_EPOCH), Some(3));
+        assert!(remote[0].original_changed(&now));
+        assert!(!remote[0].original_changed(&there));
+    }
+
+    /// What an entry records of its file is the version its text was made
+    /// from, not the file as it was when the text was last written.
+    #[test]
+    fn text_typed_after_its_file_changed_comes_back_as_a_copy() {
+        let base = TempDir::new().unwrap();
+        let root = project(&base);
+        let file = root.join("a.txt");
+        std::fs::write(&file, "mine").unwrap();
+        let read = OnDisk::local(&file);
+        let mut buffer = TextBuffer::from_str_test("mine, edited");
+        let mut crashed = service(&base);
+        std::fs::write(&file, "theirs, newer").unwrap();
+        crashed
+            .back_up(on(&root), "e", &mut buffer, Some((&file, read)), None)
+            .unwrap();
+        drop(crashed);
+
+        let mut next = service(&base);
+        let entry = recoverable(&next, &root).remove(0);
+        let Taking::Taken(taken) = next.take(&entry, Some(&OnDisk::local(&file))) else {
+            panic!("not restored");
+        };
+        assert_eq!(taken.copy_of.as_deref(), Some(file.as_path()));
+        assert!(matches!(taken.content, Content::Whole(text) if text == b"mine, edited"));
+    }
+
+    /// An unnamed buffer has no file to keep only the changes to: however
+    /// large, its whole text is kept.
+    #[test]
+    fn a_large_unnamed_buffer_is_kept_whole() {
+        use crate::model::filesystem::StdFileSystem;
+        let base = TempDir::new().unwrap();
+        let root = project(&base);
+        let piped = root.join("piped");
+        std::fs::write(&piped, "0123456789\n".repeat(100)).unwrap();
+        let mut buffer =
+            TextBuffer::load_from_file_for_editing(&piped, 100, std::sync::Arc::new(StdFileSystem))
+                .unwrap();
+        assert!(buffer.is_large_file());
+        buffer.insert(0, "EDIT ");
+        service(&base)
+            .back_up(on(&root), "e", &mut buffer, None, None)
+            .unwrap();
+        std::fs::remove_file(&piped).unwrap();
+
+        let next = service(&base);
+        let kept = next.list_unnamed();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text.as_deref(), Some("EDIT 0123456789"));
+        assert!(matches!(
+            next.load_recovery(&kept[0].entry, None).unwrap(),
+            RecoveryResult::Recovered { content, .. } if content.len() == 5 + 1100
+        ));
+    }
+
+    /// Unnamed text that can't be put together is listed all the same, with
+    /// where it is kept: an earlier version kept only the changes of a large
+    /// unnamed buffer.
+    #[test]
+    fn unreadable_unnamed_text_is_listed() {
+        let base = TempDir::new().unwrap();
+        let root = project(&base);
+        let mut crashed = service(&base);
+        let chunks = vec![RecoveryChunk::new(0, 0, b"EDIT".to_vec())];
+        crashed
+            .save_buffer(on(&root), "large", chunks, None, None, Some(1), 1000, 1004)
+            .unwrap();
+        drop(crashed);
+
+        let kept = service(&base).list_unnamed();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text, None);
+        let place = kept[0].entry.metadata_path.parent().unwrap();
+        assert_eq!(kept[0].place, place.display().to_string());
+    }
+
+    /// An entry of a version that recorded a machine as displayed is still
+    /// found on it.
+    #[test]
+    fn an_earlier_versions_remote_entry_is_found() {
+        let mut metadata = RecoveryMetadata::new(None, None, 0, None, None, 0, 0, None);
+        assert!(metadata.is_on(&Machine::ThisComputer));
+        metadata.remote = true;
+        metadata.host = Some("me@far:2222".into());
+        let far = |port| Machine::Ssh {
+            user: Some("me".into()),
+            host: "far".into(),
+            port,
+            extra_args: Vec::new(),
+        };
+        assert!(metadata.is_on(&far(Some(2222))));
+        assert!(!metadata.is_on(&far(None)));
+        assert!(!metadata.is_on(&Machine::ThisComputer));
+        metadata.host = None;
+        assert!(!metadata.is_on(&Machine::LocalAgent));
     }
 
     #[test]
@@ -877,7 +1126,7 @@ mod tests {
         assert!(!service.is_enabled());
         let chunks = vec![RecoveryChunk::new(0, 0, b"content".to_vec())];
         assert!(service
-            .save_buffer(&root, "test", chunks, None, None, None, 0, 7, None)
+            .save_buffer(on(&root), "test", chunks, None, None, None, 0, 7)
             .unwrap()
             .is_none());
         assert!(!base.path().join("entries").exists());
@@ -896,15 +1145,14 @@ mod tests {
             let chunks = vec![RecoveryChunk::new(0, 0, b"PREFIX: ".to_vec())];
             crashed
                 .save_buffer(
-                    &root,
+                    on(&root),
                     "big",
                     chunks,
-                    Some(&original_path),
+                    Some((&original_path, OnDisk::local(&original_path))),
                     None,
                     Some(1),
                     original_content.len(), // original_file_size > 0
                     original_content.len() + 8,
-                    None,
                 )
                 .unwrap();
         }
@@ -912,7 +1160,10 @@ mod tests {
         let next = service(&base);
         let entries = recoverable(&next, &root);
         assert_eq!(entries.len(), 1);
-        match next.load_recovery(&entries[0]).unwrap() {
+        match next
+            .load_recovery(&entries[0], Some(&OnDisk::local(&original_path)))
+            .unwrap()
+        {
             RecoveryResult::RecoveredChunks {
                 original_path: path,
                 chunks,
@@ -958,7 +1209,7 @@ mod tests {
         let entry = recoverable(&next, &root)
             .pop()
             .expect("a truncated entry is still listed");
-        match next.load_recovery(&entry).unwrap() {
+        match next.load_recovery(&entry, None).unwrap() {
             RecoveryResult::Recovered { content: got, .. } => panic!(
                 "silently returned {} of {} bytes as a complete recovery: {:?}",
                 got.len(),

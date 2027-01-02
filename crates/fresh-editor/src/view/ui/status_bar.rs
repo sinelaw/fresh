@@ -2,6 +2,7 @@
 //! keys it paints with, and what it answers to. Where it lands is
 //! `view::shell::status_bar`'s.
 
+use crate::model::cursor::GoalColumn;
 use std::collections::HashMap;
 
 use crate::app::shell_host::shell_theme::{Attrs, Ink};
@@ -347,7 +348,10 @@ fn virtual_space_adjusted_position(
 ) -> (usize, usize) {
     let vlines = crate::model::virtual_space::cursor_virtual_lines(mode, buffer, cursor);
     if vlines > 0 {
-        (line + vlines, cursor.sticky_column.unwrap_or(col_base))
+        (
+            line + vlines,
+            cursor.sticky_column.map_or(col_base, GoalColumn::column),
+        )
     } else {
         let vcols = crate::model::virtual_space::cursor_virtual_columns(mode, buffer, cursor);
         (line, col_base + vcols)

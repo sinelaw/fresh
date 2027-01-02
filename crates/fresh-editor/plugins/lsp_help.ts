@@ -37,15 +37,28 @@ interface ServerHelp {
   name: string;
   /** Languages whose LSP events this entry answers. */
   languages: string[];
+  /**
+   * The server commands this entry speaks for. Absent, every server of its
+   * languages. Set where a plugin adds a server of its own beside the
+   * language's (Check Spelling's Harper, in Markdown and Typst files), which
+   * answers for itself: this entry's install help is not for it.
+   */
+  commands?: string[];
   /** Languages the "Disable" row turns off. Defaults to `languages`. */
   disables?: string[];
-  /** Popup body. `{server}` expands to the command that failed. */
+  /**
+   * Popup body: one line, at most 58 characters so the popup needn't wrap
+   * it. The title already says which server is missing, so only what is
+   * needed to act on it: what it requires, or a catch.
+   */
   message: string;
+  /** Where its installation is described, for a row that copies the link. */
+  url?: string;
   /** Copy rows, shown above "Disable" and "Dismiss". */
   copies?: CopyAction[];
   /** Popup title. Defaults to `<name> Language Server Not Found`. */
   title?: string;
-  /** Status line for `not_found`. `{server}` expands as in `message`. */
+  /** Status line for `not_found`. `{server}` expands to the command that failed. */
   notFoundStatus?: string;
   /** Status line for any other failure. `{message}` expands to the reason. */
   errorStatus?: string;
@@ -58,7 +71,8 @@ const SERVERS: ServerHelp[] = [
     id: "astro",
     name: "Astro",
     languages: ["astro"],
-    message: `"{server}" provides completion, diagnostics, and formatting for Astro components. Powered by the Volar framework.\n\nRequires TypeScript to be installed in your project for full functionality.\nVS Code users: Install the official "Astro" extension.\nSee: https://github.com/withastro/language-tools`,
+    message: "Needs TypeScript installed in your project.",
+    url: "https://github.com/withastro/language-tools",
     copies: [
       { id: "copy_npm", value: "npm install -g @astrojs/language-server" },
       { id: "copy_pnpm", value: "pnpm add -g @astrojs/language-server" },
@@ -68,7 +82,8 @@ const SERVERS: ServerHelp[] = [
     id: "bash",
     name: "Bash",
     languages: ["bash"],
-    message: `"{server}" provides code completion, diagnostics, and navigation for shell scripts. Requires Node.js. Copy a command below to install it, or visit https://github.com/bash-lsp/bash-language-server for details. For linting, also consider ShellCheck (https://www.shellcheck.net/).`,
+    message: "Needs Node.js.",
+    url: "https://github.com/bash-lsp/bash-language-server",
     copies: [
       { id: "copy_npm", value: "npm i -g bash-language-server" },
       { id: "copy_yarn", value: "yarn global add bash-language-server" },
@@ -79,7 +94,7 @@ const SERVERS: ServerHelp[] = [
     id: "clangd",
     name: "C/C++",
     languages: ["c", "cpp"],
-    message: `"{server}" provides code completion, diagnostics, and navigation for C/C++ files. Copy a command below to install it for your platform.`,
+    message: "Install clangd for completion and diagnostics.",
     copies: [
       { id: "copy_apt", value: "sudo apt install clangd" },
       { id: "copy_brew", value: "brew install llvm" },
@@ -90,7 +105,8 @@ const SERVERS: ServerHelp[] = [
     id: "clojure",
     name: "Clojure",
     languages: ["clojure"],
-    message: `"{server}" provides completion, diagnostics, refactoring, and navigation for Clojure/ClojureScript.\n\nNo special project setup needed - it analyzes classpath automatically.\nVS Code users: Install "Calva" (bundles clojure-lsp and nREPL client).\nSee: https://clojure-lsp.io`,
+    message: "Install clojure-lsp for completion and diagnostics.",
+    url: "https://clojure-lsp.io",
     copies: [
       { id: "copy_brew", value: "brew install clojure-lsp/brew/clojure-lsp-native" },
       { id: "copy_nix", value: "nix-shell -p clojure-lsp" },
@@ -106,7 +122,8 @@ const SERVERS: ServerHelp[] = [
     id: "cmake",
     name: "CMake",
     languages: ["cmake"],
-    message: `"{server}" provides code completion, diagnostics, and navigation for CMakeLists.txt files. Requires Python. Copy a command below to install it, or visit https://github.com/regen100/cmake-language-server for details. Alternative: neocmakelsp (https://github.com/Decodetalkers/neocmakelsp).`,
+    message: "Needs Python.",
+    url: "https://github.com/regen100/cmake-language-server",
     copies: [
       { id: "copy_pip", value: "pip install cmake-language-server" },
       { id: "copy_pipx", value: "pipx install cmake-language-server" },
@@ -116,14 +133,15 @@ const SERVERS: ServerHelp[] = [
     id: "css",
     name: "CSS",
     languages: ["css"],
-    message: `"{server}" provides code completion, diagnostics, and formatting for CSS files. Copy the command below to install it.`,
+    message: "Needs Node.js.",
     copies: [{ id: "copy_npm", value: "npm install -g vscode-langservers-extracted" }],
   },
   {
     id: "dart",
     name: "Dart",
     languages: ["dart"],
-    message: `The Dart language server is included with the Dart SDK. Install the Dart SDK (or Flutter SDK) to get LSP support. Visit https://dart.dev/get-dart for platform-specific instructions.`,
+    message: "Comes with the Dart and Flutter SDKs.",
+    url: "https://dart.dev/get-dart",
     copies: [
       { id: "copy_brew", value: "brew install dart" },
       { id: "copy_apt", value: "sudo apt install dart" },
@@ -134,7 +152,8 @@ const SERVERS: ServerHelp[] = [
     id: "elixir",
     name: "Elixir",
     languages: ["elixir"],
-    message: `"{server}" provides completion, diagnostics, go-to-definition, Dialyzer integration, and debugging for Elixir. Requires Elixir and Erlang/OTP.\n\nNew: Expert (https://expert-lsp.org) is the upcoming official Elixir LSP, merging ElixirLS, Lexical, and Next LS.\nVS Code users: Install the "ElixirLS" extension.\nSee: https://github.com/elixir-lsp/elixir-ls`,
+    message: "Needs Elixir and Erlang/OTP.",
+    url: "https://github.com/elixir-lsp/elixir-ls",
     copies: [
       { id: "copy_brew", value: "brew install elixir-ls" },
       { id: "copy_nix", value: "nix-env -iA nixpkgs.elixir-ls" },
@@ -144,7 +163,8 @@ const SERVERS: ServerHelp[] = [
     id: "erlang",
     name: "Erlang",
     languages: ["erlang"],
-    message: `"{server}" provides completion, diagnostics, navigation, and code actions for Erlang. Requires Erlang/OTP 24+.\n\nNote: erlang_ls is archived. Consider ELP (Erlang Language Platform) by WhatsApp as the successor: https://github.com/WhatsApp/erlang-language-platform\nConfigure via erlang_ls.config in your project root.\nVS Code users: Install "Erlang LS" or "Erlang Language Platform" extension.\nSee: https://github.com/erlang-ls/erlang_ls`,
+    message: "erlang_ls is archived; ELP is its successor.",
+    url: "https://github.com/WhatsApp/erlang-language-platform",
     copies: [
       { id: "copy_brew", value: "brew install erlang_ls" },
       { id: "copy_nix", value: "nix-env -iA nixpkgs.erlang-ls" },
@@ -154,7 +174,8 @@ const SERVERS: ServerHelp[] = [
     id: "fsharp",
     name: "F#",
     languages: ["fsharp"],
-    message: `"{server}" (FsAutoComplete) provides completion, diagnostics, code actions, and refactoring for F#. Requires .NET SDK.\n\nVS Code users: Install "Ionide-fsharp" (bundles fsautocomplete).\nSee: https://github.com/fsharp/FsAutoComplete`,
+    message: "Needs the .NET SDK.",
+    url: "https://github.com/fsharp/FsAutoComplete",
     copies: [
       { id: "copy_dotnet", value: "dotnet tool install -g fsautocomplete" },
       { id: "copy_brew", value: "brew install fsautocomplete" },
@@ -170,7 +191,7 @@ const SERVERS: ServerHelp[] = [
     title: "GDScript Language Server Unavailable",
     notFoundStatus: `GDScript LSP connector '{server}' not found. Click status bar for help.`,
     errorStatus: "GDScript LSP error. Start Godot with the project open and check port 6005.",
-    message: `"{server}" connects Fresh to Godot's built-in GDScript language server at 127.0.0.1:6005. Open the project in Godot, enable the language server in Godot editor settings if needed, and install netcat if the connector is missing.`,
+    message: "Open the project in Godot; connecting needs netcat.",
     copies: [
       { id: "copy_macos", value: "brew install netcat" },
       { id: "copy_debian", value: "sudo apt install netcat-openbsd" },
@@ -181,7 +202,8 @@ const SERVERS: ServerHelp[] = [
     id: "gleam",
     name: "Gleam",
     languages: ["gleam"],
-    message: `The Gleam language server is built into the Gleam compiler binary. Install Gleam to get LSP support - no separate installation needed.\n\nProvides completion, diagnostics, hover, go-to-definition, and formatting.\nVS Code users: Install the "Gleam" extension.\nSee: https://gleam.run/getting-started/installing/`,
+    message: "Comes with Gleam.",
+    url: "https://gleam.run/getting-started/installing/",
     copies: [
       { id: "copy_brew", value: "brew install gleam" },
       { id: "copy_cargo", value: "cargo install gleam" },
@@ -192,14 +214,15 @@ const SERVERS: ServerHelp[] = [
     id: "go",
     name: "Go",
     languages: ["go"],
-    message: `"{server}" provides code completion, diagnostics, and navigation for Go files. Copy the command below to install it.`,
+    message: "Install gopls for completion and diagnostics.",
     copies: [{ id: "copy_go", value: "go install golang.org/x/tools/gopls@latest" }],
   },
   {
     id: "graphql",
     name: "GraphQL",
     languages: ["graphql"],
-    message: `"{server}" provides code completion, validation, and hover info for GraphQL schemas and queries. Requires Node.js and a .graphqlrc config. Copy a command below to install it, or visit https://github.com/graphql/graphiql/tree/main/packages/graphql-language-service-cli for details.`,
+    message: "Needs Node.js and a .graphqlrc config.",
+    url: "https://github.com/graphql/graphiql/tree/main/packages/graphql-language-service-cli",
     copies: [
       { id: "copy_npm", value: "npm i -g graphql-language-service-cli" },
       { id: "copy_yarn", value: "yarn global add graphql-language-service-cli" },
@@ -209,7 +232,8 @@ const SERVERS: ServerHelp[] = [
     id: "haskell",
     name: "Haskell",
     languages: ["haskell"],
-    message: `"{server}" (HLS) provides completion, diagnostics, code actions, and refactoring for Haskell. HLS must match your GHC version.\n\nRecommended: Install via GHCup (manages GHC + HLS versions).\nInstall GHCup: curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | sh\nVS Code users: Install the "Haskell" extension (auto-installs HLS via GHCup).\nSee: https://haskell-language-server.readthedocs.io`,
+    message: "Install with GHCup; it must match your GHC version.",
+    url: "https://haskell-language-server.readthedocs.io",
     copies: [
       { id: "copy_ghcup", value: "ghcup install hls" },
       { id: "copy_brew", value: "brew install haskell-language-server" },
@@ -220,14 +244,14 @@ const SERVERS: ServerHelp[] = [
     id: "html",
     name: "HTML",
     languages: ["html"],
-    message: `"{server}" provides code completion, diagnostics, and formatting for HTML files. Copy the command below to install it.`,
+    message: "Needs Node.js.",
     copies: [{ id: "copy_npm", value: "npm install -g vscode-langservers-extracted" }],
   },
   {
     id: "java",
     name: "Java",
     languages: ["java"],
-    message: `Install jdtls for code completion and diagnostics. Visit https://github.com/eclipse-jdtls/eclipse.jdt.ls#installation`,
+    message: "Install jdtls for completion and diagnostics.",
     copies: [
       {
         id: "copy_url",
@@ -240,21 +264,22 @@ const SERVERS: ServerHelp[] = [
     id: "json",
     name: "JSON",
     languages: ["json"],
-    message: `"{server}" provides code completion, validation, and formatting for JSON files. Copy the command below to install it.`,
+    message: "Needs Node.js.",
     copies: [{ id: "copy_npm", value: "npm install -g vscode-langservers-extracted" }],
   },
   {
     id: "julia",
     name: "Julia",
     languages: ["julia"],
-    message: `The Julia language server (LanguageServer.jl) provides completion, diagnostics, formatting, and navigation for Julia. Julia must be installed.\n\nNote: First startup is slow due to Julia's compilation. Consider using PackageCompiler.jl for faster restarts.\nVS Code users: Install the "Julia" extension (auto-installs LanguageServer.jl).\nSee: https://github.com/julia-vscode/LanguageServer.jl`,
+    message: "Needs Julia; the first start is slow.",
+    url: "https://github.com/julia-vscode/LanguageServer.jl",
     copies: [{ id: "copy_julia", value: 'julia -e \'using Pkg; Pkg.add("LanguageServer")\'' }],
   },
   {
     id: "kotlin",
     name: "Kotlin",
     languages: ["kotlin"],
-    message: `"{server}" is JetBrains' official Kotlin language server: completion, diagnostics, navigation, rename, and formatting for Gradle and Maven JVM projects. It bundles its own Java runtime. Kotlin script files (.kts) are not supported yet.\n\nInstall it with Homebrew (macOS) or the AUR package kotlin-lsp-bin (Arch), or download the standalone archive from the releases page and put its bin/intellij-server on your PATH as "kotlin-lsp".\nSee: https://github.com/Kotlin/kotlin-lsp`,
+    message: "For Gradle and Maven projects; no .kts support yet.",
     copies: [
       { id: "copy_brew", value: "brew install JetBrains/utils/kotlin-lsp" },
       {
@@ -268,7 +293,7 @@ const SERVERS: ServerHelp[] = [
     id: "latex",
     name: "LaTeX",
     languages: ["latex"],
-    message: `Install texlab for code completion and diagnostics. Visit https://github.com/latex-lsp/texlab#installation`,
+    message: "Install texlab for completion and diagnostics.",
     copies: [
       {
         id: "copy_url",
@@ -281,7 +306,8 @@ const SERVERS: ServerHelp[] = [
     id: "lua",
     name: "Lua",
     languages: ["lua"],
-    message: `"{server}" (LuaLS) provides code completion, diagnostics, and navigation for Lua files. Copy a command below to install it, or visit https://luals.github.io/#install for platform-specific instructions. Pre-built binaries are also available from https://github.com/LuaLS/lua-language-server/releases.`,
+    message: "Install LuaLS for completion and diagnostics.",
+    url: "https://luals.github.io/#install",
     copies: [
       { id: "copy_brew", value: "brew install lua-language-server" },
       { id: "copy_pacman", value: "sudo pacman -S lua-language-server" },
@@ -292,7 +318,8 @@ const SERVERS: ServerHelp[] = [
     id: "marksman",
     name: "Markdown",
     languages: ["markdown"],
-    message: `Install marksman for wiki-links and navigation. Visit https://github.com/artempyanykh/marksman#how-to-install`,
+    commands: ["marksman"],
+    message: "Install marksman for wiki-links and navigation.",
     copies: [
       {
         id: "copy_url",
@@ -305,7 +332,8 @@ const SERVERS: ServerHelp[] = [
     id: "nim",
     name: "Nim",
     languages: ["nim"],
-    message: `"{server}" provides completion, diagnostics, hover, and go-to-definition for Nim. Requires Nim and nimble.\n\nInstall Nim via choosenim: curl https://nim-lang.org/choosenim/init.sh -sSf | sh\nVS Code users: Install the "Nim" extension.\nSee: https://github.com/nim-lang/langserver`,
+    message: "Needs Nim and nimble.",
+    url: "https://github.com/nim-lang/langserver",
     copies: [
       { id: "copy_nimble", value: "nimble install nimlangserver" },
       { id: "copy_choosenim", value: "choosenim stable && nimble install nimlangserver" },
@@ -315,7 +343,8 @@ const SERVERS: ServerHelp[] = [
     id: "nix",
     name: "Nix",
     languages: ["nix"],
-    message: `"{server}" provides completion, diagnostics, go-to-definition, and rename for Nix files.\n\nAlternative: nixd offers richer completions, option evaluation, and flake support.\nNote: rnix-lsp is deprecated.\nVS Code users: Install "Nix IDE" extension.\nSee: https://github.com/oxalica/nil`,
+    message: "Install nil, or nixd for more completions.",
+    url: "https://github.com/oxalica/nil",
     copies: [
       { id: "copy_nix_profile", value: "nix profile install github:oxalica/nil" },
       { id: "copy_nix_env", value: "nix-env -iA nixpkgs.nil" },
@@ -326,7 +355,8 @@ const SERVERS: ServerHelp[] = [
     id: "nushell",
     name: "Nushell",
     languages: ["nushell"],
-    message: `The Nushell LSP server is built into the "nu" binary. Install Nushell to get LSP support. Visit https://www.nushell.sh/book/installation.html for platform-specific instructions.`,
+    message: "Comes with Nushell.",
+    url: "https://www.nushell.sh/book/installation.html",
     copies: [
       { id: "copy_cargo", value: "cargo install nu" },
       { id: "copy_brew", value: "brew install nushell" },
@@ -337,7 +367,8 @@ const SERVERS: ServerHelp[] = [
     id: "ocaml",
     name: "OCaml",
     languages: ["ocaml"],
-    message: `"{server}" provides completion, diagnostics, type info, and refactoring for OCaml. Built on merlin.\n\nRequires opam (OCaml package manager). Install ocaml-lsp-server in your current opam switch.\nVS Code users: Install the "OCaml Platform" extension.\nSee: https://github.com/ocaml/ocaml-lsp`,
+    message: "Install it in your current opam switch.",
+    url: "https://github.com/ocaml/ocaml-lsp",
     copies: [
       { id: "copy_opam", value: "opam install ocaml-lsp-server" },
       { id: "copy_nix", value: "nix-env -iA nixpkgs.ocaml-lsp" },
@@ -347,13 +378,15 @@ const SERVERS: ServerHelp[] = [
     id: "odin",
     name: "Odin",
     languages: ["odin"],
-    message: `"{server}" (OLS) provides code completion, diagnostics, and navigation for Odin files.\n\nInstallation: https://github.com/DanielGavin/ols`,
+    message: "Install OLS for completion and diagnostics.",
+    url: "https://github.com/DanielGavin/ols",
   },
   {
     id: "perl",
     name: "Perl",
     languages: ["perl"],
-    message: `"{server}" (PerlNavigator) provides completion, diagnostics, navigation, and perlcritic/perltidy integration for Perl.\n\nAlternative: Perl::LanguageServer (older, via CPAN).\nVS Code users: Install the "Perl Navigator" extension.\nSee: https://github.com/bscan/PerlNavigator`,
+    message: "Install PerlNavigator (needs Node.js).",
+    url: "https://github.com/bscan/PerlNavigator",
     copies: [
       { id: "copy_npm", value: "npm install -g perlnavigator-server" },
       { id: "copy_cpan", value: "cpanm Perl::LanguageServer" },
@@ -363,7 +396,8 @@ const SERVERS: ServerHelp[] = [
     id: "php",
     name: "PHP",
     languages: ["php"],
-    message: `"{server}" provides code completion, diagnostics, and navigation for PHP files. Requires PHP and Composer. Copy a command below to install it, or visit https://phpactor.readthedocs.io for details. Alternative: Intelephense (https://intelephense.com/) is a popular Node.js-based PHP LSP.`,
+    message: "Needs PHP and Composer.",
+    url: "https://phpactor.readthedocs.io",
     copies: [
       { id: "copy_composer", value: "composer global require phpactor/phpactor" },
       { id: "copy_brew", value: "brew install phpactor" },
@@ -374,7 +408,8 @@ const SERVERS: ServerHelp[] = [
     id: "protobuf",
     name: "Protobuf",
     languages: ["protobuf"],
-    message: `"{server}" (Buf CLI) provides code completion, diagnostics, linting, and formatting for Protocol Buffer files. Copy a command below to install it, or visit https://buf.build/docs/installation for details.`,
+    message: "Install the Buf CLI for completion and linting.",
+    url: "https://buf.build/docs/installation",
     copies: [
       { id: "copy_brew", value: "brew install bufbuild/buf/buf" },
       { id: "copy_npm", value: "npm i -g @bufbuild/buf" },
@@ -385,7 +420,7 @@ const SERVERS: ServerHelp[] = [
     id: "python",
     name: "Python",
     languages: ["python"],
-    message: `"{server}" provides code completion, diagnostics, and navigation for Python files. Copy a command below to install it, or search online for your platform.`,
+    message: "Install pylsp for completion and diagnostics.",
     copies: [
       { id: "copy_pipx", value: "pipx install python-lsp-server" },
       { id: "copy_pip", value: "pip install python-lsp-server" },
@@ -396,7 +431,8 @@ const SERVERS: ServerHelp[] = [
     id: "r",
     name: "R",
     languages: ["r"],
-    message: `The R language server provides completion, diagnostics, hover, formatting, and go-to-definition for R files. It runs as an R script, so R must be installed.\n\nInstall the languageserver R package, then the server runs via: R --vanilla -e 'languageserver::run()'\nVS Code users: Install the "R" extension by REditorSupport.\nSee: https://github.com/REditorSupport/languageserver`,
+    message: "Needs R and its languageserver package.",
+    url: "https://github.com/REditorSupport/languageserver",
     copies: [
       { id: "copy_r", value: 'R -e \'install.packages("languageserver")\'' },
       { id: "copy_conda", value: "conda install -c conda-forge r-languageserver" },
@@ -406,7 +442,8 @@ const SERVERS: ServerHelp[] = [
     id: "ruby",
     name: "Ruby",
     languages: ["ruby"],
-    message: `"{server}" provides code completion, diagnostics, and navigation for Ruby files. Requires Ruby/RubyGems. Copy a command below to install it, or visit https://solargraph.org/guides/getting-started for details. Alternative: Shopify's ruby-lsp (https://github.com/Shopify/ruby-lsp).`,
+    message: "Needs Ruby and RubyGems.",
+    url: "https://solargraph.org/guides/getting-started",
     copies: [
       { id: "copy_gem", value: "gem install solargraph" },
       { id: "copy_bundler", value: "bundle add solargraph --group development" },
@@ -417,7 +454,8 @@ const SERVERS: ServerHelp[] = [
     id: "scala",
     name: "Scala",
     languages: ["scala"],
-    message: `"{server}" (Metals) provides completion, diagnostics, refactoring, and debugging for Scala. Requires Java 11+ and Coursier.\n\nSupports sbt, Mill, Gradle, Maven via Bloop/BSP.\nVS Code users: Install "Scala (Metals)" extension.\nNeovim users: Use nvim-metals plugin.\nSee: https://scalameta.org/metals/docs/editors/overview`,
+    message: "Needs Java 11+ and Coursier.",
+    url: "https://scalameta.org/metals/docs/editors/overview",
     copies: [
       { id: "copy_coursier", value: "cs install metals" },
       { id: "copy_brew", value: "brew install coursier/formulas/coursier && cs install metals" },
@@ -427,14 +465,16 @@ const SERVERS: ServerHelp[] = [
     id: "solidity",
     name: "Solidity",
     languages: ["solidity"],
-    message: `"{server}" (by Nomic Foundation) provides code completion, diagnostics, and navigation for Solidity smart contracts. Requires Node.js. Copy the command below to install it, or visit https://github.com/NomicFoundation/hardhat-vscode for details.`,
+    message: "Needs Node.js.",
+    url: "https://github.com/NomicFoundation/hardhat-vscode",
     copies: [{ id: "copy_npm", value: "npm i -g @nomicfoundation/solidity-language-server" }],
   },
   {
     id: "sql",
     name: "SQL",
     languages: ["sql"],
-    message: `"{server}" provides completion, hover, and diagnostics for SQL files. It requires a config.yml to connect to your database. See: https://github.com/sqls-server/sqls\n\nAlternative: sql-language-server (npm) supports MySQL, PostgreSQL, SQLite.\nVS Code users: Try the SQLTools extension.`,
+    message: "Needs a config.yml with your database connection.",
+    url: "https://github.com/sqls-server/sqls",
     copies: [
       { id: "copy_go", value: "go install github.com/sqls-server/sqls@latest" },
       { id: "copy_brew", value: "brew install sqls" },
@@ -445,7 +485,8 @@ const SERVERS: ServerHelp[] = [
     id: "svelte",
     name: "Svelte",
     languages: ["svelte"],
-    message: `"{server}" provides completion, diagnostics, and formatting for Svelte components.\n\nFor TypeScript integration, also install typescript-svelte-plugin in your project.\nUse svelte-check for CI diagnostics.\nVS Code users: Install the "Svelte for VS Code" extension.\nSee: https://github.com/sveltejs/language-tools`,
+    message: "Needs Node.js.",
+    url: "https://github.com/sveltejs/language-tools",
     copies: [
       { id: "copy_npm", value: "npm install -g svelte-language-server" },
       { id: "copy_pnpm", value: "pnpm add -g svelte-language-server" },
@@ -455,7 +496,8 @@ const SERVERS: ServerHelp[] = [
     id: "swift",
     name: "Swift",
     languages: ["swift"],
-    message: `"{server}" provides completion, diagnostics, and navigation for Swift files. It is bundled with the Swift toolchain.\n\nmacOS: Install Xcode Command Line Tools. Use 'xcrun sourcekit-lsp' if not in PATH.\nLinux: Download the Swift toolchain from swift.org.\nFor Xcode projects: Install xcode-build-server for build system integration.\nVS Code users: Install the "Swift" extension.\nSee: https://github.com/swiftlang/sourcekit-lsp`,
+    message: "Comes with the Swift toolchain (Xcode tools on macOS).",
+    url: "https://github.com/swiftlang/sourcekit-lsp",
     copies: [
       { id: "copy_macos", value: "xcode-select --install" },
       { id: "copy_xbs", value: "brew install xcode-build-server" },
@@ -465,7 +507,8 @@ const SERVERS: ServerHelp[] = [
     id: "tailwindcss",
     name: "Tailwind CSS",
     languages: ["tailwindcss"],
-    message: `"{server}" provides class name completion, color previews, hover info, and linting for Tailwind CSS.\n\nRequires Tailwind CSS configured in your project (tailwind.config.js or v4 CSS @import).\nVS Code users: Install "Tailwind CSS IntelliSense" extension.\nSee: https://github.com/tailwindlabs/tailwindcss-intellisense`,
+    message: "Needs Tailwind CSS configured in your project.",
+    url: "https://github.com/tailwindlabs/tailwindcss-intellisense",
     copies: [
       { id: "copy_npm", value: "npm install -g @tailwindcss/language-server" },
       { id: "copy_pnpm", value: "pnpm add -g @tailwindcss/language-server" },
@@ -475,7 +518,7 @@ const SERVERS: ServerHelp[] = [
     id: "templ",
     name: "Templ",
     languages: ["templ"],
-    message: `Install templ for code completion and diagnostics. Visit https://templ.guide/quick-start/installation`,
+    message: "Install templ for completion and diagnostics.",
     copies: [
       {
         id: "copy_url",
@@ -488,7 +531,8 @@ const SERVERS: ServerHelp[] = [
     id: "terraform",
     name: "Terraform",
     languages: ["terraform"],
-    message: `"{server}" (by HashiCorp) provides code completion, diagnostics, and navigation for Terraform files. Copy a command below to install it, or visit https://github.com/hashicorp/terraform-ls for details and pre-built binaries.`,
+    message: "Install terraform-ls for completion and diagnostics.",
+    url: "https://github.com/hashicorp/terraform-ls",
     copies: [
       { id: "copy_brew", value: "brew install hashicorp/tap/terraform-ls" },
       { id: "copy_choco", value: "choco install terraform-ls", label: "Copy: choco install terraform-ls (Windows)" },
@@ -499,7 +543,8 @@ const SERVERS: ServerHelp[] = [
     id: "toml",
     name: "TOML",
     languages: ["toml"],
-    message: `"{server}" provides code completion, validation, formatting, and schema support for TOML files (Cargo.toml, pyproject.toml, etc.). Copy a command below to install it, or visit https://taplo.tamasfe.dev/cli/installation.html for details.`,
+    message: "Install Taplo for completion and validation.",
+    url: "https://taplo.tamasfe.dev/cli/installation.html",
     copies: [
       { id: "copy_cargo", value: "cargo install taplo-cli --locked" },
       { id: "copy_npm", value: "npm i -g @taplo/cli" },
@@ -514,7 +559,7 @@ const SERVERS: ServerHelp[] = [
     // can be switched off.
     disables: ["typescript", "javascript"],
     disabledStatus: "TypeScript/JavaScript LSP disabled",
-    message: `"{server}" provides code completion, diagnostics, and navigation for TypeScript/JavaScript files. Copy a command below to install it, or search online for your platform.`,
+    message: "Needs Node.js.",
     copies: [
       { id: "copy_npm", value: "npm install -g typescript-language-server typescript" },
       { id: "copy_yarn", value: "yarn global add typescript-language-server typescript" },
@@ -525,7 +570,9 @@ const SERVERS: ServerHelp[] = [
     id: "typst",
     name: "Typst",
     languages: ["typst"],
-    message: `"{server}" provides code completion, diagnostics, and preview support for Typst documents. Copy a command below to install it, or visit https://github.com/Myriad-Dreamin/tinymist for details and pre-built binaries. Also available as the "Tinymist Typst" VS Code extension.`,
+    commands: ["tinymist"],
+    message: "Install Tinymist for completion and diagnostics.",
+    url: "https://github.com/Myriad-Dreamin/tinymist",
     copies: [
       { id: "copy_cargo", value: "cargo install tinymist" },
       { id: "copy_brew", value: "brew install tinymist" },
@@ -536,7 +583,8 @@ const SERVERS: ServerHelp[] = [
     id: "vue",
     name: "Vue",
     languages: ["vue"],
-    message: `"{server}" (formerly Volar) provides completion, diagnostics, and refactoring for Vue SFCs. It replaces the deprecated Vetur.\n\nFor TypeScript integration, also install @vue/typescript-plugin.\nVS Code users: Install the "Vue - Official" extension.\nSee: https://github.com/vuejs/language-tools`,
+    message: "Also install @vue/typescript-plugin for TypeScript.",
+    url: "https://github.com/vuejs/language-tools",
     copies: [
       { id: "copy_npm", value: "npm install -g @vue/language-server" },
       { id: "copy_pnpm", value: "pnpm add -g @vue/language-server" },
@@ -546,7 +594,8 @@ const SERVERS: ServerHelp[] = [
     id: "yaml",
     name: "YAML",
     languages: ["yaml"],
-    message: `"{server}" provides code completion, validation, and schema support for YAML files. Requires Node.js. Supports JSON Schema validation and built-in Kubernetes schemas. Copy a command below to install it, or visit https://github.com/redhat-developer/yaml-language-server for details.`,
+    message: "Needs Node.js.",
+    url: "https://github.com/redhat-developer/yaml-language-server",
     copies: [
       { id: "copy_npm", value: "npm i -g yaml-language-server" },
       { id: "copy_yarn", value: "yarn global add yaml-language-server" },
@@ -557,7 +606,7 @@ const SERVERS: ServerHelp[] = [
     id: "zig",
     name: "Zig",
     languages: ["zig"],
-    message: `Install zls for code completion and diagnostics. Visit https://github.com/zigtools/zls#installation`,
+    message: "Install zls for completion and diagnostics.",
     copies: [
       {
         id: "copy_url",
@@ -571,11 +620,17 @@ const SERVERS: ServerHelp[] = [
 /** Language -> entry, and popup id -> entry, built once at load. */
 const byLanguage = new Map<string, ServerHelp>();
 const byPopupId = new Map<string, ServerHelp>();
-/** Last failure per entry id; cleared when the language's LSP is disabled. */
-const failures = new Map<string, { serverCommand: string; message: string }>();
+/** Ids of the entries whose server failed, until the language's LSP is disabled. */
+const failures = new Set<string>();
 
 function popupIdFor(help: ServerHelp): string {
   return `${help.id}-lsp-help`;
+}
+
+/** The copy rows: the install commands, then the link. */
+function copiesOf(help: ServerHelp): CopyAction[] {
+  const link = help.url ? [{ id: "copy_site", value: help.url, label: `Copy URL: ${help.url}` }] : [];
+  return [...(help.copies ?? []), ...link];
 }
 
 /** Substitute a template placeholder without `String.replace`'s `$` escapes. */
@@ -592,10 +647,10 @@ for (const help of SERVERS) {
 
 editor.on("lsp_server_error", (data) => {
   const help = byLanguage.get(data.language);
-  if (!help) return;
+  if (!help || (help.commands && !help.commands.includes(data.server_command))) return;
 
   editor.debug(`lsp_help: ${help.id}: server error - ${data.error_type}: ${data.message}`);
-  failures.set(help.id, { serverCommand: data.server_command, message: data.message });
+  failures.add(help.id);
 
   if (data.error_type === "not_found") {
     const template =
@@ -610,12 +665,11 @@ editor.on("lsp_server_error", (data) => {
 editor.on("lsp_status_clicked", (data) => {
   const help = byLanguage.get(data.language);
   if (!help) return;
-  const failure = failures.get(help.id);
-  if (!failure) return;
+  if (!failures.has(help.id)) return;
 
   editor.debug(`lsp_help: ${help.id}: status clicked, showing help popup`);
 
-  const actions = (help.copies ?? []).map((copy) => ({
+  const actions = copiesOf(help).map((copy) => ({
     id: copy.id,
     label: copy.label ?? `Copy: ${copy.value}`,
   }));
@@ -625,7 +679,7 @@ editor.on("lsp_status_clicked", (data) => {
   editor.showActionPopup({
     id: popupIdFor(help),
     title: help.title ?? `${help.name} Language Server Not Found`,
-    message: fill(help.message, "{server}", failure.serverCommand),
+    message: help.message,
     actions,
   });
 });
@@ -648,7 +702,7 @@ editor.on("action_popup_result", (data) => {
   // Closing without acting on the popup.
   if (data.action_id === "dismiss" || data.action_id === "dismissed") return;
 
-  const copy = (help.copies ?? []).find((candidate) => candidate.id === data.action_id);
+  const copy = copiesOf(help).find((candidate) => candidate.id === data.action_id);
   if (!copy) {
     editor.debug(`lsp_help: ${help.id}: unknown action: ${data.action_id}`);
     return;

@@ -40,11 +40,16 @@ use crate::session_daemon::command_access;
 use crate::session_daemon::ipc::{ServerConnection, ServerListener, SocketPaths, StreamWrapper};
 use crate::session_daemon::protocol::{ClientControl, FileRequest, ServerControl, ServerHello};
 
-/// Time the accept thread sleeps between non-blocking accept polls. Only
-/// affects how quickly a freshly-launched nested `fresh` is picked up;
-/// nested launches are human-interactive (e.g. `git commit`), so this is
-/// imperceptible.
+/// Fallback sleep interval between non-blocking accept polls on non-Unix
+/// platforms where `ServerListener::wait_ready` is unavailable.
+#[cfg(not(unix))]
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Maximum wait in `ServerListener::wait_ready` on Unix before re-checking
+/// `shutdown`. New connections wake `poll()` immediately (<1 ms); this only
+/// bounds idle wakeups (1 Hz instead of 50 Hz) and test teardown latency.
+#[cfg(unix)]
+const ACCEPT_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Backstop on how long a connection handler waits for a dispatched command's
 /// answer before giving up and dropping the connection. Generous: the CLI
@@ -243,8 +248,8 @@ fn pump_shared(shared: &Shared, editor: &mut Editor) -> bool {
                         crate::app::workspace::ExplorerOnEntry::Directory,
                         false,
                     );
-                    // Same trust gate as a first launch in this folder.
-                    editor.maybe_prompt_workspace_trust_for_opened_directory();
+                    // Same trust as a first launch in this folder.
+                    editor.anchor_workspace_trust_for_opened_directory();
                     editor.relayout();
                     changed = true;
                 } else {
@@ -348,10 +353,17 @@ fn accept_loop(
                         handle_connection(conn, req_tx, waiters, next_wait_id);
                     });
             }
-            Ok(None) => std::thread::sleep(ACCEPT_POLL_INTERVAL),
+            Ok(None) => {
+                #[cfg(unix)]
+                listener.wait_ready(ACCEPT_WAIT_TIMEOUT);
+                #[cfg(not(unix))]
+                std::thread::sleep(ACCEPT_POLL_INTERVAL);
+            }
             Err(e) => {
                 tracing::warn!("Local control accept error: {}", e);
-                std::thread::sleep(ACCEPT_POLL_INTERVAL);
+                // Always sleep on error rather than calling wait_ready(), since
+                // a persistent accept error won't clear on socket readiness.
+                std::thread::sleep(Duration::from_millis(50));
             }
         }
     }
@@ -407,6 +419,7 @@ fn handle_connection(
                 let _ = req_tx.send(LocalControlRequest::OpenWindow {
                     path: PathBuf::from(path),
                 });
+                crate::services::async_bridge::wake_main_loop();
             }
             ClientControl::OpenFiles { files, wait } => {
                 // Register a waiter *before* handing the request to the
@@ -425,6 +438,7 @@ fn handle_connection(
                     files,
                     wait_id: wait_slot.as_ref().map(|(id, _)| *id),
                 });
+                crate::services::async_bridge::wake_main_loop();
 
                 if let Some((id, rx)) = wait_slot {
                     // Block until `pump` reports the buffer closed. A recv
@@ -449,6 +463,7 @@ fn handle_connection(
                     source,
                     reply: reply_tx,
                 });
+                crate::services::async_bridge::wake_main_loop();
                 // Bounded, unlike the other requests: a script could in
                 // principle never settle, and an unbounded wait would leak this
                 // thread (and the client's connection) for the life of the
@@ -1011,10 +1026,11 @@ mod tests {
     }
 
     /// Opening another folder on a running editor (a nested `fresh <dir>`)
-    /// raises the same trust prompt a first launch in that folder does, with
-    /// Cancel as the secondary so the other workspaces survive (#3779).
+    /// gives it the trust a first launch in that folder has (#3779): its own,
+    /// Restricted while undecided. Nothing is asked on opening; the question
+    /// comes when something in the folder needs trust.
     #[test]
-    fn opening_a_folder_with_markers_raises_the_trust_prompt() {
+    fn opening_an_undecided_folder_is_restricted_without_asking() {
         let (mut editor, _temp) = pump_test_editor();
         let project = TempDir::new().unwrap();
         std::fs::write(project.path().join("Cargo.toml"), "[package]\n").unwrap();
@@ -1039,12 +1055,10 @@ mod tests {
             crate::model::filesystem::canonical_path(project.path()).unwrap()
         );
         assert!(
-            editor.global_popups().top().is_some_and(|p| matches!(
-                p.resolver,
-                crate::view::popup::PopupResolver::WorkspaceTrust
-            )),
-            "switching to an undecided folder with a manifest must ask for trust"
+            editor.global_popups().top().is_none(),
+            "opening a folder asks nothing"
         );
+        assert!(!editor.authority().workspace_trust.is_chosen());
         assert_eq!(
             editor.authority().workspace_trust.level(),
             crate::services::workspace_trust::TrustLevel::Restricted

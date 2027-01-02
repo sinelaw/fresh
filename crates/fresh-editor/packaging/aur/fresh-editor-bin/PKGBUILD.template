@@ -20,7 +20,11 @@ sha256sums_x86_64=("SHA256_X86_64_PLACEHOLDER"
 sha256sums_aarch64=("SHA256_AARCH64_PLACEHOLDER"
                    "SKIP")
 
-depends=("gcc-libs" "glibc")
+# gcc-libs is being split up and dropped with the next gcc release (#4084);
+# depend on the part that is actually loaded. Both release binaries, x86_64
+# and aarch64, need libgcc_s.so.1 and nothing else out of that set -- no C++
+# is linked, so libstdc++ is not among them. libm and libc come from glibc.
+depends=("libgcc" "glibc")
 provides=("fresh-editor")
 conflicts=("fresh-editor")
 options=('!debug')

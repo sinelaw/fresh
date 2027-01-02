@@ -11,6 +11,7 @@ import {
   setAutoSessionCounter,
 } from "./name_counters.ts";
 import { spawnCollect } from "./shell.ts";
+import { safeNameComponent } from "../lib/path_slug.ts";
 
 const editor = getEditor();
 
@@ -23,9 +24,8 @@ const editor = getEditor();
 /// collapse anything outside `[A-Za-z0-9._-]` to a dash; the name
 /// doubles as the worktree branch.
 export function sessionNameBaseFor(repoRoot: string): string {
-  const raw = editor.pathBasename(repoRoot) || "";
-  const slug = raw.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-  return slug.length > 0 ? slug : "session";
+  const name = safeNameComponent(editor.pathBasename(repoRoot) || "");
+  return name.length > 0 ? name : "session";
 }
 
 // The editor's global state, as the counters' store.

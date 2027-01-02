@@ -4,8 +4,10 @@
 //! value and the arrows step it. Editing, it shows the draft the user is
 //! typing — digits, a sign, a point — with a caret and a selection, in
 //! the value's display units; Enter commits the draft (parsed, scaled
-//! back, clamped) and Tab commits it before it advances, Escape and a
-//! blur abandon it. Enter, a click on the cell, or simply typing a digit
+//! back, clamped), and any key the draft does not take commits it before
+//! the surface acts on that key (Tab before it advances, a form's submit
+//! shortcut before it submits), so the surface acts on the value the cell
+//! shows. Escape and a blur abandon it. Enter, a click on the cell, or simply typing a digit
 //! begins one, with the whole value selected so the first digit replaces
 //! it. The draft is instance state ([`WidgetInstanceState::Number`]) and
 //! never crosses the plugin boundary: the plugin sees the `change` a
@@ -48,11 +50,6 @@ impl WidgetImpl for Number {
                     cancel(widget_key, panel);
                     Consumed
                 }
-                // The commit is the field's; the advance is the surface's.
-                KeyCode::Tab | KeyCode::BackTab if bare => {
-                    commit(spec, widget_key, panel, fx);
-                    PassAfter
-                }
                 _ if super::ctrl_char(key, 'a') => {
                     with_draft(widget_key, panel, |e| e.select_all());
                     Consumed
@@ -79,7 +76,13 @@ impl WidgetImpl for Number {
                     });
                     Consumed
                 }
-                _ => Pass,
+                // Not the draft's: committed, then the surface's (Tab
+                // advances past the value the cell shows). A shortcut the
+                // panel takes ahead of the cell commits through `settle`.
+                _ => {
+                    commit(spec, widget_key, panel, fx);
+                    PassAfter
+                }
             };
         }
         // Up/Right increment, Down/Left decrement — matching the
@@ -145,6 +148,20 @@ impl WidgetImpl for Number {
             super::PointerDisposition::Consumed
         } else {
             super::PointerDisposition::Default
+        }
+    }
+
+    /// A shortcut the surface runs ahead of the cell commits the draft,
+    /// as a key the draft does not take does.
+    fn settle(
+        &self,
+        spec: &WidgetSpec,
+        widget_key: &str,
+        panel: &mut crate::widgets::WidgetPanelState,
+        fx: &mut super::KeyFx,
+    ) {
+        if editing(widget_key, panel) {
+            commit(spec, widget_key, panel, fx);
         }
     }
 
@@ -505,6 +522,30 @@ mod tests {
         assert_eq!(d, KeyDisposition::PassAfter);
         assert_eq!(value_of(&panel), 9.0);
         assert_eq!(fx.events.len(), 1);
+    }
+
+    #[test]
+    fn a_key_the_draft_does_not_take_commits_it_before_the_surface_acts() {
+        let spec = number(16.0, true, false);
+        let mut panel = WidgetPanelState::surface(spec.clone());
+        text(&spec, &mut panel, "8");
+        let (d, fx) = key(&spec, &mut panel, "M-Enter");
+        assert_eq!(d, KeyDisposition::PassAfter);
+        assert_eq!(value_of(&panel), 8.0);
+        assert_eq!(fx.events.len(), 1);
+        assert!(!editing("n", &panel));
+        // A shortcut run ahead of the cell settles it the same way.
+        text(&spec, &mut panel, "9");
+        let mut fx = KeyFx::default();
+        behavior(&spec).settle(&spec, "n", &mut panel, &mut fx);
+        assert_eq!(value_of(&panel), 9.0);
+        assert_eq!(fx.events.len(), 1);
+        let mut fx = KeyFx::default();
+        behavior(&spec).settle(&spec, "n", &mut panel, &mut fx);
+        assert!(
+            fx.events.is_empty(),
+            "nothing being typed, nothing to settle"
+        );
     }
 
     #[test]

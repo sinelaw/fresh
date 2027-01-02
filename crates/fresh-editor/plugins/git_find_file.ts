@@ -8,7 +8,7 @@
  */
 
 import { Finder } from "./lib/finder.ts";
-import { resolveGitRepo, toAbsInRepo } from "./lib/git_repo.ts";
+import { gitCommandRefused, resolveGitRepo, toAbsInRepo } from "./lib/git_repo.ts";
 
 const editor = getEditor();
 
@@ -60,7 +60,8 @@ async function loadGitFiles(): Promise<GitFile[]> {
 }
 
 // Global function to start file finder
-function start_git_find_file() : void {
+async function start_git_find_file() : Promise<void> {
+  if (await gitCommandRefused(editor)) return;
   finder.prompt({
     title: editor.t("prompt.find_file"),
     source: {
@@ -75,7 +76,8 @@ registerHandler("start_git_find_file", start_git_find_file);
 // Reload git files command
 async function git_reload_files() : Promise<void> {
   // Just re-trigger the prompt which will reload
-  start_git_find_file();
+  if (await gitCommandRefused(editor)) return;
+  await start_git_find_file();
   editor.setStatus(editor.t("status.reloading"));
 }
 registerHandler("git_reload_files", git_reload_files);

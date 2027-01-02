@@ -2011,6 +2011,7 @@ fn test_lsp_typing_performance_with_many_diagnostics() -> anyhow::Result<()> {
         state,
         &diag_params.diagnostics,
         &fresh::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap(),
+        &fresh::services::lsp::diagnostics::DiagnosticClasses::default(),
     );
 
     let apply_duration = start.elapsed();
@@ -2047,6 +2048,7 @@ fn test_lsp_typing_performance_with_many_diagnostics() -> anyhow::Result<()> {
             state,
             &diag_params.diagnostics,
             &fresh::view::theme::Theme::load_builtin(theme::THEME_DARK).unwrap(),
+            &fresh::services::lsp::diagnostics::DiagnosticClasses::default(),
         );
         let reapply_duration = start.elapsed();
         total_reapply_time += reapply_duration;
@@ -3486,6 +3488,7 @@ fn test_pull_diagnostics_message_handling() -> anyhow::Result<()> {
         let _ = bridge.sender().send(AsyncMessage::LspPulledDiagnostics {
             request_id: 1,
             uri: uri.as_str().to_string(),
+            language: "rust".to_string(),
             server_name: "test-server".to_string(),
             result_id: Some("test-result-id-123".to_string()),
             diagnostics: vec![diagnostic],
@@ -3530,6 +3533,7 @@ fn test_pull_diagnostics_unchanged_response() -> anyhow::Result<()> {
         let _ = bridge.sender().send(AsyncMessage::LspPulledDiagnostics {
             request_id: 2,
             uri: uri.as_str().to_string(),
+            language: "rust".to_string(),
             server_name: "test-server".to_string(),
             result_id: Some("test-result-id-456".to_string()),
             diagnostics: Vec::new(), // Empty when unchanged

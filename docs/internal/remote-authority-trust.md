@@ -14,15 +14,24 @@ This doc is the as-built companion to the `Authority` abstraction design, the pe
 
 The struct carries:
 
+- `machine: Machine` — which machine its files are on: what two backends are compared by.
 - `filesystem: Arc<dyn FileSystem + Send + Sync>` — local `StdFileSystem` or `RemoteFileSystem`.
+
+and, in the `Programs` it runs (`programs()`, see 1.4):
+
+- `plugin: Option<AuthorityPayload>` — the plugin's payload they run by, if they do.
 - `process_spawner: Arc<dyn ProcessSpawner>` — one-shot "run and collect" (plugin spawn, git, find-in-files).
 - `long_running_spawner: Arc<dyn LongRunningSpawner>` — long-lived stdio children (LSP servers; future tool agents). Routing LSP through here is what gives a container authority in-container LSP with no special-case in `LspHandle`.
 - `terminal_wrapper: TerminalWrapper` — how the integrated terminal is launched.
 - `display_label: String` — status-bar/explorer label (empty = render nothing; SSH leaves it empty and lets the filesystem's `remote_connection_info()` annotate disconnect).
 - `path_translation: Option<PathTranslation>` — host↔remote workspace path mapping (container only).
+- `command_wrap: CommandWrap` — how an interactive agent argv is composed to run *inside* the backend.
+
+and, for both:
+
 - `workspace_trust: Arc<WorkspaceTrust>` — mandatory execution gate, shared with every spawner.
 - `env_provider: Arc<EnvProvider>` — live activated env, shared with every spawner.
-- `command_wrap: CommandWrap` — how an interactive agent argv is composed to run *inside* the backend.
+- `pty: Option<PtyHost>` and `shared_docs: Option<Arc<SharedDocs>>` — the workspace server a window is a client of: it opens the terminals and holds the documents.
 
 Constructors (all unit-testable in isolation): `Authority::local`, `Authority::ssh`, `Authority::kube` / `kube_from_connection`, `Authority::from_plugin_payload`.
 
@@ -32,23 +41,26 @@ The four routing fields are the entire contract. The only code that names a back
 
 ### 1.3 `Authority` is **not `Clone`**, owned per `Window`
 
-`Authority` deliberately does not implement `Clone`. It is *moved* between slots, never copied. A session's backend/trust/env therefore cannot leak into another window — the isolation is a compile-time fact, not a runtime check. The per-window field already exists: `WindowResources` holds an `authority`, exposed via `Window::authority()`.
+`Authority` deliberately does not implement `Clone`. A window holds it in the `Connection` it was built with, exposed via `Window::authority()`, for as long as it is open. A session's backend/trust/env therefore cannot leak into another window — the isolation is a compile-time fact, not a runtime check.
 
-### 1.4 Transitions land in a window
+### 1.4 Files are fixed; programs can move
 
-`Editor::install_authority(new)` attaches the new backend to the window showing the project it is for: `attach_connection_at(connection, root)` re-points the window already at `root` — it keeps its buffers, splits and layout, and its terminals are respawned through the machine it is now on — or opens a new window there if none exists. `install_authority_with_keepalive` is the same thing for a backend that owns a live carrier, re-rooted at the remote workspace because the local path does not exist over there. `clear_authority` puts the active window back on a local backend in place. Every other window keeps the machine it was on.
+An `Authority` is two things:
 
-**This used to be a restart.** Installing an authority stashed it in `pending_authority`, set `should_quit`, and let the standalone loop or `EditorServer::rebuild_editor` drop the whole `Editor` and build a new one around the replacement. The rationale was cache invalidation: an in-place swap meant enumerating everything that had closed over the old filesystem or spawner, and a miss reads as "files save to the wrong place". Dropping the editor got that right by construction, at a cost paid once per attach.
+- its **files**, `machine` and `filesystem`, which never change: a path in a window names the same file for as long as the window is open;
+- its **programs** (`Programs`: the two spawners, the terminal and command wrappers, the label and path translation), in one cell shared by the window and its workspace.
 
-What made it unnecessary was windows owning their backends. A window holds an `Arc<Connection>` and re-points its own LSP, filesystem manager and terminals when that connection changes (`set_session_connection` → `reattach_window`); a window that was never attached keeps everything it had, because nothing about it changed. `change_working_dir` had already stopped restarting for the same reason — it re-homes onto the window at the new root, or opens one — so by the time the connection work landed, the restart existed solely for authority transitions. `pending_authority`, `request_restart`, `take_restart_dir` and `rebuild_editor` are gone, and `should_quit` means what it says.
+`Editor::run_programs_in(window, payload)` is what `setAuthority` does: it sets that cell, restarts the language servers there and respawns the terminals. A payload whose files are on another machine than the window's is refused. `None` runs the programs on the window's machine again (`clearAuthority`).
 
-**The contract that changed.** `setAuthority` used to promise the calling plugin a reload: "the plugin that sent this command will be re-loaded as part of the restart; follow-up work belongs in its post-restart init code." Nothing is torn down now, so nothing reloads. Follow-up work belongs in an `authority_changed` handler. In-tree: devcontainer re-registers its state-gated commands there already and now settles its attach breadcrumb there too (`settleAttachAttempt`); env-manager re-runs auto-activation from `authority_changed` as well as `active_window_changed`; the orchestrator was already on the born-attached window path and never depended on the reload.
+Another machine is another window: `Editor::open_remote_window(connection, root, spec)` opens one, or goes to the one already open there, or takes up the one the registry keeps for that folder. `clearAuthority` in such a window closes it, for one on this computer; it stays in the registry. A folder on another editor's server (`--workspace-server`) is not kept there: its address names no machine in another run. A link that drops is repaired inside its connection, by a new transport on the same agent channel, so nothing that holds the filesystem has to be told.
 
-**Daemon (session mode):** `fresh --session` / `fresh server` runs a long-lived `EditorServer`, which no longer has a rebuild path to mirror. `EditorServerConfig` keeps its `startup_authority` slot and an opaque session-keepalive slot for the backend the daemon boots into.
+Nothing is torn down by any of this, so no plugin is reloaded: follow-up work to `setAuthority` belongs in an `authority_changed` handler.
 
-### 1.5 Per-window authority
+**Daemon (session mode):** `fresh --session` / `fresh server` runs a long-lived `EditorServer`. `EditorServerConfig` has a `startup_authority` slot and an opaque session-keepalive slot for the backend the daemon boots into.
 
-`Editor::set_session_connection(window_id, connection)` is the primitive: it re-points one window's LSP backend and hands it the connection it reads through, mirroring into the editor-wide cache only when it is the active window. `set_session_authority` is the thin wrapper for a backend with nothing to keep alive. Every open connection lives in `Editor::connections`, a `ConnectionRegistry` that owns them; windows and plugin machine handles hold references into it, and a connection closes when the last reference goes (`prune`, called on window close and machine-handle close).
+### 1.5 The registry of connections
+
+Every open connection is known to `Editor::connections`, a `ConnectionRegistry`; windows and plugin machine handles hold references to it, and a connection closes when the last reference goes (`prune`, called on window close and machine-handle close). A window on another folder of the same machine has a connection of its own that keeps the first one's carrier (`Connection::for_project`).
 
 ### 1.6 `SessionScope` — minting trust+env together
 
@@ -149,7 +161,7 @@ A remote authority needs three live resources kept alive for as long as the conn
 
 Three small plugin ops: `editor.setAuthority(payload)`, `editor.clearAuthority()`, `editor.spawnHostProcess(...)` (runs on the host regardless of the active authority — needed by a plugin to run `devcontainer up` *before* the authority it wants exists). `setAuthority` is fire-and-forget: it queues a command and returns before the authority lands, so an attach's outcome arrives on `authority_changed`, not on its return.
 
-`AuthorityPayload` is a tagged, additive shape: `filesystem` (currently only `Local` — containers bind-mount, so paths coincide), `spawner` (`Local` or `DockerExec { container_id, user?, workspace?, env }`), `terminal_wrapper` (`HostShell` or `Explicit`), `display_label`, and optional `path_translation`. `Authority::from_plugin_payload` is the *only* place "kind + params" becomes concrete `Arc<dyn …>`. serde's tagged-enum representation means old payloads keep parsing as new kinds are added.
+`AuthorityPayload` is a tagged, additive shape: `filesystem` (currently only `Local` — containers bind-mount, so paths coincide), `spawner` (`Local` or `DockerExec { container_id, user?, workspace?, env }`), `terminal_wrapper` (`HostShell` or `Explicit`), `display_label`, and optional `path_translation`. `Programs::from_plugin_payload` is the *only* place "kind + params" becomes concrete `Arc<dyn …>`. serde's tagged-enum representation means old payloads keep parsing as new kinds are added.
 
 Env is deliberately **not** expressed in `SpawnerSpec` — it is a live provider set via `setEnv`/`clearEnv`, because a serializable `setAuthority` payload cannot carry the live SSH `AgentChannel`. `SpawnerSpec` is for *backend selection* only.
 
@@ -171,7 +183,7 @@ The forward-looking Live/Dormant restore model (a dormant session runs a local p
 
 A freshly opened project may contain attacker-controlled content that only matters when *executed* (`./.venv/bin/python`, a `.envrc`, build scripts, proc-macros). Trust is the single per-project gate. Three levels (`TrustLevel`):
 
-- **Restricted** (the safe default): no repo-controlled code runs. A spawn whose **explicit executable path** resolves inside the workspace is refused; an ordinary bare-name spawn resolved via `$PATH` proceeds (git/rg work). Safe because no env manager activates under Restricted, so the repo's `bin/` is never on `$PATH`.
+- **Restricted** (the safe default): no repo-controlled code runs. A spawn whose **explicit executable path** resolves inside the workspace is refused; an ordinary bare-name spawn resolved via `$PATH` proceeds (rg works; git outside a repository). No env manager activates under Restricted, so the repo's `bin/` is never on `$PATH`. A bare name says nothing about who chose it, so the repository's config is stripped of what decides which programs run (`ConfigResolver::load_repo_layer`), and formatters and on-save commands, the user's too, wait for the trust of the file's project (`app/on_save_actions.rs`).
 - **Trusted**: every spawn allowed.
 - **Blocked**: every spawn fails.
 
@@ -187,17 +199,25 @@ Trust is a mandatory `Arc<WorkspaceTrust>` on every spawner — no `Option`, no 
 
 `TrustStore` is one small `trust.json` per project, inside the user's data dir at `<data_dir>/workspaces/<encoded-path>/` — **never inside the repo** (a repo must not vouch for itself), one file per project so concurrent `fresh` processes never contend. Writes are atomic (pid-tagged temp + rename). A corrupt file reads as "undecided" rather than crashing. `is_decided()` (recorded?) is distinct from `level()` (always concrete; undecided ⇒ Restricted) and drives whether to prompt.
 
-`WorkspaceTrust::for_session` mints a per-session handle adopting the project's recorded level — so trusting one project never raises the live level another open session is gated against (the shared "remember this folder" registry is the per-project store itself). For an *undecided* folder with no executable-content markers it starts **Trusted** (a plain text/docs folder shouldn't block its own tooling); folders *with* markers stay Restricted until the user decides.
+A folder on another machine keeps its record apart, under `<data_dir>/remote-workspaces/<host>/<path>/`, where `<host>` is its filesystem's `FileSystem::trust_place` (an SSH filesystem's `[user@]host[:port]`; `None`, this machine's layout, for local and container folders and for the workspace-server client's filesystem). The path is the host's, not canonicalized here. `workspace_trust::trust_state_dir(data_dir, fs, root)` is the one function that turns a folder into its record's directory; `store_for_workspace` and `SessionScope::for_workspace` go through it (the env recipe store is kept per host the same way). A remote connection reaches the host before it knows the folder, so its trust starts undecided and unrooted and is pointed at the folder once found (`workspace_trust::anchor`): the terminal editor's `handle_remote_attach_ready` and boot-time `fresh user@host:path` (rooted at the folder there, a file's own folder for a file, which is also the window's working directory, not the local cwd), and the workspace server's `Orchestrator::anchor_remote_trust` on `workspace.open` and on a restart. A remote session never copies the level of the window it was launched from, nor the server's own, and gets an environment provider of its own (inactive) rather than this machine's. Removing an SSH worktree runs git under the repository's own trust there, and is refused (Untrusted) until it is trusted, before the workspace is torn down.
 
-### 5.4 The open-time prompt (implemented; supersedes a stale doc banner)
+`WorkspaceTrust::for_session` mints a per-session handle adopting the project's recorded level — so trusting one project never raises the live level another open session is gated against (the shared "remember this folder" registry is the per-project store itself). An *undecided* folder starts **Restricted**, whatever it contains: what a folder holds at open says nothing about what it holds after the next `git pull`, so nothing is trusted on the user's behalf. (Earlier versions trusted a folder with no markers silently and recorded it with `automatic: true`; such a record now reads as undecided.)
 
-`Editor::maybe_prompt_workspace_trust` is the single open-time trust prompt for every marker kind (env-shell, project manifests, devcontainer, .NET). It fires only for *undecided* projects, and only when `executable_content_markers` finds markers; an unmarked folder is silently trusted and persisted (no restricted chip, no question with no downside). The prompt is rendered by a bespoke security modal (radio group + descriptions, scrollable, "Quit" as the mandatory secondary at startup vs "Cancel" from the palette; no undecided outcome).
+### 5.4 Asking on use (implemented)
 
-> Note: the sandbox design doc carries a "WIP: prompt disabled, defaults to Trusted" banner. That banner is **stale** — the code above shows the Phase-1 prompt is active and marker-gated. `executable_content_markers` lists env markers (from the single `default_env_detectors` list so trust and env activation can't disagree), project manifests whose LSP runs project code at load, devcontainer config, and `.sln`/`.csproj`/`.fsproj`. Detection is passive (a shallow scan; it never runs anything).
+Trust is asked for when the user does something that needs it, not when a folder opens. Opening a workspace only adopts its recorded decision (`Editor::anchor_workspace_trust`) and writes nothing. A refusal is quiet: `decide` and `LspManager::try_spawn` ask nothing, so what runs by itself (a gutter's git, an auto-start server, an environment, C# `dotnet restore`) stays off without a word, and starts on `trust_changed`. What the user did goes through `WorkspaceTrust::ask_to_run`: Format Buffer, and plugins via `editor.requestWorkspaceTrust(program, path)` (git commands, `Env: Activate`, a package install, a new worktree). It notes the question on the trust handle, or, where the user answered or put it off already, the status bar says what needs trust. At the end of each async pass `Editor::ask_for_workspace_trust_if_needed` drains the notes and shows the security modal naming what wanted to run, unless a prompt or another dialog has the keyboard. The modal's secondary is always **Cancel**: it puts the question off for the session (`WorkspaceTrust::not_now`), leaving the folder undecided. A recorded decision, Restricted included, stops the asking.
+
+Under Restricted, git runs only outside a repository: a repository's configuration names programs git runs (`core.fsmonitor` and hooks on `git status`, filter drivers, textconv on `git blame`, `gpg.program` on `git log`), and it is the project's own code. The gate reads git's arguments too (`decide_with`, which every spawner's `gate` passes them to): each `-C <dir>` before the subcommand is looked at as a cwd, and `--git-dir`/`--work-tree` name a repository outright, so both are refused. A trust whose folder is on another machine (`set_remote`, set by `anchor` from `FileSystem::trust_place`, and on every trust made for reaching a host) refuses git there whatever this computer's disk holds at the same path; a cwd that can't be read locally counts as a repository too.
+
+On trust, held-back work restarts: language servers for open buffers (`reopen_buffers_for_language`), and the `trust_changed` hook re-runs git plugins (status bar, explorer, live diff), env-manager and C# restores. Below Trusted, an active project environment is cleared (#3780) and, on leaving Trusted, the window's language servers stop (`LspManager::stop_for_trust`, which, unlike a user's stop, marks nothing disabled, so trusting again starts them; a manager on a workspace server only drops its handles, the server stopping its own); a server started under Trusted is the project's tooling and does not go on running under less. The terminal editor reacts so to every change of the active window's level, whoever made it: `set_workspace_trust_level` for its own, and `follow_workspace_trust` on the async poll for one made in another client of the shared handle (`workspace_trust_seen` holds the level each window last reacted to and the trust's `level_changes` count, so a change and back between two looks is seen too). Pointing a trust at another folder (`set_store` with a different store) forgets a put-off question and what was wanted, which were about the old folder.
+
+**Every client, one gate.** The workspace server (in-process for the terminal editor, the browser's over HTTP) has no trust of its own: a workspace's gate is its authority's `WorkspaceTrust` (for a local folder, the project's record in the editor's data dir — `HostEnv::recorded` when the server runs without the editor's dirs). Restricted lets `proc.run`/`proc.pipe` through to that gate (so `sh` runs and git in a repository is refused), and refuses language servers and `sudo_write` outright. Terminals and agents open unless the workspace is Blocked, as in the terminal editor (a terminal's program is the person's, or a plugin's, and is not gated). Blocked refuses every request that runs something. Opening a document with a language server set to auto-start, under Restricted, neither starts it nor asks. A client whose user did something that needs trust says so with `workspace.trust_ask {program, path}`, which goes to the same `ask_to_run`. The trust handle tells its observers of every change (`WorkspaceTrust::on_change`); the workspace broadcasts `{"ev":"workspace.trust_state", level, chosen, wanted}` to its clients, and `workspace.hello` carries `trust_wanted`. A client answers with `workspace.trust {level}` (`trusted` | `restricted` | `blocked`; absent means trusted; `unless_chosen` leaves a decision already recorded as it is) or puts it off with `workspace.trust_later`. What a change of level does on the server is the workspace's trust observer's, whatever made it (a client, the terminal editor sharing the handle): it broadcasts `trust_state` first, reads the project's config again where the change crosses Trusted, then, on a thread of its own (one answer at a time, reconciled to the level as it is then, since the observer may be called on a thread holding the workspace's locks), to Trusted, opens language servers for the documents and broadcasts `workspace.trusted {lsp}`; from Trusted down, stops the language servers and clears an active project environment. The browser asks on `trust_state` as the terminal editor does on its poll; the terminal editor closes its question when the handle is chosen or put off elsewhere. `wanted` stays until answered, so a page opened later asks too.
+
+`executable_content_markers` still lists env markers, project manifests, devcontainer config and `.sln`/`.csproj`/`.fsproj`; it now only explains a prompt opened by hand ("Detected: …").
 
 ### 5.5 What trust does *not* yet do
 
-The "prompt each time" sub-mode of Blocked (ask per spawn rather than fail) is unimplemented — Blocked currently always fails. It needs an async UI round-trip from the spawn site. The broader **queue-and-drain** elaboration (gate stays sync `Allow`/`Deny`; a `broadcast::Sender<TrustLevel>` re-triggers denied LSP/plugin/env work on trust change, rather than blocking the spawn site) is **planned** (Phase 2). The **Sandboxed** level (replace Restricted's syntactic gate with an ad-hoc container mounting only the project) is a **design proposal**: the enforcement core and per-project persistence exist; the containment model does not.
+The "prompt each time" sub-mode of Blocked (ask per spawn rather than fail) is unimplemented — Blocked currently always fails. It needs an async UI round-trip from the spawn site. Queue-and-drain is implemented as §5.4 describes (the gate stays sync `Allow`/`Deny`; `ask_to_run` notes what the user ran, `on_change` tells observers, and the `trust_changed` hook re-runs denied plugin work). Not done: an editor attached to a workspace server in **another process** (`fresh --workspace-server ADDR`) still gates its own spawns with its own handle, and raises the server's to Trusted only where nobody decided (`workspace.trust` with `unless_chosen`); it does not follow Keep Restricted or Block made in a browser. The **Sandboxed** level (replace Restricted's syntactic gate with an ad-hoc container mounting only the project) is a **design proposal**: the enforcement core and per-project persistence exist; the containment model does not.
 
 ---
 
@@ -251,9 +271,10 @@ The shipped-code gap analysis confirms the architectural divergences are **inten
 | Path translation for container LSP URIs | Implemented |
 | Workspace Trust (3 levels, choke-point gate, per-project store) | Implemented |
 | Per-session trust + env (`SessionScope`, `for_session`) | Implemented |
-| Open-time trust prompt (marker-gated, single prompt) | Implemented |
+| Trust asked on use (single prompt, names what wants to run) | Implemented |
 | Live env provider + delta capture (local/SSH) | Implemented |
-| `set_session_connection` single-window swap | Implemented — the production attach path |
+| Attaching a container in place (`run_programs_in`) | Implemented |
+| Another machine in a window of its own (`open_remote_window`) | Implemented |
 | Live multi-session / warm background sessions / per-window keepalive | Planned |
 | Reconnect after pod reschedule (pod-name re-resolution) | Planned |
 | K8s EBS-live + S3-sync storage | Planned (design only) |
@@ -280,5 +301,5 @@ This doc consolidates the as-built picture from the following design notes. Seve
 - The remote-filesystem-optimization note — proposal; the delta-patch / server-side-walk / streaming pieces it weighs are **implemented** in `RemoteFileSystem`, though the doc itself reads aspirational.
 - The async-remote-file-explorer design — the concrete async/timeout fix design; the bounded channel timeout + non-blocking explorer are **implemented**.
 - The uniform-env-activation design — "design + in-progress" but core **shipped & validated** for Local/SSH; Docker/Kube unit-tested, **not e2e-validated**.
-- The workspace-trust-sandbox design — **design proposal** for the Sandboxed level; its "prompt disabled / defaults to Trusted" status banner is **stale** (the marker-gated open-time prompt is active).
+- The workspace-trust-sandbox design — **design proposal** for the Sandboxed level; its "prompt disabled / defaults to Trusted" status banner is **stale** (trust is asked on use, see §5.4).
 - The trust/env/devcontainer UX plan — Phase-1 plugin/prompt UX **done**; queue-and-drain, per-marker hashing, clickable chips, action-log panel **Phase 2 / planned**.

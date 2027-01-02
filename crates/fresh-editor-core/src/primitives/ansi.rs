@@ -3,31 +3,13 @@
 //! This module parses ANSI escape sequences from text content and converts them
 //! into ratatui styles for proper rendering in the editor.
 
+use crate::color_support::AnsiColor;
 use ratatui::style::{Color, Modifier, Style};
 
-/// Standard ANSI colors (codes 30-37 for fg, 40-47 for bg)
-const STANDARD_COLORS: [Color; 8] = [
-    Color::Black,   // 0
-    Color::Red,     // 1
-    Color::Green,   // 2
-    Color::Yellow,  // 3
-    Color::Blue,    // 4
-    Color::Magenta, // 5
-    Color::Cyan,    // 6
-    Color::Gray,    // 7
-];
-
-/// Bright ANSI colors (codes 90-97 for fg, 100-107 for bg)
-const BRIGHT_COLORS: [Color; 8] = [
-    Color::DarkGray,     // 0
-    Color::LightRed,     // 1
-    Color::LightGreen,   // 2
-    Color::LightYellow,  // 3
-    Color::LightBlue,    // 4
-    Color::LightMagenta, // 5
-    Color::LightCyan,    // 6
-    Color::White,        // 7
-];
+/// Color `n` of the 256: the first 16 are the ANSI colors, by name.
+fn palette_color(n: u8) -> Color {
+    AnsiColor::new(n).map_or(Color::Indexed(n), AnsiColor::name)
+}
 
 /// Result of parsing a single character or escape sequence
 #[derive(Debug, Clone)]
@@ -217,10 +199,7 @@ impl AnsiParser {
                 }
 
                 // Standard foreground colors (30-37)
-                30..=37 => {
-                    self.current_style =
-                        self.current_style.fg(STANDARD_COLORS[(code - 30) as usize])
-                }
+                30..=37 => self.current_style = self.current_style.fg(palette_color(code - 30)),
 
                 // Extended foreground color (38;5;n or 38;2;r;g;b)
                 38 => i += Self::parse_extended_color(&params[i..], &mut self.current_style, true),
@@ -229,10 +208,7 @@ impl AnsiParser {
                 39 => self.current_style = self.current_style.fg(Color::Reset),
 
                 // Standard background colors (40-47)
-                40..=47 => {
-                    self.current_style =
-                        self.current_style.bg(STANDARD_COLORS[(code - 40) as usize])
-                }
+                40..=47 => self.current_style = self.current_style.bg(palette_color(code - 40)),
 
                 // Extended background color (48;5;n or 48;2;r;g;b)
                 48 => i += Self::parse_extended_color(&params[i..], &mut self.current_style, false),
@@ -241,14 +217,10 @@ impl AnsiParser {
                 49 => self.current_style = self.current_style.bg(Color::Reset),
 
                 // Bright foreground colors (90-97)
-                90..=97 => {
-                    self.current_style = self.current_style.fg(BRIGHT_COLORS[(code - 90) as usize])
-                }
+                90..=97 => self.current_style = self.current_style.fg(palette_color(code - 82)),
 
                 // Bright background colors (100-107)
-                100..=107 => {
-                    self.current_style = self.current_style.bg(BRIGHT_COLORS[(code - 100) as usize])
-                }
+                100..=107 => self.current_style = self.current_style.bg(palette_color(code - 92)),
 
                 _ => {} // Ignore unknown codes
             }
@@ -266,7 +238,7 @@ impl AnsiParser {
         match params[1] {
             // 256-color mode: code;5;n
             5 if params.len() >= 3 => {
-                let color = Color::Indexed(params[2]);
+                let color = palette_color(params[2]);
                 *style = if is_foreground {
                     style.fg(color)
                 } else {
@@ -407,6 +379,15 @@ mod tests {
         assert_eq!(segments.len(), 1);
         assert_eq!(segments[0].0, "Bold");
         assert!(segments[0].1.add_modifier.contains(Modifier::BOLD));
+    }
+
+    /// The first 16 of the 256 are the ANSI colors, however they are named.
+    #[test]
+    fn the_first_16_of_256_are_the_ansi_colors() {
+        let segments = parse_ansi_string("\x1b[38;5;1;48;5;12mx\x1b[0m");
+        assert_eq!(segments[0].1, parse_ansi_string("\x1b[31;104mx")[0].1);
+        assert_eq!(segments[0].1.fg, Some(Color::Red));
+        assert_eq!(segments[0].1.bg, Some(Color::LightBlue));
     }
 
     #[test]

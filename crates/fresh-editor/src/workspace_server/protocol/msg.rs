@@ -274,10 +274,59 @@ pub struct WorkspaceEntry {
     pub root: String,
 }
 
-/// Trust the client's workspace: processes, terminals and language servers
-/// may run.
+/// A person's answer to the client's workspace's trust question: `level`
+/// (default `trusted`: processes, terminals and language servers may run;
+/// `restricted`: only what is safe in any folder runs; `blocked`: nothing
+/// runs), recorded as the folder's. Every client hears it
+/// (`workspace.trust_state`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct WorkspaceTrust {}
+pub struct WorkspaceTrust {
+    /// `trusted`, `restricted` or `blocked`; absent: `trusted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    /// Only when nobody has decided about the folder yet: a decision
+    /// already recorded (on this computer or by another client) stands. An
+    /// editor that trusted its own window sends this, so it cannot undo a
+    /// person's Blocked or Restricted for the folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unless_chosen: bool,
+    /// The project answered about (a question's `folder`); absent: the
+    /// workspace's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The answer is for every folder without a decision of its own: saved
+    /// as the user's default level (`workspace_trust.default_level`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub everywhere: bool,
+}
+
+/// The person put the trust question off: the folder stays undecided and
+/// is not asked about again this session (every client stops asking).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct WorkspaceTrustLater {
+    /// The project it was about (a question's `folder`); absent: the
+    /// workspace's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// Something the person just did (a command, a click) runs `program`, which
+/// needs the project trusted. One nobody has decided about is asked about:
+/// every client hears it (`workspace.trust_state`'s `wanted`) and asks.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct WorkspaceTrustAsk {
+    pub program: String,
+    /// The folder it works in; absent: the workspace's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// The trust of the project a `workspace.trust_ask` is about, now.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct WorkspaceTrustAsked {
+    /// `trusted`, `restricted` or `blocked`.
+    pub level: String,
+}
 
 // ---- the editor's keymap and settings --------------------------------------
 
@@ -506,6 +555,9 @@ pub struct Plugins {
     /// it open (`chrome.dock_open`).
     #[serde(default)]
     pub dock_open: bool,
+    /// The locale the plugins' strings are in (`editor.getCurrentLocale()`).
+    #[serde(default)]
+    pub locale: String,
 }
 
 /// A session ends with the dock `open` or not: the next launch opens it as
@@ -1113,13 +1165,26 @@ pub struct TermPaneColors {
 }
 
 impl TermPaneColors {
-    /// Its foreground and background.
+    /// Its foreground, its background and its 16 ANSI colors.
     pub fn pane(&self) -> crate::services::terminal::PaneColors {
-        let rgb = |[r, g, b]: [u8; 3]| (r, g, b);
-        crate::services::terminal::PaneColors {
-            foreground: rgb(self.foreground),
-            background: rgb(self.background),
-        }
+        let ansi = self.palette.first_chunk();
+        pane_colors(self.foreground, self.background, ansi)
+    }
+}
+
+fn pane_colors(
+    foreground: [u8; 3],
+    background: [u8; 3],
+    ansi: Option<&[[u8; 3]; 16]>,
+) -> crate::services::terminal::PaneColors {
+    use crate::services::terminal::{PaneAnsi, PaneColors};
+    PaneColors {
+        foreground: foreground.into(),
+        background: background.into(),
+        ansi: match ansi {
+            Some(ansi) => ansi.map(|[r, g, b]| PaneAnsi::Rgb(r, g, b)),
+            None => PaneColors::default().ansi,
+        },
     }
 }
 
@@ -1132,6 +1197,17 @@ impl TermPaneColors {
 pub struct TermColorsSet {
     pub foreground: [u8; 3],
     pub background: [u8; 3],
+    /// The 16 ANSI colors (black, red, green, yellow, blue, magenta, cyan,
+    /// white, then their bright forms). Left out, the standard ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Array<[number, number, number]>")]
+    pub ansi: Option<[[u8; 3]; 16]>,
+}
+
+impl TermColorsSet {
+    pub fn pane(&self) -> crate::services::terminal::PaneColors {
+        pane_colors(self.foreground, self.background, self.ansi.as_ref())
+    }
 }
 
 /// This client is the one in use now (its window has the focus): its
@@ -1219,6 +1295,14 @@ pub struct DocOpen {
     /// `needs_full_load`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub full_load: bool,
+    /// Read in this encoding, whole, instead of the detected one, unless it
+    /// is open already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    /// Opened by going to a definition in it, not by the person: they are
+    /// not asked to trust its project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub followed: bool,
 }
 
 /// What a document is, at a version.
@@ -1417,7 +1501,13 @@ pub struct DiskCheck {}
 /// paces the recovery from then on, while it is connected: the server's own
 /// clock stands aside.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct RecoveryWrite {}
+pub struct RecoveryWrite {
+    /// The editor window asking, when it is a workspace of its own: the
+    /// documents it holds are its work. None: the server's own workspace's.
+    #[serde(default)]
+    #[ts(optional)]
+    pub window: Option<WindowId>,
+}
 
 /// Replace the document's text, every client's unsaved edits included,
 /// with its file's (sent to every client as edits).
@@ -1571,11 +1661,23 @@ pub struct DocLineStart {
 }
 
 /// The documents holding unsaved text no client shows: brought back from
-/// recovery when the workspace started, or left by the last client to let
-/// them go. A client shows one by opening it (`doc.open`, by its path or
-/// its untitled number).
+/// recovery now, or left by the last client to
+/// let them go. A client shows one by opening it (`doc.open`, by its path or
+/// its untitled number). Those of its workspace, and those of none that is
+/// saved: another saved workspace on the folder shows its own.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct DocUnshown {}
+pub struct DocUnshown {
+    /// The editor window asking, when it is a workspace of its own; none
+    /// (a browser, an editor's window on a server of another process) shows
+    /// the server's own workspace's.
+    #[serde(default)]
+    #[ts(optional)]
+    pub window: Option<WindowId>,
+    /// Every workspace's on the folder: each stays that one's work until it
+    /// is edited here.
+    #[serde(default)]
+    pub everyones: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Unshown {
@@ -1593,7 +1695,7 @@ pub struct DocRecover {
 }
 
 /// The documents `doc.recover` brought text back into: those asked about,
-/// and the untitled copies made beside them.
+/// and the untitled copies beside them that no client shows yet.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Recovered {
     pub docs: Vec<UnshownDoc>,
@@ -1609,6 +1711,35 @@ pub struct UnshownDoc {
     /// The file it is an unsaved copy of, beside it: that file changed on
     /// disk after this text was kept.
     pub copy_of: Option<String>,
+}
+
+/// The unsaved text of unnamed buffers and untitled documents that nobody
+/// holds, any workspace's on any machine, for the user to pick from
+/// (`doc.recover_unnamed`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct DocUnnamed {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Unnamed {
+    /// Newest first.
+    pub kept: Vec<UnnamedText>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct UnnamedText {
+    pub id: String,
+    /// The start of its text; none when that can't be read.
+    pub text: Option<String>,
+    /// The file it is an unsaved copy of, else the folder it was last edited
+    /// in; for one that can't be read, where it is kept.
+    pub place: String,
+}
+
+/// Bring back the unsaved text `id` (one `doc.unnamed` listed) as an
+/// untitled document of this workspace, which no client shows yet.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DocRecoverUnnamed {
+    pub id: String,
 }
 
 /// The byte ranges where the document differs from its saved text (the
@@ -1930,6 +2061,42 @@ pub struct ScratchDiscard {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Discarded {
     pub discarded: bool,
+}
+
+/// A URL fetched into a staging directory of the client's (a plugin's
+/// `httpFetch` whose file is in one): `path` is the file's, relative to the
+/// directory, its parts plain names; `headers` are sent with the request.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ScratchFetch {
+    pub token: String,
+    pub path: String,
+    pub url: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub headers: Vec<(String, String)>,
+}
+
+/// How a fetch went: the HTTP status the server answered (the file is
+/// written only for a 2xx one), or why there was none (`error`).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Fetched {
+    pub status: Option<u16>,
+    pub error: Option<String>,
+}
+
+/// A staging directory of the client's installed as a package of the
+/// editor's (a plugin's `installScratch`), as the editor installs one.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ScratchInstall {
+    pub token: String,
+    pub kind: String,
+    pub name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub subpath: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Installed {
+    pub installed: bool,
 }
 
 // ---- diff streams --------------------------------------------------------------
@@ -2455,6 +2622,8 @@ requests! {
     WorkspaceOpen = "workspace.open" -> WorkspaceOpened;
     WindowMint = "window.mint" -> MintedWindow;
     WorkspaceTrust = "workspace.trust" -> Empty, ordered;
+    WorkspaceTrustLater = "workspace.trust_later" -> Empty, ordered;
+    WorkspaceTrustAsk = "workspace.trust_ask" -> WorkspaceTrustAsked, ordered;
 
     // the editor's keymap and settings
     KeymapGet = "keymap.get" -> Keymap;
@@ -2539,6 +2708,8 @@ requests! {
     DocLineStart = "doc.line_start" -> Found;
     DocUnshown = "doc.unshown" -> Unshown;
     DocRecover = "doc.recover" -> Recovered, ordered;
+    DocUnnamed = "doc.unnamed" -> Unnamed;
+    DocRecoverUnnamed = "doc.recover_unnamed" -> UnshownDoc, ordered;
     DocUnsaved = "doc.unsaved" -> Unsaved;
     DocCompare = "doc.compare" -> fresh_core::api::CompareResult;
     DocSaveAs = "doc.save_as" -> DocInfo, ordered;
@@ -2575,6 +2746,8 @@ requests! {
     // plugin staging directories
     ScratchCreate = "scratch.create" -> ScratchToken;
     ScratchDiscard = "scratch.discard" -> Discarded;
+    ScratchFetch = "scratch.fetch" -> Fetched;
+    ScratchInstall = "scratch.install" -> Installed;
 
     // diff streams
     DiffGutter = "diff.gutter" -> DiffGutterRows;

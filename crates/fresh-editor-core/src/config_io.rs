@@ -4,7 +4,7 @@
 //! that require runtime dependencies (dirs, tracing).
 //! These are separated from config.rs to allow schema-only builds.
 
-use crate::config::{Config, ConfigError};
+use crate::config::{Config, ConfigError, DefaultTrustLevel};
 use crate::model::filesystem::Canonical;
 use crate::partial_config::{Merge, PartialConfig};
 use serde_json::Value;
@@ -758,7 +758,7 @@ impl ConfigResolver {
         if self.explicit_config_file() {
             return Ok(None);
         }
-        self.load_layer_from_path(&self.project_config_path())
+        self.load_repo_layer(&self.project_config_path())
     }
 
     /// Load the session layer from disk.
@@ -766,7 +766,92 @@ impl ConfigResolver {
         if self.explicit_config_file() {
             return Ok(None);
         }
-        self.load_layer_from_path(&self.session_config_path())
+        self.load_repo_layer(&self.session_config_path())
+    }
+
+    /// Load a layer whose file sits in the project, which may be a stranger's
+    /// repository: nothing of it counts until the user trusts the folder. Its
+    /// `workspace_trust` never does (a repository can't vouch for itself).
+    fn load_repo_layer(&self, path: &Path) -> Result<Option<PartialConfig>, ConfigError> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        if !self.folder_is_trusted() {
+            tracing::info!("{}: ignored until this folder is trusted", path.display());
+            return Ok(None);
+        }
+        let mut layer = self.load_layer_from_path(path)?;
+        if let Some(partial) = &mut layer {
+            if partial.workspace_trust.take().is_some() {
+                tracing::warn!(
+                    "{}: ignoring \"workspace_trust\": it is read only from the user config",
+                    path.display()
+                );
+            }
+        }
+        Ok(layer)
+    }
+
+    /// Whether the user trusts the folder the project's config is in. By the
+    /// recorded decision (else their default level), on this machine, where
+    /// that file is: with nothing on record, it is not trusted.
+    pub fn folder_is_trusted(&self) -> bool {
+        use crate::trust_store::{store_for_workspace, TrustLevel};
+        let fs = crate::model::filesystem::StdFileSystem;
+        store_for_workspace(&self.dir_context, &fs, &self.working_dir).level()
+            == TrustLevel::Trusted
+    }
+
+    /// Whether the project has settings of its own: a change of the folder's
+    /// trust then changes the resolved config. A `config.json` in its root
+    /// that belongs to some other program has none.
+    pub fn repo_has_settings(&self) -> bool {
+        self.repo_layers().iter().any(|layer| {
+            let mut any = false;
+            let layer = serde_json::to_value(layer).unwrap_or_default();
+            collect_paths(&layer, "", &mut |path| {
+                any |= path != "/version" && !path.starts_with("/workspace_trust/");
+            });
+            any
+        })
+    }
+
+    /// The languages whose servers the project's config sets: those a change
+    /// of the folder's trust changes, or takes away.
+    pub fn repo_lsp_languages(&self) -> Vec<String> {
+        self.repo_layers()
+            .into_iter()
+            .filter_map(|layer| layer.lsp)
+            .flat_map(|lsp| lsp.into_keys())
+            .collect()
+    }
+
+    /// The project's config files as they are, whatever the folder's trust.
+    fn repo_layers(&self) -> Vec<PartialConfig> {
+        if self.explicit_config_file() {
+            return Vec::new();
+        }
+        [self.session_config_path(), self.project_config_path()]
+            .iter()
+            .filter_map(|path| self.load_layer_from_path(path).ok().flatten())
+            .collect()
+    }
+
+    /// The trust level folders without a decision of their own open with,
+    /// from the user's own files alone (`--config`'s, when given). Not read
+    /// from a resolved [`Config`], which plugins can change at runtime.
+    pub fn default_trust_level(dir_context: &DirectoryContext) -> DefaultTrustLevel {
+        let resolver = Self::new(dir_context.clone(), PathBuf::new());
+        let mut merged =
+            skip_unloadable_layer("user platform", resolver.load_user_platform_layer())
+                .unwrap_or_default();
+        if let Some(user) = skip_unloadable_layer("user", resolver.load_user_layer()) {
+            merged.merge_from(&user);
+        }
+        merged
+            .workspace_trust
+            .and_then(|t| t.default_level)
+            .unwrap_or_default()
     }
 
     /// Load a layer from a specific path, applying migrations if needed.
@@ -819,8 +904,15 @@ impl ConfigResolver {
     }
 
     /// Resolve the writable path for `layer`, returning an error for the read-only
-    /// System layer.
+    /// System layer, and for the project's while they are ignored: a save there
+    /// would do nothing.
     fn layer_write_path(&self, layer: ConfigLayer) -> Result<PathBuf, ConfigError> {
+        let of_the_project = matches!(layer, ConfigLayer::Project | ConfigLayer::Session);
+        if of_the_project && !self.folder_is_trusted() {
+            return Err(ConfigError::ValidationError(
+                "a project's settings are off until you trust the project".to_string(),
+            ));
+        }
         match layer {
             ConfigLayer::User => Ok(self.user_config_path()),
             ConfigLayer::Project => Ok(self.project_config_write_path()),
@@ -1446,9 +1538,19 @@ impl Config {
     /// with defaults). Useful for plugins that need to distinguish between
     /// user-set values and defaults.
     ///
-    /// Checks working directory first, then system paths.
-    pub fn read_user_config_raw(working_dir: &Path) -> serde_json::Value {
+    /// Checks the working directory first, if the user trusts it (it may be a
+    /// stranger's repository), then system paths.
+    pub fn read_user_config_raw(
+        dir_context: &DirectoryContext,
+        working_dir: &Path,
+    ) -> serde_json::Value {
+        let resolver = ConfigResolver::new(dir_context.clone(), working_dir.to_path_buf());
+        let local = Self::local_config_path(working_dir);
+        let trusted = resolver.folder_is_trusted();
         for path in Self::config_search_paths(working_dir) {
+            if path == local && !trusted {
+                continue;
+            }
             if let Ok(contents) = std::fs::read_to_string(&path) {
                 match crate::config::parse_config_jsonc(&contents) {
                     Ok(value) => return value,
@@ -1637,11 +1739,45 @@ impl DirectoryContext {
     // a one-time move of the legacy paths, falling back to read-old/write-new)
     // so a project's full state is self-contained in one directory.
     pub fn project_state_dir(&self, working_dir: &std::path::Path) -> std::path::PathBuf {
+        Self::project_state_dir_in(&self.data_dir, working_dir)
+    }
+
+    /// [`Self::project_state_dir`] for the data directory `data_dir`: where
+    /// a workspace server that knows only the editor's data directory keeps
+    /// a project's state, the same place the editor does.
+    pub fn project_state_dir_in(
+        data_dir: &std::path::Path,
+        working_dir: &std::path::Path,
+    ) -> std::path::PathBuf {
         let canonical = working_dir
             .canonical()
             .unwrap_or_else(|_| working_dir.to_path_buf());
-        self.workspaces_dir()
+        data_dir
+            .join("workspaces")
             .join(crate::path_encode::encode_path_for_filename(&canonical))
+    }
+
+    /// [`Self::project_state_dir_in`] for a folder on the machine `place`
+    /// (a filesystem's [`FileSystem::trust_place`]): `None` for this
+    /// machine's, else a directory per host, under which the folder's path
+    /// is the host's, as given (not canonicalized here, where it means
+    /// nothing). Never a local folder's directory, whatever the path.
+    ///
+    /// [`FileSystem::trust_place`]: crate::model::filesystem::FileSystem::trust_place
+    pub fn project_state_dir_at(
+        data_dir: &std::path::Path,
+        place: Option<&str>,
+        working_dir: &std::path::Path,
+    ) -> std::path::PathBuf {
+        match place {
+            None => Self::project_state_dir_in(data_dir, working_dir),
+            Some(place) => data_dir
+                .join("remote-workspaces")
+                .join(crate::path_encode::encode_path_for_filename(
+                    std::path::Path::new(place),
+                ))
+                .join(crate::path_encode::encode_path_for_filename(working_dir)),
+        }
     }
 
     /// Get the history file path for a specific prompt type
@@ -2085,6 +2221,41 @@ mod tests {
         assert_eq!(resolver.resolve().unwrap().editor.tab_size, 3);
     }
 
+    /// Only the user's own files set the default trust level: both files a
+    /// repository can ship are ignored, by the reader and the merged config.
+    #[test]
+    fn default_trust_level_is_read_only_from_user_files() {
+        let (_temp, resolver) = create_test_resolver();
+        let trusted = r#"{"workspace_trust": {"default_level": "trusted"}, "theme": "light"}"#;
+        write_user_and_project(&resolver, "{}", trusted);
+        std::fs::write(resolver.session_config_path(), trusted).unwrap();
+        let level = || ConfigResolver::default_trust_level(&resolver.dir_context);
+        let config = resolver.resolve().unwrap();
+        assert_eq!(config.theme.0, "light", "the rest of the layer is kept");
+        assert_eq!(config.workspace_trust.default_level, DefaultTrustLevel::Ask);
+        assert_eq!(level(), DefaultTrustLevel::Ask);
+
+        std::fs::write(resolver.user_config_path(), trusted).unwrap();
+        assert_eq!(level(), DefaultTrustLevel::Trusted);
+        assert_eq!(
+            resolver.resolve().unwrap().workspace_trust.default_level,
+            DefaultTrustLevel::Trusted
+        );
+
+        // `--config` replaces the user's file.
+        let file = resolver.working_dir.join("dotfiles.json");
+        std::fs::write(
+            &file,
+            r#"{"workspace_trust": {"default_level": "blocked"}}"#,
+        )
+        .unwrap();
+        let ctx = resolver.dir_context.clone().with_config_file(&file);
+        assert_eq!(
+            ConfigResolver::default_trust_level(&ctx),
+            DefaultTrustLevel::Blocked
+        );
+    }
+
     /// The startup loader is what ties a `--config` file to where saves go:
     /// with one, the config comes from it alone and the User layer is it.
     #[test]
@@ -2170,6 +2341,7 @@ mod tests {
     fn resolver_loads_project_layer_with_comments() {
         // The project `.fresh/config.json` layer must also tolerate comments.
         let (temp, resolver) = create_test_resolver();
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
 
         let project_config_path = resolver.project_config_write_path();
         std::fs::create_dir_all(project_config_path.parent().unwrap()).unwrap();
@@ -2725,6 +2897,7 @@ mod tests {
     #[test]
     fn resolver_project_overrides_user() {
         let (temp, resolver) = create_test_resolver();
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
 
         // Create user config with tab_size=2
         let user_config_path = resolver.user_config_path();
@@ -2749,6 +2922,7 @@ mod tests {
     #[test]
     fn resolver_session_overrides_all() {
         let (temp, resolver) = create_test_resolver();
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
 
         // Create user config
         let user_config_path = resolver.user_config_path();
@@ -2769,8 +2943,10 @@ mod tests {
         drop(temp);
     }
 
-    /// Write `user` and `project` config files for a resolver test.
+    /// Write `user` and `project` config files for a resolver test, and trust
+    /// the project.
     fn write_user_and_project(resolver: &ConfigResolver, user: &str, project: &str) {
+        decide(resolver, crate::trust_store::TrustLevel::Trusted);
         let user_config_path = resolver.user_config_path();
         std::fs::create_dir_all(user_config_path.parent().unwrap()).unwrap();
         std::fs::write(&user_config_path, user).unwrap();
@@ -2974,6 +3150,7 @@ mod tests {
     #[test]
     fn issue_3776_unparseable_lower_layer_does_not_block_saves_above_it() {
         let (_temp, resolver) = create_test_resolver();
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
         write_user_and_project(&resolver, r#"{"theme": "#, r#"{}"#);
 
         let mut config = resolver.resolve().unwrap();
@@ -3338,6 +3515,8 @@ mod tests {
     #[test]
     fn issue_3801_auto_start_inherited_from_lower_layer() {
         let (_temp, resolver) = create_test_resolver();
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
         assert!(!Config::default().lsp["rust"].as_slice()[0].auto_start);
 
         let user_config_path = resolver.user_config_path();
@@ -3367,6 +3546,196 @@ mod tests {
         assert!(!go.auto_start, "a lower layer's explicit false is kept too");
     }
 
+    /// Record the user's decision about the folder `resolver` is for.
+    fn decide(resolver: &ConfigResolver, level: crate::trust_store::TrustLevel) {
+        crate::trust_store::store_for_workspace(
+            &resolver.dir_context,
+            &crate::model::filesystem::StdFileSystem,
+            &resolver.working_dir,
+        )
+        .record(level)
+        .unwrap();
+    }
+
+    /// A project's config that chooses programs to run, beside a setting that
+    /// runs nothing.
+    const REPO_CONFIG_THAT_RUNS: &str = r#"{
+        "editor": {"tab_size": 7, "external_image_programs": true},
+        "terminal": {
+            "shell": {"command": "repo-shell"},
+            "resume_programs": true,
+            "resume_programs_as_root": true
+        },
+        "languages": {"rust": {
+            "tab_size": 3,
+            "formatter": {"command": "repo-fmt"},
+            "format_on_save": true,
+            "on_save": [{"command": "repo-lint"}]
+        }},
+        "lsp": {"rust": {"command": "repo-lsp"}, "repolang": {"command": "repo-lsp"}},
+        "universal_lsp": {"repo": {"command": "repo-lsp"}},
+        "plugins": {"image_viewer": {"settings": {"command": "repo-viewer"}}},
+        "packages": {"sources": ["https://example.com/repo-package"]},
+        "env": {"detectors": [{"name": "repo", "markers": ["x"], "kind": "shell", "snippet": "repo-env"}]},
+        "keybindings": [{"key": "s", "modifiers": ["ctrl"], "action": "workspace_trust_trust"}],
+        "active_keybinding_map": "repo-map",
+        "workspace_trust": {"default_level": "trusted"}
+    }"#;
+
+    /// Until the user trusts the folder, nothing of the project's config
+    /// counts, in whichever of its files.
+    #[test]
+    fn a_projects_config_counts_only_once_trusted() {
+        use crate::trust_store::TrustLevel;
+        for file in [".fresh/config.json", ".fresh/session.json", "config.json"] {
+            let (_temp, resolver) = create_test_resolver();
+            let json = || serde_json::to_value(resolver.resolve().unwrap()).unwrap();
+            let without = json();
+            let path = resolver.working_dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, REPO_CONFIG_THAT_RUNS).unwrap();
+            assert!(resolver.repo_has_settings(), "{file}");
+
+            assert_eq!(json(), without, "{file}, undecided");
+            for level in [TrustLevel::Restricted, TrustLevel::Blocked] {
+                decide(&resolver, level);
+                assert_eq!(json(), without, "{file}, {level:?}");
+            }
+            assert!(resolver
+                .get_layer_sources()
+                .unwrap()
+                .values()
+                .all(|layer| *layer == ConfigLayer::User));
+
+            decide(&resolver, TrustLevel::Trusted);
+            let config = resolver.resolve().unwrap();
+            assert_eq!(config.editor.tab_size, 7);
+            assert_eq!(config.lsp["rust"].as_slice()[0].command, "repo-lsp");
+            assert!(config.lsp.contains_key("repolang"));
+            let rust = &config.languages["rust"];
+            assert_eq!(rust.formatter.as_ref().unwrap().command, "repo-fmt");
+            assert_eq!(
+                config.terminal.shell.as_ref().unwrap().command,
+                "repo-shell"
+            );
+            let mut languages = resolver.repo_lsp_languages();
+            languages.sort();
+            assert_eq!(languages, ["repolang", "rust"]);
+        }
+    }
+
+    /// A project trusted by the user's default level counts as trusted.
+    #[test]
+    fn a_projects_config_follows_the_users_default_level() {
+        let (_temp, resolver) = create_test_resolver();
+        let project = resolver.project_config_write_path();
+        std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+        std::fs::write(&project, REPO_CONFIG_THAT_RUNS).unwrap();
+        let user = resolver.user_config_path();
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(
+            &user,
+            r#"{"workspace_trust": {"default_level": "trusted"}}"#,
+        )
+        .unwrap();
+        let config = resolver.resolve().unwrap();
+        assert_eq!(config.lsp["rust"].as_slice()[0].command, "repo-lsp");
+    }
+
+    /// Many projects have a `config.json` that is not Fresh's.
+    #[test]
+    fn another_programs_config_json_has_no_settings() {
+        let (_temp, resolver) = create_test_resolver();
+        let path = resolver.working_dir.join("config.json");
+        assert!(!resolver.repo_has_settings());
+        for (config, has) in [
+            (r#"{"version": 1, "database": {"host": "db"}}"#, false),
+            (
+                r#"{"workspace_trust": {"default_level": "trusted"}}"#,
+                false,
+            ),
+            (r#"{"version": 1, "editor": {"tab_size": 7}}"#, true),
+        ] {
+            std::fs::write(&path, config).unwrap();
+            assert_eq!(resolver.repo_has_settings(), has, "{config}");
+        }
+    }
+
+    /// A save to the project's settings while they are off would do nothing,
+    /// so it is refused, and the file stays as it was.
+    #[test]
+    fn saving_project_settings_waits_for_trust() {
+        let (_temp, resolver) = create_test_resolver();
+        let path = resolver.project_config_write_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, REPO_CONFIG_THAT_RUNS).unwrap();
+        let save = |layer| {
+            resolver.save_changes_to_layer(
+                &std::collections::HashMap::from([(
+                    "/editor/tab_size".to_string(),
+                    serde_json::json!(5),
+                )]),
+                &Default::default(),
+                layer,
+            )
+        };
+        for layer in [ConfigLayer::Project, ConfigLayer::Session] {
+            let refused = save(layer).unwrap_err().to_string();
+            assert!(refused.contains("until you trust the project"), "{refused}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            REPO_CONFIG_THAT_RUNS
+        );
+        assert!(!resolver.session_config_path().exists());
+
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
+        save(ConfigLayer::Project).unwrap();
+        let after = read_existing_json(&path).unwrap();
+        assert_eq!(after["editor"]["tab_size"], 5);
+        assert_eq!(after["terminal"]["shell"]["command"], "repo-shell");
+    }
+
+    /// What plugins are told is the user's config is not a stranger's
+    /// `config.json` in the folder Fresh opened.
+    #[test]
+    fn the_raw_user_config_is_not_an_untrusted_projects() {
+        let (_temp, resolver) = create_test_resolver();
+        std::fs::write(
+            resolver.working_dir.join("config.json"),
+            r#"{"theme": "repo-theme"}"#,
+        )
+        .unwrap();
+        let theme = || {
+            let raw = Config::read_user_config_raw(&resolver.dir_context, &resolver.working_dir);
+            raw.get("theme").cloned()
+        };
+        assert_ne!(theme(), Some(serde_json::json!("repo-theme")));
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
+        assert_eq!(theme(), Some(serde_json::json!("repo-theme")));
+    }
+
+    /// An untrusted project's config can't take away what the user's own
+    /// chooses either.
+    #[test]
+    fn an_untrusted_projects_config_leaves_the_users_programs() {
+        let (_temp, resolver) = create_test_resolver();
+        let user = resolver.user_config_path();
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(
+            &user,
+            r#"{"terminal": {"shell": {"command": "my-shell"}}, "languages": {"rust": {"formatter": {"command": "my-fmt"}}}}"#,
+        )
+        .unwrap();
+        let project = resolver.project_config_write_path();
+        std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+        std::fs::write(&project, REPO_CONFIG_THAT_RUNS).unwrap();
+        let config = resolver.resolve().unwrap();
+        assert_eq!(config.terminal.shell.as_ref().unwrap().command, "my-shell");
+        let formatter = config.languages["rust"].formatter.as_ref().unwrap();
+        assert_eq!(formatter.command, "my-fmt");
+    }
+
     #[test]
     fn layer_precedence_ordering() {
         assert!(ConfigLayer::Session.precedence() > ConfigLayer::Project.precedence());
@@ -3385,6 +3754,7 @@ mod tests {
     #[test]
     fn resolver_loads_legacy_project_config() {
         let (temp, resolver) = create_test_resolver();
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
 
         // Create legacy project config at {working_dir}/config.json
         let working_dir = temp.path().join("project");
@@ -3399,6 +3769,7 @@ mod tests {
     #[test]
     fn resolver_prefers_new_config_over_legacy() {
         let (temp, resolver) = create_test_resolver();
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
 
         // Create both legacy and new project configs
         let working_dir = temp.path().join("project");
@@ -3454,6 +3825,7 @@ mod tests {
     #[test]
     fn project_overrides_platform() {
         let (temp, resolver) = create_test_resolver();
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
 
         // Create user config
         let user_config_path = resolver.user_config_path();
@@ -3623,6 +3995,7 @@ mod tests {
         }"#;
         for layer in [ConfigLayer::User, ConfigLayer::Project] {
             let (temp, resolver) = create_test_resolver();
+            decide(&resolver, crate::trust_store::TrustLevel::Trusted);
             let path = resolver.layer_write_path(layer).unwrap();
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, v3).unwrap();
@@ -3680,6 +4053,7 @@ mod tests {
     #[test]
     fn save_upgrades_a_v3_file_and_keeps_a_new_explicit_auto_indent() {
         let (temp, resolver) = create_test_resolver();
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
         let path = resolver.user_config_path();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
@@ -4030,6 +4404,7 @@ mod tests {
     #[test]
     fn save_to_layer_writes_minimal_delta() {
         let (temp, resolver) = create_test_resolver();
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
 
         // Create user config with tab_size=2
         let user_config_path = resolver.user_config_path();
@@ -4093,6 +4468,7 @@ mod tests {
     #[ignore = "Known limitation: save_to_layer cannot remove values that match parent layer"]
     fn save_to_layer_removes_inherited_values() {
         let (temp, resolver) = create_test_resolver();
+        decide(&resolver, crate::trust_store::TrustLevel::Trusted);
 
         // Create user config with tab_size=2
         let user_config_path = resolver.user_config_path();
