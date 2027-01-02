@@ -15,7 +15,7 @@ Fresh includes a built-in file explorer.
 
 ## Opening Files
 
-- **Enter** opens the selected file and focuses the editor.
+- **Enter** opens the selected file and focuses the editor. With several files selected, it opens each of them in a permanent tab.
 - **Arrow Up/Down** also opens the highlighted file in a preview tab automatically as you move — so you can scan files without leaving the keyboard.
 - **Single-click** opens a file in an ephemeral *preview* tab — the next single-click on another file replaces it instead of piling up tabs. Any real commitment — editing the file, pressing Enter, double-clicking, clicking the tab itself, or a layout action like splitting — promotes the preview to a permanent tab.
 - **Double-click** opens the file in a permanent tab and focuses the editor.

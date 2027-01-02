@@ -512,3 +512,164 @@ fn buffer_navigation_shortcut_works_from_file_explorer() {
         harness.screen_to_string()
     );
 }
+
+/// Enter with several files selected opens all of them, in tree order and
+/// as permanent tabs, not only the one under the cursor (issue #4103). The
+/// range starts on the project root, a folder, which is skipped.
+#[test]
+fn enter_opens_every_selected_file() {
+    let mut harness = setup_with_explorer(&["alpha.txt", "beta.txt", "gamma.txt"]);
+
+    for _ in 0..3 {
+        harness
+            .send_key(KeyCode::Down, KeyModifiers::SHIFT)
+            .unwrap();
+    }
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness.render().unwrap();
+
+    let row = tab_bar(&harness);
+    let tabs: Vec<_> = ["alpha.txt", "beta.txt", "gamma.txt"]
+        .iter()
+        .map(|name| row.find(name))
+        .collect();
+    assert!(
+        tabs.iter().all(Option::is_some) && tabs.is_sorted(),
+        "Enter should open every selected file, in tree order; got:\n{row}"
+    );
+    assert!(
+        !row.contains("(preview)"),
+        "the selected files should open as permanent tabs; got:\n{row}"
+    );
+    // Still listed: the folder in the selection was not collapsed.
+    explorer_row_for(&harness, "alpha.txt");
+}
+
+/// A double-click opens the file it landed on, whatever else is selected.
+#[test]
+fn double_click_opens_only_the_clicked_file_of_a_selection() {
+    let mut harness = setup_with_explorer(&["alpha.txt", "beta.txt", "gamma.txt"]);
+
+    harness
+        .send_key(KeyCode::Char('a'), KeyModifiers::CONTROL)
+        .unwrap();
+    double_click_file(&mut harness, "beta.txt");
+
+    let row = tab_bar(&harness);
+    assert!(
+        row.contains("beta.txt") && !row.contains("alpha.txt") && !row.contains("gamma.txt"),
+        "double-click should open only beta.txt; got:\n{row}"
+    );
+}
+
+/// A selected file that has to ask before it loads does not keep the rest of
+/// the selection from opening, nor lose its question to them. Only one file
+/// can ask at a time, so a second one is reported as not opened.
+#[test]
+fn enter_opens_the_selection_around_a_file_that_asks_first() {
+    let mut config = fresh::config::Config::default();
+    config.editor.large_file_threshold_bytes = 500;
+    let mut harness = EditorTestHarness::with_temp_project_and_config(120, 40, config).unwrap();
+    let project = harness.project_dir().unwrap();
+    fs::write(project.join("alpha.txt"), "alpha.txt\n").unwrap();
+    // "你好世界" in GBK, an encoding a large file is not loaded in unasked.
+    let gbk = b"\xC4\xE3\xBA\xC3\xCA\xC0\xBD\xE7\n".repeat(60);
+    fs::write(project.join("beta.txt"), &gbk).unwrap();
+    fs::write(project.join("delta.txt"), &gbk).unwrap();
+    fs::write(project.join("gamma.txt"), "gamma.txt\n").unwrap();
+
+    harness
+        .send_key(KeyCode::Char('e'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness.wait_for_file_explorer().unwrap();
+    harness.wait_for_file_explorer_item("gamma.txt").unwrap();
+    harness
+        .send_key(KeyCode::Char('a'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness.render().unwrap();
+
+    let row = tab_bar(&harness);
+    assert!(
+        row.contains("alpha.txt") && row.contains("gamma.txt") && !row.contains("beta.txt"),
+        "the files that need no answer should be open; got:\n{row}"
+    );
+    harness.assert_screen_contains("Large File");
+    harness.assert_screen_contains("Error opening file");
+
+    // Enter takes the default answer, Load.
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness.render().unwrap();
+    let row = tab_bar(&harness);
+    assert!(
+        row.contains("beta.txt"),
+        "beta.txt should open once confirmed; got:\n{row}"
+    );
+}
+
+/// A selected file that cannot be opened is reported, and the rest of the
+/// selection still opens.
+#[test]
+fn enter_reports_a_selected_file_that_cannot_be_opened() {
+    let mut harness = setup_with_explorer(&["alpha.txt", "beta.txt", "gamma.txt"]);
+    let beta = harness.project_dir().unwrap().join("beta.txt");
+
+    harness
+        .send_key(KeyCode::Char('a'), KeyModifiers::CONTROL)
+        .unwrap();
+    // The tree still lists a file where there is now a folder.
+    fs::remove_file(&beta).unwrap();
+    fs::create_dir(&beta).unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness.render().unwrap();
+
+    let row = tab_bar(&harness);
+    assert!(
+        row.contains("alpha.txt") && row.contains("gamma.txt") && !row.contains("beta.txt"),
+        "the files that can be opened should be open; got:\n{row}"
+    );
+    harness.assert_screen_contains("Error opening file");
+}
+
+/// A selected file that another workspace has open stays there and is
+/// reported: going to it would open the rest of the selection in that
+/// workspace instead of this one.
+#[test]
+fn enter_opens_the_selection_in_its_own_workspace() {
+    let mut harness = setup_with_explorer(&["alpha.txt", "beta.txt", "gamma.txt"]);
+    let alpha = harness.project_dir().unwrap().join("alpha.txt");
+    let home = harness.editor().active_window_id();
+
+    let other_root = tempfile::tempdir().unwrap();
+    let other = harness
+        .editor_mut()
+        .create_window_at(other_root.path().to_path_buf(), "other".to_string());
+    harness.editor_mut().set_active_window(other);
+    harness.editor_mut().open_file(&alpha).unwrap();
+    harness.editor_mut().set_active_window(home.clone());
+    harness.render().unwrap();
+
+    harness
+        .send_key(KeyCode::Char('a'), KeyModifiers::CONTROL)
+        .unwrap();
+    harness
+        .send_key(KeyCode::Enter, KeyModifiers::NONE)
+        .unwrap();
+    harness.render().unwrap();
+
+    let row = tab_bar(&harness);
+    assert!(
+        row.contains("beta.txt") && row.contains("gamma.txt") && !row.contains("alpha.txt"),
+        "the rest of the selection should open in its own workspace; got:\n{row}"
+    );
+    assert_eq!(harness.editor().active_window_id(), home);
+    harness.assert_screen_contains("Error opening file: Already open in workspace 'other'");
+}
