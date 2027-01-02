@@ -1457,7 +1457,7 @@ impl Editor {
             Action::FileExplorerPageDown => self.file_explorer_page_down(),
             Action::FileExplorerExpand => self.file_explorer_toggle_expand(),
             Action::FileExplorerCollapse => self.file_explorer_collapse(),
-            Action::FileExplorerOpen => self.file_explorer_open_file()?,
+            Action::FileExplorerOpen => self.file_explorer_open_selection()?,
             Action::FileExplorerRefresh => self.file_explorer_refresh(),
             Action::FileExplorerNewFile => self.file_explorer_new_file(),
             Action::FileExplorerNewDirectory => self.file_explorer_new_directory(),

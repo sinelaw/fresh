@@ -577,6 +577,66 @@ impl Editor {
         }
     }
 
+    /// Open every file of a multi-selection, each in a permanent tab, and
+    /// skip its folders. With no file in one, open what the cursor is on.
+    ///
+    /// A double-click opens only the file it landed on, so it goes straight
+    /// to [`Self::file_explorer_open_file`]: a press leaves the
+    /// multi-selection as it was.
+    pub fn file_explorer_open_selection(&mut self) -> AnyhowResult<()> {
+        let files: Vec<PathBuf> = match self.file_explorer() {
+            Some(explorer) if explorer.has_multi_selection() => explorer
+                .effective_selection()
+                .into_iter()
+                .filter_map(|id| explorer.tree().get_node(id))
+                .filter(|n| !n.is_dir())
+                .map(|n| n.entry.path.clone().into_path_buf())
+                .collect(),
+            _ => Vec::new(),
+        };
+        if files.is_empty() {
+            return self.file_explorer_open_file();
+        }
+
+        let mut opened = false;
+        let mut unconfirmed: Option<anyhow::Error> = None;
+        let mut first_error: Option<anyhow::Error> = None;
+        for path in &files {
+            // `open_file` would go to the other workspace, and the rest of the
+            // selection would open there.
+            let result = match self.file_open_in_other_window(path) {
+                Some(elsewhere) => Err(elsewhere.into()),
+                None => self.open_file(path),
+            };
+            match result {
+                Ok(_) => opened = true,
+                // There is one prompt, so only one file can ask; another that
+                // would have to is reported as not opened.
+                Err(e)
+                    if unconfirmed.is_none()
+                        && e.is::<crate::model::buffer::LargeFileEncodingConfirmation>() =>
+                {
+                    unconfirmed = Some(e);
+                }
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+
+        if opened {
+            self.active_window_mut().focus_editor();
+        }
+        if let Some(e) = first_error {
+            self.set_status_message(t!("file.error_opening", error = e.to_string()).to_string());
+        }
+        // Asked last, so that no file opens behind the question.
+        if let Some(confirmation) = unconfirmed.as_ref().and_then(|e| e.downcast_ref()) {
+            self.start_large_file_encoding_confirmation(confirmation);
+        }
+        Ok(())
+    }
+
     pub fn file_explorer_open_file(&mut self) -> AnyhowResult<()> {
         let entry_type = self
             .file_explorer()
