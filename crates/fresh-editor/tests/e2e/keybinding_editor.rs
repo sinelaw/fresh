@@ -2414,3 +2414,34 @@ fn test_switch_keybinding_map_preserves_plugin_bindings() {
         "plugin binding must survive switching keybinding maps and back (#2307)"
     );
 }
+
+/// Ctrl+Insert, Shift+Insert and Shift+Delete are the classic copy, paste
+/// and cut keys. Recording an Insert chord in the add dialog left the key
+/// field at `(none)` (issue #3883): the key was captured, but it had no
+/// display name, so it looked as though nothing had been recorded.
+#[test]
+fn test_record_insert_and_delete_chords_in_add_dialog() {
+    for (code, mods, shown) in [
+        (KeyCode::Insert, KeyModifiers::CONTROL, "Ctrl+Insert"),
+        (KeyCode::Insert, KeyModifiers::SHIFT, "Shift+Insert"),
+        (KeyCode::Delete, KeyModifiers::SHIFT, "Shift+Del"),
+    ] {
+        let mut harness = EditorTestHarness::new(120, 40).unwrap();
+        open_keybinding_editor(&mut harness);
+        harness
+            .send_key(KeyCode::Char('a'), KeyModifiers::NONE)
+            .unwrap();
+        harness.render().unwrap();
+        harness.assert_screen_contains("Add Keybinding");
+
+        // Enter capture mode, then press the chord.
+        harness
+            .send_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        harness.render().unwrap();
+        harness.send_key(code, mods).unwrap();
+        harness.render().unwrap();
+
+        harness.assert_screen_contains(shown);
+    }
+}

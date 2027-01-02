@@ -132,6 +132,7 @@ pub fn format_keybinding(keycode: &KeyCode, modifiers: &KeyModifiers) -> String 
         KeyCode::Enter => result.push_str("Enter"),
         KeyCode::Backspace => result.push_str("Backspace"),
         KeyCode::Delete => result.push_str("Del"),
+        KeyCode::Insert => result.push_str("Insert"),
         KeyCode::Tab => result.push_str("Tab"),
         KeyCode::Esc => result.push_str("Esc"),
         KeyCode::Left => result.push('←'),
