@@ -8,20 +8,22 @@ scope: source.git-commit
 
 contexts:
   main:
-    - include: subject-line
     - include: comments
-    - include: diff-stat
-    - include: body
+    # The first non-blank, non-comment line is the subject
+    - match: '^(?=\S)'
+      set: [body, subject]
 
-  subject-line:
-    # First line is the subject - highlight if over 50 chars
-    - match: '^(?!#)'
-      push:
-        - meta_scope: markup.heading.subject.git-commit
-        - match: '$'
-          pop: true
+  subject:
+    - meta_scope: markup.heading.subject.git-commit
+    - match: '$'
+      pop: true
 
   comments:
+    # Everything below the scissors line is the diff of `git commit --verbose`
+    - match: '^# -+ >8 -+$'
+      scope: comment.line.scissors.git-commit
+      set: scope:source.diff
+
     # Git comment lines (everything after #)
     - match: '^#'
       push:
@@ -57,22 +59,21 @@ contexts:
         3: markup.inserted.git-commit
 
   body:
-    # Body text (non-comment, non-subject lines)
-    - match: '^(?!#).+'
-      scope: text.plain.git-commit
+    - include: comments
+    - include: diff-stat
 
     # Trailers like "Signed-off-by:", "Co-authored-by:", etc.
-    - match: '^([\w-]+)(:)\s*(.+)$'
+    - match: '^([\w-]+)(:)\s+(.+)$'
       captures:
         1: keyword.other.trailer.git-commit
         2: punctuation.separator.git-commit
         3: string.unquoted.git-commit
 
     # Issue/PR references like #123, GH-123
-    - match: '(?:^|\s)(#\d+|GH-\d+|[A-Z]+-\d+)(?:\s|$)'
+    - match: '(?:^|\s)(#\d+|GH-\d+|[A-Z]+-\d+)\b'
       captures:
         1: constant.other.reference.git-commit
 
-    # Commit hashes (7+ hex chars)
-    - match: '\b[0-9a-fA-F]{7,40}\b'
+    # Commit hashes (7+ hex chars, at least one digit so words don't match)
+    - match: '\b(?=[a-fA-F]*\d)[0-9a-fA-F]{7,40}\b'
       scope: constant.numeric.hash.git-commit
